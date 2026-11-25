@@ -453,7 +453,16 @@ export function AlertFlyout({
     setBusy(true);
     setError(null);
     try {
-      const result = await api.post<{ alert: Alert }>(
+      const result = await api.post<{
+        alert: Alert;
+        groupPropagation?: {
+          matched: number;
+          updated: number;
+          skipped: number;
+          failed: number;
+          truncated: boolean;
+        };
+      }>(
         `/alerts/${encodeURIComponent(alert.id)}/commands`,
         { name, expectedRevision: alert.revision, ...extra },
       );
@@ -462,7 +471,18 @@ export function AlertFlyout({
       setMode('idle');
       setNote('');
       setVerdict('');
-      notifications.toasts.addSuccess({ title: ALERT_ACTION_DONE[action] });
+      const propagation = result.groupPropagation;
+      notifications.toasts.addSuccess({
+        title: ALERT_ACTION_DONE[action],
+        ...(propagation
+          ? {
+              text:
+                `${propagation.updated} de ${propagation.matched} alertas con la misma huella fina ` +
+                `se actualizaron${propagation.failed ? `; ${propagation.failed} encontraron un conflicto` : ''}` +
+                `${propagation.truncated ? '. El grupo supera el límite de esta operación.' : '.'}`,
+            }
+          : {}),
+      });
     } catch (failure) {
       setError(failure);
       if (failure instanceof B89ApiError && failure.code === 'STATE_CONFLICT') loaded.reload();

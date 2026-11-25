@@ -3,8 +3,8 @@
  *
  * Alertas con la misma huella dentro de una ventana forman un grupo con contador, primera y
  * última vez vista. El grupo **no oculta nada**: cada alerta sigue existiendo con su estado y su
- * prioridad; la consola decide cómo mostrarlo (P1/P2 nunca se colapsan). Tampoco cierra ni baja
- * prioridad: eso será del motor (etapa E) y siempre por alerta.
+ * prioridad; la consola decide cómo mostrarlo (P1/P2 nunca se colapsan). La API propaga acciones
+ * de ciclo de vida entre miembros de huella fina; esta función pura no cierra ni baja prioridad.
  *
  * Reglas (función pura, sin reloj ni base):
  * - Hay como máximo un grupo abierto por (tenant, huella).
