@@ -130,7 +130,7 @@ describe('Lista blanca · edición', () => {
   it('cuenta IPs válidas y lista lo que no es IP', () => {
     const form = { ...EMPTY_FORM, name: 'Terrapay', prodText: '1.2.3.4; 4421486220' };
     const markup = renderToStaticMarkup(<EntryFormFields form={form} check={checkForm(form)} showErrors={false} onChange={noop} />);
-    expect(markup).toContain('1 IP válida');
+    expect(markup).toContain('1 IP o rango válido');
     expect(markup).toContain('«por reconfirmar»: 4421486220');
     expect(markup).toContain('Identificadores (opcional)');
     expect(markup).toContain('Alerta crítica si llama desde una IP que no es suya.');

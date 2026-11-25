@@ -502,7 +502,8 @@ function IpField({
       error={error}
       helpText={
         <span aria-live="polite">
-          Pega desde Excel: separa con comas, espacios o saltos de línea. <strong>{parsed.ips.length === 1 ? '1 IP válida' : `${parsed.ips.length} IPs válidas`}</strong>
+          Pega IPs o rangos CIDR (por ejemplo, 18.214.182.0/24 para cubrir ese bloque); separa con comas,
+          espacios o saltos de línea. <strong>{parsed.ips.length === 1 ? '1 IP o rango válido' : `${parsed.ips.length} IPs o rangos válidos`}</strong>
           {parsed.invalid.length > 0 && (
             <span className="b89Allow__invalid">
               {' '}
