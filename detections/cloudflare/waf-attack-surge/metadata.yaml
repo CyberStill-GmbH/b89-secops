@@ -26,9 +26,9 @@ mitre:
 - technique: T1190
   tactic: initial-access
 severity:
-  levels: '12'
+  levels: '8'
   priority_hint: P2
-  rationale: El WAF bloquea, pero la oleada anticipa explotación de una vulnerabilidad recién publicada.
+  rationale: Una oleada de bloqueos/desafíos es una señal de investigación de prioridad alta; no confirma que una solicitud alcanzara la aplicación.
 false_positives:
 - Picos de tráfico legítimo que activan desafíos (campañas de marketing, bots verificados mal clasificados).
 tuning:

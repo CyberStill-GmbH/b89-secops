@@ -243,6 +243,7 @@ export class AiInvestigationsController {
         settings,
         deploymentEnabled: host.enabled,
         limitMicroUsd,
+        estimatedRunMicroUsd: host.estimatedRunCostMicroUsd(settings),
         rateCardVersion: host.config.rateCard.version,
       }),
       deploymentCeilingMicroUsd: host.config.dailyCeilingMicroUsd,
@@ -403,10 +404,14 @@ export class AiInvestigationsController {
 
   @Post()
   public async start(@Req() request: IncomingRequest, @Body() body: unknown) {
-    const { actor, correlationId, host } = await this.mutator(request, 'investigations.run');
+    const { actor, correlationId, host, session } = await this.mutator(request, 'investigations.run');
     const alertId = isRecord(body) ? body['alertId'] : undefined;
+    const allowBudgetOverrun = isRecord(body) ? body['allowBudgetOverrun'] : undefined;
     if (typeof alertId !== 'string' || !ALERT_ID.test(alertId)) {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['alertId']);
+    }
+    if (allowBudgetOverrun !== undefined && typeof allowBudgetOverrun !== 'boolean') {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['allowBudgetOverrun']);
     }
     // La alerta debe existir en el tenant de quien pide; otra cosa no se distingue de «no existe».
     const alert = await this.runtime.soc.alertById(this.runtime.tenantId, alertId);
@@ -420,14 +425,70 @@ export class AiInvestigationsController {
       }, 'failed', { code: 'ANALYST_DISABLED' }, 'ANALYST_DISABLED');
       throw new ApiError('STATE_CONFLICT', correlationId, ['analyst']);
     }
+    const { settings } = await host.currentSettings();
+    const limitMicroUsd = host.effectiveCeiling(settings);
+    let estimatedRunMicroUsd: number | null = null;
+    let usedMicroUsd: number | null = null;
+    let budgetOverrideRequired = false;
+    if (settings.enabled && limitMicroUsd !== null && host.config.dailyCeilingMicroUsd !== null) {
+      const snapshot = await host.store.budgetSnapshot(this.runtime.tenantId, this.runtime.now(), limitMicroUsd);
+      estimatedRunMicroUsd = host.estimatedRunCostMicroUsd(settings);
+      usedMicroUsd = snapshot.reservedMicroUsd + snapshot.unknownMicroUsd + snapshot.settledMicroUsd;
+      budgetOverrideRequired = usedMicroUsd + estimatedRunMicroUsd > limitMicroUsd;
+    }
+    if (budgetOverrideRequired && allowBudgetOverrun !== true) {
+      await this.audit(actor, correlationId, 'ai.analyst.investigation.request_rejected', {
+        type: 'alert', id: alert.id,
+      }, 'failed', {
+        code: 'BUDGET_OVERRIDE_REQUIRED', usedMicroUsd, limitMicroUsd, estimatedRunMicroUsd,
+        rateCardVersion: host.config.rateCard.version,
+      }, 'BUDGET_OVERRIDE_REQUIRED');
+      throw new ApiError('STATE_CONFLICT', correlationId, ['budget']);
+    }
+    if (allowBudgetOverrun === true) {
+      if (!actor.capabilities.has('investigations.configure')) {
+        await this.audit(actor, correlationId, 'ai.analyst.investigation.budget_override_rejected', {
+          type: 'alert', id: alert.id,
+        }, 'failed', { code: 'CAPABILITY_REQUIRED' }, 'CAPABILITY_REQUIRED');
+        throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+      }
+      if (needsRecentAuth(actor, session, this.runtime.now())) {
+        await this.audit(actor, correlationId, 'ai.analyst.investigation.budget_override_rejected', {
+          type: 'alert', id: alert.id,
+        }, 'failed', { code: 'STEP_UP_REQUIRED' }, 'STEP_UP_REQUIRED');
+        throw new ApiError('STEP_UP_REQUIRED', correlationId);
+      }
+      if (!settings.enabled || limitMicroUsd === null || host.config.dailyCeilingMicroUsd === null) {
+        await this.audit(actor, correlationId, 'ai.analyst.investigation.budget_override_rejected', {
+          type: 'alert', id: alert.id,
+        }, 'failed', { code: 'INFERENCE_DISABLED' }, 'INFERENCE_DISABLED');
+        throw new ApiError('STATE_CONFLICT', correlationId, ['inference']);
+      }
+      if (!budgetOverrideRequired) {
+        await this.audit(actor, correlationId, 'ai.analyst.investigation.budget_override_rejected', {
+          type: 'alert', id: alert.id,
+        }, 'failed', { code: 'OVERRIDE_NOT_REQUIRED', usedMicroUsd, limitMicroUsd, estimatedRunMicroUsd }, 'OVERRIDE_NOT_REQUIRED');
+        throw new ApiError('STATE_CONFLICT', correlationId, ['budget']);
+      }
+    }
     const { job, created } = await host.enqueueAlert(alert, {
       source: 'manual',
       initiatedBy: actor.subjectId,
+      ...(allowBudgetOverrun === true ? { allowBudgetOverrun: true } : {}),
     });
-    await this.audit(actor, correlationId, 'ai.analyst.investigation.requested', {
+    await this.audit(actor, correlationId, allowBudgetOverrun === true
+      ? 'ai.analyst.investigation.budget_override_accepted'
+      : 'ai.analyst.investigation.requested', {
       type: 'ai_investigation',
       id: job.id,
-    }, 'succeeded', { alertId: alert.id, created, priority: job.priority });
+    }, 'succeeded', {
+      alertId: alert.id, created, priority: job.priority,
+      ...(allowBudgetOverrun === true ? {
+        budgetOverride: true, usedMicroUsd, limitMicroUsd, estimatedRunMicroUsd,
+        projectedMicroUsd: (usedMicroUsd ?? 0) + (estimatedRunMicroUsd ?? 0),
+        rateCardVersion: host.config.rateCard.version,
+      } : {}),
+    });
     return { correlationId, run: await this.detail(actor, host, job), created };
   }
 

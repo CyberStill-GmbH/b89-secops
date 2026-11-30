@@ -867,3 +867,48 @@ Detalle: `docs/soc-learning/24-despliegue-sombra.md` §7.
     ve los valores).
   - `POST /api/learning/engine/resume` `{comment}`: reanudar tras auto-pausa.
   - La vista de alerta añade `effectivePriority` y `demotedBy`.
+### Claude · 2026-11-30 · Revisión de `codex/cloudflare-night-containment` (sin commit ni despliegue)
+
+Pedido del dueño: revisar el SOAR de contención y prepararlo para desplegar. Cambios locales en este
+worktree; no se hizo commit ni despliegue.
+
+- **P0 · `b89_cloudflare_rules.xml` no carga en Wazuh (también en `main`).** Al tener `<var>`, Wazuh
+  sustituye variables en todo el archivo y lee `$)`/`$|` como variable: `analysisd -t` falla con
+  `Unknown variable: ')'`. Producción sigue viva porque tiene un archivo anterior (35 reglas, release
+  20261126). Cualquier despliegue de reglas desde `main` habría fallado. Corregido: 5 anclas `$` → `\z`
+  (líneas 68, 171 y 267) y comentario en el XML.
+- **Disparador 101517 verificado con `wazuh-logtest` 4.14.8**: 15 sondeos Logpush de una IP disparan en el
+  15.º y reinician el conteo; 14+1 de IPs distintas no disparan. Con fuente `graphql-*` no dispara (por
+  diseño, exige `b89.source=logpush`).
+- **API**: `cloudflare-blocks.ts` y `cloudflare-night-containment.ts` paginaban con `page`/`per_page=1000`
+  (Cloudflare usa cursor `result_info.cursors.after`, máx. 500) y borraban con `[{id}]` (debe ser
+  `{"items":[{id}]}`). Corregido; conciliación `reconcileUnblock` con auditoría del resultado. El módulo de
+  523 líneas que escribe en Cloudflare no tenía pruebas: nuevas `cloudflare-night-containment.spec.ts` y
+  `cloudflare-blocks.spec.ts`. API 619/619, `tsc` limpio; conocimiento de Bunny regenerado (fallaba antes
+  por `dlp-endpoint` y `oleada-waf`).
+- **Pendientes (previos, en `main`), que la carga del XML deja visibles**: `test-in-container.sh` falla en
+  `collectors` (27), `noise-tuning` (65), `waf-attack-surge` (56) y `web-attacks-owasp` (7). Causas:
+  101539/101540 (nivel 8/12, hijos de 101510/101511) ganan a 101510/101511 porque Wazuh prueba hermanos por
+  nivel. Así 101513, 101740 y 101741/101742 dejan de contar bloqueos con firma, y los bloqueos de escáneres
+  autorizados (101743, nivel 2) suben a 101539 (nivel 8). Además 102000 (fuente `graphql-*`, 4xx) gana a
+  101516. Detalle del mecanismo: `docs/detection-engineering/14-cloudflare-night-containment.md` § «Diseño
+  de reglas en Wazuh», en el árbol `b89-secops`. Requiere decisión del dueño de las reglas.
+- **Pregunta de diseño**: el ejecutor marca sus elementos con `b89-night-soar:v1:`, pero la consola de
+  bloqueos (doc 30) solo muestra y retira `b89-soar:v1:`. Si `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID` y
+  `B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` apuntan a la misma lista, los bloqueos nocturnos no aparecerían en
+  la consola. Decidir: un solo marcador, o documentar que son listas distintas.
+- Revisión pedida a Codex: las cuatro suites anteriores antes de cualquier despliegue de reglas.
+### Claude · 2026-11-30 · Seguimiento: correcciones integradas en main y desplegadas (pedido del dueño)
+
+- **Suites**: corregidas con el árbol de reglas. `b89_cf_enforced` para 101513/101740; escáneres fuera de
+  101539/101541; stg/uat fuera de 101531/101532/101537; 102000 sin rutas sensibles ni backoffice; fuentes
+  contadas de nivel 0 → 1 (101518, 101520, 101527, 102000: antes 101519/101521/101528/102014 no podían
+  disparar). Esperados actualizados (101510→101539 en bloqueos con firma, 101540, retiro de 101508/101509,
+  refinamiento del caso 71) y 75 casos nuevos para 101517 y 101519. Única falla conocida: `web-attacks-owasp`
+  17/19/20 (102011 cuenta doble a los detectores con seis padres; necesita rediseño). Detalle: doc 16.
+- **Diseño de listas**: consola, contención nocturna y exclusiones deben ser listas distintas; el API no arranca
+  si coinciden (`overlappingCloudflareLists`). La consola nunca borra elementos con lease nocturno.
+- `validate_catalog.py`: excepción gobernada para playbooks con efectos y lectura de XML con varias raíces.
+  Prueba de `provision_logpush.py` alineada con `firewall_events` (a1c6ebc3).
+- Previos y ajenos en main (sin tocar): 6 pruebas en `modules/connectors` y `tests/architecture`.
+- Se integra `3b3de2cd` (propagar decisiones a grupos idénticos), que estaba en producción y no en main.

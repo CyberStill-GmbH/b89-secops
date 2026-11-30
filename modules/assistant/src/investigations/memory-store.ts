@@ -546,7 +546,10 @@ export class InMemoryInvestigationStore implements InvestigationStore {
         total + (row.state === 'settled' ? (row.estimatedMicroUsd ?? 0) : row.reservedMicroUsd)
       );
     }, 0);
-    if (committedToday + request.reservedMicroUsd > request.dailyCeilingMicroUsd) {
+    if (
+      request.dailyCeilingMicroUsd !== null &&
+      committedToday + request.reservedMicroUsd > request.dailyCeilingMicroUsd
+    ) {
       return { ok: false, reason: 'DAILY_CAP' };
     }
 

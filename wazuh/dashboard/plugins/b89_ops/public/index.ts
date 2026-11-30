@@ -13,6 +13,7 @@ import './investigation_activity_groups.scss';
 import './ai_analyst.scss';
 import './cloudflare_traffic.scss';
 import './allowlist.scss';
+import './cloudflare_blocks.scss';
 import './alerts.scss';
 import { B89OpsPublicPlugin } from './plugin';
 

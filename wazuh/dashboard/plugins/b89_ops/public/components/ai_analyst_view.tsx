@@ -23,6 +23,7 @@ import {
   AiRunDetail,
   AiRunSummary,
   CAPABILITIES,
+  formatMicroUsd,
   isActive,
   isValidAiRunId,
   isValidAlertId,
@@ -169,6 +170,7 @@ function AiAnalystConsole({
 }) {
   const { api, can } = useConsole();
   const canRun = can(CAPABILITIES.investigationsRun);
+  const canOverrideBudget = can(CAPABILITIES.investigationsConfigure);
   const visible = useTabVisible();
   const [filters, setFilters] = useState<RunFilters>(EMPTY_FILTERS);
   const status = filters.status;
@@ -366,6 +368,8 @@ function AiAnalystConsole({
                   <StartControl
                     initialAlertId={initialAlertId}
                     mode={mode}
+                    budget={liveBudget}
+                    canOverrideBudget={canOverrideBudget}
                     onStarted={(run) => {
                       upsert(run);
                       onSelect(run.id);
@@ -542,15 +546,19 @@ function RunsEmpty({
 function StartControl({
   initialAlertId,
   mode,
+  budget,
+  canOverrideBudget,
   onStarted,
 }: {
   initialAlertId: string | null;
   mode: string | null;
+  budget: AiBudget | null;
+  canOverrideBudget: boolean;
   onStarted: (run: AiRunDetail) => void;
 }) {
   const { api } = useConsole();
   const [alertId, setAlertId] = useState(initialAlertId ?? '');
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<'normal' | 'override' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [outcome, setOutcome] = useState<{ id: string; created: boolean | null } | null>(null);
@@ -558,12 +566,12 @@ function StartControl({
   const valid = isValidAlertId(trimmed);
   const invalid = trimmed.length > 0 && !valid;
 
-  const start = async () => {
+  const start = async (allowBudgetOverrun = false) => {
     setBusy(true);
     setError(null);
     setOutcome(null);
     try {
-      const result = await startAiRun(api, trimmed);
+      const result = await startAiRun(api, trimmed, allowBudgetOverrun);
       setOutcome({ id: result.run.id, created: result.created });
       setAlertId('');
       onStarted(result.run);
@@ -571,7 +579,7 @@ function StartControl({
       setError(failure);
     } finally {
       setBusy(false);
-      setConfirming(false);
+          setConfirming(null);
     }
   };
 
@@ -592,7 +600,7 @@ function StartControl({
         className="b89AiStart__form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (valid && !busy) setConfirming(true);
+          if (valid && !busy && budget?.day.budgetOverrideRequired !== true) setConfirming('normal');
         }}
       >
         <EuiFormRow
@@ -613,13 +621,25 @@ function StartControl({
             onChange={(event) => setAlertId(event.target.value)}
           />
         </EuiFormRow>
-        <EuiButton size="s" fill type="submit" isDisabled={!valid} isLoading={busy}>
+        <EuiButton size="s" fill type="submit" isDisabled={!valid || budget?.day.budgetOverrideRequired === true} isLoading={busy}>
           Investigar
         </EuiButton>
+        {budget?.day.budgetOverrideRequired === true && canOverrideBudget && (
+          <EuiButton size="s" color="warning" isDisabled={!valid} isLoading={busy} onClick={() => setConfirming('override')}>
+            Realizar investigación con IA
+          </EuiButton>
+        )}
       </form>
       {error != null && (
         <div className="b89AiStart__feedback">
           <ErrorCallout error={error} />
+        </div>
+      )}
+      {budget?.day.budgetOverrideRequired === true && !canOverrideBudget && (
+        <div className="b89AiStart__feedback">
+          <EuiCallOut size="s" color="warning" iconType="help">
+            <p>El costo máximo estimado supera el techo diario. Solicita a un administrador que autorice esta investigación.</p>
+          </EuiCallOut>
         </div>
       )}
       {outcome && (
@@ -647,15 +667,25 @@ function StartControl({
       )}
       {confirming && (
         <EuiConfirmModal
-          title="Investigar esta alerta"
+          title={confirming === 'override' ? 'Autorizar investigación con IA fuera del techo diario' : 'Investigar esta alerta'}
           aria-label="Confirmar la investigación de la alerta"
-          onCancel={() => setConfirming(false)}
-          onConfirm={start}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => start(confirming === 'override')}
           cancelButtonText="Cancelar"
-          confirmButtonText="Investigar"
+          confirmButtonText={confirming === 'override' ? 'Autorizar y ejecutar' : 'Investigar'}
           confirmButtonDisabled={busy}
           defaultFocusedButton="confirm"
         >
+          {confirming === 'override' && (
+            <EuiCallOut size="s" color="warning" title="Esta investigación supera el techo diario">
+              <p>
+                Uso actual: <strong>{formatMicroUsd(budget?.day.usedMicroUsd ?? null)}</strong> de{' '}
+                <strong>{formatMicroUsd(budget?.day.limitMicroUsd ?? null)}</strong>; costo máximo estimado:{' '}
+                <strong>{formatMicroUsd(budget?.day.estimatedRunMicroUsd ?? null)}</strong>.
+              </p>
+              <p>La excepción aplica a esta ejecución, conserva los límites por ejecución y queda registrada en auditoría.</p>
+            </EuiCallOut>
+          )}
           <p>
             Se investigará la alerta <Mono>{trimmed}</Mono>. {modeConsequence(mode)}
           </p>

@@ -36,9 +36,10 @@ class ProvisionTests(unittest.TestCase):
     def test_creates_one_job_per_dataset_with_header_secret_and_plan_fields(self):
         client = FakeClient()
         report = PV.reconcile(client, ENDPOINT, SECRET)
-        self.assertEqual([r["action"] for r in report], ["create", "create"])
+        # DATASETS = http_requests, firewall_events (a1c6ebc3), dns_logs.
+        self.assertEqual([r["action"] for r in report], ["create", "create", "create"])
         posts = [c for c in client.calls if c[0] == "POST"]
-        self.assertEqual(len(posts), 2)
+        self.assertEqual(len(posts), 3)
         body = posts[0][2]
         self.assertEqual(body["name"], "b89-http-requests")
         self.assertEqual(body["output_options"]["field_names"], ["ClientIP", "EdgeResponseStatus"])
@@ -57,9 +58,10 @@ class ProvisionTests(unittest.TestCase):
         }
         client = FakeClient(jobs)
         report = PV.reconcile(client, ENDPOINT, SECRET)
-        self.assertEqual([r["action"] for r in report], ["ok", "update"])
+        self.assertEqual([r["action"] for r in report], ["ok", "create", "update"])
         writes = [c for c in client.calls if c[0] in ("POST", "PUT", "DELETE")]
-        self.assertEqual([(m, p) for m, p, _ in writes], [("PUT", "/zones/z1/logpush/jobs/8")])
+        self.assertEqual([(m, p) for m, p, _ in writes],
+                         [("POST", "/zones/z1/logpush/jobs"), ("PUT", "/zones/z1/logpush/jobs/8")])
 
     def test_dry_run_never_writes(self):
         client = FakeClient()

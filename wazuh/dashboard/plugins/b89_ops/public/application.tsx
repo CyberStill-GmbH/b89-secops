@@ -96,6 +96,7 @@ function Console({
       }
       return (
         <AlertsView
+          key={JSON.stringify([params.get('priority'), params.get('q')])}
           selectedId={selected}
           onSelect={select}
           basePath={basePath}

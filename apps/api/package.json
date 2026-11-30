@@ -17,6 +17,7 @@
     "@b89/configuration": "workspace:*",
     "@b89/connectors": "workspace:*",
     "@b89/contracts": "workspace:*",
+    "@b89/database": "workspace:*",
     "@b89/detection": "workspace:*",
     "@b89/soar": "workspace:*",
     "@b89/soc": "workspace:*",

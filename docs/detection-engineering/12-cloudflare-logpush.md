@@ -31,8 +31,8 @@ Logpush no recupera el pasado: solo envía lo que ocurre desde que el job existe
   - **Reglas:** las de ráfaga (frecuencia) cuentan solo Logpush; el muestreo y la entrega por lotes
     las falsearían. Un sondeo histórico entra a nivel 3 (101523); uno en vivo, a nivel 6 (101516).
 - **`backfill.py --mark-history`** recupera firewall (31 días) y auditoría (hasta 18 meses) anteriores
-  al arranque del collector de API. Los eventos llevan `b89.history=true` y caen en 101508/101509
-  (nivel 3). Un cambio antiguo queda visible sin avisos ni investigaciones como si fuera de hoy.
+  al arranque del collector de API. Los eventos llevan `b89.history=true` y, desde `ae530794`
+  (2026-11-18), alertan igual que los eventos en vivo: se retiraron las reglas de degradación 101508/101509.
 - **Antes de 31 días:** Cloudflare solo conserva totales diarios (`httpRequests1dGroups`), no
   registros. Eso no se puede recuperar como logs.
 

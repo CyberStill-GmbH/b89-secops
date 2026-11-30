@@ -2336,6 +2336,18 @@ describe('Sprint 5 · fase 2 · GET /api/sources/health', () => {
     expect((await health((await signIn('analista@b89.example')).cookie)).status).toBe(404);
   });
 
+  it('aditivo: veredicto multiseñal por fuente; sin ingesta todo es «desconocido», nunca sano', async () => {
+    const lead = await health((await signIn('lider@b89.example')).cookie);
+    expect(lead.body.sources[0].verdict).toBe('unknown');
+    expect(lead.body.healthModel).toMatchObject({ version: expect.stringMatching(/^b89-source-health-/) });
+    expect(lead.body.verdicts[0]).toMatchObject({
+      id: 'wazuh-indexer',
+      verdict: 'unknown',
+      reasons: ['INGESTION_DISABLED'],
+    });
+    for (const item of lead.body.verdicts) expect(item.verdict).not.toBe('healthy');
+  });
+
   it('expone el desglose del último sondeo y conserva null en métricas históricas', async () => {
     const key = runtime.sourceHealth!.key;
     const attemptedAt = runtime.now();

@@ -1338,8 +1338,56 @@ model DlpEndpoint {
   appliedRevision     Int       @default(0) @map("applied_revision")
   credentialVersion   Int       @default(0) @map("credential_version")
   policyVersion       String?   @map("policy_version") @db.VarChar(32)
+  usbControlStatus    String?   @map("usb_control_status") @db.Text
+  usbControlCode      String?   @map("usb_control_code") @db.Text
+  usbControlCheckedAt DateTime? @map("usb_control_checked_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")
   @@map("dlp_endpoints")
+}
+
+// Signed Wazuh 101517 dispatch idempotency and reversible Cloudflare night-action leases.
+model CloudflareNightDispatch {
+  tenantId     String   @map("tenant_id") @db.Text
+  executionKey String   @map("execution_key") @db.Text
+  alertRef     String   @map("alert_ref") @db.Text
+  ip           String   @db.Inet
+  status       String   @db.Text
+  receivedAt   DateTime @map("received_at") @db.Timestamptz(3)
+  updatedAt    DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, executionKey], map: "cloudflare_night_dispatches_pkey")
+  @@index([tenantId, receivedAt(sort: Desc)], map: "cloudflare_night_dispatches_tenant_received_idx")
+  @@map("cloudflare_night_dispatches")
+}
+
+model CloudflareNightLease {
+  tenantId        String   @map("tenant_id") @db.Text
+  ip              String   @db.Inet
+  executionKey    String   @map("execution_key") @db.Text
+  comment         String   @map("item_comment") @db.Text
+  itemId          String?  @map("item_id") @db.Text
+  addOperationId  String?  @map("add_operation_id") @db.Text
+  removeOperationId String? @map("remove_operation_id") @db.Text
+  status          String   @db.Text
+  revision        Int      @default(1)
+  startedAt       DateTime @map("started_at") @db.Timestamptz(3)
+  expiresAt       DateTime @map("expires_at") @db.Timestamptz(3)
+  hardExpiresAt   DateTime @map("hard_expires_at") @db.Timestamptz(3)
+  updatedAt       DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, ip], map: "cloudflare_night_leases_pkey")
+  @@index([tenantId, status, expiresAt, updatedAt], map: "cloudflare_night_leases_reconcile_idx")
+  @@map("cloudflare_night_leases")
+}
+
+model CloudflareNightProviderMutation {
+  tenantId   String   @id @map("tenant_id") @db.Text
+  state      String   @db.Text
+  operationId String? @map("operation_id") @db.Text
+  claimedAt  DateTime @map("claimed_at") @db.Timestamptz(3)
+  updatedAt  DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@map("cloudflare_night_provider_mutations")
 }
