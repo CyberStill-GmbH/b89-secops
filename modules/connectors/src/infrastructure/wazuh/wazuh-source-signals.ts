@@ -64,7 +64,12 @@ function selectorClause(selector: SourceDataSelector): Json {
     }
     case 'agents':
       // Los eventos de agentes: todo lo que no analiza el propio manager (agente 000).
-      return { bool: { must: [{ exists: { field: 'agent.id' } }], must_not: [{ term: { 'agent.id': '000' } }] } };
+      return {
+        bool: {
+          must: [{ exists: { field: 'agent.id' } }],
+          must_not: [{ term: { 'agent.id': '000' } }],
+        },
+      };
     default:
       return reject();
   }
@@ -233,7 +238,9 @@ function maxDate(aggregation: unknown): string | null {
 function windowCounts(aggregation: unknown, size: number): (number | null)[] {
   const buckets = list(obj(aggregation)['buckets']);
   if (buckets.length !== size) invalid();
-  const byKey = new Map(buckets.map((bucket) => [obj(bucket)['key'], count(obj(bucket)['doc_count'])]));
+  const byKey = new Map(
+    buckets.map((bucket) => [obj(bucket)['key'], count(obj(bucket)['doc_count'])]),
+  );
   return Array.from({ length: size }, (_, index) => byKey.get(`w${index}`) ?? null);
 }
 
@@ -247,7 +254,10 @@ function heartbeatOf(hit: unknown): HeartbeatSample | null {
   const content: Record<string, { enabled: boolean | null; lastBlobAt: string | null }> = {};
   for (const [key, value] of Object.entries(rawContent).slice(0, 8)) {
     if (!/^[a-z]{1,16}$/u.test(key)) continue;
-    content[key] = { enabled: flag(obj(value)['enabled']), lastBlobAt: isoText(obj(value)['last_blob_at']) };
+    content[key] = {
+      enabled: flag(obj(value)['enabled']),
+      lastBlobAt: isoText(obj(value)['last_blob_at']),
+    };
   }
   return {
     indexedAt,
@@ -312,9 +322,9 @@ export function parseSourceSignals(
       lastEventAt: maxDate(obj(aggregation)['last']),
       currentCount: counts[0] ?? 0,
       // Sin documentos en todo el índice para esa ventana ⇒ no hay dato, no es un cero.
-      baselineCounts: counts.slice(1).map((value, week) =>
-        (retention[week + 1] ?? 0) > 0 ? (value ?? 0) : null,
-      ),
+      baselineCounts: counts
+        .slice(1)
+        .map((value, week) => ((retention[week + 1] ?? 0) > 0 ? (value ?? 0) : null)),
       canaryAt: canary ?? null,
     };
   });

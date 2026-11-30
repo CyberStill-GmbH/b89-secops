@@ -1,5 +1,9 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import {
+  type IpActivityFacet,
+  type IpActivityQuery,
+  type IpActivityReport,
   SecurityEventProviderError,
   type ActivityQuery,
   type StreamActivity,
@@ -233,9 +237,14 @@ function canonicalFilters(filters: EventFilters | undefined): EventFilters | und
   const severity = [...new Set(filters.severity ?? [])].sort();
   const category = [...new Set(filters.category ?? [])].sort();
   const entities = [
-    ...new Map((filters.entities ?? []).map((entity) => [`${entity.kind}:${entity.value}`, entity])).values(),
-  ].map((entity) => ({ kind: entity.kind, value: entity.value }))
-    .sort((left, right) => `${left.kind}:${left.value}`.localeCompare(`${right.kind}:${right.value}`));
+    ...new Map(
+      (filters.entities ?? []).map((entity) => [`${entity.kind}:${entity.value}`, entity]),
+    ).values(),
+  ]
+    .map((entity) => ({ kind: entity.kind, value: entity.value }))
+    .sort((left, right) =>
+      `${left.kind}:${left.value}`.localeCompare(`${right.kind}:${right.value}`),
+    );
   const result: {
     severity?: string[];
     category?: string[];
@@ -789,8 +798,92 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
    * Señales de salud por fuente (ver `wazuh-source-signals.ts`): una búsqueda `size: 0` con
    * agregaciones de tamaño fijo y la misma ventana máxima que `readPage`.
    */
+  /**
+   * Busca una IP en los campos de IP conocidos y agrega en OpenSearch. Devuelve conteos y los
+   * principales valores, nunca documentos crudos.
+   */
+  public async readIpActivity(query: IpActivityQuery): Promise<IpActivityReport> {
+    const from = Date.parse(query.from);
+    const to = Date.parse(query.to);
+    if (
+      query.sourceId !== this.options.sourceId ||
+      !this.options.allowedDatasets.includes(query.dataset) ||
+      query.ip.length > 45 ||
+      isIP(query.ip) === 0 ||
+      !Number.isFinite(from) ||
+      !Number.isFinite(to) ||
+      from > to ||
+      to - from > MAX_RANGE_MS
+    )
+      throw new SecurityEventProviderError('PROVIDER_QUERY_REJECTED', 'readPage', false);
+
+    // wazuh-alerts-* maps data.* strings as keyword (no .keyword sub-field).
+    const ipFields = [
+      'data.srcip',
+      'data.dstip',
+      'data.cloudflare.firewall.client_ip',
+      'data.cloudflare.http.client_ip',
+    ] as const;
+    const body = {
+      size: 0,
+      track_total_hits: true,
+      query: {
+        bool: {
+          filter: [{ range: { timestamp: { gte: query.from, lte: query.to } } }],
+          should: ipFields.map((field) => ({ term: { [field]: query.ip } })),
+          minimum_should_match: 1,
+        },
+      },
+      aggs: {
+        first_seen: { min: { field: 'timestamp' } },
+        last_seen: { max: { field: 'timestamp' } },
+        rules: { terms: { field: 'rule.id', size: 20 } },
+        categories: { terms: { field: 'rule.groups', size: 20 } },
+        hosts: { terms: { field: 'data.cloudflare.firewall.host', size: 20 } },
+        actions: { terms: { field: 'data.cloudflare.firewall.action', size: 20 } },
+        countries: { terms: { field: 'data.cloudflare.firewall.country', size: 20 } },
+        paths: { terms: { field: 'data.cloudflare.firewall.path', size: 20 } },
+      },
+    };
+    let response: WazuhSearchResponse;
+    try {
+      response = await this.searchWithRetries(body, query.signal);
+    } catch (error) {
+      throw error instanceof SecurityEventProviderError ? error : errorFrom(error, 'readPage');
+    }
+    const total = response.hits?.total;
+    const totalValue =
+      typeof total === 'number'
+        ? total
+        : typeof total === 'object' &&
+            total !== null &&
+            typeof (total as { value?: unknown }).value === 'number'
+          ? (total as { value: number }).value
+          : undefined;
+    if (totalValue === undefined || !Number.isSafeInteger(totalValue) || totalValue < 0)
+      throw new SecurityEventProviderError('PROVIDER_RESPONSE_INVALID', 'readPage', false);
+    const aggs = response.aggregations as Record<string, unknown> | undefined;
+    return {
+      from: query.from,
+      to: query.to,
+      total: totalValue,
+      totalIsExact: true,
+      firstSeenAt: aggregationTime(aggs?.['first_seen']),
+      lastSeenAt: aggregationTime(aggs?.['last_seen']),
+      byRule: aggregationBuckets(aggs?.['rules']),
+      byCategory: aggregationBuckets(aggs?.['categories']),
+      byHost: aggregationBuckets(aggs?.['hosts']),
+      byAction: aggregationBuckets(aggs?.['actions']),
+      byCountry: aggregationBuckets(aggs?.['countries']),
+      byPath: aggregationBuckets(aggs?.['paths']),
+    };
+  }
+
   public async readSourceSignals(query: SourceSignalsQuery): Promise<SourceSignalsReport> {
-    if (query.sourceId !== this.options.sourceId || !this.options.allowedDatasets.includes(query.dataset))
+    if (
+      query.sourceId !== this.options.sourceId ||
+      !this.options.allowedDatasets.includes(query.dataset)
+    )
       throw new SecurityEventProviderError('PROVIDER_QUERY_REJECTED', 'readPage', false);
     const body = buildSourceSignalsQuery(query, MAX_RANGE_MS);
     let response: WazuhSearchResponse;
@@ -820,4 +913,37 @@ function streamActivityOf(bucket: unknown, prefix: string): StreamActivity {
       ? new Date(item.last.value).toISOString()
       : null;
   return { stream: `${prefix}${item.key}`, count: item.doc_count as number, lastEventAt: last };
+}
+
+function aggregationTime(value: unknown): string | null {
+  const number = (value as { value?: unknown } | undefined)?.value;
+  return typeof number === 'number' && Number.isFinite(number)
+    ? new Date(number).toISOString()
+    : null;
+}
+
+function aggregationBuckets(value: unknown): IpActivityFacet {
+  const agg = value as { buckets?: unknown; sum_other_doc_count?: unknown } | undefined;
+  const buckets = agg?.buckets;
+  const omittedCount = agg?.sum_other_doc_count;
+  if (
+    !Array.isArray(buckets) ||
+    buckets.length > 20 ||
+    (omittedCount !== undefined &&
+      (!Number.isSafeInteger(omittedCount) || (omittedCount as number) < 0))
+  )
+    throw new SecurityEventProviderError('PROVIDER_RESPONSE_INVALID', 'readPage', false);
+  return {
+    omittedCount: typeof omittedCount === 'number' ? omittedCount : 0,
+    buckets: buckets.map((item: unknown) => {
+      const bucket = item as { key?: unknown; doc_count?: unknown };
+      if (
+        (typeof bucket.key !== 'string' && typeof bucket.key !== 'number') ||
+        !Number.isSafeInteger(bucket.doc_count) ||
+        (bucket.doc_count as number) < 0
+      )
+        throw new SecurityEventProviderError('PROVIDER_RESPONSE_INVALID', 'readPage', false);
+      return { key: String(bucket.key).slice(0, 256), count: bucket.doc_count as number };
+    }),
+  };
 }

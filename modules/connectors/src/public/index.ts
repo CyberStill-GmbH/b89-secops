@@ -1,5 +1,9 @@
 export type {
   ActivityQuery,
+  IpActivityBucket,
+  IpActivityFacet,
+  IpActivityQuery,
+  IpActivityReport,
   HeartbeatSample,
   SourceDataSelector,
   SourceSignalReading,
