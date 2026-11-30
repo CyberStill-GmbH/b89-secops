@@ -23,10 +23,11 @@
 <group name="b89_provider,cloudflare,b89_http,">
 
   <!-- Base: 4xx en datos muestreados (101518 solo cubre Logpush). -->
-  <rule id="102000" level="0">
+  <rule id="102000" level="1">
     <if_sid>101515</if_sid>
     <field name="b89.source" type="pcre2">^graphql-</field>
     <field name="cloudflare.http.status" type="pcre2">^4\d\d$</field>
+    <field name="cloudflare.http.path" type="pcre2" negate="yes">(?i)(?:/\.env|/\.git/|/\.aws/|/\.ssh/|wp-login\.php|xmlrpc\.php|/phpmyadmin|/etc/passwd|\.\./|%2e%2e%2f|/actuator|/server-status|/cgi-bin/|/\.DS_Store|/config\.json|/backup|\.sql\z|\.bak\z)|^/(?:backoffice|auth-service)/</field>
     <description>B89 Cloudflare: respuesta 4xx a $(cloudflare.http.client_ip) (datos muestreados).</description>
     <options>no_full_log</options>
   </rule>

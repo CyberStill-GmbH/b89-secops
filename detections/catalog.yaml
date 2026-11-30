@@ -221,3 +221,4 @@ refinements:
   - {suite: collectors, case: 15, from: 101455, to: 101733, reason: "calibración: alta no expuesta ni explotable baja a 7 (101733)"}
   - {suite: collectors, case: 16, from: 101456, to: 101734, reason: "calibración: crítica no expuesta ni explotable baja a 10 (101734)"}
   - {suite: collectors, case: 49, from: 101513, to: 101742, reason: "corroboración: example.test no es zona crítica (101742)"}
+  - {suite: collectors, case: 71, from: 101515, to: 102000, reason: "4xx muestreado (graphql-*) de una ruta no sensible: lo cuenta 102014"}

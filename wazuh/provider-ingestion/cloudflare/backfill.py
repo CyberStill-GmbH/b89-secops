@@ -36,7 +36,7 @@ def recover(config, since, until, output, state_path, client=None, mark_history=
     def commit(stream, events, cursor, done=False):
         nonlocal state
         if mark_history:
-            # Reglas 101508/101509: visibles a nivel 3, sin disparar avisos ni investigaciones de hoy.
+            # Marca de origen histórico. Desde ae530794 las reglas lo tratan igual que un evento en vivo.
             for event in events:
                 event.setdefault("b89", {})["history"] = True
         next_state = copy.deepcopy(state)

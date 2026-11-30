@@ -10,7 +10,9 @@ Required values:
 
 - Existing `B89_CLOUDFLARE_RESPONSE_TOKEN` and `B89_CLOUDFLARE_ACCOUNT_ID`.
 - `B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=true` as an explicit release gate.
-- `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID`: dedicated temporary IP list, never the manual/admin block list.
+- `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID`: dedicated temporary IP list, never the manual/admin block list. It must differ from
+  `B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` (console) and `B89_CLOUDFLARE_EXCLUSION_LIST_ID`; otherwise the API refuses to start
+  (`overlappingCloudflareLists`). The executor owns this list through leases, so the console must never delete from it.
 - `B89_CLOUDFLARE_EXCLUSION_LIST_ID`: dedicated IP list with all B89 customer, payment, provider, admin and authorized-scanner networks.
 - `B89_CLOUDFLARE_WAF_ZONE_ID` and `B89_CLOUDFLARE_WAF_RULE_ID`.
 - Existing `B89_WAZUH_PUSH_SECRET`, shared with the trusted Wazuh Manager. The dispatch uses its own HMAC domain (`cloudflare-night-containment-v1`) so signatures cannot be replayed as generic ingestion pushes.
@@ -79,3 +81,26 @@ Cloudflare list writes are asynchronous and Cloudflare allows only one pending b
 The worker removes only the item with the exact stored marker after the 60-minute lease expires (or at the four-hour hard cap). It does not delete other items, alter WAF configuration, close the alert, or retry an ambiguous removal. The append-only audit callback records request/submission, confirmed addition, failed or unknown outcomes, lease-extension request, cleanup request, and confirmed removal with IP, alert/execution references, lease start/expiry/hard cap and safe Cloudflare operation ID (never tokens). Keep the reconciler alive and monitored: Cloudflare IP list items do not have a native per-item expiration in the create contract, so expiry depends on this durable worker. A stalled worker can leave a temporary list entry in place; alert on worker heartbeat and cleanup-pending/unknown leases.
 
 Dispatch outcomes include `not_actioned_outside_window`, `not_actioned_allowlisted`, `blocked_*`, `duplicate`, `pending_cloudflare_add`, `active_lease_extended`, and `unknown_*`. `202` means the signed dispatch was accepted for policy processing; only a reconciled `active` lease means the list addition completed. This route does not claim deployment or activation merely from code being present.
+
+## Wazuh rule behaviour verified with `wazuh-logtest` (4.14.8, 2026-11-30)
+
+`b89_cloudflare_rules.xml` did not load at all before this date: with `<var>` in the file, Wazuh expands variables in the
+whole XML and reads a `$` anchor followed by `)` or `|` as a variable (`Unknown variable: ')'`). Anchors now use `\z`.
+Production kept running an older file. The following behaviours shaped the fixes and must guide new rules:
+
+1. Sibling rules are tried by **descending level**, not by file order. Exclusions are explicit (`negate`, lists): for
+   example 101531/101532/101537 exclude `stg`/`uat` hosts so staging from cloud stays at 101536 (level 3).
+2. Only the **final** rule of an event feeds `if_matched_sid`/`if_matched_group`. 101513 and 101740 count the group
+   `b89_cf_enforced` (101510, 101539, 101541) so a blocked SQLi still counts as a block.
+3. Events whose final rule is **level 0 are never counted**. 101518, 101520, 101527 and 102000 are level 1 (still below
+   the alert threshold); before, 101519, 101521, 101528 and 102014 could never fire.
+4. A rule with several `if_sid` parents is registered once per parent in **group** lists, so `if_matched_group`
+   counts its events several times (SID lists are not affected: 101517 fires exactly on the 15th 101516).
+   Known open issue: 102011/102012 count the OWASP detectors 102001–102007 (six parents each) and fire early;
+   `web-attacks-owasp` cases 17, 19 and 20 document it. Giving them one parent would let an injection hide the
+   backoffice or payments-allowlist branch, so it needs a redesign.
+5. A correlation that counts a group only sees sources loaded before it: 101513 is defined after 101539/101541.
+6. With three `<list>` elements in one rule, Wazuh ignored one; use at most two per rule.
+
+Regression cases: `wazuh/provider-ingestion/tests/collector-cases.jsonl` now covers 101517 (15 Logpush probes) and
+101519 (60 Logpush 4xx).

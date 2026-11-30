@@ -32,7 +32,9 @@ for rule_root in rule_roots:
         continue
     for path in rule_root.rglob("*.xml"):
         try:
-            ET.parse(path)
+            # Wazuh rule files may hold several top-level <group>/<var> elements: wrap before parsing.
+            text = re.sub(r"^﻿?\s*<\?xml[^>]*\?>", "", path.read_text(encoding="utf-8"))
+            ET.fromstring("<b89-ruleset>" + text + "</b89-ruleset>")
         except ET.ParseError as exc:
             errors.append(f"XML inválido en {path.relative_to(root)}: {exc}")
             continue
@@ -70,11 +72,40 @@ catalog_detection_ids = set(ids)
 playbooks = playbook_catalog.get("playbooks", [])
 if len(playbooks) < 6:
     errors.append(f"se requieren seis playbooks de triage; catálogo={len(playbooks)}")
+def governed_containment_errors(playbook: dict) -> list[str]:
+    """Excepción gobernada al perfil read-only (p. ej. B14, docs/10-decisiones.md).
+
+    Un playbook con efectos externos solo es válido si sigue sin desplegar, cita la decisión del dueño,
+    declara sus gates, es reversible y falla cerrado. Su disparador es un caso de uso de detección como
+    código (detections/<fuente>/<caso>/metadata.yaml) y todas sus reglas existen.
+    """
+    pid = playbook.get("id")
+    problems: list[str] = []
+    if playbook.get("status") != "authorized-gated-not-deployed":
+        problems.append(f"{pid}: efecto externo sin status authorized-gated-not-deployed")
+    if not re.match(r"^docs/10-decisiones\.md#[A-Z]\d+", str(playbook.get("ownerAuthorization", ""))):
+        problems.append(f"{pid}: efecto externo sin ownerAuthorization en docs/10-decisiones.md")
+    if not playbook.get("deploymentGates"):
+        problems.append(f"{pid}: efecto externo sin deploymentGates")
+    if playbook.get("response", {}).get("reversible") is not True:
+        problems.append(f"{pid}: efecto externo no reversible")
+    if playbook.get("policy", {}).get("failClosedOnAllowlistOrCloudflareError") is not True:
+        problems.append(f"{pid}: efecto externo sin política de fallo cerrado")
+    trigger = playbook.get("trigger", {})
+    use_case = str(trigger.get("catalogDetection", ""))
+    if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", use_case) or not (root / "detections" / use_case / "metadata.yaml").exists():
+        problems.append(f"{pid}: el disparador no es un caso de uso existente en detections/")
+    rule_ids = trigger.get("ruleIds") or []
+    if not rule_ids or any(str(rule_id) not in known_rules for rule_id in rule_ids):
+        problems.append(f"{pid}: ruleIds vacíos o inexistentes en las reglas Wazuh")
+    return problems
+
+
 for playbook in playbooks:
-    if playbook.get("trigger", {}).get("catalogDetection") not in catalog_detection_ids:
-        errors.append(f"{playbook.get('id')}: detection trigger no existe en catálogo")
     if playbook.get("response", {}).get("externalEffects") != []:
-        errors.append(f"{playbook.get('id')}: efecto externo habilitado en perfil read-only")
+        errors.extend(governed_containment_errors(playbook))
+    elif playbook.get("trigger", {}).get("catalogDetection") not in catalog_detection_ids:
+        errors.append(f"{playbook.get('id')}: detection trigger no existe en catálogo")
     if not playbook.get("input", {}).get("prohibited"):
         errors.append(f"{playbook.get('id')}: faltan campos prohibidos en el contrato de entrada")
 if playbook_catalog.get("status") != "spec-only-not-importable":
