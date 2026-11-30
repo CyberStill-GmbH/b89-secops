@@ -151,14 +151,26 @@ function datasetFilter(filters: TrafficFilters): Json | null {
 
 const top = (field: string, size: number): Json => ({ terms: { field, size } });
 
+const MAX_TRAFFIC_HISTOGRAM_BUCKETS = 48;
+
+/** Intervalo fijo derivado del rango: evita que el gráfico multiplique buckets sin límite. */
+function trafficHistogramInterval(filters: TrafficFilters): string {
+  const rangeMs = Date.parse(filters.to) - Date.parse(filters.from);
+  const intervalMinutes = Math.max(
+    1,
+    Math.ceil(rangeMs / (MAX_TRAFFIC_HISTOGRAM_BUCKETS * 60_000)),
+  );
+  return `${intervalMinutes}m`;
+}
+
 export function trafficAggregations(filters: TrafficFilters): Json {
   const scoped: Json = {
     histogram: {
-      auto_date_histogram: {
+      date_histogram: {
         field: '@timestamp',
-        buckets: 60,
+        fixed_interval: trafficHistogramInterval(filters),
         time_zone: 'America/Lima',
-        minimum_interval: 'minute',
+        min_doc_count: 0,
       },
       aggs: { datasets: top('event.dataset', TRAFFIC_DATASETS.length) },
     },
@@ -370,7 +382,10 @@ function datasetCounts(aggregation: unknown): Record<TrafficDataset, number> {
   return counts;
 }
 
-export function parseTrafficAggregations(aggregations: unknown): TrafficAggregations {
+export function parseTrafficAggregations(
+  aggregations: unknown,
+  intervalOverride: string | null = null,
+): TrafficAggregations {
   const root = obj(aggregations);
   const scoped = obj(root.scoped);
   const histogram: HistogramBucket[] = list(obj(scoped.histogram).buckets).map((bucket) => {
@@ -383,7 +398,7 @@ export function parseTrafficAggregations(aggregations: unknown): TrafficAggregat
     }
     return { at: new Date(num(item.key)).toISOString(), total: num(item.doc_count), byDataset };
   });
-  const interval = obj(scoped.histogram).interval;
+  const interval = intervalOverride ?? obj(scoped.histogram).interval;
   return {
     interval: typeof interval === 'string' ? interval : null,
     histogram,
@@ -416,6 +431,29 @@ function totalOf(body: Json): TrafficResponse['total'] {
   };
 }
 
+function isTooManyBucketsError(error: unknown): boolean {
+  const queue: unknown[] = [error];
+  const visited = new Set<object>();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (typeof current !== 'object' || current === null || visited.has(current)) continue;
+    visited.add(current);
+    const value = current as Json;
+    if (value.type === 'too_many_buckets_exception') return true;
+    if (
+      typeof value.message === 'string' &&
+      value.message.includes('too_many_buckets_exception')
+    ) {
+      return true;
+    }
+    for (const key of ['body', 'error', 'meta', 'caused_by']) {
+      if (value[key] && typeof value[key] === 'object') queue.push(value[key]);
+    }
+    if (Array.isArray(value.root_cause)) queue.push(...value.root_cause);
+  }
+  return false;
+}
+
 /* ---------------------------------------------------------------- Ejecución */
 
 export async function searchTraffic(
@@ -425,10 +463,23 @@ export async function searchTraffic(
 ): Promise<TrafficResponse> {
   const searchAfter = decodeCursor(options.cursor, filters);
   const size = Math.max(1, Math.min(MAX_PAGE_SIZE, options.size ?? DEFAULT_PAGE_SIZE));
-  const response = await client.search({
-    index: TRAFFIC_INDEX,
-    body: trafficSearchBody({ filters, size, searchAfter, withAggregations: !searchAfter }),
-  });
+  let response: { body: unknown };
+  let aggregationWarning: TrafficResponse['aggregationWarning'];
+  try {
+    response = await client.search({
+      index: TRAFFIC_INDEX,
+      body: trafficSearchBody({ filters, size, searchAfter, withAggregations: !searchAfter }),
+    });
+  } catch (error) {
+    if (searchAfter || !isTooManyBucketsError(error)) throw error;
+    // Si un límite del clúster es menor al esperado, los registros siguen disponibles sin el
+    // gráfico; no convertimos el límite de agregación en una falsa caída del Indexer.
+    response = await client.search({
+      index: TRAFFIC_INDEX,
+      body: trafficSearchBody({ filters, size, withAggregations: false }),
+    });
+    aggregationWarning = 'bucket_limit';
+  }
   const body = obj(response.body);
   const hits = list(obj(body.hits).hits);
   const last = obj(hits[hits.length - 1]);
@@ -437,8 +488,13 @@ export async function searchTraffic(
     total: totalOf(body),
     events: hits.map(parseTrafficEvent),
     nextCursor: hits.length === size ? encodeCursor(filters, last.sort) : null,
-    aggregations: searchAfter ? null : parseTrafficAggregations(body.aggregations),
+    aggregations: searchAfter
+      ? null
+      : aggregationWarning
+        ? null
+        : parseTrafficAggregations(body.aggregations, trafficHistogramInterval(filters)),
     partial: isPartial(body),
+    ...(aggregationWarning ? { aggregationWarning } : {}),
   };
 }
 

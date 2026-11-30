@@ -302,6 +302,7 @@ export function budgetView(input: {
     enabled: input.deploymentEnabled && settings.enabled,
     mode: settings.mode,
     inferenceEnabled: input.deploymentEnabled && input.limitMicroUsd !== null,
+    overBudgetEnabled: settings.budget.overBudgetEnabled,
     day: {
       date: snapshot.day,
       limitMicroUsd: input.limitMicroUsd,

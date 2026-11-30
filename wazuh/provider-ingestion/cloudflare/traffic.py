@@ -32,6 +32,7 @@ from security import API, Cloudflare, discover  # noqa: E402
 PAGE_LIMIT = 10_000
 MIN_WINDOW = timedelta(minutes=1)
 RETENTION_MARGIN = timedelta(hours=1)
+DEFAULT_QUERY_BUDGET = 10
 # El plan de la zona puede negar campos (p. ej. coloCode en Free): se quitan para esa zona y se reintenta.
 DENIED_RE = re.compile(r"does not have access to the field '([A-Za-z0-9_]+)'")
 
@@ -88,19 +89,38 @@ def graphql(client, query: str, variables: dict) -> tuple[dict | None, list[str]
     return payload.get("data") if isinstance(payload.get("data"), dict) else None, errors
 
 
+class DeferredPoll(Exception):
+    """Stop this bounded poll without advancing the window when Cloudflare is rate limiting us."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def fetch(client: Cloudflare, zone_id: str, dataset: str, since: datetime, until: datetime,
-          denied: set | None = None) -> tuple[list[dict], bool]:
+          denied: set | None = None, query_budget: dict | None = None) -> tuple[list[dict], bool]:
     """Rows of [since, until) in ascending time. ``True`` when a 1-minute window was still full."""
     denied = denied if denied is not None else set()
     node, all_fields = DATASETS[dataset]
     variables = {"zone": zone_id, "since": iso(since), "until": iso(until), "limit": PAGE_LIMIT}
     while True:
+        if query_budget is not None:
+            if query_budget["used"] >= query_budget["limit"]:
+                raise DeferredPoll("query_budget")
+            query_budget["used"] += 1
         fields = [name for name in all_fields if name.lower() not in denied]
-        data, errors = graphql(client, query_for(node, fields), variables)
+        try:
+            data, errors = graphql(client, query_for(node, fields), variables)
+        except ProviderError as error:
+            if error.status == 429:
+                raise DeferredPoll("cloudflare_rate_limited") from error
+            raise
         blocked = {m.group(1).lower() for m in map(DENIED_RE.search, errors) if m}
         if errors and blocked and not blocked <= denied and "datetime" not in blocked:
             denied |= blocked
             continue
+        if any("rate limiter budget depleted" in error.lower() for error in errors):
+            raise DeferredPoll("cloudflare_rate_limited")
         if errors or data is None:
             raise ProviderError(f"Cloudflare GraphQL {node} failed: {errors[0][:160] if errors else 'no data'}")
         break
@@ -113,8 +133,8 @@ def fetch(client: Cloudflare, zone_id: str, dataset: str, since: datetime, until
     if until - since <= MIN_WINDOW:
         return rows, True
     middle = since + (until - since) / 2
-    first, cut_a = fetch(client, zone_id, dataset, since, middle, denied)
-    second, cut_b = fetch(client, zone_id, dataset, middle, until, denied)
+    first, cut_a = fetch(client, zone_id, dataset, since, middle, denied, query_budget)
+    second, cut_b = fetch(client, zone_id, dataset, middle, until, denied, query_budget)
     return first + second, cut_a or cut_b
 
 
@@ -147,13 +167,15 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
     truncated = int(state.get("truncated_windows", 0))
     denied_fields = {zone: set(names) for zone, names in (state.get("denied_fields") or {}).items()}
     events: list[dict] = []
+    query_budget = {"used": 0, "limit": max(1, min(50, int(config.get("max_queries_per_batch", DEFAULT_QUERY_BUDGET))))}
+    deferred_reason = None
     # Lista blanca de la API de pagos: una alerta por clave y ventana (como Logpush). Los registros
     # históricos (recuperación de hasta 30 días) quedan indexados con nivel bajo: nunca abren alertas.
     deduper = logpush.payments_allowlist.Deduper(
         state.get("allowlist_seen"), now.timestamp(), logpush.payments_allowlist.dedup_window())
     # Ronda por zona y dataset: cada uno avanza una ventana por vuelta hasta agotar el presupuesto.
     progressing = True
-    while progressing and len(events) < budget:
+    while progressing and len(events) < budget and deferred_reason is None:
         progressing = False
         for zone in zones:
             for dataset in datasets:
@@ -173,7 +195,12 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
                     if cursor < skip_from < end:
                         end = skip_from
                 denied = denied_fields.setdefault(zone["id"], set())
-                rows, cut = fetch(client, zone["id"], dataset, cursor, end, denied)
+                try:
+                    rows, cut = fetch(client, zone["id"], dataset, cursor, end, denied, query_budget)
+                except DeferredPoll as deferred:
+                    deferred_reason = deferred.reason
+                    progressing = False
+                    break
                 truncated += int(cut)
                 _, fields = DATASETS[dataset]
                 for row in rows:
@@ -200,6 +227,8 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
         "cursors": cursors,
         "truncated_windows": truncated,
         "allowlist_seen": deduper.export(),
+        "query_budget_used": query_budget["used"],
+        "query_deferred_reason": deferred_reason,
         "denied_fields": {zone: sorted(names) for zone, names in denied_fields.items() if names},
         "history_start": iso(start) if not state.get("history_start") else state["history_start"],
         "catching_up": oldest < until_edge - window,

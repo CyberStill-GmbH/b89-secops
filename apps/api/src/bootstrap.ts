@@ -55,6 +55,7 @@ import { deriveCsrfKey } from './http/csrf.js';
 import type { ProcessInfo } from './soc/operations-health.js';
 import type { DlpPolicyStore } from './runtime/dlp-policy-store.js';
 import type { AllowlistStore } from './runtime/allowlist-store.js';
+import type { CloudflareIpReviewStore } from './runtime/cloudflare-ip-review-store.js';
 import {
   SecOpsRuntime,
   type RuntimeDirectory,
@@ -168,6 +169,7 @@ interface DurableStores {
   readonly wazuhPushInbox?: WazuhPushInboxStore & { close(): Promise<void> };
   readonly dlpPolicy: DlpPolicyStore & { close(): Promise<void> };
   readonly allowlist: AllowlistStore & { close(): Promise<void> };
+  readonly cloudflareIpReviews: CloudflareIpReviewStore & { close(): Promise<void> };
 }
 
 /**
@@ -192,6 +194,7 @@ async function durableStoresFor(
       PostgresRoleAdministration,
       PrismaDlpPolicyStore,
       PrismaAllowlistStore,
+      PrismaCloudflareIpReviewStore,
     },
   ] = await Promise.all([
     import('@b89/soc/postgres'),
@@ -262,12 +265,19 @@ async function durableStoresFor(
     statementTimeoutMs: postgres.statementTimeoutMs,
     maxConnections: 2,
   });
+  const cloudflareIpReviews = PrismaCloudflareIpReviewStore.connect({
+    connectionString,
+    connectionTimeoutMs: postgres.connectionTimeoutMs,
+    statementTimeoutMs: postgres.statementTimeoutMs,
+    maxConnections: 2,
+  });
   try {
     // Falla al arrancar, no en la primera alerta: sin base o con esquema viejo no se sirve.
     await soc.ready();
     await wazuhPushInbox?.ready();
     await dlpPolicy.ready();
     await allowlist.ready();
+    await cloudflareIpReviews.ready();
   } catch (error) {
     await Promise.allSettled([
       soc.close(),
@@ -278,6 +288,7 @@ async function durableStoresFor(
       roleAdministration.close(),
       dlpPolicy.close(),
       allowlist.close(),
+      cloudflareIpReviews.close(),
       ...(wazuhPushInbox ? [wazuhPushInbox.close()] : []),
     ]);
     throw error;
@@ -291,6 +302,7 @@ async function durableStoresFor(
     roleAdministration,
     dlpPolicy,
     allowlist,
+    cloudflareIpReviews,
     ...(wazuhPushInbox ? { wazuhPushInbox } : {}),
   };
 }
@@ -638,6 +650,7 @@ export async function buildApi(
       : {}),
     ...(durable?.wazuhPushInbox ? { wazuhPushInbox: durable.wazuhPushInbox } : {}),
     ...(durable ? { dlpPolicyStore: durable.dlpPolicy, allowlistStore: durable.allowlist } : {}),
+    ...(durable ? { cloudflareIpReviewStore: durable.cloudflareIpReviews } : {}),
     ...(environment['B89_ALLOWLIST_FEED_TOKEN'] &&
     environment['B89_ALLOWLIST_FEED_TOKEN'].length >= 32
       ? { allowlistFeedToken: environment['B89_ALLOWLIST_FEED_TOKEN'] }
@@ -978,6 +991,7 @@ export async function buildApi(
       await durable?.roleAdministration.close();
       await durable?.dlpPolicy.close();
       await durable?.allowlist.close();
+      await durable?.cloudflareIpReviews.close();
       await durable?.wazuhPushInbox?.close();
       stopArtifactPurge?.();
       await assistantConversations?.close();

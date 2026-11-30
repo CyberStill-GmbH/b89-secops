@@ -425,6 +425,8 @@ export interface CloudflareAnalysis {
     readonly histogram: readonly MoneyBucket[];
     readonly totals: { readonly backoffice: number; readonly integration: number };
     readonly callers: readonly MoneyCaller[];
+    /** Hay más IPs que el máximo de 1.000 devuelto por la agregación. */
+    readonly callersTruncated?: boolean;
   };
   readonly sensitiveReads: readonly Caller[];
   readonly anomalies: AnomalySection;

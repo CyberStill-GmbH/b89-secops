@@ -104,7 +104,7 @@ export async function dispatchMcpRequest(
       }
       const safeData = outcome.ok
         ? scrubCredentialsJson(
-            options.redactPersonalData === false
+            options.redactPersonalData === false || tool.redactPersonalData === false
               ? outcome.data
               : new Pseudonymizer(true).maskJson(outcome.data),
           )

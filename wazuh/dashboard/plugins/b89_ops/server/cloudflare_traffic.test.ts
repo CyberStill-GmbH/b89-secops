@@ -52,7 +52,12 @@ describe('tráfico de Cloudflare: consulta', () => {
     // Las pestañas cuentan todos los tipos; el resto de agregaciones respeta el tipo elegido.
     expect(body.aggs.datasets).toEqual({ terms: { field: 'event.dataset', size: 4 } });
     expect(body.aggs.scoped.filter).toEqual({ terms: { 'event.dataset': ['http'] } });
-    expect(body.aggs.scoped.aggs.histogram.auto_date_histogram.time_zone).toBe('America/Lima');
+    expect(body.aggs.scoped.aggs.histogram.date_histogram).toEqual({
+      field: '@timestamp',
+      fixed_interval: '30m',
+      time_zone: 'America/Lima',
+      min_doc_count: 0,
+    });
   });
 
   it('tamaño de página entre 1 y 200, sin agregaciones al paginar', () => {

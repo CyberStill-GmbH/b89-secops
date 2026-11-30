@@ -572,7 +572,20 @@ export function buildSocTools(
     ...buildInvestigationTools(get, allowed),
     ...(canReputation && actions.ipReputation ? [ipReputationTool(actions.ipReputation)] : []),
     ...(actions.cloudflareTraffic && (allowed.has('alerts.read') || allowed.has('events.read'))
-      ? [cloudflareTrafficTool(actions.cloudflareTraffic)]
+      ? [cloudflareTrafficTool(actions.cloudflareTraffic, Date.now, {
+          ...(allowed.has('allowlist.read')
+            ? {
+                loadAllowlist: async () => {
+                  const response = await get('/api/cloudflare/allowlist');
+                  if (response.status !== 200) throw new Error('allowlist unavailable');
+                  return response.body;
+                },
+              }
+            : {}),
+          // La IP es necesaria para investigar actividad Cloudflare por origen. Esto no concede
+          // acceso al documento raw ni a otros campos protegidos por events.read_raw.
+          exposeFullIp: allowed.has('events.read'),
+        })]
       : []),
     ...buildKnowledgeTools(),
     ...specs

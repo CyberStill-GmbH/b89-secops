@@ -63,6 +63,8 @@ export interface AnalystSettings {
   readonly budget: {
     /** `null`: inferencia deshabilitada. Nunca supera el techo del despliegue. */
     readonly dailyCeilingMicroUsd: number | null;
+    /** El administrador puede autorizar hasta US$100 adicionales por día al agotar el techo normal. */
+    readonly overBudgetEnabled: boolean;
     readonly maxOutputTokens: number;
     readonly advancedTierEnabled: boolean;
   };
@@ -84,6 +86,9 @@ export const ANALYST_SETTINGS_LIMITS = Object.freeze({
   maxInstructionsChars: 1_000,
 });
 
+/** Reserva adicional máxima que un administrador puede autorizar sobre el techo normal diario. */
+export const ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD = 100_000_000;
+
 export const DEFAULT_ANALYST_SETTINGS: AnalystSettings = Object.freeze({
   enabled: false,
   mode: 'shadow',
@@ -102,7 +107,12 @@ export const DEFAULT_ANALYST_SETTINGS: AnalystSettings = Object.freeze({
     notifyOnStatuses: ['requires_review', 'budget_exhausted', 'usage_unreconciled', 'failed'],
     maxImmediatePerHour: 6,
   },
-  budget: { dailyCeilingMicroUsd: null, maxOutputTokens: 1_200, advancedTierEnabled: true },
+  budget: {
+    dailyCeilingMicroUsd: null,
+    overBudgetEnabled: false,
+    maxOutputTokens: 1_200,
+    advancedTierEnabled: true,
+  },
   reports: { perRun: true, digest: 'daily', digestHourLima: 8 },
   instructions: '',
 } satisfies AnalystSettings);
@@ -190,8 +200,11 @@ export function parseAnalystSettings(input: unknown): AnalystSettingsParseResult
       'notifyOnStatuses',
       'maxImmediatePerHour',
     ]);
-    const budget = section(root['budget'], 'budget', [
+    const budgetValue = root['budget'];
+    if (!isRecord(budgetValue)) throw new Invalid('budget');
+    const budget = section({ overBudgetEnabled: false, ...budgetValue }, 'budget', [
       'dailyCeilingMicroUsd',
+      'overBudgetEnabled',
       'maxOutputTokens',
       'advancedTierEnabled',
     ]);
@@ -270,6 +283,7 @@ export function parseAnalystSettings(input: unknown): AnalystSettingsParseResult
             ceiling === null
               ? null
               : integer(ceiling, 0, limits.maxDailyCeilingMicroUsd, 'budget.dailyCeilingMicroUsd'),
+          overBudgetEnabled: bool(budget['overBudgetEnabled'], 'budget.overBudgetEnabled'),
           maxOutputTokens: integer(
             budget['maxOutputTokens'],
             limits.maxOutputTokens.min,

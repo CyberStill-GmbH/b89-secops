@@ -248,6 +248,7 @@ export interface AiBudget {
   readonly enabled: boolean | null;
   readonly mode: string | null;
   readonly inferenceEnabled: boolean | null;
+  readonly overBudgetEnabled: boolean | null;
   readonly day: {
     readonly date: string | null;
     readonly limitMicroUsd: number | null;
@@ -566,6 +567,7 @@ export function normalizeBudget(raw: unknown): AiBudget {
     enabled: flag(value.enabled),
     mode: text(value.mode, 32),
     inferenceEnabled: flag(value.inferenceEnabled),
+    overBudgetEnabled: flag(value.overBudgetEnabled),
     day: {
       date: text(day.date, 32),
       limitMicroUsd: count(day.limitMicroUsd),
@@ -1132,6 +1134,8 @@ export type AiDigestMode = (typeof AI_DIGEST_MODES)[number];
 export const AI_SETTINGS_LIMITS = {
   minHistoryMin: 3,
   minHistoryMax: 50,
+  /** Mismo tope que `ANALYST_SETTINGS_LIMITS.maxDailyCeilingMicroUsd` del backend (US$1.000). */
+  dailyCeilingMicroUsdMax: 1_000_000_000,
   hourMin: 0,
   hourMax: 23,
   instructionsMax: 1000,
@@ -1163,6 +1167,7 @@ export interface AnalystSettingsInput {
   readonly budget: {
     /** `null`: IA desactivada (solo reglas deterministas). */
     readonly dailyCeilingMicroUsd: number | null;
+    readonly overBudgetEnabled: boolean;
     readonly maxOutputTokens: number;
     readonly advancedTierEnabled: boolean;
   };
@@ -1189,6 +1194,8 @@ export interface AnalystSettingsView {
    * en este entorno y lo guardado aquí no tiene efecto hasta encenderlo. `null`: la API no lo dijo.
    */
   readonly deploymentEnabled: boolean | null;
+  /** Techo fijado por el despliegue; ausente en APIs antiguos, `null` cuando la inferencia está apagada. */
+  readonly deploymentCeilingMicroUsd?: number | null;
 }
 
 /** Lista de enums estricta: un elemento desconocido invalida la lectura completa. */
@@ -1241,6 +1248,7 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
   const ceiling = ceilingRaw === null ? null : count(ceilingRaw);
   const maxOutputTokens = count(budget.maxOutputTokens);
   const advancedTierEnabled = flag(budget.advancedTierEnabled);
+  const overBudgetEnabled = flag(budget.overBudgetEnabled);
   const perRun = flag(reports.perRun);
   const digest = oneOf(AI_DIGEST_MODES, reports.digest);
   const digestHourLima = count(reports.digestHourLima);
@@ -1264,6 +1272,7 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
     (ceilingRaw !== null && ceiling === null) ||
     maxOutputTokens === null ||
     advancedTierEnabled === null ||
+    overBudgetEnabled === null ||
     perRun === null ||
     digest === null ||
     digestHourLima === null ||
@@ -1288,7 +1297,7 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
     escalation: { minConfidence, priorities: escalationPriorities },
     closeBenign: { maxPriority, minHistory },
     review: { notifyPriorities, notifyOnStatuses },
-    budget: { dailyCeilingMicroUsd: ceiling, maxOutputTokens, advancedTierEnabled },
+    budget: { dailyCeilingMicroUsd: ceiling, overBudgetEnabled, maxOutputTokens, advancedTierEnabled },
     reports: { perRun, digest, digestHourLima },
     instructions: value.instructions,
   };
@@ -1301,7 +1310,19 @@ export function normalizeSettingsView(raw: unknown): AnalystSettingsView | null 
   // Sin `canConfigure: true` explícito el formulario queda en solo lectura.
   const deploymentEnabled =
     typeof value.deploymentEnabled === 'boolean' ? value.deploymentEnabled : null;
-  return { settings, canConfigure: value.canConfigure === true, deploymentEnabled };
+  const rawCeiling = value.deploymentCeilingMicroUsd;
+  const deploymentCeilingMicroUsd =
+    rawCeiling === null
+      ? null
+      : typeof rawCeiling === 'number' && Number.isSafeInteger(rawCeiling) && rawCeiling >= 0
+        ? rawCeiling
+        : undefined;
+  return {
+    settings,
+    canConfigure: value.canConfigure === true,
+    deploymentEnabled,
+    ...(deploymentCeilingMicroUsd !== undefined ? { deploymentCeilingMicroUsd } : {}),
+  };
 }
 
 /** Texto en US$ («1,50» o «1.50») → micro-USD; `null` si no es un monto válido y positivo. */
@@ -1338,6 +1359,7 @@ export interface AiSettingsDraft {
   readonly notifyOnStatuses: readonly AiReviewStatus[];
   /** `false` ⇒ `dailyCeilingMicroUsd: null` (IA desactivada). */
   readonly inferenceOn: boolean;
+  readonly overBudgetEnabled: boolean;
   readonly dailyCeilingUsd: string;
   readonly maxOutputTokens: string;
   readonly advancedTierEnabled: boolean;
@@ -1347,8 +1369,22 @@ export interface AiSettingsDraft {
   readonly instructions: string;
 }
 
-export function draftFromSettings(settings: AnalystSettingsInput): AiSettingsDraft {
-  const ceiling = settings.budget.dailyCeilingMicroUsd;
+export function draftFromSettings(
+  settings: AnalystSettingsInput,
+  deploymentCeilingMicroUsd?: number | null,
+): AiSettingsDraft {
+  const storedCeiling = settings.budget.dailyCeilingMicroUsd;
+  const inferenceDisabledByDeployment =
+    deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
+  const maximum =
+    deploymentCeilingMicroUsd === undefined
+      ? AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax
+      : Math.min(AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax, deploymentCeilingMicroUsd);
+  const ceiling = inferenceDisabledByDeployment
+    ? null
+    : storedCeiling === null || storedCeiling <= 0
+      ? null
+      : Math.min(storedCeiling, maximum);
   return {
     enabled: settings.enabled,
     mode: settings.mode,
@@ -1361,8 +1397,9 @@ export function draftFromSettings(settings: AnalystSettingsInput): AiSettingsDra
     closeMinHistory: String(settings.closeBenign.minHistory),
     notifyPriorities: settings.review.notifyPriorities,
     notifyOnStatuses: settings.review.notifyOnStatuses,
-    inferenceOn: ceiling !== null,
-    dailyCeilingUsd: ceiling === null ? '' : microUsdToUsdText(ceiling),
+    inferenceOn: !inferenceDisabledByDeployment && ceiling !== null,
+    overBudgetEnabled: settings.budget.overBudgetEnabled,
+    dailyCeilingUsd: ceiling === null || inferenceDisabledByDeployment ? '' : microUsdToUsdText(ceiling),
     maxOutputTokens: String(settings.budget.maxOutputTokens),
     advancedTierEnabled: settings.budget.advancedTierEnabled,
     reportsPerRun: settings.reports.perRun,
@@ -1387,7 +1424,10 @@ export interface AiSettingsParse {
 }
 
 /** Valida el borrador con los mismos límites que el backend y arma el cuerpo del PUT. */
-export function settingsFromDraft(draft: AiSettingsDraft): AiSettingsParse {
+export function settingsFromDraft(
+  draft: AiSettingsDraft,
+  deploymentCeilingMicroUsd?: number | null,
+): AiSettingsParse {
   const errors: Record<string, string> = {};
   const limits = AI_SETTINGS_LIMITS;
 
@@ -1410,10 +1450,25 @@ export function settingsFromDraft(draft: AiSettingsDraft): AiSettingsParse {
     errors['closeBenign.minHistory'] =
       `Escribe un número entero entre ${limits.minHistoryMin} y ${limits.minHistoryMax}.`;
   }
-  const ceiling = draft.inferenceOn ? usdTextToMicroUsd(draft.dailyCeilingUsd) : null;
-  if (draft.inferenceOn && ceiling === null) {
+  // Con API antigua (undefined) sigue aplicándose el tope fijo. Si el despliegue declara `null`,
+  // la inferencia no está disponible: se persiste sin techo para permitir guardar otros campos.
+  const inferenceUnavailable = deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
+  const ceiling = draft.inferenceOn && !inferenceUnavailable
+    ? usdTextToMicroUsd(draft.dailyCeilingUsd)
+    : null;
+  if (draft.inferenceOn && !inferenceUnavailable && ceiling === null) {
     errors['budget.dailyCeilingMicroUsd'] =
       'Escribe un monto en US$ mayor que cero, por ejemplo 2,50. Para no usar IA, desactívala.';
+  }
+  if (ceiling !== null && ceiling > limits.dailyCeilingMicroUsdMax) {
+    errors['budget.dailyCeilingMicroUsd'] = 'El máximo permitido por el sistema es US$1.000 al día.';
+  } else if (
+    ceiling !== null &&
+    deploymentCeilingMicroUsd !== undefined &&
+    ceiling > deploymentCeilingMicroUsd
+  ) {
+    errors['budget.dailyCeilingMicroUsd'] =
+      `El máximo de este despliegue es US$${microUsdToUsdText(deploymentCeilingMicroUsd)} al día.`;
   }
   const maxOutputTokens = wholeNumber(draft.maxOutputTokens);
   if (
@@ -1463,6 +1518,7 @@ export function settingsFromDraft(draft: AiSettingsDraft): AiSettingsParse {
       },
       budget: {
         dailyCeilingMicroUsd: ceiling,
+        overBudgetEnabled: draft.overBudgetEnabled,
         maxOutputTokens,
         advancedTierEnabled: draft.advancedTierEnabled,
       },
@@ -1490,6 +1546,7 @@ export function actionApplies(mode: AiMode, action: AiSettingsAction): boolean {
 export interface AiSettingsRisk {
   readonly autonomous: boolean;
   readonly closeBenign: boolean;
+  readonly overBudget: boolean;
 }
 
 /** Cambios que exigen confirmación explícita antes de guardar. */
@@ -1497,6 +1554,7 @@ export function settingsRisk(saved: AnalystSettingsInput, draft: AiSettingsDraft
   return {
     autonomous: draft.mode === 'autonomous' && saved.mode !== 'autonomous',
     closeBenign: draft.actions.closeBenign && !saved.actions.closeBenign,
+    overBudget: draft.overBudgetEnabled && !saved.budget.overBudgetEnabled,
   };
 }
 

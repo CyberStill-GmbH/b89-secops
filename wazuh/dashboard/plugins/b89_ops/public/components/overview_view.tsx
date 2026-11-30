@@ -581,7 +581,7 @@ export function KpiRow({
         </span>
       </div>
       <div className="b89Kpi">
-        <span className="b89Kpi__label">Eventos SIEM · 24 h</span>
+        <span className="b89Kpi__label">Registros del SIEM · 24 h</span>
         <span className="b89Kpi__value b89Tabular">
           {siem ? formatNumber(siem.total24h) : data.overview.loading ? pending : '—'}
         </span>
@@ -596,6 +596,9 @@ export function KpiRow({
               levels={siem.levels24h}
               hrefFor={(band) => levelBandHref(basePath, band)}
             />
+            <span className="b89Kpi__sub">
+              Son registros recibidos, no ataques ni alertas únicas. La cola SOC muestra los casos que requieren atención.
+            </span>
           </>
         ) : (
           <span className="b89Kpi__sub">

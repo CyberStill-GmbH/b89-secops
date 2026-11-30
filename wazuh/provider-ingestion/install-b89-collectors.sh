@@ -154,7 +154,7 @@ write("cloudflare.json", {"token_file": f"{cs}/cloudflare-api-token", "state_fil
 # esté activo; entonces "until" (archivo cloudflare-logpush-active-since) cierra el tramo sin duplicar.
 traffic = {"token_file": f"{cs}/cloudflare-api-token", "state_file": f"{state}/cloudflare-traffic.json",
     "output_file": f"{out}/cloudflare-traffic.jsonl", "history_days": 30, "lag_minutes": 5,
-    "window_minutes": 60, "max_rows_per_batch": 40000}
+    "window_minutes": 60, "max_rows_per_batch": 5000, "max_queries_per_batch": 10}
 since_file = os.path.join(state, "cloudflare-logpush-active-since")
 if os.path.exists(since_file):
     traffic["until"] = open(since_file, encoding="utf-8").read().strip()
@@ -239,8 +239,8 @@ if [[ -n $HOSTCONF && -f $HOSTCONF ]]; then
 fi
 
 # ------------------------------------------------------------------ 4. systemd
-unit() { # nombre descripción comando intervalo [retardo_aleatorio] [primer_arranque]
-  local random_delay="${5:-20s}" boot_delay="${6:-90s}"
+unit() { # nombre descripción comando intervalo [retardo_aleatorio] [primer_arranque] [rutas_escribibles]
+  local random_delay="${5:-20s}" boot_delay="${6:-90s}" extra_write="${7:-}"
   cat >"/etc/systemd/system/$1.service" <<EOF
 [Unit]
 Description=$2
@@ -259,7 +259,7 @@ ProtectSystem=strict
 ProtectKernelTunables=true
 ProtectControlGroups=true
 ReadOnlyPaths=${CS} ${ETC} ${ROOT}
-ReadWritePaths=${STATE} ${OUT} -${ROOT}/spool
+ReadWritePaths=${STATE} ${OUT} -${ROOT}/spool ${extra_write}
 TimeoutStartSec=300
 EOF
   cat >"/etc/systemd/system/$1.timer" <<EOF
@@ -279,16 +279,18 @@ EOF
   chmod 0644 "/etc/systemd/system/$1.service" "/etc/systemd/system/$1.timer"
 }
 PI="$ROOT/provider-ingestion"
+WAZUH_ETC_HOST="$(docker inspect "$M" --format '{{range .Mounts}}{{if eq .Destination "/var/ossec/etc"}}{{.Source}}{{end}}{{end}}')"
+[[ -n $WAZUH_ETC_HOST && -d $WAZUH_ETC_HOST/lists ]] || fail 'no se encontró el volumen persistente de listas CDB del manager'
 unit b89-collector-bitdefender 'B89 Bitdefender GravityZone collector' "/usr/bin/python3 -I $PI/bitdefender/gravityzone.py --config $ETC/bitdefender.json" 10min
 unit b89-collector-snyk 'B89 Snyk issues collector' "/usr/bin/python3 -I $PI/snyk/issues.py --config $ETC/snyk.json" 15min
 unit b89-collector-cloudflare 'B89 Cloudflare security collector' "/usr/bin/python3 -I $PI/cloudflare/security.py --config $ETC/cloudflare.json" 5min
-unit b89-collector-cloudflare-traffic 'B89 Cloudflare traffic collector (GraphQL)' "/usr/bin/python3 -I $PI/cloudflare/traffic.py --config $ETC/cloudflare-traffic.json" 2min
+unit b89-collector-cloudflare-traffic 'B89 Cloudflare traffic collector (GraphQL)' "/usr/bin/python3 -I $PI/cloudflare/traffic.py --config $ETC/cloudflare-traffic.json" 6min 30s 6min
 unit b89-collector-cloudflare-index 'B89 Cloudflare traffic indexer' "/usr/bin/python3 -I $PI/cloudflare/traffic_index.py --config $ETC/cloudflare-index.json" 1min
 unit b89-collector-cloudflare-logpush 'B89 Cloudflare Logpush spool consumer' "/usr/bin/python3 -I $PI/cloudflare/logpush_spool.py --spool $ROOT/spool/cloudflare-logpush --output $OUT/cloudflare-logpush.jsonl --ledger $STATE/cloudflare-logpush-ledger.json --heartbeat $STATE/cloudflare-logpush.json" 5s 0s 5s
 # Lista blanca de la API de pagos: la API la sirve con un token propio (deploy-host.sh lo genera en
 # api.env y en $CS/allowlist-feed-token). Se llega al API por el edge en la red de Docker, como el
 # manager de Wazuh (extra_hosts), validando el certificado del nombre público.
-unit b89-collector-cloudflare-allowlist 'B89 Cloudflare payments allowlist sync' "/usr/bin/python3 -I $PI/cloudflare/sync_allowlist.py --url https://${SOC_HOSTNAME:-dev.security.b89.io} --connect ${B89_EDGE_IP:-172.30.89.11} --token-file $CS/allowlist-feed-token --output $STATE/cloudflare-allowlist.json" 2min 15s 60s
+unit b89-collector-cloudflare-allowlist 'B89 Cloudflare payments allowlist sync' "/usr/bin/python3 -I $PI/cloudflare/sync_allowlist.py --url https://${SOC_HOSTNAME:-dev.security.b89.io} --connect ${B89_EDGE_IP:-172.30.89.11} --token-file $CS/allowlist-feed-token --output $STATE/cloudflare-allowlist.json --cdb-output $WAZUH_ETC_HOST/lists/b89-cf-payment-approved-egress --manager-container $M" 30s 5s 20s "$WAZUH_ETC_HOST/lists /run/docker.sock"
 unit b89-collector-sharepoint-audit 'B89 SharePoint audit collector' "/usr/bin/python3 -I $PI/sharepoint/sharepoint.py audit --config $ETC/sharepoint-audit.json" 5min
 unit b89-collector-sharepoint-posture 'B89 SharePoint posture collector' "/usr/bin/python3 -I $PI/sharepoint/sharepoint.py posture --config $ETC/sharepoint-posture.json" 60min
 INTERVAL="$(read_file alert-interval-min)"; [[ $INTERVAL =~ ^[0-9]{1,3}$ ]] || INTERVAL=5

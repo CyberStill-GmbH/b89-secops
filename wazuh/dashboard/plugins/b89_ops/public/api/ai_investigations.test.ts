@@ -59,7 +59,7 @@ const SETTINGS_INPUT: AnalystSettingsInput = {
   escalation: { minConfidence: 'high', priorities: ['P1'] },
   closeBenign: { maxPriority: 'P4', minHistory: 5 },
   review: { notifyPriorities: ['P1'], notifyOnStatuses: ['failed'] },
-  budget: { dailyCeilingMicroUsd: null, maxOutputTokens: 1500, advancedTierEnabled: false },
+  budget: { dailyCeilingMicroUsd: null, overBudgetEnabled: false, maxOutputTokens: 1500, advancedTierEnabled: false },
   reports: { perRun: true, digest: 'off', digestHourLima: 8 },
   instructions: '',
 };

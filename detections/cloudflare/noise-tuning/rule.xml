@@ -58,4 +58,14 @@
     <options>no_full_log</options>
     <group>b89_http,b89_backoffice,b89_trusted_principal,</group>
   </rule>
+
+  <!-- Una IP declarada por un cliente/proveedor se considera legítima para la actividad del backoffice.
+       Mantener los eventos en el SIEM para auditoría, sin abrir alertas por su origen conocido. -->
+  <rule id="101746" level="3">
+    <if_sid>101531, 101532, 101537, 101538</if_sid>
+    <list field="cloudflare.http.client_ip" lookup="address_match_key">etc/lists/b89-cf-payment-approved-egress</list>
+    <description>B89 Cloudflare: actividad del backoffice desde una IP aprobada de cliente o proveedor ($(cloudflare.http.client_ip)); se conserva para auditoría sin generar alerta.</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_backoffice,b89_trusted_principal,</group>
+  </rule>
 </group>

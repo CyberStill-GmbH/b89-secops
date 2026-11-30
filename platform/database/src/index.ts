@@ -89,6 +89,7 @@ export {
   type DlpEndpointRow,
 } from './dlp-policy-store.js';
 export { PrismaAllowlistStore, type AllowlistRow } from './allowlist-store.js';
+export { PrismaCloudflareIpReviewStore, type CloudflareIpReviewRow } from './cloudflare-ip-review-store.js';
 export {
   DIRECTORY_QUERY_LIMIT,
   PrismaDirectoryStore,

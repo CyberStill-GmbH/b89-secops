@@ -167,6 +167,11 @@ function Sync-FerrispectorPolicy {
 function Invoke-FerrispectorReconciliation {
   foreach ($root in $script:WatchRoots) {
     Get-ChildItem -LiteralPath $root -File -Force -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+      # Reconciliation is synchronous. Keep the control-plane heartbeat alive between files so
+      # a large initial scan does not make a healthy Windows endpoint look disconnected.
+      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 25) {
+        Sync-FerrispectorPolicy
+      }
       if (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }
       $path = $_.FullName
       $signature = "$($_.Length):$($_.LastWriteTimeUtc.Ticks)"
@@ -174,6 +179,9 @@ function Invoke-FerrispectorReconciliation {
       try {
         Invoke-FerrispectorScan -Path $path
         $script:LastScanned[$path] = $signature
+        if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 25) {
+          Sync-FerrispectorPolicy
+        }
       }
       catch {
         Write-FerrispectorEvent @{
@@ -308,6 +316,9 @@ try {
       if ($script:LastScanned[$path] -eq $signature) { continue }
       Invoke-FerrispectorScan -Path $path
       $script:LastScanned[$path] = $signature
+      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 25) {
+        Sync-FerrispectorPolicy
+      }
     } catch {
       Write-FerrispectorEvent @{
         integration = 'b89_ferrispector'

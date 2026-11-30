@@ -43,7 +43,7 @@ import {
 } from '../../common';
 import { fetchTraffic, trafficExportHref } from '../api/cloudflare_traffic';
 import { CloudflareAllowlistPanel } from './cloudflare_allowlist_view';
-import { CloudflareAnalysisPanel } from './cloudflare_analysis_view';
+import { CloudflareAnalysisPanel, CloudflarePaymentIpsPanel } from './cloudflare_analysis_view';
 import {
   activeTab,
   applyTop,
@@ -99,7 +99,10 @@ export function CloudflareTrafficView({
   const state = useMemo(() => parseViewState(navigator.search), [navigator.search]);
   const { can } = useConsole();
   const canReadAllowlist = can(CAPABILITIES.allowlistRead);
-  const tabs = TRAFFIC_TABS.filter((id) => id !== 'lista-blanca' || canReadAllowlist);
+  const tabs = TRAFFIC_TABS.filter(
+    (id) =>
+      (id !== 'lista-blanca' && id !== 'pagos-sin-allowlist') || canReadAllowlist,
+  );
   // Los atajos («24 h») se resuelven al cargar o al pulsar «Actualizar», no en cada render.
   const [tick, setTick] = useState(0);
   const now = useMemo(() => Date.now(), [navigator.search, tick]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -242,6 +245,19 @@ export function CloudflareTrafficView({
       {tab === 'lista-blanca' ? (
         // Sin `allowlist.read` la pestaña no aparece; un enlace directo muestra el aviso de acceso.
         <CloudflareAllowlistPanel />
+      ) : tab === 'pagos-sin-allowlist' ? (
+        !filters.ok ? (
+          <EuiCallOut color="warning" iconType="alert" size="s" title={filters.error} />
+        ) : (
+          <CloudflarePaymentIpsPanel
+            basePath={basePath}
+            from={filters.value.from}
+            to={filters.value.to}
+            zone={state.filters.zone}
+            reloadKey={tick}
+            onOpenRecords={(link) => go(recordsState(link, state.filters.zone))}
+          />
+        )
       ) : tab === 'analisis' ? (
         !filters.ok ? (
           <EuiCallOut color="warning" iconType="alert" size="s" title={filters.error} />
@@ -278,6 +294,17 @@ export function CloudflareTrafficView({
             <EuiLoadingContent lines={8} />
           ) : data ? (
             <>
+              {data.aggregationWarning === 'bucket_limit' && (
+                <>
+                  <EuiCallOut
+                    color="warning"
+                    iconType="alert"
+                    size="s"
+                    title="Los registros cargaron; el Indexer limitó el gráfico para este rango. Reduce el periodo para ver métricas y tendencias."
+                  />
+                  <EuiSpacer size="m" />
+                </>
+              )}
               {data.partial && (
                 <>
                   <EuiCallOut

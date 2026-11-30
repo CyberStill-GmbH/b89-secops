@@ -79,7 +79,7 @@ import {
 } from './primitives';
 import { AlertGuidePanel } from './alert_guide_panel';
 import { cleanAlertTitle } from '../../common/alert_why';
-import { entityInvestigationHref } from './investigation_links';
+import { alertInvestigationHref, entityInvestigationHref } from './investigation_links';
 import { SourceBadge, VendorLogo } from './vendor_logo';
 import { InvestigationActivityGroups } from './investigation_activity_groups';
 import {
@@ -175,6 +175,7 @@ export function InvestigationView({
     () =>
       current
         ? fetchSource(basePath, {
+            ...(current.rawRef?.startsWith('raw:') ? { id: current.rawRef.slice(4) } : {}),
             ruleId,
             at: current.occurredAt,
             description: current.title.replace(/\s*\(wazuh \d+\)\s*$/u, ''),
@@ -413,6 +414,11 @@ export function InvestigationView({
             ruleId={current.ruleId}
             explanation={current.explanation}
           />
+          <CorrelatedAlertsSection
+            basePath={basePath}
+            ids={current.relatedAlertIds ?? []}
+            reasons={current.reasons}
+          />
           <EuiSpacer size="l" />
         </>
       )}
@@ -580,6 +586,45 @@ export function AlertStatusLine({
 }
 
 /** Botón con menú desplegable real (EuiPopover + EuiContextMenuPanel) de búsquedas. */
+function CorrelatedAlertsSection({
+  basePath,
+  ids,
+  reasons,
+}: {
+  basePath: string;
+  ids: readonly string[];
+  reasons: Alert['reasons'];
+}) {
+  const correlationReasons = reasons.filter(
+    (reason) => reason.code === 'CORRELATED_ENTITY' || reason.code === 'ATTACK_CHAIN',
+  );
+  if (ids.length === 0 && correlationReasons.length === 0) return null;
+  return (
+    <EuiPanel paddingSize="m" className="b89Card b89Correlation">
+      <EuiTitle size="xs">
+        <h2>Relación con otras alertas</h2>
+      </EuiTitle>
+      <EuiText size="s">
+        <p>El motor encontró actividad relacionada por entidad o por una secuencia de eventos.</p>
+        {correlationReasons.map((reason, index) => (
+          <p key={`${reason.code}-${index}`}>{reason.detail}</p>
+        ))}
+      </EuiText>
+      {ids.length > 0 && (
+        <ul aria-label="Alertas relacionadas al momento de detección">
+          {ids.slice(0, 20).map((id) => (
+            <li key={id}>
+              <EuiButtonEmpty size="xs" flush="left" href={alertInvestigationHref(basePath, id)}>
+                Abrir alerta relacionada · {id.slice(0, 12)}
+              </EuiButtonEmpty>
+            </li>
+          ))}
+        </ul>
+      )}
+    </EuiPanel>
+  );
+}
+
 function SearchMenu({
   id,
   label,

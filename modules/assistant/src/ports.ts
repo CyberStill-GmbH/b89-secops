@@ -30,6 +30,8 @@ export interface AssistantTool {
    * considera de solo lectura; el servidor MCP lo publica como `readOnlyHint`.
    */
   readonly readOnly?: boolean;
+  /** Con autorización de eventos sin redactar, conservar IPs exactas de esta herramienta al consultar al modelo. */
+  readonly redactPersonalData?: boolean;
   run(input: ToolInput, signal?: AbortSignal): Promise<ToolOutcome>;
 }
 

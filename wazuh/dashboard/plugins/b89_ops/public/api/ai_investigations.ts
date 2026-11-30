@@ -161,6 +161,9 @@ export async function saveAiSettings(
   const view = normalizeSettingsView({
     settings: (body as { settings?: unknown } | null)?.settings,
     canConfigure: true,
+    deploymentEnabled: (body as { deploymentEnabled?: unknown } | null)?.deploymentEnabled,
+    deploymentCeilingMicroUsd: (body as { deploymentCeilingMicroUsd?: unknown } | null)
+      ?.deploymentCeilingMicroUsd,
   });
   if (!view) throw new B89ApiError('DEPENDENCY_DEGRADED', 200, correlationOf(body));
   return view;

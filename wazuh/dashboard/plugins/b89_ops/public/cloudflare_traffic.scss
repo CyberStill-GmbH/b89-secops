@@ -372,6 +372,14 @@ $b89TrafficMobile: 767px;
     border-top: 1px solid $ouiBorderColor;
     vertical-align: top;
   }
+
+  &[data-payment-ip-table='true'] {
+    min-width: 760px;
+
+    th:first-child { min-width: 190px; }
+    th:nth-child(2) { min-width: 210px; }
+    th:nth-child(4) { min-width: 120px; }
+  }
 }
 
 .b89Analysis__num {
@@ -408,6 +416,118 @@ $b89TrafficMobile: 767px;
   margin-top: 2px;
   color: $ouiTextSubduedColor;
   font-size: 12px;
+}
+
+.b89Analysis__countryMark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.b89Analysis__flag {
+  display: inline-block;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  vertical-align: -1px;
+}
+
+.b89IpDetailLink {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    color: $ouiLinkColor;
+  }
+
+  &:focus-visible {
+    outline: 2px solid $ouiColorPrimary;
+    outline-offset: 3px;
+    border-radius: 3px;
+  }
+}
+
+.b89IpDetail {
+  display: grid;
+  gap: $ouiSizeM;
+  padding-bottom: $ouiSizeL;
+}
+
+.b89IpDetail__facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: $ouiSizeS;
+  margin: 0;
+
+  > div {
+    min-width: 0;
+    padding: $ouiSizeS;
+    border: 1px solid $ouiBorderColor;
+    border-radius: 6px;
+    background: $ouiColorEmptyShade;
+  }
+
+  dt {
+    margin-bottom: 3px;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+}
+
+.b89IpDetail__section {
+  min-width: 0;
+  padding-top: $ouiSizeS;
+  border-top: 1px solid $ouiBorderColor;
+
+  h3 {
+    margin-bottom: $ouiSizeXS;
+    font-size: 14px;
+  }
+
+  p {
+    overflow-wrap: anywhere;
+  }
+}
+
+.b89IpDetail__list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    justify-content: space-between;
+    gap: $ouiSizeS;
+    padding: 6px 8px;
+    border-radius: 5px;
+    background: $ouiColorLightestShade;
+  }
+
+  span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  span:last-child {
+    flex: 0 0 auto;
+    color: $ouiTextSubduedColor;
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .b89Analysis__expand {

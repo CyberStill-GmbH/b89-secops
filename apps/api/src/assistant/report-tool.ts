@@ -26,6 +26,8 @@ import {
 import { incidentLink, investigationLink } from '@b89/soar';
 
 import { providerOf } from './investigation-tools.js';
+import { cloudflareTrafficTool } from './cloudflare-traffic-tool.js';
+import type { CloudflareTrafficSearch } from '../runtime/cloudflare-traffic.js';
 import {
   ReportsError,
   type ReportCell,
@@ -68,7 +70,7 @@ export const REPORT_LIMITS = Object.freeze({
 });
 
 export const REPORT_FORMATS = ['pdf', 'xlsx', 'csv'] as const;
-export const REPORT_KINDS = ['alerts', 'investigation', 'incident'] as const;
+export const REPORT_KINDS = ['alerts', 'investigation', 'incident', 'cloudflare'] as const;
 const WINDOWS: Readonly<Record<string, number>> = { '1h': HOUR, '24h': DAY, '7d': 7 * DAY };
 const LABELS: Readonly<Record<ArtifactFormat, string>> = {
   pdf: 'Generando informe PDF',
@@ -79,11 +81,13 @@ const KIND_FILE: Readonly<Record<string, string>> = {
   alerts: 'alertas',
   investigation: 'investigacion',
   incident: 'incidente',
+  cloudflare: 'cloudflare',
 };
 const DEFAULT_TITLES: Readonly<Record<string, string>> = {
   alerts: 'Informe de alertas',
   investigation: 'Informe de investigación de alerta',
   incident: 'Informe de incidente',
+  cloudflare: 'Informe de actividad Cloudflare',
 };
 
 class InputError extends Error {}
@@ -873,6 +877,114 @@ async function gatherIncident(context: ToolContext, scope: Row): Promise<Gathere
 
 // ── herramienta ────────────────────────────────────────────────────────────────────────────
 
+async function gatherCloudflare(
+  context: ToolContext,
+  deps: ReportToolDependencies,
+  scope: Row,
+): Promise<Gathered> {
+  if (!context.capabilities.has('events.read') || !context.capabilities.has('allowlist.read')) {
+    throw new ForbiddenError();
+  }
+  if (!deps.cloudflareTraffic) throw new DegradedError();
+  const traffic = cloudflareTrafficTool(deps.cloudflareTraffic, () => context.now.getTime(), {
+    exposeFullIp: true,
+    loadAllowlist: async () => {
+      const response = await context.get('/api/cloudflare/allowlist');
+      guardStatus(response);
+      return response.body;
+    },
+  });
+  const outcome = await traffic.run(scope);
+  if (!outcome.ok) {
+    if (outcome.error.includes('rol') || outcome.error.includes('permiso')) throw new ForbiddenError();
+    throw new InputError(outcome.error);
+  }
+  if (!isRecord(outcome.data) || outcome.data['available'] !== true) throw new DegradedError();
+  const data = outcome.data;
+  const ips = Array.isArray(data['ipsFueraDeLista'])
+    ? data['ipsFueraDeLista'] as Row[]
+    : Array.isArray(data['ips']) ? data['ips'] as Row[] : [];
+  const shownIps = ips.slice(0, context.rowCap);
+  const sections: ReportSection[] = [{
+    type: 'table',
+    heading: Array.isArray(data['ipsFueraDeLista']) ? 'IPs observadas fuera de la lista blanca' : 'IPs observadas',
+    columns: [
+      { key: 'ip', label: 'Dirección IP', kind: 'text' },
+      { key: 'count', label: 'Registros', kind: 'number' },
+      { key: 'allowlisted', label: 'En lista blanca', kind: 'text' },
+    ],
+    rows: shownIps.map((entry) => ({
+      ip: str(entry['value'] ?? entry['ip'], 64),
+      count: typeof entry['count'] === 'number' ? entry['count'] : typeof entry['registros'] === 'number' ? entry['registros'] : null,
+      allowlisted: entry['listaBlanca'] === true ? 'Sí' : entry['listaBlanca'] === false ? 'No' : 'No consultado',
+    })),
+    primary: true,
+    ...(ips.length > shownIps.length || data['inventarioCompleto'] === false
+      ? { note: `Se muestran ${shownIps.length} de ${ips.length} IPs; el índice alcanzó su límite.` }
+      : {}),
+  }];
+  const paymentActivity = Array.isArray(data['actividadMonetariaPorIp'])
+    ? data['actividadMonetariaPorIp'] as Row[]
+    : [];
+  const activityRows = paymentActivity.flatMap((entry) =>
+    (Array.isArray(entry['actividades']) ? entry['actividades'] as Row[] : []).map((activity) => ({
+      ip: str(entry['ip'], 64),
+      count: typeof entry['registros'] === 'number' ? entry['registros'] : null,
+      allowlisted: entry['listaBlanca'] === true ? 'Sí' : entry['listaBlanca'] === false ? 'No' : 'No consultado',
+      at: str(activity['horaLima'], 80),
+      method: str(activity['metodo'], 20),
+      path: str(activity['ruta'], 300),
+      status: str(activity['estado'], 20),
+      country: str(activity['pais'], 80),
+      network: str(activity['red'], 120),
+    })),
+  ).slice(0, context.rowCap);
+  if (activityRows.length > 0) sections.push({
+    type: 'table',
+    heading: 'Actividad de pago reciente por IP',
+    columns: [
+      { key: 'ip', label: 'Dirección IP', kind: 'text' },
+      { key: 'count', label: 'Registros', kind: 'number' },
+      { key: 'allowlisted', label: 'En lista blanca', kind: 'text' },
+      { key: 'at', label: 'Hora (Lima)', kind: 'text' },
+      { key: 'method', label: 'Método', kind: 'text' },
+      { key: 'path', label: 'Ruta', kind: 'text' },
+      { key: 'status', label: 'Respuesta', kind: 'text' },
+      { key: 'country', label: 'País', kind: 'text' },
+      { key: 'network', label: 'Red/ASN', kind: 'text' },
+    ],
+    rows: activityRows,
+  });
+  const range = isRecord(data['rango']) ? data['rango'] : {};
+  const notes = [
+    data['muestreado'] === true ? 'Hay fuentes muestreadas; no representa necesariamente todas las solicitudes.' : undefined,
+    data['ipsFueraDeListaTruncadas'] === true || data['actividadPorIpTruncada'] === true
+      ? 'Inventario truncado por el límite de consulta; reduzca el periodo para revisar el resto.'
+      : undefined,
+  ].filter((note): note is string => note !== undefined);
+  const sourceValues = Array.isArray(data['origenes']) ? data['origenes'] as Row[] : [];
+  return {
+    kpis: [
+      { label: 'Eventos', value: String(data['total'] ?? 0) },
+      { label: 'IPs listadas', value: String(ips.length) },
+      { label: 'Versión whitelist', value: str(data['listaBlancaRevision'], 32) || 'No consultada' },
+      { label: 'Demora de ingesta (s)', value: String(data['retrasoIngestionSegundos'] ?? 'Sin dato') },
+    ],
+    sections,
+    sources: [
+      `Cloudflare Indexer${sourceValues.length ? ` · ${sourceValues.map((item) => str(item['value'], 80)).join(', ')}` : ''}`,
+      'Whitelist vigente del SOC',
+    ],
+    period: {
+      from: typeof range['desdeUtc'] === 'string' ? range['desdeUtc'] : context.now.toISOString(),
+      to: typeof range['hastaUtc'] === 'string' ? range['hastaUtc'] : context.now.toISOString(),
+    },
+    ...(notes.length > 0 ? { subtitle: notes.join(' · ') } : {}),
+    rows: shownIps.length + activityRows.length,
+    citations: [],
+  };
+}
+
 export interface StoredReport {
   readonly artifact: ArtifactRef;
   readonly kind: ReportKind;
@@ -885,6 +997,7 @@ export interface StoredReport {
 
 export interface ReportToolDependencies {
   readonly get: InternalGet;
+  readonly cloudflareTraffic?: CloudflareTrafficSearch;
   readonly capabilities: ReadonlySet<string>;
   readonly displayName: string;
   readonly consoleBaseUrl: string;
@@ -918,7 +1031,7 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
     label: 'Generando informe',
     labelFor: (input) => reportActivityLabel(input['format']),
     description:
-      'Genera un informe descargable (PDF, Excel o CSV) con datos reales del SOC y lo adjunta a la conversación. ÚSALA cuando la persona pida un informe, reporte, PDF, Excel o CSV. La API obtiene las tablas, KPIs, gráficos y cronologías con los permisos de la persona; tú solo eliges formato, tipo y alcance, y redactas un título y una narrativa breve en markdown (sin HTML, sin cifras inventadas: solo lo que consultaste). Tipos: `alerts` (alertas de un periodo; scope: from/to ISO UTC —por defecto los últimos 7 días—, priorities, status open|all, source), `investigation` (una alerta con sus entidades, alertas y eventos relacionados; scope: alertId obligatorio y window 1h|24h|7d), `incident` (un incidente con sus alertas, tareas, notas y cronología; scope: incidentId obligatorio). Devuelve solo el id y el nombre del archivo; no pegues tablas en el chat.',
+      "Genera informes descargables PDF, Excel o CSV con datos reales y permisos de la persona. Usa alerts para alertas, investigation para una alerta, incident para un incidente y cloudflare para actividad de IP, host, ruta, allowlist y movimientos de dinero; este ultimo acepta ip, host, path, onlyUnallowlisted y moneyMovementOnly. En informes Cloudflare incluye el rango, la hora del ultimo evento y el limite de muestreo/truncamiento que devuelva la consulta. No inventes cifras: redacta el titulo y la narrativa solo con los resultados consultados. Devuelve el id y nombre del archivo, no pegues tablas en el chat.",
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -945,6 +1058,11 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
             alertId: { type: 'string' },
             window: { type: 'string', enum: ['1h', '24h', '7d'] },
             incidentId: { type: 'string' },
+            ip: { type: 'string', maxLength: 45 },
+            host: { type: 'string', maxLength: 255 },
+            path: { type: 'string', maxLength: 300 },
+            onlyUnallowlisted: { type: 'boolean' },
+            moneyMovementOnly: { type: 'boolean' },
           },
         },
         narrative: {
@@ -966,7 +1084,7 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
           throw new InputError('«format» debe ser pdf, xlsx o csv.');
         }
         if (!(REPORT_KINDS as readonly unknown[]).includes(kind)) {
-          throw new InputError('«kind» debe ser alerts, investigation o incident.');
+          throw new InputError('«kind» debe ser alerts, investigation, incident o cloudflare.');
         }
         const reportFormat = format as ArtifactFormat;
         const reportKind = kind as (typeof REPORT_KINDS)[number];
@@ -986,12 +1104,14 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
           rowCap: reportFormat === 'pdf' ? REPORT_LIMITS.maxRowsPdf : REPORT_LIMITS.maxRowsData,
         };
         const scope = isRecord(input['scope']) ? input['scope'] : {};
-        const gathered =
-          reportKind === 'alerts'
+        const gathered = reportKind === 'cloudflare'
+          ? await gatherCloudflare(context, deps, scope)
+          : reportKind === 'alerts'
             ? await gatherAlerts(context, scope)
             : reportKind === 'investigation'
               ? await gatherInvestigation(context, scope)
               : await gatherIncident(context, scope);
+        const artifactKind: ReportKind = reportKind === 'cloudflare' ? 'custom' : reportKind;
 
         const title =
           str(input['title'], REPORT_LIMITS.title).trim() ||
@@ -1001,7 +1121,7 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
         const spec: ReportSpec = {
           version: 1,
           format: reportFormat,
-          kind: reportKind,
+          kind: artifactKind,
           title,
           ...(gathered.subtitle ? { subtitle: str(gathered.subtitle, 240) } : {}),
           generatedAt: now.toISOString(),
@@ -1025,7 +1145,7 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
         const artifact = artifactRefOf(meta);
         const stored: StoredReport = {
           artifact,
-          kind: reportKind,
+          kind: artifactKind,
           format: reportFormat,
           size: meta.size,
           sha256: meta.sha256,

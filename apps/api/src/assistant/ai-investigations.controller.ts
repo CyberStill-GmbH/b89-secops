@@ -312,6 +312,7 @@ export class AiInvestigationsController {
       settings: settingsView(stored, settings),
       canConfigure: actor.capabilities.has('investigations.configure'),
       deploymentEnabled: host.enabled,
+      deploymentCeilingMicroUsd: host.config.dailyCeilingMicroUsd,
     };
   }
 
@@ -381,6 +382,7 @@ export class AiInvestigationsController {
       settings: settingsView(saved.stored, saved.settings),
       canConfigure: true,
       deploymentEnabled: host.enabled,
+      deploymentCeilingMicroUsd: host.config.dailyCeilingMicroUsd,
     };
   }
 

@@ -182,3 +182,4 @@ export {
 } from './postgres-role-grant-store.js';
 export { PrismaDlpPolicyStore } from '@b89/database/dlp-policy-store';
 export { PrismaAllowlistStore } from '@b89/database/allowlist-store';
+export { PrismaCloudflareIpReviewStore } from '@b89/database';

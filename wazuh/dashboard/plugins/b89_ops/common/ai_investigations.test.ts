@@ -89,7 +89,7 @@ const SETTINGS: AnalystSettings = {
   escalation: { minConfidence: 'high', priorities: ['P1', 'P2'] },
   closeBenign: { maxPriority: 'P4', minHistory: 5 },
   review: { notifyPriorities: ['P1'], notifyOnStatuses: ['requires_review', 'failed'] },
-  budget: { dailyCeilingMicroUsd: 2500000, maxOutputTokens: 2000, advancedTierEnabled: false },
+  budget: { dailyCeilingMicroUsd: 2500000, overBudgetEnabled: false, maxOutputTokens: 2000, advancedTierEnabled: false },
   reports: { perRun: true, digest: 'daily', digestHourLima: 8 },
   instructions: 'Prioriza cuentas privilegiadas.',
 };

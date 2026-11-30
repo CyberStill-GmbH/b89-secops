@@ -161,6 +161,14 @@ export function AiSettingsConfirmBody({ risk }: { risk: AiSettingsRisk }) {
           <p>Cada acción queda registrada en el expediente y siempre se avisa a una persona.</p>
         </>
       )}
+      {risk.overBudget && (
+        <>
+          <p>
+            <strong>Vas a permitir que la IA continúe tras agotar el techo diario.</strong> Se autorizan hasta US$100 adicionales por día; el sistema detiene nuevas llamadas al alcanzar ese límite y registra el cambio en auditoría.
+          </p>
+          <p>Solo el administrador puede habilitarlo. Puedes apagarlo en esta misma pantalla.</p>
+        </>
+      )}
       {risk.closeBenign && (
         <>
           <p>
@@ -238,6 +246,7 @@ export function settingsErrorSummary(errors: AiSettingsErrors): string | null {
 export function AiSettingsForm({
   saved,
   draft,
+  deploymentCeilingMicroUsd,
   errors,
   canEdit,
   dirty,
@@ -249,6 +258,7 @@ export function AiSettingsForm({
 }: {
   saved: AnalystSettings;
   draft: AiSettingsDraft;
+  deploymentCeilingMicroUsd?: number | null;
   errors: AiSettingsErrors;
   canEdit: boolean;
   dirty: boolean;
@@ -265,6 +275,23 @@ export function AiSettingsForm({
   const closeOff = locked || !autonomous || !draft.actions.closeBenign;
   const reviewOff = locked || draft.mode === 'shadow';
   const inferenceFieldsOff = locked || !draft.inferenceOn;
+  const inferenceDisabledByDeployment =
+    deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
+  const applicableCeiling =
+    deploymentCeilingMicroUsd === undefined
+      ? AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax
+      : Math.min(AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax, deploymentCeilingMicroUsd);
+  const storedCeiling = saved.budget.dailyCeilingMicroUsd;
+  const storedCeilingWillBeLowered =
+    storedCeiling !== null && storedCeiling > applicableCeiling;
+  const dailyCeilingHelp =
+    deploymentCeilingMicroUsd === null
+      ? 'La IA por inferencia está desactivada en este despliegue. No puedes activar un techo aquí; al guardar otros ajustes, el techo se guardará apagado.'
+      : deploymentCeilingMicroUsd === 0
+        ? 'Este despliegue no permite gasto en IA. No puedes activar un techo aquí; al guardar otros ajustes, el techo se guardará apagado.'
+      : deploymentCeilingMicroUsd === undefined
+        ? 'Máximo general: US$ 1.000 al día. Esta versión del servicio no informó el límite propio del despliegue.'
+        : `Máximo general: US$ 1.000 al día. Límite de este despliegue: ${microUsdAmount(deploymentCeilingMicroUsd)} al día.`;
   const hasErrors = Object.keys(errors).length > 0;
   const remaining = AI_SETTINGS_LIMITS.instructionsMax - draft.instructions.length;
 
@@ -508,16 +535,26 @@ export function AiSettingsForm({
         title="Presupuesto de IA"
         description="Cuánto puede gastar al día en IA. Sin techo diario no se usa IA: las investigaciones se resuelven solo con reglas automáticas."
       >
+        {storedCeilingWillBeLowered && (
+          <EuiCallOut
+            color="warning"
+            iconType="alert"
+            size="s"
+            title={`El techo guardado supera el máximo actual (${microUsdAmount(applicableCeiling)}).`}
+          >
+            <p>El formulario lo ajustó al límite permitido. Si guardas cambios, se guardará el techo menor.</p>
+          </EuiCallOut>
+        )}
         <EuiSwitch
           label="Usar IA (con techo diario)"
           checked={draft.inferenceOn}
-          disabled={locked}
+          disabled={locked || inferenceDisabledByDeployment || deploymentCeilingMicroUsd === 0}
           onChange={(event) => onChange({ inferenceOn: event.target.checked })}
         />
         <div className="b89AiSetGroup__fields">
           <EuiFormRow
             label="Techo diario (US$)"
-            helpText="Gasto máximo por día. Costo aproximado; puede diferir de la factura."
+            helpText={`${dailyCeilingHelp} Costo aproximado; puede diferir de la factura.`}
             isInvalid={Boolean(errors['budget.dailyCeilingMicroUsd'])}
             error={errors['budget.dailyCeilingMicroUsd']}
           >
@@ -526,7 +563,7 @@ export function AiSettingsForm({
               inputMode="decimal"
               placeholder="2,50"
               value={draft.dailyCeilingUsd}
-              disabled={inferenceFieldsOff}
+              disabled={inferenceFieldsOff || inferenceDisabledByDeployment || deploymentCeilingMicroUsd === 0}
               isInvalid={Boolean(errors['budget.dailyCeilingMicroUsd'])}
               onChange={(event) => onChange({ dailyCeilingUsd: event.target.value })}
             />
@@ -555,6 +592,15 @@ export function AiSettingsForm({
         />
         <p className="b89CellMeta">
           El nivel avanzado usa un modelo más capaz y más caro en los casos que lo ameritan.
+        </p>
+        <EuiSwitch
+          label="Permitir hasta US$100 adicionales si se agota el techo diario"
+          checked={draft.overBudgetEnabled}
+          disabled={locked || !draft.inferenceOn}
+          onChange={(event) => onChange({ overBudgetEnabled: event.target.checked })}
+        />
+        <p className="b89CellMeta">
+          Si lo activas, los análisis automáticos pueden continuar hasta gastar ese adicional. Se requiere confirmación y queda auditado.
         </p>
       </Group>
 
@@ -703,6 +749,7 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
   const [saved, setSaved] = useState<AnalystSettings | null>(null);
   const [canConfigure, setCanConfigure] = useState(false);
   const [deploymentEnabled, setDeploymentEnabled] = useState<boolean | null>(null);
+  const [deploymentCeilingMicroUsd, setDeploymentCeilingMicroUsd] = useState<number | null | undefined>();
   const [draft, setDraft] = useState<AiSettingsDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -720,7 +767,8 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
     setSaved(loaded.data.settings);
     setCanConfigure(loaded.data.canConfigure);
     setDeploymentEnabled(loaded.data.deploymentEnabled);
-    setDraft(draftFromSettings(loaded.data.settings));
+    setDeploymentCeilingMicroUsd(loaded.data.deploymentCeilingMicroUsd);
+    setDraft(draftFromSettings(loaded.data.settings, loaded.data.deploymentCeilingMicroUsd));
     setRejected({});
   }, [loaded.data]);
 
@@ -740,8 +788,8 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
   }
 
   const canEdit = canConfigure && can(CAPABILITIES.investigationsConfigure);
-  const parsed = settingsFromDraft(draft);
-  const dirty = !draftsEqual(draft, draftFromSettings(saved));
+  const parsed = settingsFromDraft(draft, deploymentCeilingMicroUsd);
+  const dirty = !draftsEqual(draft, draftFromSettings(saved, deploymentCeilingMicroUsd));
   // Los rechazos del servidor se muestran hasta que la persona vuelve a editar.
   const errors: AiSettingsErrors = { ...rejected, ...parsed.errors };
   const unplaced = Object.keys(rejected).filter(
@@ -766,7 +814,12 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
       const view = await saveAiSettings(api, parsed.input, saved.revision);
       setSaved(view.settings);
       setDeploymentEnabled(view.deploymentEnabled);
-      setDraft(draftFromSettings(view.settings));
+      const nextDeploymentCeiling =
+        view.deploymentCeilingMicroUsd === undefined
+          ? deploymentCeilingMicroUsd
+          : view.deploymentCeilingMicroUsd;
+      setDeploymentCeilingMicroUsd(nextDeploymentCeiling);
+      setDraft(draftFromSettings(view.settings, nextDeploymentCeiling));
       setRejected({});
       setNotice('saved');
       if (onSaved) onSaved();
@@ -789,7 +842,7 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
 
   const save = () => {
     const risk = settingsRisk(saved, draft);
-    if (risk.autonomous || risk.closeBenign) setConfirm(risk);
+    if (risk.autonomous || risk.closeBenign || risk.overBudget) setConfirm(risk);
     else void persist();
   };
 
@@ -836,6 +889,7 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
       <AiSettingsForm
         saved={saved}
         draft={draft}
+        deploymentCeilingMicroUsd={deploymentCeilingMicroUsd}
         errors={errors}
         canEdit={canEdit}
         dirty={dirty}
@@ -847,7 +901,7 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
         }}
         onSave={save}
         onDiscard={() => {
-          setDraft(draftFromSettings(saved));
+          setDraft(draftFromSettings(saved, deploymentCeilingMicroUsd));
           setRejected({});
           setError(null);
         }}
@@ -869,7 +923,11 @@ export function AiSettingsTab({ onSaved }: { onSaved?: () => void }) {
       {confirm && (
         <EuiConfirmModal
           title={
-            confirm.autonomous ? 'Activar el modo autónomo' : 'Permitir el cierre de benignas'
+            confirm.overBudget
+              ? 'Permitir gasto adicional de IA'
+              : confirm.autonomous
+                ? 'Activar el modo autónomo'
+                : 'Permitir el cierre de benignas'
           }
           aria-label="Confirmar un cambio de riesgo en la configuración del analista"
           onCancel={() => setConfirm(null)}

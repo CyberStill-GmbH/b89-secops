@@ -11,7 +11,7 @@ param(
   [string] $WazuhManager,
 
   [ValidatePattern('^[A-Za-z0-9_.,-]{1,255}$')]
-  [string] $WazuhAgentGroup = 'windows-workstations',
+  [string] $WazuhAgentGroup = 'windows-workstations,dlp-windows',
 
   [string] $WazuhAgentName = $env:COMPUTERNAME,
 
@@ -285,7 +285,7 @@ try {
   $action = New-ScheduledTaskAction -Execute $powerShell -Argument $taskArguments
   $trigger = New-ScheduledTaskTrigger -AtStartup
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
   Register-ScheduledTask -TaskName 'B89 Ferrispector' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Monitorea las rutas aprobadas con reglas locales YARA-X; detección, sin bloqueo.' -Force | Out-Null
   $wazuhConfigChanged = Add-WazuhFerrispectorLocalfile
   $wazuhService = Get-Service -Name 'WazuhSvc' -ErrorAction Stop

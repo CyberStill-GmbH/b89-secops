@@ -54,6 +54,7 @@ export const ENTITY_FIELDS: Readonly<Record<EntityKind, readonly string[]>> = {
   ip: [
     'data.srcip',
     'data.office365.ClientIP',
+    'data.cloudflare.http.client_ip',
     'data.cloudflare.firewall.client_ip',
     'data.cloudflare.audit.actor_ip',
     'data.aws.source_ip',
@@ -61,7 +62,7 @@ export const ENTITY_FIELDS: Readonly<Record<EntityKind, readonly string[]>> = {
     'agent.ip',
   ],
   project: ['data.snyk.project.name'],
-  zone: ['data.cloudflare.zone_name', 'data.cloudflare.audit.zone_name'],
+  zone: ['data.cloudflare.zone_name', 'data.cloudflare.audit.zone_name', 'data.cloudflare.http.host'],
   account: ['data.aws.account', 'data.cloudflare.account_id'],
 };
 

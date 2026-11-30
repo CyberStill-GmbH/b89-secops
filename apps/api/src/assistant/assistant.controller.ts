@@ -522,6 +522,7 @@ export class AssistantController {
         ? [
             buildReportTool({
               get: createInternalGet(server, request, signal),
+              ...(this.runtime.cloudflareTraffic ? { cloudflareTraffic: this.runtime.cloudflareTraffic } : {}),
               capabilities: actor.capabilities,
               displayName: session.displayName ?? actor.subjectId,
               consoleBaseUrl: this.runtime.consoleBaseUrl,

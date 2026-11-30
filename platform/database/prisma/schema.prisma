@@ -1309,6 +1309,22 @@ model CloudflareAllowlist {
   @@map("cloudflare_allowlists")
 }
 
+// Revisión humana, con vencimiento, separada de la whitelist y conservada en auditoría append-only.
+model CloudflareIpReview {
+  tenantId  String   @map("tenant_id") @db.Text
+  ip        String   @db.Inet
+  state     String   @db.VarChar(20)
+  comment   String   @db.VarChar(1000)
+  revision  Int      @default(1)
+  updatedBy String   @map("updated_by") @db.Text
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([tenantId, ip])
+  @@index([tenantId, expiresAt, updatedAt(sort: Desc)], map: "cloudflare_ip_reviews_tenant_expiry_idx")
+  @@map("cloudflare_ip_reviews")
+}
+
 model DlpEndpoint {
   id                  String    @id @db.Text
   tenantId            String    @map("tenant_id") @db.Text

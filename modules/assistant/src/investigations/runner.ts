@@ -56,6 +56,7 @@ import {
 import { estimateMicroUsd, worstCaseMicroUsd, type RateCard } from './rate-card.js';
 import { buildRunReport } from './reports.js';
 import {
+  ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD,
   DEFAULT_ANALYST_SETTINGS,
   type AnalystSettings,
   type AnalystSettingsStore,
@@ -499,12 +500,16 @@ export class InvestigationRunner {
     const limits: InvestigationRunnerLimits = settings
       ? {
           ...base,
-          dailyCeilingMicroUsd:
-            !settings.enabled || settings.budget.dailyCeilingMicroUsd === null
-              ? null
-              : base.dailyCeilingMicroUsd === null
+          dailyCeilingMicroUsd: (() => {
+            if (!settings.enabled || settings.budget.dailyCeilingMicroUsd === null) return null;
+            const standard =
+              base.dailyCeilingMicroUsd === null
                 ? settings.budget.dailyCeilingMicroUsd
-                : Math.min(base.dailyCeilingMicroUsd, settings.budget.dailyCeilingMicroUsd),
+                : Math.min(base.dailyCeilingMicroUsd, settings.budget.dailyCeilingMicroUsd);
+            return settings.budget.overBudgetEnabled
+              ? standard + ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD
+              : standard;
+          })(),
           maxOutputTokens: Math.min(base.maxOutputTokens, settings.budget.maxOutputTokens),
         }
       : base;

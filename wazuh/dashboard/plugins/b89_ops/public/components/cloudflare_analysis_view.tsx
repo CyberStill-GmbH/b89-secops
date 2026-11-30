@@ -5,20 +5,28 @@
 import React, { useEffect, useState } from 'react';
 import {
   EuiBadge,
+  EuiButton,
   EuiButtonEmpty,
   EuiCallOut,
+  EuiFieldText,
+  EuiFlyout,
+  EuiFlyoutBody,
+  EuiFlyoutHeader,
   EuiLoadingContent,
+  EuiSelect,
   EuiSpacer,
   EuiTitle,
   EuiToolTip,
 } from '@elastic/eui';
 import {
+  CAPABILITIES,
   AnomalySection,
   BackofficeSession,
   BASELINE_DAYS,
   Caller,
   CHANNEL_LABEL,
   CloudflareAnalysis,
+  csvCell,
   Finding,
   findingNextStep,
   LIMA_LABEL,
@@ -31,7 +39,17 @@ import {
   RiskLevel,
   TimelineMinute,
 } from '../../common';
-import { fetchTraffic, fetchTrafficAnalysis } from '../api/cloudflare_traffic';
+import { STATUS_LABEL } from '../../common/allowlist';
+import { lookupIp } from './allowlist_model';
+import type { AllowlistEntry } from '../../common/allowlist';
+import {
+  CloudflareIpReview,
+  fetchCloudflareAllowlist,
+  fetchCloudflareIpReviews,
+  fetchTraffic,
+  fetchTrafficAnalysis,
+  saveCloudflareIpReview,
+} from '../api/cloudflare_traffic';
 import {
   anomalyRecords,
   CHANNEL_COLOR,
@@ -43,6 +61,7 @@ import {
   truncate,
 } from './cloudflare_traffic_model';
 import { DataZone, Mono } from './primitives';
+import { useConsole } from './console_context';
 
 type OpenRecords = (link: RecordsLink) => void;
 
@@ -117,6 +136,88 @@ export function CloudflareAnalysisPanel({
   return <AnalysisContent data={data} basePath={basePath} onOpenRecords={onOpenRecords} />;
 }
 
+/** Inventario visible de IPs con actividad de pagos que no coincide con la allowlist. */
+export function CloudflarePaymentIpsPanel({
+  basePath,
+  from,
+  to,
+  zone,
+  reloadKey,
+  onOpenRecords,
+}: {
+  basePath: string;
+  from: string;
+  to: string;
+  zone?: string;
+  reloadKey: number;
+  onOpenRecords: OpenRecords;
+}) {
+  const { can } = useConsole();
+  const canReadAllowlist = can(CAPABILITIES.allowlistRead);
+  const [data, setData] = useState<CloudflareAnalysis | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    if (!canReadAllowlist) {
+      setLoading(false);
+      return undefined;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    fetchTrafficAnalysis(
+      basePath,
+      { from, to, zones: zone ? [zone] : [] },
+      { signal: controller.signal },
+    ).then(
+      (response) => {
+        setData(response);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(failure);
+        setData(null);
+        setLoading(false);
+      },
+    );
+    return () => controller.abort();
+  }, [basePath, canReadAllowlist, from, to, zone, reloadKey]);
+
+  if (!canReadAllowlist) {
+    return (
+      <EuiCallOut color="warning" iconType="lock" size="s" title="Tu rol no puede comparar las IPs con la lista blanca." />
+    );
+  }
+  if (error) {
+    const message = errorMessage(error);
+    return (
+      <EuiCallOut color={message.tone} iconType="alert" size="s" title={message.title}>
+        <EuiButtonEmpty size="xs" flush="left" onClick={() => window.location.reload()}>
+          Reintentar
+        </EuiButtonEmpty>
+      </EuiCallOut>
+    );
+  }
+  if (loading && !data) return <EuiLoadingContent lines={8} />;
+  if (!data) return null;
+  return (
+    <div className="b89Analysis">
+      <p className="b89Analysis__sub">
+        IPs que realizaron llamadas de pagos o payouts y no coinciden con ninguna IP registrada en la lista blanca durante el rango elegido. Esto indica que falta confirmar su titular; no significa por sí solo que sea maliciosa ni la bloquea.
+      </p>
+      <SamplingNote data={data} />
+      <EuiSpacer size="m" />
+      <MoneySection
+        basePath={basePath}
+        data={data}
+        onOpenRecords={onOpenRecords}
+        onlyUnallowlisted
+      />
+    </div>
+  );
+}
+
 export function AnalysisContent({
   data,
   basePath,
@@ -167,7 +268,7 @@ export function AnalysisContent({
         <EuiSpacer size="l" />
         <SessionsSection data={data} basePath={basePath} onOpenRecords={onOpenRecords} />
         <EuiSpacer size="l" />
-        <MoneySection data={data} onOpenRecords={onOpenRecords} />
+        <MoneySection basePath={basePath} data={data} onOpenRecords={onOpenRecords} />
         <EuiSpacer size="l" />
         <SensitiveSection data={data} onOpenRecords={onOpenRecords} />
         <EuiSpacer size="l" />
@@ -589,7 +690,7 @@ function CallerNet({ caller }: { caller: Caller }) {
       <Mono>{caller.ip}</Mono>
       <div className="b89Analysis__net">
         <DataZone>
-          {caller.country ?? '??'} · {caller.asn ? `AS${caller.asn} ` : ''}
+          <CountryMark country={caller.country} /> · {caller.asn ? `AS${caller.asn} ` : ''}
           {caller.asnName ?? 'ASN desconocido'}
         </DataZone>{' '}
         <HostingBadge hosting={caller.hosting} />
@@ -598,19 +699,120 @@ function CallerNet({ caller }: { caller: Caller }) {
   );
 }
 
+function CountryMark({ country }: { country: string | null }) {
+  const code = country?.trim().toUpperCase() ?? '';
+  if (!code) return <span className="b89Analysis__countryMark">País desconocido</span>;
+
+  // Cloudflare suele enviar ISO 3166-1 alpha-2; solo esos códigos se convierten en bandera.
+  const isAlpha2 = /^[A-Z]{2}$/.test(code);
+  const flag = isAlpha2
+    ? String.fromCodePoint(...[...code].map((letter) => 0x1f1e6 + letter.charCodeAt(0) - 65))
+    : null;
+  let name = country!.trim();
+  const intlWithDisplayNames = Intl as typeof Intl & {
+    DisplayNames?: new (
+      locales?: string | string[],
+      options?: { type: 'region' },
+    ) => { of: (region: string) => string | undefined };
+  };
+  if (isAlpha2 && typeof intlWithDisplayNames.DisplayNames === 'function') {
+    try {
+      name = new intlWithDisplayNames.DisplayNames(['es'], { type: 'region' }).of(code) ?? code;
+    } catch {
+      name = code;
+    }
+  }
+  const label = isAlpha2 ? `${name} (${code})` : name;
+  return (
+    <span className="b89Analysis__countryMark" aria-label={`País: ${label}`}>
+      {flag && <span className="b89Analysis__flag" aria-hidden="true">{flag}</span>}
+      {label}
+    </span>
+  );
+}
+
 const keys = (buckets: ReadonlyArray<{ key: string; count: number }>) =>
   buckets.map((bucket) => `${bucket.key} (${formatCount(bucket.count)})`).join(', ');
 
 function MoneySection({
+  basePath,
   data,
   onOpenRecords,
+  onlyUnallowlisted = false,
 }: {
+  basePath: string;
   data: CloudflareAnalysis;
   onOpenRecords: OpenRecords;
+  onlyUnallowlisted?: boolean;
 }) {
+  const { can } = useConsole();
+  const canReadAllowlist = can(CAPABILITIES.allowlistRead);
+  const canReview = can(CAPABILITIES.alertsTriage) && canReadAllowlist;
+  const [reviews, setReviews] = useState<readonly CloudflareIpReview[]>([]);
+  const [allowlistEntries, setAllowlistEntries] = useState<readonly AllowlistEntry[]>([]);
+  const [reviewError, setReviewError] = useState(false);
+  const [reviewsLoading, setReviewsLoading] = useState(canReview);
+  const [allowlistError, setAllowlistError] = useState(false);
+  const [allowlistLoading, setAllowlistLoading] = useState(canReadAllowlist);
+  const [callerFilter, setCallerFilter] = useState('');
+  const [selectedCaller, setSelectedCaller] = useState<MoneyCaller | null>(null);
+  useEffect(() => {
+    if (!canReadAllowlist) {
+      setReviewsLoading(false);
+      setAllowlistLoading(false);
+      return undefined;
+    }
+    const controller = new AbortController();
+    setReviewsLoading(canReview);
+    setReviewError(false);
+    setAllowlistError(false);
+    setAllowlistLoading(true);
+    fetchCloudflareAllowlist(basePath, controller.signal).then(
+      (allowlist) => {
+        setAllowlistEntries(allowlist.entries);
+        setAllowlistLoading(false);
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setAllowlistError(true);
+          setAllowlistLoading(false);
+        }
+      },
+    );
+    if (canReview) {
+      fetchCloudflareIpReviews(basePath, controller.signal).then(
+        setReviews,
+        () => {
+          if (!controller.signal.aborted) setReviewError(true);
+        },
+      ).finally(() => {
+        if (!controller.signal.aborted) setReviewsLoading(false);
+      });
+    }
+    return () => controller.abort();
+  }, [basePath, canReadAllowlist, canReview, data.generatedAt]);
+  const saveReview = (review: CloudflareIpReview) => {
+    setReviews((current) => [review, ...current.filter((entry) => entry.ip !== review.ip)]);
+  };
   const columns = moneyColumns(data.money.histogram, data.money.interval);
   const labelEvery = Math.max(1, Math.ceil(columns.length / 8));
   const total = data.money.totals.backoffice + data.money.totals.integration;
+  const visibleCallers = data.money.callers.filter((caller) => {
+    const needle = callerFilter.trim().toLocaleLowerCase();
+    const review = reviews.find((item) => item.ip === caller.ip);
+    return (
+      (!onlyUnallowlisted || lookupIp(allowlistEntries, caller.ip).state === 'none') &&
+      (!needle ||
+        [
+          caller.ip,
+          allowlistLabel(caller.ip, allowlistEntries, canReadAllowlist),
+          review?.state ?? '',
+          review?.comment ?? '',
+          ...caller.hosts.map((item) => item.key),
+          ...caller.endpoints.map((item) => item.key),
+        ].some((value) => value.toLocaleLowerCase().includes(needle)))
+    );
+  });
   return (
     <section className="b89Analysis__section" aria-labelledby="b89-an-money">
       <SectionTitle
@@ -625,9 +827,29 @@ function MoneySection({
         transacciones de saldo, operaciones MTC, cambio masivo de órdenes, payin, tipo de cambio
         manual y cualquier POST/PUT/PATCH/DELETE en /backoffice/. Sombreado: 22:00–06:00 (Lima).
       </p>
+      {reviewError && (
+        <EuiCallOut
+          color="warning"
+          iconType="alert"
+          size="s"
+          title="No se pudo cargar el estado de revisión de las IPs."
+        />
+      )}
+      {reviewsLoading && (
+        <p className="b89Analysis__sub" role="status">Cargando la clasificación vigente de las IPs…</p>
+      )}
+      {onlyUnallowlisted && allowlistError && (
+        <EuiCallOut
+          color="danger"
+          iconType="alert"
+          size="s"
+          title="No se pudo comprobar la lista blanca; no se muestran IPs como no registradas. Vuelve a intentarlo."
+        />
+      )}
+      {onlyUnallowlisted && allowlistLoading && <EuiLoadingContent lines={4} />}
       {total === 0 ? (
         <p className="b89Analysis__empty">Ninguna llamada de dinero en el rango.</p>
-      ) : (
+      ) : !onlyUnallowlisted || (!allowlistLoading && !allowlistError) ? (
         <div className="b89Traffic__panel">
           <div className="b89Trend__toolbar">
             <span className="b89Analysis__sub">
@@ -686,36 +908,107 @@ function MoneySection({
             ))}
           </div>
         </div>
+      ) : null}
+      {onlyUnallowlisted && !allowlistLoading && !allowlistError && visibleCallers.length === 0 && (
+        <p className="b89Analysis__empty">No hay IPs de pagos fuera de la lista blanca en este rango.</p>
       )}
-      {data.money.callers.length > 0 && (
-        <div className="b89Analysis__tableWrap">
-          <table className="b89Analysis__table">
+      {data.money.callers.length > 0 && (!onlyUnallowlisted || (!allowlistLoading && !allowlistError)) && (
+        <>
+          {data.money.callersTruncated && (
+            <EuiCallOut
+              color="warning"
+              iconType="alert"
+              size="s"
+              title="Se muestran las primeras 1.000 IPs; esta consulta tiene más resultados. Acota el rango para revisar el resto."
+            />
+          )}
+          <div className="b89Trend__toolbar">
+            <EuiFieldText
+              aria-label="Buscar IP, host o endpoint"
+              placeholder="Buscar IP, host o endpoint"
+              value={callerFilter}
+              onChange={(event) => setCallerFilter(event.target.value)}
+              compressed
+            />
+            <EuiButton
+              size="s"
+              iconType="download"
+              onClick={() =>
+                downloadMoneyIpInventory(data, reviews, allowlistEntries, visibleCallers, canReadAllowlist)
+              }
+            >
+              Descargar CSV ({visibleCallers.length} IPs)
+            </EuiButton>
+          </div>
+          <p className="b89Analysis__sub">
+            {visibleCallers.length} {onlyUnallowlisted ? 'IPs fuera de la lista blanca' : `de ${data.money.callers.length} IPs con actividad`} en el rango. El conteo son registros de Cloudflare y puede estar muestreado. La clasificación es independiente de la allowlist: marcar una IP aquí no la agrega ni la quita de ella.
+          </p>
+          <div className="b89Analysis__tableWrap">
+          <table className="b89Analysis__table" data-payment-ip-table={onlyUnallowlisted || undefined}>
             <thead>
               <tr>
-                <th scope="col">Quién llama</th>
-                <th scope="col">Canal</th>
-                <th scope="col">Endpoints</th>
-                <th scope="col" className="b89Analysis__num">
-                  Registros
-                </th>
-                <th scope="col">Estados</th>
-                <th scope="col">User-Agent</th>
-                <th scope="col">Señales</th>
+                {onlyUnallowlisted ? (
+                  <>
+                    <th scope="col">IP y red</th>
+                    <th scope="col">Pagos y rutas</th>
+                    <th scope="col" className="b89Analysis__num">Registros</th>
+                    <th scope="col">Lista blanca</th>
+                    <th scope="col">Estado SOC</th>
+                    <th scope="col">Señales</th>
+                  </>
+                ) : (
+                  <>
+                    <th scope="col">Quién llama</th>
+                    <th scope="col">Canal</th>
+                    <th scope="col">Titular registrado</th>
+                    <th scope="col">Endpoints</th>
+                    <th scope="col" className="b89Analysis__num">Registros</th>
+                    <th scope="col">Estados</th>
+                    <th scope="col">User-Agent</th>
+                    <th scope="col">Estado IP</th>
+                    <th scope="col">Señales</th>
+                  </>
+                )}
                 <th scope="col" />
               </tr>
             </thead>
             <tbody>
-              {data.money.callers.map((caller) => (
+              {visibleCallers.map((caller) => (
                 <MoneyCallerRow
                   key={caller.ip}
                   caller={caller}
                   data={data}
+                  basePath={basePath}
+                  canReview={canReview && !reviewsLoading && !reviewError}
+                  review={reviews.find((item) => item.ip === caller.ip)}
+                  allowlistEntries={allowlistEntries}
+                  canReadAllowlist={canReadAllowlist}
+                  onlyUnallowlisted={onlyUnallowlisted}
+                  reviewStatusAvailable={canReview && !reviewsLoading && !reviewError}
+                  onReviewSaved={saveReview}
+                  onInspect={setSelectedCaller}
                   onOpenRecords={onOpenRecords}
                 />
               ))}
             </tbody>
           </table>
-        </div>
+          </div>
+        </>
+      )}
+      {onlyUnallowlisted && selectedCaller && (
+        <PaymentIpFlyout
+          caller={selectedCaller}
+          data={data}
+          basePath={basePath}
+          allowlistEntries={allowlistEntries}
+          canReadAllowlist={canReadAllowlist}
+          canReview={canReview && !reviewsLoading && !reviewError}
+          reviewStatusAvailable={canReview && !reviewsLoading && !reviewError}
+          review={reviews.find((item) => item.ip === selectedCaller.ip)}
+          onReviewSaved={saveReview}
+          onOpenRecords={onOpenRecords}
+          onClose={() => setSelectedCaller(null)}
+        />
       )}
     </section>
   );
@@ -724,35 +1017,97 @@ function MoneySection({
 function MoneyCallerRow({
   caller,
   data,
+  basePath,
+  canReview,
+  review,
+  allowlistEntries,
+  canReadAllowlist,
+  onlyUnallowlisted,
+  reviewStatusAvailable,
+  onReviewSaved,
+  onInspect,
   onOpenRecords,
 }: {
   caller: MoneyCaller;
   data: CloudflareAnalysis;
+  basePath: string;
+  canReview: boolean;
+  review: CloudflareIpReview | undefined;
+  allowlistEntries: readonly AllowlistEntry[];
+  canReadAllowlist: boolean;
+  onlyUnallowlisted: boolean;
+  reviewStatusAvailable: boolean;
+  onReviewSaved: (review: CloudflareIpReview) => void;
+  onInspect: (caller: MoneyCaller) => void;
   onOpenRecords: OpenRecords;
 }) {
   return (
     <tr className="b89Analysis__row" data-new={caller.newCaller === true}>
       <td>
-        <CallerNet caller={caller} />
-      </td>
-      <td>{caller.channel === 'mixed' ? 'Mixto' : CHANNEL_LABEL[caller.channel]}</td>
-      <td>
-        <DataZone>{keys(caller.endpoints)}</DataZone>
-      </td>
-      <td className="b89Analysis__num">{formatCount(caller.count)}</td>
-      <td>{keys(caller.statuses)}</td>
-      <td>
-        <DataZone>{truncate(caller.userAgents[0]?.key ?? null, 48)}</DataZone>
-      </td>
-      <td>
-        {caller.newCaller && <EuiBadge color="danger">Nueva en {BASELINE_DAYS} días</EuiBadge>}
-        {caller.offHours > 0 && (
-          <EuiBadge color="warning">Fuera de horario · {formatCount(caller.offHours)}</EuiBadge>
-        )}
-        {caller.newCaller === false && caller.offHours === 0 && (
-          <span className="b89Analysis__sub">Habitual</span>
+        {onlyUnallowlisted ? (
+          <button
+            type="button"
+            className="b89IpDetailLink"
+            onClick={() => onInspect(caller)}
+            aria-label={`Ver actividad y detalles de la IP ${caller.ip}`}
+          >
+            <CallerNet caller={caller} />
+          </button>
+        ) : (
+          <CallerNet caller={caller} />
         )}
       </td>
+      {onlyUnallowlisted ? (
+        <>
+          <td><DataZone>{keys(caller.endpoints)}</DataZone></td>
+          <td className="b89Analysis__num">{formatCount(caller.count)}</td>
+          <td>
+            <EuiToolTip content="No se encontró esta IP en la lista blanca configurada. Esto no indica por sí solo que sea maliciosa.">
+              <EuiBadge color="warning">No registrada</EuiBadge>
+            </EuiToolTip>
+          </td>
+          <td>
+            {review ? (
+              <EuiBadge color={review.expired ? 'warning' : review.state === 'suspicious' ? 'danger' : review.state === 'legitimate' ? 'success' : 'hollow'}>
+                {review.expired ? 'Vencida' : review.state === 'legitimate' ? 'Legítima' : review.state === 'suspicious' ? 'Sospechosa' : 'En revisión'}
+              </EuiBadge>
+            ) : reviewStatusAvailable ? (
+              <EuiBadge color="hollow">Sin clasificar</EuiBadge>
+            ) : (
+              <EuiBadge color="warning">No disponible</EuiBadge>
+            )}
+          </td>
+          <td>
+            {caller.newCaller && <EuiBadge color="danger">IP nueva</EuiBadge>}{' '}
+            {caller.offHours > 0 && <EuiBadge color="warning">Fuera de horario</EuiBadge>}
+            {!caller.newCaller && caller.offHours === 0 && <span className="b89Analysis__sub">Habitual</span>}
+          </td>
+        </>
+      ) : (
+        <>
+          <td>{caller.channel === 'mixed' ? 'Mixto' : CHANNEL_LABEL[caller.channel]}</td>
+          <td>{allowlistLabel(caller.ip, allowlistEntries, canReadAllowlist)}</td>
+          <td><DataZone>{keys(caller.endpoints)}</DataZone></td>
+          <td className="b89Analysis__num">{formatCount(caller.count)}</td>
+          <td>{keys(caller.statuses)}</td>
+          <td><DataZone>{truncate(caller.userAgents[0]?.key ?? null, 48)}</DataZone></td>
+          <td>
+          <IpReviewEditor
+            basePath={basePath}
+            ip={caller.ip}
+            canReview={canReview}
+            review={review}
+            reviewStatusAvailable={reviewStatusAvailable}
+            onSaved={onReviewSaved}
+          />
+          </td>
+          <td>
+            {caller.newCaller && <EuiBadge color="danger">Nueva en {BASELINE_DAYS} días</EuiBadge>}
+            {caller.offHours > 0 && <EuiBadge color="warning">Fuera de horario · {formatCount(caller.offHours)}</EuiBadge>}
+            {caller.newCaller === false && caller.offHours === 0 && <span className="b89Analysis__sub">Habitual</span>}
+          </td>
+        </>
+      )}
       <td>
         <RecordsButton
           link={{ from: data.from, to: data.to, ip: caller.ip }}
@@ -760,6 +1115,301 @@ function MoneyCallerRow({
         />
       </td>
     </tr>
+  );
+}
+
+function PaymentIpFlyout({
+  caller,
+  data,
+  basePath,
+  allowlistEntries,
+  canReadAllowlist,
+  canReview,
+  reviewStatusAvailable,
+  review,
+  onReviewSaved,
+  onOpenRecords,
+  onClose,
+}: {
+  caller: MoneyCaller;
+  data: CloudflareAnalysis;
+  basePath: string;
+  allowlistEntries: readonly AllowlistEntry[];
+  canReadAllowlist: boolean;
+  canReview: boolean;
+  reviewStatusAvailable: boolean;
+  review: CloudflareIpReview | undefined;
+  onReviewSaved: (review: CloudflareIpReview) => void;
+  onOpenRecords: OpenRecords;
+  onClose: () => void;
+}) {
+  const channel = caller.channel === 'mixed' ? 'Mixto' : CHANNEL_LABEL[caller.channel];
+  const network = `${caller.country ?? 'País desconocido'}${caller.asn ? ` · AS${caller.asn}` : ''}${caller.asnName ? ` · ${caller.asnName}` : ''}`;
+  return (
+    <EuiFlyout
+      aria-labelledby="b89-payment-ip-title"
+      onClose={onClose}
+      side="right"
+      size="m"
+      ownFocus
+    >
+      <EuiFlyoutHeader hasBorder>
+        <EuiTitle size="s">
+          <h2 id="b89-payment-ip-title">Actividad de la IP</h2>
+        </EuiTitle>
+        <p className="b89Analysis__sub"><Mono>{caller.ip}</Mono></p>
+      </EuiFlyoutHeader>
+      <EuiFlyoutBody>
+        <div className="b89IpDetail">
+          <EuiBadge color="warning">No figura en la lista blanca</EuiBadge>
+          <p className="b89Analysis__sub">
+            No se encontró esta IP en las direcciones registradas. Eso requiere confirmar quién la usa; por sí solo no demuestra actividad maliciosa ni bloquea operaciones.
+          </p>
+          <dl className="b89IpDetail__facts">
+            <div><dt>Actividad observada</dt><dd>{formatCount(caller.count)} registros</dd></div>
+            <div><dt>Canal</dt><dd>{channel}</dd></div>
+            <div><dt>País y red</dt><dd>{network}</dd></div>
+            <div><dt>Fuera de horario</dt><dd>{formatCount(caller.offHours)} registros (22:00–06:00, Lima)</dd></div>
+            <div><dt>Estado en SOC</dt><dd>{review ? (review.expired ? 'Revisión vencida' : review.state === 'legitimate' ? 'Legítima' : review.state === 'suspicious' ? 'Sospechosa' : 'En revisión') : reviewStatusAvailable ? 'Sin clasificar' : 'No disponible'}</dd></div>
+            <div><dt>Lista blanca</dt><dd>{allowlistLabel(caller.ip, allowlistEntries, canReadAllowlist)}</dd></div>
+          </dl>
+          <section className="b89IpDetail__section">
+            <h3>Endpoints de pago</h3>
+            <PaymentIpBucketList items={caller.endpoints} empty="Sin rutas disponibles." />
+          </section>
+          <section className="b89IpDetail__section">
+            <h3>Hosts</h3>
+            <PaymentIpBucketList items={caller.hosts} empty="Sin hosts disponibles." />
+          </section>
+          <section className="b89IpDetail__section">
+            <h3>Respuestas HTTP y User-Agent</h3>
+            <p><strong>Respuestas:</strong></p>
+            <PaymentIpBucketList items={caller.statuses} empty="Sin dato." />
+            <p><strong>Navegadores y servicios:</strong></p>
+            <PaymentIpBucketList items={caller.userAgents} empty="Sin dato." />
+          </section>
+          <section className="b89IpDetail__section" aria-label="Clasificación del SOC">
+            <h3>Clasificación del SOC</h3>
+            <p>El estado queda registrado con motivo y vencimiento. No cambia la lista blanca ni cierra alertas.</p>
+            <IpReviewEditor
+              basePath={basePath}
+              ip={caller.ip}
+              canReview={canReview}
+              review={review}
+              reviewStatusAvailable={reviewStatusAvailable}
+              onSaved={onReviewSaved}
+              openByDefault
+            />
+          </section>
+          <EuiButtonEmpty
+            size="s"
+            iconType="list"
+            onClick={() => onOpenRecords({ from: data.from, to: data.to, ip: caller.ip })}
+          >
+            Ver registros de esta IP
+          </EuiButtonEmpty>
+        </div>
+      </EuiFlyoutBody>
+    </EuiFlyout>
+  );
+}
+
+function PaymentIpBucketList({
+  items,
+  empty,
+}: {
+  items: ReadonlyArray<{ key: string; count: number }>;
+  empty: string;
+}) {
+  if (items.length === 0) return <p>{empty}</p>;
+  return (
+    <ul className="b89IpDetail__list">
+      {items.map((item) => (
+        <li key={item.key}><span>{item.key}</span><span>{formatCount(item.count)}</span></li>
+      ))}
+    </ul>
+  );
+}
+
+function allowlistLabel(
+  ip: string,
+  entries: readonly AllowlistEntry[],
+  available = true,
+): string {
+  if (!available) return 'Sin permiso para comparar con la lista blanca';
+  const result = lookupIp(entries, ip);
+  if (result.state === 'found') {
+    return result.owners
+      .map(({ entry, environment }) => `${entry.name} · ${STATUS_LABEL[entry.status]} · ${environment}`)
+      .join('; ');
+  }
+  return result.state === 'none' ? 'No registrada' : 'Sin dato de titular';
+}
+
+function downloadMoneyIpInventory(
+  data: CloudflareAnalysis,
+  reviews: readonly CloudflareIpReview[],
+  allowlistEntries: readonly AllowlistEntry[],
+  callers: readonly MoneyCaller[] = data.money.callers,
+  allowlistAvailable = true,
+): void {
+  const reviewByIp = new Map(reviews.map((review) => [review.ip, review]));
+  const headers = [
+    'IP', 'Registros observados', 'Primera vez UTC', 'Última vez UTC', 'País', 'ASN',
+    'Canal', 'Hosts', 'Endpoints', 'Estados HTTP', 'Titular en allowlist', 'Estado SOC',
+    'Motivo de revisión', 'Vence revisión',
+  ];
+  const lines = [headers.map(csvCell).join(',')];
+  for (const caller of callers) {
+    const review = reviewByIp.get(caller.ip);
+    lines.push([
+      caller.ip,
+      caller.count,
+      caller.firstSeen,
+      caller.lastSeen,
+      caller.country,
+      caller.asnName ?? caller.asn,
+      caller.channel === 'mixed' ? 'Mixto' : CHANNEL_LABEL[caller.channel],
+      caller.hosts.map(({ key, count }) => `${key} (${count})`).join('; '),
+      caller.endpoints.map(({ key, count }) => `${key} (${count})`).join('; '),
+      caller.statuses.map(({ key, count }) => `${key} (${count})`).join('; '),
+      allowlistLabel(caller.ip, allowlistEntries, allowlistAvailable),
+      review ? (review.expired ? 'Vencida' : review.state) : 'Sin clasificar',
+      review?.comment,
+      review?.expiresAt,
+    ].map(csvCell).join(','));
+  }
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}\r\n`], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `ips-pagos-cloudflare-${data.from.slice(0, 10)}-${data.to.slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+const IP_REVIEW_STATES = [
+  { value: 'investigating', text: 'Investigar' },
+  { value: 'legitimate', text: 'Legítima' },
+  { value: 'suspicious', text: 'Sospechosa' },
+] as const;
+
+function IpReviewEditor({
+  basePath,
+  ip,
+  canReview,
+  review,
+  reviewStatusAvailable,
+  onSaved,
+  openByDefault = false,
+}: {
+  basePath: string;
+  ip: string;
+  canReview: boolean;
+  review: CloudflareIpReview | undefined;
+  reviewStatusAvailable: boolean;
+  onSaved: (review: CloudflareIpReview) => void;
+  openByDefault?: boolean;
+}) {
+  const [open, setOpen] = useState(openByDefault);
+  const [state, setState] = useState<CloudflareIpReview['state']>(review?.state ?? 'investigating');
+  const [comment, setComment] = useState(review?.comment ?? '');
+  const [days, setDays] = useState('30');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setState(review?.state ?? 'investigating');
+    setComment(review?.comment ?? '');
+  }, [review?.ip, review?.revision]);
+  const labels: Record<CloudflareIpReview['state'], string> = {
+    legitimate: 'Legítima',
+    investigating: 'Investigar',
+    suspicious: 'Sospechosa',
+  };
+  const color = review?.expired
+    ? 'warning'
+    : review?.state === 'suspicious'
+      ? 'danger'
+      : review?.state === 'legitimate'
+        ? 'success'
+        : 'accent';
+  const save = async () => {
+    const expiryDays = Number(days);
+    if (comment.trim().length < 2 || !Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 90) {
+      setError('Escribe el motivo y elige una vigencia entre 1 y 90 días.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await saveCloudflareIpReview(basePath, {
+        ip,
+        state,
+        comment: comment.trim(),
+        expectedRevision: review?.revision ?? 0,
+        expiresAt: new Date(Date.now() + expiryDays * 86_400_000).toISOString(),
+      });
+      onSaved(saved);
+      setOpen(false);
+    } catch {
+      setError('No se guardó. Revisa tu permiso o vuelve a cargar el estado para resolver un cambio simultáneo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="b89IpReview">
+      {review ? (
+        <EuiToolTip content={`${review.comment} · vence ${limaTime(review.expiresAt)}`}>
+          <EuiBadge color={color}>{review.expired ? 'Vencida' : labels[review.state]}</EuiBadge>
+        </EuiToolTip>
+      ) : reviewStatusAvailable ? (
+        <EuiBadge color="hollow">Sin clasificar</EuiBadge>
+      ) : (
+        <EuiBadge color="warning">Estado no disponible</EuiBadge>
+      )}
+      {canReview && (
+        <>
+          <EuiButtonEmpty size="xs" flush="left" onClick={() => setOpen((value) => !value)}>
+            {review ? 'Actualizar estado' : 'Revisar IP'}
+          </EuiButtonEmpty>
+          {open && (
+            <div className="b89IpReview__form">
+              <EuiSelect
+                aria-label={`Estado de revisión para ${ip}`}
+                options={[...IP_REVIEW_STATES]}
+                value={state}
+                onChange={(event) => setState(event.target.value as CloudflareIpReview['state'])}
+                compressed
+              />
+              <EuiFieldText
+                aria-label={`Motivo de revisión para ${ip}`}
+                placeholder="Motivo requerido"
+                value={comment}
+                onChange={(event) => setComment(event.target.value)}
+                compressed
+              />
+              <EuiFieldText
+                aria-label={`Vigencia en días para ${ip}`}
+                type="number"
+                min={1}
+                max={90}
+                value={days}
+                onChange={(event) => setDays(event.target.value)}
+                compressed
+              />
+              <EuiButton size="s" isLoading={saving} onClick={() => void save()}>
+                Guardar estado
+              </EuiButton>
+              <p className="b89Analysis__sub">La clasificación no cambia la whitelist ni cierra alertas.</p>
+              {error && <EuiCallOut color="danger" iconType="alert" size="s" title={error} />}
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

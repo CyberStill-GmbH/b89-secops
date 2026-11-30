@@ -324,6 +324,8 @@ export interface TrafficResponse {
   readonly nextCursor: string | null;
   /** Solo en la primera página. */
   readonly aggregations: TrafficAggregations | null;
+  /** Los registros se cargaron, pero el límite del clúster omitió gráfico y métricas. */
+  readonly aggregationWarning?: 'bucket_limit';
   /** Algún shard falló o se agotó el tiempo: los datos pueden estar incompletos. */
   readonly partial: boolean;
 }

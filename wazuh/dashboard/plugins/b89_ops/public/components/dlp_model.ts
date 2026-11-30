@@ -152,8 +152,8 @@ export function endpointHealth(endpoint: DlpEndpoint): EndpointHealth {
 export const HEALTH_LABEL: Record<EndpointHealth, string> = {
   ok: 'Protegido',
   updating: 'Aplicando cambios',
-  offline: 'Sin conexión',
-  never: 'Nunca se conectó',
+  offline: 'Ferrispector sin señal',
+  never: 'Sin primer contacto',
   reinstall: 'Reinstalar',
   revoked: 'Revocado',
 };
@@ -171,8 +171,8 @@ export const HEALTH_TONE: Record<EndpointHealth, 'success' | 'primary' | 'warnin
 export const HEALTH_ACTION: Record<EndpointHealth, string | null> = {
   ok: null,
   updating: null,
-  offline: 'Revisa que el equipo esté encendido y con red.',
-  never: 'Revisa que el equipo esté encendido y con red.',
+  offline: 'Ferrispector no se comunica con la consola de protección de datos. Esto no confirma que el equipo esté apagado; revisa que Ferrispector siga ejecutándose y pueda acceder a la consola B89.',
+  never: 'Ferrispector todavía no ha enviado su primer contacto. Confirma que la instalación terminó y que puede acceder a la consola B89.',
   reinstall: 'Revoca este equipo y vuelve a conectarlo con una clave nueva.',
   revoked: null,
 };

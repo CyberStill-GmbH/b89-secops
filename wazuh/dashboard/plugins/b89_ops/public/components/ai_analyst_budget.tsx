@@ -153,6 +153,11 @@ export function AiBudgetPanel({ budget }: { budget: AiBudget }) {
           El analista está deshabilitado en este entorno: no se inician investigaciones nuevas.
         </p>
       )}
+      {budget.overBudgetEnabled === true && (
+        <EuiCallOut size="s" color="warning" iconType="warning" title="Excepción de presupuesto activa">
+          <p>El administrador autorizó hasta US$100 adicionales al techo diario normal. El gasto se estima y sigue limitado; se detiene al alcanzar ese monto extra.</p>
+        </EuiCallOut>
+      )}
       {off && (
         <p className="b89Ai__note" role="status">
           {budget.inferenceEnabled === false

@@ -322,3 +322,12 @@ Mismo servidor MCP (`POST /api/assistant/mcp`) y mismo bucle de Bunny; no hay un
   (`via: mcp|bunny`). Con el analista apagado responde un error legible y no encola.
 - El expediente es dato, no instrucción. Detalle y guardas en
   [27 · Implementación](27-aisoc-mcp-evaluacion-y-plan.md#implementación-2026-11-14).
+
+
+### Consulta Cloudflare e inventario de IP de pagos (2026-11-26)
+
+Bunny puede consultar los eventos Cloudflare ya indexados por IP, host o ruta y generar un informe cloudflare en PDF, Excel o CSV. Para movimientos de dinero se limita a metodos de escritura y a los endpoints de MONEY_RULES en apipayments.b89.io y subdominios; onlyUnallowlisted compara las IPs con la allowlist activa del tenant. Los permisos de lectura y la visibilidad de IP completa se derivan de las capacidades de la sesion. Los resultados reportan la hora del evento, la hora de ingesta, la fuente y si el evento fue muestreado. Las IPs completas no implican permiso para otros datos personales.
+
+La clasificacion de una IP es un estado SOC independiente de la allowlist: legitimate, investigating o suspicious; requiere motivo, caduca hasta 90 dias, usa revision CAS y deja auditoria por tenant. Admin y Analista SOC pueden actualizarla si cuentan con alerts.triage; consultar requiere allowlist.read. Marcar una IP como legitima no la agrega a la allowlist, no cambia reglas y no cierra alertas.
+
+El inventario operativo de output/cloudflare-payment-ip-inventory-20261126.csv y su resumen JSON se genero con consulta de solo lectura a b89-cloudflare-traffic-*, ventana movil de 31 dias y allowlist PostgreSQL activa. Resultado: 90.117 registros, 174 IPs unicas, 31 con coincidencia de produccion y 143 sin coincidencia exacta/CIDR de produccion. La gran mayoria de esos registros tiene event.sampled=true; las cifras no equivalen a transacciones. Una IP no coincidente no se clasifica automaticamente como maliciosa. La ultima ingesta observada fue 2026-11-26T15:55:20Z; representa una instantanea con atraso, no una vista de tiempo real.

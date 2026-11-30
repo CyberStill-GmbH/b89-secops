@@ -74,12 +74,13 @@ export const FILTER_LABEL: Readonly<Record<FilterKey, string>> = {
  * Pestañas de la vista: «Análisis» (por defecto), «Registros» (la tabla de eventos) y «Lista
  * blanca» (quién puede llamar a la API de pagos; solo con `allowlist.read`).
  */
-export const TRAFFIC_TABS = ['analisis', 'registros', 'lista-blanca'] as const;
+export const TRAFFIC_TABS = ['analisis', 'registros', 'pagos-sin-allowlist', 'lista-blanca'] as const;
 export type TrafficTab = (typeof TRAFFIC_TABS)[number];
 
 export const TRAFFIC_TAB_LABEL: Readonly<Record<TrafficTab, string>> = {
   analisis: 'Análisis',
   registros: 'Registros',
+  'pagos-sin-allowlist': 'IPs de pagos fuera de lista blanca',
   'lista-blanca': 'Lista blanca',
 };
 

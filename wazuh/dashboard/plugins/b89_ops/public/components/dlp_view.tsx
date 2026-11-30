@@ -213,7 +213,7 @@ export function FleetStatus({
     const { counts } = summary;
     if (counts.ok) parts.push({ key: 'ok', tone: 'success', text: `${counts.ok} ${counts.ok === 1 ? 'protegido' : 'protegidos'}` });
     if (counts.updating) parts.push({ key: 'updating', tone: 'primary', text: `${counts.updating} aplicando cambios` });
-    if (counts.offline + counts.never) parts.push({ key: 'offline', tone: 'warning', text: `${counts.offline + counts.never} sin conexión` });
+    if (counts.offline + counts.never) parts.push({ key: 'offline', tone: 'warning', text: `${counts.offline + counts.never} sin señal de Ferrispector` });
     if (counts.reinstall) parts.push({ key: 'reinstall', tone: 'danger', text: `${counts.reinstall} por reinstalar` });
   }
   return (

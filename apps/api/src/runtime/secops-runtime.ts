@@ -133,6 +133,10 @@ import type { EventsReader } from './events-reader.js';
 import { evaluateMonitor, type SourceHealthMonitor } from './source-health.js';
 import type { DlpPolicyStore } from './dlp-policy-store.js';
 import { InMemoryAllowlistStore, type AllowlistStore } from './allowlist-store.js';
+import {
+  InMemoryCloudflareIpReviewStore,
+  type CloudflareIpReviewStore,
+} from './cloudflare-ip-review-store.js';
 import type { SourceSignalsService } from './source-signals.js';
 import type { RoleGrantsConfig } from '@b89/configuration';
 import type { DirectoryDiagnostic, DirectoryStore, RoleAdministration } from '@b89/access';
@@ -379,6 +383,8 @@ export interface RuntimeOptions {
   readonly dlpPolicyStore?: DlpPolicyStore;
   /** Lista blanca de la API de pagos; sin PostgreSQL se usa una en memoria. */
   readonly allowlistStore?: AllowlistStore;
+  /** Revisión manual de IPs Cloudflare, separada de la whitelist. */
+  readonly cloudflareIpReviewStore?: CloudflareIpReviewStore;
   /** Token con el que el sincronizador del colector de Cloudflare lee la lista (`B89_ALLOWLIST_FEED_TOKEN`). */
   readonly allowlistFeedToken?: string;
   /** Padrón del grupo de admisión (fase 3); sin él, la sincronización está deshabilitada. */
@@ -727,6 +733,14 @@ export class SecOpsRuntime {
     if (this.options.allowlistStore) return this.options.allowlistStore;
     this.fallbackAllowlist ??= new InMemoryAllowlistStore();
     return this.fallbackAllowlist;
+  }
+
+  private fallbackCloudflareIpReviewStore: CloudflareIpReviewStore | undefined;
+
+  public get cloudflareIpReviewStore(): CloudflareIpReviewStore {
+    if (this.options.cloudflareIpReviewStore) return this.options.cloudflareIpReviewStore;
+    this.fallbackCloudflareIpReviewStore ??= new InMemoryCloudflareIpReviewStore();
+    return this.fallbackCloudflareIpReviewStore;
   }
 
   public get allowlistFeedToken(): string | undefined {

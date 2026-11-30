@@ -163,12 +163,13 @@ function serializeToolData(
   pseudonymizer: Pseudonymizer,
   maxChars: number,
   citations: readonly Citation[] = [],
+  redactPersonalData = true,
 ): string {
   const limit = Math.max(0, maxChars);
   if (limit === 0) return '';
   if (limit < TOOL_DATA_PREFIX.length + 1) return TOOL_RESULT_OMITTED.slice(0, limit);
   const prefix = TOOL_DATA_PREFIX.slice(0, limit);
-  const json = JSON.stringify(pseudonymizer.maskJson(data)) ?? 'null';
+  const json = JSON.stringify(redactPersonalData ? pseudonymizer.maskJson(data) : data) ?? 'null';
   const idsNotInJson = citations.map(({ id }) => id).filter((id) => !json.includes(id));
   const citationSuffix =
     idsNotInJson.length > 0 ? `\nIDs citables de la API: ${idsNotInJson.join(', ')}` : '';
@@ -435,6 +436,7 @@ export async function runAssistant(options: RunAssistantOptions): Promise<Assist
           pseudonymizer,
           budget,
           execution.outcome.citations,
+          execution.tool.redactPersonalData !== false,
         );
         step = { tool: execution.tool.name, label: execution.label, ok: true };
         for (const citation of execution.outcome.citations ?? []) {

@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   buildDigest,
+  ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD,
   DEFAULT_ANALYST_SETTINGS,
   fingerprintOf,
   InvestigationRunner,
@@ -312,8 +313,11 @@ export class AnalystHost {
   /** Techo diario efectivo (ajustes recortados al despliegue); `null` = sin inferencia. */
   public effectiveCeiling(settings: AnalystSettings): number | null {
     if (!settings.enabled) return null;
-    return clampSettings(settings, this.options.config.dailyCeilingMicroUsd).budget
+    const standard = clampSettings(settings, this.options.config.dailyCeilingMicroUsd).budget
       .dailyCeilingMicroUsd;
+    return standard === null || !settings.budget.overBudgetEnabled
+      ? standard
+      : standard + ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD;
   }
 
   /** Encola (idempotente) una investigación para una alerta del tenant. */

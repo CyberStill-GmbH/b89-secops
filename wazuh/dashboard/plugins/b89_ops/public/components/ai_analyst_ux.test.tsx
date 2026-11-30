@@ -386,7 +386,7 @@ describe('configuración', () => {
     escalation: { minConfidence: 'high', priorities: ['P1'] },
     closeBenign: { maxPriority: 'P4', minHistory: 5 },
     review: { notifyPriorities: ['P1'], notifyOnStatuses: ['failed'] },
-    budget: { dailyCeilingMicroUsd: 2000000, maxOutputTokens: 2000, advancedTierEnabled: false },
+    budget: { dailyCeilingMicroUsd: 2000000, overBudgetEnabled: false, maxOutputTokens: 2000, advancedTierEnabled: false },
     reports: { perRun: true, digest: 'off', digestHourLima: 8 },
     instructions: '',
   };

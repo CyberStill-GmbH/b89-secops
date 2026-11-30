@@ -551,6 +551,7 @@ describe('ajustes del administrador gobiernan el runner', () => {
       settings({
         budget: {
           dailyCeilingMicroUsd: 5_000_000,
+          overBudgetEnabled: false,
           maxOutputTokens: 300,
           advancedTierEnabled: false,
         },
@@ -570,7 +571,7 @@ describe('ajustes del administrador gobiernan el runner', () => {
   it('techo de los ajustes más bajo que el despliegue: manda el más estricto', async () => {
     const { h, job } = await withSettings(
       settings({
-        budget: { dailyCeilingMicroUsd: 10, maxOutputTokens: 1_200, advancedTierEnabled: true },
+        budget: { dailyCeilingMicroUsd: 10, overBudgetEnabled: false, maxOutputTokens: 1_200, advancedTierEnabled: true },
       }),
     );
     expect(calls(h)).toBe(0);

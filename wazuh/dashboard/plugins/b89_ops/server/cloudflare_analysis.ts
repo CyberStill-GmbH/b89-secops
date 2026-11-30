@@ -58,7 +58,7 @@ export interface AnalysisClient extends SearchClient {
 }
 
 export const SESSION_IPS = 150;
-export const MONEY_CALLERS = 60;
+export const MONEY_CALLERS = 1_000;
 export const SENSITIVE_CALLERS = 60;
 export const BASELINE_IPS = 3000;
 export const ANOMALY_ROWS = 200;
@@ -412,6 +412,7 @@ export function assembleAnalysis(
       histogram,
       totals: { backoffice: docs(money, 'backoffice'), integration: docs(money, 'integration') },
       callers,
+      callersTruncated: num(obj(money.callers).sum_other_doc_count) > 0,
     },
     sensitiveReads,
     anomalies,
