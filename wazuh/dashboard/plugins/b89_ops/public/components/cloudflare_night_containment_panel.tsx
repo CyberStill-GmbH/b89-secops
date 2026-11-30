@@ -7,12 +7,8 @@ import {
   EuiBadge,
   EuiButton,
   EuiButtonEmpty,
-  EuiCallOut,
   EuiEmptyPrompt,
-  EuiFlexGroup,
-  EuiFlexItem,
   EuiFormRow,
-  EuiLoadingContent,
   EuiModal,
   EuiModalBody,
   EuiModalFooter,
@@ -24,15 +20,15 @@ import {
   EuiTitle,
 } from '@elastic/eui';
 import {
+  NightContainmentResponse,
   NightLease,
   NightLeaseStatus,
-  getNightContainment,
   releaseNightLease,
 } from '../api/cloudflare_night_containment';
-import { ErrorCallout, Mono, Timestamp, relativeTime, useAsync } from './primitives';
+import { Mono, Timestamp, relativeTime } from './primitives';
 import { useConsole } from './console_context';
 
-const STATUS: Record<
+export const LEASE_STATUS: Record<
   NightLeaseStatus,
   { label: string; color: 'success' | 'warning' | 'danger' | 'hollow' }
 > = {
@@ -46,7 +42,7 @@ const STATUS: Record<
   unknown: { label: 'Revisar en Cloudflare', color: 'danger' },
 };
 
-const OPEN: ReadonlySet<NightLeaseStatus> = new Set([
+export const OPEN_LEASE: ReadonlySet<NightLeaseStatus> = new Set<NightLeaseStatus>([
   'claiming',
   'adding',
   'active',
@@ -57,25 +53,27 @@ const OPEN: ReadonlySet<NightLeaseStatus> = new Set([
 
 function retirementLabel(lease: NightLease): string {
   if (lease.status === 'removed') return `Retirada ${relativeTime(lease.updatedAt)}`;
-  if (!OPEN.has(lease.status)) return '—';
+  if (!OPEN_LEASE.has(lease.status)) return '—';
   return new Date(lease.expiresAt).getTime() > Date.now()
     ? `Se retira ${relativeTime(lease.expiresAt)}`
     : 'Retiro en curso';
 }
 
-/** IPs que la contención nocturna (regla 101517) bloqueó en Cloudflare, con su retiro automático. */
-export function CloudflareNightContainmentPanel() {
+/** Bloqueos vigentes e historial de 72 h, con la liberación anticipada auditada. */
+export function NightLeasesSection({
+  data,
+  onChanged,
+}: {
+  data: NightContainmentResponse;
+  onChanged: () => void;
+}) {
   const { api, can, notifications } = useConsole();
-  const allowedToRead = can('cloudflare.block.read');
-  const state = useAsync(() => getNightContainment(api), [api, allowedToRead]);
   const [selected, setSelected] = useState<NightLease | null>(null);
   const [justification, setJustification] = useState('');
   const [saving, setSaving] = useState(false);
-  const canManage = can('cloudflare.block.manage') && state.data?.canManage === true;
-  const leases = state.data?.leases ?? [];
-  const open = leases.filter((lease) => OPEN.has(lease.status));
-  const history = leases.filter((lease) => !OPEN.has(lease.status));
-  const unknown = open.filter((lease) => lease.status === 'unknown').length;
+  const canManage = can('cloudflare.block.manage') && data.canManage;
+  const open = data.leases.filter((lease) => OPEN_LEASE.has(lease.status));
+  const history = data.leases.filter((lease) => !OPEN_LEASE.has(lease.status));
 
   const confirmRelease = async () => {
     if (!selected || justification.trim().length < 8 || saving) return;
@@ -89,7 +87,7 @@ export function CloudflareNightContainmentPanel() {
       });
       setSelected(null);
       setJustification('');
-      state.reload();
+      onChanged();
     } catch {
       notifications.toasts.add({
         title: 'No se pudo liberar la IP',
@@ -100,15 +98,6 @@ export function CloudflareNightContainmentPanel() {
       setSaving(false);
     }
   };
-
-  if (!allowedToRead) return null;
-  if (state.loading && !state.data) {
-    return (
-      <section className="b89Panel" aria-labelledby="b89-night-title">
-        <EuiLoadingContent lines={3} />
-      </section>
-    );
-  }
 
   const row = (lease: NightLease) => (
     <article
@@ -121,7 +110,9 @@ export function CloudflareNightContainmentPanel() {
           <h3>
             <Mono>{lease.ip}</Mono>
           </h3>
-          <EuiBadge color={STATUS[lease.status].color}>{STATUS[lease.status].label}</EuiBadge>
+          <EuiBadge color={LEASE_STATUS[lease.status].color}>
+            {LEASE_STATUS[lease.status].label}
+          </EuiBadge>
         </div>
         <p className="b89CloudflareBlock__reason">
           Escaneo de rutas sensibles: 15 o más sondeos en 2 minutos (regla 101517).
@@ -177,81 +168,42 @@ export function CloudflareNightContainmentPanel() {
   );
 
   return (
-    <section className="b89Panel" aria-labelledby="b89-night-title">
+    <section className="b89Panel" aria-labelledby="b89-night-leases-title">
       <header className="b89Panel__header">
         <div>
           <EuiTitle size="s">
-            <h2 id="b89-night-title">Contención nocturna (Cloudflare)</h2>
+            <h2 id="b89-night-leases-title">IPs bloqueadas ahora</h2>
           </EuiTitle>
           <EuiText size="xs" color="subdued">
             <p>
-              Entre 20:00 y 08:00 (Lima) B89 bloquea durante 60 min las IP que escanean rutas
-              sensibles; se extiende si siguen atacando, hasta 4 h. Al vencer se retiran solas.
+              Cada bloqueo dura 60 min y se extiende si la IP sigue atacando, hasta 4 h. Al vencer,
+              B89 la retira solo de la lista <Mono>b89_night_auto_block</Mono>.
             </p>
           </EuiText>
         </div>
-        <EuiFlexGroup gutterSize="s" alignItems="center" responsive>
-          <EuiFlexItem grow={false}>
-            <EuiBadge color={state.data?.enabled ? 'success' : 'hollow'}>
-              {state.data?.enabled ? 'Activa' : 'Apagada'}
-            </EuiBadge>
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiBadge color={open.length > 0 ? 'danger' : 'hollow'}>
-              {open.length} {open.length === 1 ? 'IP bloqueada' : 'IPs bloqueadas'}
-            </EuiBadge>
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiButtonEmpty
-              iconType="refresh"
-              size="s"
-              onClick={state.reload}
-              isLoading={state.loading}
-            >
-              Actualizar
-            </EuiButtonEmpty>
-          </EuiFlexItem>
-        </EuiFlexGroup>
       </header>
-
-      {state.error && <ErrorCallout error={state.error} onRetry={state.reload} />}
-      {state.data && !state.data.enabled && (
-        <EuiCallOut color="primary" title="La contención nocturna está apagada" size="s">
-          <p>
-            No se bloquea ninguna IP automáticamente. Se enciende cuando Cloudflare entrega los logs
-            (Logpush), la regla WAF y la lista de exclusiones están verificadas y el SOC habilita la
-            acción.
-          </p>
-        </EuiCallOut>
-      )}
-      {unknown > 0 && (
-        <EuiCallOut color="danger" title={`${unknown} bloqueo(s) en estado incierto`} size="s">
-          <p>
-            Cloudflare no confirmó una operación. B89 no reintenta a ciegas: revisa la lista
-            b89_night_auto_block y, si hace falta, añade la IP a b89_no_auto_block para que deje de
-            bloquearse.
-          </p>
-        </EuiCallOut>
-      )}
-
-      <EuiSpacer size="m" />
-      {state.data?.enabled && open.length === 0 ? (
+      {open.length === 0 ? (
         <EuiEmptyPrompt
           iconType="clock"
           title={<h3>No hay IPs bloqueadas ahora</h3>}
-          body={<p>Los bloqueos automáticos aparecerán aquí con su alerta y la hora de retiro.</p>}
+          body={
+            <p>
+              {data.enabled
+                ? 'Cuando una IP escanee rutas sensibles de noche aparecerá aquí con su alerta y la hora de retiro.'
+                : 'La contención está apagada: no se bloquea ninguna IP automáticamente.'}
+            </p>
+          }
         />
       ) : (
         <div className="b89CloudflareBlocks__list" aria-live="polite">
           {open.map(row)}
         </div>
       )}
-
       {history.length > 0 && (
         <>
           <EuiSpacer size="l" />
           <EuiTitle size="xs">
-            <h3>Últimas 72 horas</h3>
+            <h3>Retiradas en las últimas 72 horas</h3>
           </EuiTitle>
           <EuiSpacer size="s" />
           <div className="b89CloudflareBlocks__list">{history.map(row)}</div>

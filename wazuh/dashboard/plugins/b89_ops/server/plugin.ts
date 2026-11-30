@@ -40,6 +40,12 @@ import {
   parseDlpFindings,
 } from '../common/dlp_findings';
 import {
+  NIGHT_ACTIVITY_ROUTE,
+  emptyNightActivity,
+  nightActivityQuery,
+  parseNightActivity,
+} from '../common/night_containment';
+import {
   INVESTIGATION_ROUTES,
   MAX_QUERY_ENTITIES,
   parseEntityKey,
@@ -328,6 +334,21 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
         }
       },
     );
+
+    // «Contención nocturna»: actividad de ataque en Cloudflare (7 días por hora, Lima) con la
+    // identidad de quien mira. Sin permiso responde «forbidden» y la pantalla lo explica.
+    router.get({ path: NIGHT_ACTIVITY_ROUTE, validate: false }, async (context, _request, response) => {
+      try {
+        const result = await currentUser(context).search({
+          index: 'wazuh-alerts-*',
+          body: nightActivityQuery(),
+        });
+        return response.ok({ body: parseNightActivity(result.body), headers: json });
+      } catch (error) {
+        const readable = readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error';
+        return response.ok({ body: emptyNightActivity(readable), headers: json });
+      }
+    });
 
     // «Tráfico de Cloudflare» → «Análisis»: solo rango y zona; el servidor arma las
     // agregaciones (acotadas) y lee Anomaly Detection con la identidad de quien mira.

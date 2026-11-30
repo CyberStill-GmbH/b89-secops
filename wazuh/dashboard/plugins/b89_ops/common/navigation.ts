@@ -111,6 +111,12 @@ export const NAV_PLACEMENT: Readonly<Record<string, NavPlacement>> = {
     title: 'Cloudflare: actividad y tráfico',
     tooltip: 'Hallazgos del backoffice y pagos; registros HTTP, DNS y WAF, en hora de Lima',
   },
+  'b89-night-containment': {
+    category: 'investigation',
+    order: 19,
+    title: 'Contención nocturna (SOAR)',
+    tooltip: 'IPs que B89 bloquea de noche en Cloudflare, por qué y cuándo se liberan',
+  },
   'threat-hunting': { category: 'investigation', order: 20, title: 'Búsqueda de amenazas' },
   // OSD 2.19 registra `data-explorer` oculto y `discover` visible (redirige al primero): solo se
   // ve una entrada. Ambas llevan el mismo título por si un despliegue muestra la otra.

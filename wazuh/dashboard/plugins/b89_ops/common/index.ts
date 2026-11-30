@@ -88,6 +88,14 @@ export const B89_APPS = [
     category: 'soc',
   },
   {
+    id: 'b89-night-containment',
+    view: 'night_containment',
+    title: 'Contención nocturna (SOAR)',
+    icon: 'b89-alerts.svg',
+    order: 36.5,
+    category: 'soc',
+  },
+  {
     id: 'b89-policies',
     view: 'policies',
     title: 'Políticas',
@@ -174,3 +182,4 @@ export * from './ai_investigations';
 export * from './ai_activity';
 export * from './cloudflare_traffic';
 export * from './cloudflare_analysis';
+export * from './night_containment';

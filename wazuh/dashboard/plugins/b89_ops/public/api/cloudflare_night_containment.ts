@@ -2,6 +2,8 @@
  * Copyright B89. SPDX-License-Identifier: Apache-2.0
  */
 
+import { NIGHT_ACTIVITY_ROUTE, NightActivity } from '../../common';
+import { B89ApiError } from './client';
 import type { B89ApiClient } from './client';
 
 export type NightLeaseStatus =
@@ -26,11 +28,20 @@ export interface NightLease {
   readonly canRelease: boolean;
 }
 
+export interface NightContainmentChecks {
+  readonly ready: boolean;
+  /** Código del primer control que falla (WAF, listas, categorías) o null. */
+  readonly problem: string | null;
+  readonly exclusionsByCategory: Readonly<Record<string, number>>;
+  readonly listedNow: number;
+}
+
 export interface NightContainmentResponse {
   readonly correlationId: string;
   readonly enabled: boolean;
   readonly reason: string | null;
   readonly canManage: boolean;
+  readonly checks: NightContainmentChecks | null;
   readonly leases: readonly NightLease[];
 }
 
@@ -47,4 +58,29 @@ export async function releaseNightLease(
     expectedRevision: lease.revision,
     justification: justification.trim(),
   });
+}
+
+/** Actividad de ataque (ruta del propio plugin, con la identidad de quien mira). */
+export async function fetchNightActivity(
+  basePath: string,
+  fetchImpl: typeof fetch = (...args) => window.fetch(...args),
+): Promise<NightActivity> {
+  let response: Response;
+  try {
+    response = await fetchImpl(`${basePath}${NIGHT_ACTIVITY_ROUTE}`, {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json', 'osd-xsrf': 'true' },
+      cache: 'no-store',
+    });
+  } catch {
+    throw new B89ApiError('DEPENDENCY_DEGRADED', 0, null);
+  }
+  if (!response.ok) {
+    throw new B89ApiError(
+      response.status === 401 ? 'AUTH_REQUIRED' : 'DEPENDENCY_DEGRADED',
+      response.status,
+      null,
+    );
+  }
+  return (await response.json()) as NightActivity;
 }

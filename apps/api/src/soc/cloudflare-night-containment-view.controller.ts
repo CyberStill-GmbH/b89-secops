@@ -61,17 +61,19 @@ export class CloudflareNightContainmentViewController {
         enabled: false,
         reason: this.runtime.cloudflareNightContainment?.blockedStatus ?? 'disabled',
         canManage: false,
+        checks: null,
         leases: [],
       };
     }
     try {
       const now = this.runtime.now();
-      const leases = await service.leases();
+      const [leases, checks] = await Promise.all([service.leases(), service.checks()]);
       return {
         correlationId,
         enabled: true,
         reason: null,
         canManage: actor.capabilities.has('cloudflare.block.manage'),
+        checks,
         leases: leases.map((lease) => ({
           ip: lease.ip,
           status: lease.status,

@@ -534,6 +534,33 @@ export class CloudflareNightContainmentService {
     });
   }
 
+  /**
+   * Console view of the same readiness the executor enforces before acting: WAF rule, both lists
+   * and exclusion categories. Returns the failing check code instead of throwing.
+   */
+  public async checks(): Promise<{
+    readonly ready: boolean;
+    readonly problem: string | null;
+    readonly exclusionsByCategory: Readonly<Record<string, number>>;
+    readonly listedNow: number;
+  }> {
+    try {
+      const { exclusionItems, temporaryItems } = await this.options.provider.readiness();
+      const exclusionsByCategory: Record<string, number> = {};
+      for (const item of exclusionItems) {
+        const category =
+          /(?:^|[;\s])category=(customer|payment|provider|admin|scanner)(?:[;\s]|$)/u.exec(
+            item.comment ?? '',
+          )?.[1] ?? 'other';
+        exclusionsByCategory[category] = (exclusionsByCategory[category] ?? 0) + 1;
+      }
+      return { ready: true, problem: null, exclusionsByCategory, listedNow: temporaryItems.length };
+    } catch (error) {
+      const code = error instanceof Error && /^[A-Z_]{3,80}$/u.test(error.message) ? error.message : 'CLOUDFLARE_CONTAINMENT_PROVIDER_ERROR';
+      return { ready: false, problem: code, exclusionsByCategory: {}, listedNow: 0 };
+    }
+  }
+
   /** Console read model: open leases and those removed in the last `sinceHours` hours. */
   public async leases(sinceHours = 72, limit = 200) {
     if (!this.options.store.recentLeases) throw new Error('NIGHT_CONTAINMENT_READ_MODEL_UNAVAILABLE');

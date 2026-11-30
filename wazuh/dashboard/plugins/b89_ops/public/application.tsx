@@ -19,6 +19,7 @@ import { ConsoleProvider } from './components/console_context';
 import { IncidentsView } from './components/incidents_view';
 import { DlpView } from './components/dlp_view';
 import { IntegrationsView } from './components/integrations_view';
+import { NightContainmentView } from './components/night_containment_view';
 import { InvestigationView } from './components/investigation_view';
 import { OverviewView } from './components/overview_view';
 import { PoliciesView } from './components/policies_view';
@@ -74,6 +75,8 @@ function Console({
           }}
         />
       );
+    case 'night_containment':
+      return <NightContainmentView basePath={basePath} />;
     case 'policies':
       return <PoliciesView basePath={basePath} />;
     case 'dlp':
