@@ -203,7 +203,7 @@ if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_i
   if [[ -n $cf_response_token ]]; then
     printf "B89_CLOUDFLARE_RESPONSE_TOKEN='%s'\n" "$cf_response_token" >>"$SECRETS/api.env"
   else
-    printf "B89_CLOUDFLARE_RESPONSE_TOKEN_REF='%s'\n" "$cf_response_token_ref" >>"$ROOT/config/api.env"
+    printf "B89_CLOUDFLARE_RESPONSE_TOKEN_REF='%s'\n" "$cf_response_token_ref" >>"$SECRETS/api.env"
   fi
   printf 'B89_CLOUDFLARE_ACCOUNT_ID=%s\n' "$cf_account_id" >>"$SECRETS/api.env"
   if [[ -n $cf_auto_list ]]; then
@@ -216,16 +216,18 @@ if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_i
 else
   log 'Cloudflare: falta token/account/list; administración de bloqueos queda deshabilitada'
 fi
+# Se escribe en secrets/api.env (limpiado de B89_CLOUDFLARE_* arriba): config/api.env se regenera
+# desde la plantilla más abajo y borraba esta configuración antes del arranque del API.
 if [[ $cf_night_enabled == true && ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && -n $cf_night_list && -n $cf_exclusion_list && -n $cf_waf_zone && -n $cf_waf_rule ]]; then
   printf '%s\n' \
     'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=true' \
     "B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID=$cf_night_list" \
     "B89_CLOUDFLARE_EXCLUSION_LIST_ID=$cf_exclusion_list" \
     "B89_CLOUDFLARE_WAF_ZONE_ID=$cf_waf_zone" \
-    "B89_CLOUDFLARE_WAF_RULE_ID=$cf_waf_rule" >>"$ROOT/config/api.env"
+    "B89_CLOUDFLARE_WAF_RULE_ID=$cf_waf_rule" >>"$SECRETS/api.env"
   log 'Cloudflare SOAR: configuración completa; el runtime verificará WAF, exclusiones y permisos antes de admitir acciones'
 else
-  printf '%s\n' 'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=false' >>"$ROOT/config/api.env"
+  printf '%s\n' 'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=false' >>"$SECRETS/api.env"
   log 'Cloudflare SOAR: contención nocturna deshabilitada hasta completar sus listas y regla WAF'
 fi
 chmod 600 "$SECRETS/api.env"
