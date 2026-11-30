@@ -75,6 +75,10 @@ export const CAPABILITIES = [
   'allowlist.read',
   /** Agregar o cambiar clientes e IPs de la lista blanca; solo administración de plataforma. */
   'allowlist.manage',
+  /** Ver las IPs bloqueadas por las acciones SOAR de Cloudflare. */
+  'cloudflare.block.read',
+  /** Retirar un bloqueo SOAR de Cloudflare; solo administración de plataforma. */
+  'cloudflare.block.manage',
   /** Aprendizaje SOC · etapa D: ver patrones de FP, su evidencia y sus bloqueos de preparación. */
   'learning.read',
   /**
@@ -121,6 +125,7 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'investigations.run',
     'dlp.read',
     'allowlist.read',
+    'cloudflare.block.read',
     'learning.read',
     'learning.reviews.resolve',
   ],
@@ -143,6 +148,7 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'investigations.read',
     'investigations.run',
     'allowlist.read',
+    'cloudflare.block.read',
     'learning.read',
     'learning.patterns.approve',
     'learning.reviews.resolve',
@@ -193,6 +199,8 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'allowlist.read',
     'dlp.configure',
     'allowlist.manage',
+    'cloudflare.block.read',
+    'cloudflare.block.manage',
   ],
   // Aprobadores de cambios de rol. No son asignables desde la consola ni por `B89_ROLE_BINDINGS`:
   // solo los reciben los OID declarados en `B89_ACCESS_APPROVER_OIDS` y
@@ -220,6 +228,7 @@ const SCOPE_CAPABILITIES: Readonly<Record<Scope, readonly Capability[]>> = Objec
     'investigations.read',
     'dlp.read',
     'allowlist.read',
+    'cloudflare.block.read',
     'learning.read',
   ],
   'soc.write': [
@@ -239,6 +248,7 @@ const SCOPE_CAPABILITIES: Readonly<Record<Scope, readonly Capability[]>> = Objec
     'investigations.configure',
     'dlp.configure',
     'allowlist.manage',
+    'cloudflare.block.manage',
     'learning.patterns.approve',
     'learning.reviews.resolve',
   ],

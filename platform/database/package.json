@@ -58,6 +58,11 @@
       "types": "./src/allowlist-store.ts",
       "development": "./src/allowlist-store.ts",
       "default": "./dist/src/allowlist-store.js"
+    },
+    "./cloudflare-night-containment-store": {
+      "types": "./src/cloudflare-night-containment-store.ts",
+      "development": "./src/cloudflare-night-containment-store.ts",
+      "default": "./dist/src/cloudflare-night-containment-store.js"
     }
   },
   "scripts": {

@@ -1,0 +1,114 @@
+/* Copyright B89. SPDX-License-Identifier: Apache-2.0 */
+
+.b89CloudflareBlocksSection {
+  margin-top: 24px;
+}
+
+.b89CloudflareBlocks__list {
+  display: grid;
+  gap: 8px;
+}
+
+.b89CloudflareBlock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 0.42fr) auto;
+  align-items: center;
+  gap: 20px;
+  padding: 16px;
+  border: 1px solid $ouiBorderColor;
+  border-radius: 4px;
+  background: $ouiColorEmptyShade;
+}
+
+.b89CloudflareBlock__address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+
+  h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+}
+
+.b89CloudflareBlock__reason {
+  margin: 8px 0;
+  line-height: 1.45;
+}
+
+.b89CloudflareBlock__context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+}
+
+.b89CloudflareBlock__times {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+
+  dt {
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+
+  dd {
+    margin: 2px 0 0;
+    font-size: 13px;
+  }
+}
+
+.b89CloudflareBlock__action {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.b89CloudflareBlocks__choices {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    margin-bottom: 8px;
+    font-weight: 600;
+  }
+
+  label {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid $ouiBorderColor;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  input {
+    margin-top: 3px;
+  }
+
+  small {
+    display: block;
+    margin-top: 3px;
+    color: $ouiTextSubduedColor;
+    line-height: 1.4;
+  }
+}
+
+@media (max-width: 767px) {
+  .b89CloudflareBlock {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .b89CloudflareBlock__action {
+    justify-content: flex-start;
+  }
+}

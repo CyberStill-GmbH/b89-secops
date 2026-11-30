@@ -14,6 +14,7 @@ import {
   Dedupe,
   fit,
   guardDutyLabel,
+  heartbeatRecord,
   JsonlSink,
   makeCertLoader,
   normalize,
@@ -306,4 +307,24 @@ test('makeCertLoader: acepta SAN global o regional de SNS y rechaza otros', { sk
   await assert.rejects(bad(CERT_URL, host), /SAN/);
   const html = makeCertLoader({ fetchImpl: fake('<html>') });
   await assert.rejects(html(CERT_URL, host), /inválido/);
+});
+
+test('latido de salud: firma verificada ⇒ auth ok; fallas de firma contadas; sin tema ni cuerpo', async () => {
+  const { handler, sink } = makeHandler();
+  const empty = heartbeatRecord(handler.stats, null, { startedAt: 'a', now: 'b', topics: 1, runId: 'aws-x' });
+  assert.equal(empty.b89.event_type, 'source_heartbeat');
+  assert.equal(empty.b89.heartbeat.auth, 'unknown');
+  assert.equal(empty.b89.heartbeat.items_fetched, 0);
+  const before = { ...handler.stats };
+  assert.equal((await post(handler, notification(sgEvent))).code, 200);
+  const tampered = { ...notification(sgEvent), Message: JSON.stringify({ ...sgEvent, id: 'y' }) };
+  assert.equal((await post(handler, tampered)).code, 403);
+  const beat = heartbeatRecord(handler.stats, before, { startedAt: 'a', now: 'b', topics: 1, runId: 'aws-x' }).b89.heartbeat;
+  assert.equal(beat.auth, 'ok');
+  assert.equal(beat.items_fetched, 1);
+  assert.equal(beat.cursor_advanced, true);
+  assert.equal(beat.signature_failures, 1);
+  assert.ok(beat.last_message_at);
+  assert.ok(!JSON.stringify(beat).includes(TOPIC));
+  assert.equal(lines(sink).length, 1);
 });

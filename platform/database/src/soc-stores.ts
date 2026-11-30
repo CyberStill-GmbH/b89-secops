@@ -1722,7 +1722,7 @@ export class PrismaSocQueries {
     const [rows, total] = await Promise.all([
       this.client.socAlert.findMany({
         where,
-        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        orderBy: [{ priority: 'asc' }, { occurredAt: 'desc' }, { id: 'desc' }],
         take: Math.min(Math.max(limit, 1), SOC_QUERY_LIMITS.maximumListRows),
       }),
       this.client.socAlert.count({ where }),

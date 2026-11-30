@@ -254,6 +254,9 @@ export interface AiBudget {
     readonly reservedMicroUsd: number | null;
     readonly settledMicroUsd: number | null;
     readonly unknownInvocations: number | null;
+    readonly usedMicroUsd: number | null;
+    readonly estimatedRunMicroUsd: number | null;
+    readonly budgetOverrideRequired: boolean | null;
   };
   readonly tokens: {
     readonly input: number | null;
@@ -572,6 +575,9 @@ export function normalizeBudget(raw: unknown): AiBudget {
       reservedMicroUsd: count(day.reservedMicroUsd),
       settledMicroUsd: count(day.settledMicroUsd),
       unknownInvocations: count(day.unknownInvocations),
+      usedMicroUsd: count(day.usedMicroUsd),
+      estimatedRunMicroUsd: count(day.estimatedRunMicroUsd),
+      budgetOverrideRequired: flag(day.budgetOverrideRequired),
     },
     tokens: {
       input: count(tokens.input),

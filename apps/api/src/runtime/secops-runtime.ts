@@ -16,6 +16,8 @@
  */
 
 import type { CloudflareTrafficSearch } from './cloudflare-traffic.js';
+import type { CloudflareBlocksProvider, CloudflareBlockStore } from './cloudflare-blocks.js';
+import type { CloudflareNightContainmentService } from './cloudflare-night-containment.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
@@ -381,6 +383,14 @@ export interface RuntimeOptions {
   readonly allowlistStore?: AllowlistStore;
   /** Token con el que el sincronizador del colector de Cloudflare lee la lista (`B89_ALLOWLIST_FEED_TOKEN`). */
   readonly allowlistFeedToken?: string;
+  readonly cloudflareBlocks?: CloudflareBlocksProvider;
+  readonly cloudflareBlockStore?: CloudflareBlockStore;
+  readonly cloudflareNightContainment?: {
+    readonly service?: CloudflareNightContainmentService;
+    readonly dispatchSecret: string;
+    readonly now: () => Date;
+    readonly blockedStatus?: string;
+  };
   /** Padrón del grupo de admisión (fase 3); sin él, la sincronización está deshabilitada. */
   /** Una función si el padrón puede activarse después del arranque (grupo resuelto tarde). */
   readonly directory?: RuntimeDirectory | (() => RuntimeDirectory);
@@ -488,6 +498,9 @@ export class SecOpsRuntime {
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
   public readonly ipReputation: IpReputationLookup | undefined;
   public readonly cloudflareTraffic: CloudflareTrafficSearch | undefined;
+  public readonly cloudflareBlocks: CloudflareBlocksProvider | undefined;
+  public readonly cloudflareBlockStore: CloudflareBlockStore | undefined;
+  public readonly cloudflareNightContainment: RuntimeOptions['cloudflareNightContainment'];
   /** Bandeja de la consola: último eslabón del respaldo, siempre presente. */
   public readonly consoleFallback = new ConsoleFallbackChannel();
 
@@ -533,6 +546,9 @@ export class SecOpsRuntime {
   private readonly signalCatalog: SignalCatalog;
 
   public constructor(private readonly options: RuntimeOptions) {
+    this.cloudflareBlocks = options.cloudflareBlocks;
+    this.cloudflareBlockStore = options.cloudflareBlockStore;
+    this.cloudflareNightContainment = options.cloudflareNightContainment;
     this.wazuhPushSecret = options.wazuhPushSecret;
     this.wazuhPushInbox = options.wazuhPushInbox;
     this.correlatorServiceToken = options.correlatorServiceToken;

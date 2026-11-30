@@ -177,6 +177,54 @@ sed -i '/^B89_ENTRA_CLIENT_SECRET=/d' "$SECRETS/api.env"
 printf "B89_ENTRA_CLIENT_SECRET='%s'\n" "$entra_client_secret" >>"$SECRETS/api.env"
 chmod 600 "$SECRETS/api.env"
 unset entra_client_secret
+# Cloudflare SOAR uses a dedicated account list. Keep provider credentials out of the public
+# config and copy only explicitly named values from the host's root-only services.env.
+sed -i '/^B89_CLOUDFLARE_/d' "$SECRETS/api.env"
+cf_response_token="$(grep -s '^B89_CLOUDFLARE_RESPONSE_TOKEN=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_response_token_ref="$(grep -s '^B89_CLOUDFLARE_RESPONSE_TOKEN_REF=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_account_id="$(grep -s '^B89_CLOUDFLARE_ACCOUNT_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_auto_list="$(grep -s '^B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_night_list="$(grep -s '^B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_auto_list="${cf_auto_list:-$cf_night_list}"
+cf_exclusion_list="$(grep -s '^B89_CLOUDFLARE_EXCLUSION_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_waf_zone="$(grep -s '^B89_CLOUDFLARE_WAF_ZONE_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_waf_rule="$(grep -s '^B89_CLOUDFLARE_WAF_RULE_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_night_enabled="$(grep -s '^B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+for cf_id in "$cf_account_id" "$cf_auto_list" "$cf_night_list" "$cf_exclusion_list" "$cf_waf_zone" "$cf_waf_rule"; do
+  [[ -z $cf_id || $cf_id =~ ^[A-Za-z0-9_-]{1,128}$ ]] || {
+    echo 'Cloudflare: identificador inválido en services.env; no se reescribe configuración' >&2; exit 1;
+  }
+done
+if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && -n $cf_auto_list ]]; then
+  [[ $cf_response_token != *$'\n'* && $cf_response_token != *$'\r'* ]] || {
+    echo 'Cloudflare: token inválido en services.env; no se reescribe configuración' >&2; exit 1;
+  }
+  if [[ -n $cf_response_token ]]; then
+    printf "B89_CLOUDFLARE_RESPONSE_TOKEN='%s'\n" "$cf_response_token" >>"$SECRETS/api.env"
+  else
+    printf "B89_CLOUDFLARE_RESPONSE_TOKEN_REF='%s'\n" "$cf_response_token_ref" >>"$ROOT/config/api.env"
+  fi
+  printf 'B89_CLOUDFLARE_ACCOUNT_ID=%s\nB89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=%s\n' \
+    "$cf_account_id" "$cf_auto_list" >>"$SECRETS/api.env"
+  chmod 600 "$SECRETS/api.env"
+  log 'Cloudflare: lectura de bloqueos y retirada manual configuradas'
+else
+  log 'Cloudflare: falta token/account/list; administración de bloqueos queda deshabilitada'
+fi
+if [[ $cf_night_enabled == true && ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && -n $cf_night_list && -n $cf_exclusion_list && -n $cf_waf_zone && -n $cf_waf_rule ]]; then
+  printf '%s\n' \
+    'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=true' \
+    "B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID=$cf_night_list" \
+    "B89_CLOUDFLARE_EXCLUSION_LIST_ID=$cf_exclusion_list" \
+    "B89_CLOUDFLARE_WAF_ZONE_ID=$cf_waf_zone" \
+    "B89_CLOUDFLARE_WAF_RULE_ID=$cf_waf_rule" >>"$ROOT/config/api.env"
+  log 'Cloudflare SOAR: configuración completa; el runtime verificará WAF, exclusiones y permisos antes de admitir acciones'
+else
+  printf '%s\n' 'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=false' >>"$ROOT/config/api.env"
+  log 'Cloudflare SOAR: contención nocturna deshabilitada hasta completar sus listas y regla WAF'
+fi
+chmod 600 "$SECRETS/api.env"
+unset cf_response_token cf_response_token_ref cf_account_id cf_auto_list cf_night_list cf_exclusion_list cf_waf_zone cf_waf_rule cf_night_enabled
 # Cuentas demo por rol (B89_DEMO_ACCOUNTS, docs/04-identidad-y-acceso.md): la fuente es
 # secrets/demo-accounts.txt (0600, una cuenta por línea: `usuario rol contraseña`; `#` comenta).
 # Una línea B89_DEMO_ACCOUNTS ya presente en secrets/api.env se conserva tal cual; si falta (p. ej.

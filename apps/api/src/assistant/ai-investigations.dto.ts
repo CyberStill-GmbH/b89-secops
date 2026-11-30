@@ -294,10 +294,14 @@ export function budgetView(input: {
   readonly settings: AnalystSettings;
   readonly deploymentEnabled: boolean;
   readonly limitMicroUsd: number | null;
+  readonly estimatedRunMicroUsd: number;
   readonly rateCardVersion: string;
 }) {
   const { snapshot, settings } = input;
   const runs = snapshot.runsToday;
+  const usedMicroUsd = snapshot.reservedMicroUsd + snapshot.unknownMicroUsd + snapshot.settledMicroUsd;
+  const budgetOverrideRequired =
+    input.limitMicroUsd !== null && usedMicroUsd + input.estimatedRunMicroUsd > input.limitMicroUsd;
   return {
     enabled: input.deploymentEnabled && settings.enabled,
     mode: settings.mode,
@@ -308,6 +312,9 @@ export function budgetView(input: {
       reservedMicroUsd: snapshot.reservedMicroUsd + snapshot.unknownMicroUsd,
       settledMicroUsd: snapshot.settledMicroUsd,
       unknownInvocations: snapshot.unknownCount,
+      usedMicroUsd,
+      estimatedRunMicroUsd: input.estimatedRunMicroUsd,
+      budgetOverrideRequired,
     },
     tokens: snapshot.tokens,
     runs: {

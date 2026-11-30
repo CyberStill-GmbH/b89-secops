@@ -43,6 +43,25 @@ reinicia solo el manager. Estado: `systemctl list-timers 'b89-*'`.
 > `deploy-provider-monitoring.sh`, timers `b89-provider-*` (incluida la salud de M365) y reglas
 > `b89_provider_service_rules.xml` (101216–101299). Cuando se fusione, esta página se actualiza.
 
+## Salud por fuente (latido, sonda de auth y veredicto)
+
+Cada collector emite **un latido por corrida** en su propio JSONL y prueba la credencial con una
+llamada de solo lectura antes de leer datos; la API combina latido, auth, volumen esperado, retraso y
+canario en un veredicto (Sana, Silenciosa, Degradada, Fallando, Desconocida). Modelo, umbrales y campos:
+[20 §4](20-monitoreo-de-plataforma-y-priorizacion.md#4-salud-por-fuente-multiseñal-api-b89).
+
+| Fuente | Latido | Sonda de auth (solo lectura) | Lo que sigue sin medirse |
+| --- | --- | --- | --- |
+| Bitdefender | `gravityzone.py`, cada corrida | `general.getApiKeyDetails`; sin API `Network` habilitada ⇒ `denied` | Hora de cambio del proveedor (sin atraso informado) |
+| Snyk | `issues.py` | `GET /rest/self` (401/403 ⇒ `denied`; Snyk no distingue token vencido) | Atraso del proveedor |
+| Cloudflare | `security.py` | `/user/tokens/verify` (`expired` ⇒ vencido); token de cuenta ⇒ `GET /accounts?per_page=1` | — (atraso = `recovery.lag_seconds`) |
+| SharePoint | `sharepoint.py audit/posture` (`vendor: m365`) | token Graph nuevo; AADSTS7000222/700027 ⇒ `expired` | Una credencial rechazada ya no escribe los eventos `capability` de esa corrida: lo informa el latido |
+| Microsoft 365 / Entra | `third_party.py m365` (`b89-provider-m365-health.timer`, credenciales de `/opt/b89/secrets/provider-services`) | token `manage.office.com` + `subscriptions/list`; luego lista blobs (no los consume) de las últimas 3 h por tipo | Los datos los recoge el wodle `office365`: el latido prueba API y suscripciones, no el wodle en sí |
+| AWS | receptor `aws-events`, cada `B89_AWS_HEARTBEAT_SECONDS` (300) | `auth: ok` si alguna firma SNS se verificó desde el arranque; si no, `unknown` | Estado de suscripción en SNS (solo las confirmadas por este proceso) |
+| Agentes Wazuh | — | — | Solo el canario diario `b89-canary` (101835) |
+
+Sophos y Cato no tienen latido: no son fuentes contratadas.
+
 ## Agentes Wazuh (endpoints y servidores)
 
 - **Recoge:** logs del sistema (journald, Windows Event Log), FIM, SCA (CIS), inventario y

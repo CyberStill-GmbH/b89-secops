@@ -32,6 +32,9 @@ echo 'b89-sin-cuentas-break-glass@b89.invalid:placeholder' >"$stage/lists/b89-br
 cp "$SRC/wazuh/manager/integrations/custom-b89.py" "$stage/integrations/custom-b89.py"
 printf '%s\n' '#!/bin/sh' 'exec /var/ossec/framework/python/bin/python3 "$(dirname "$0")/custom-b89.py" "$@"' \
   >"$stage/integrations/custom-b89"
+cp "$SRC/wazuh/manager/integrations/custom-b89-night-containment.py" "$stage/integrations/custom-b89-night-containment.py"
+printf '%s\n' '#!/bin/sh' 'exec /var/ossec/framework/python/bin/python3 "$(dirname "$0")/custom-b89-night-containment.py" "$@"' \
+  >"$stage/integrations/custom-b89-night-containment"
 cp "$SRC/infra/wazuh/shuffle/custom-b89-shuffle" "$SRC/infra/wazuh/teams/custom-b89-teams" "$stage/integrations/"
 for f in "$SRC"/infra/wazuh/*/agent-groups/*.agent.conf; do
   g="$(basename "$f" .agent.conf)"; mkdir -p "$stage/groups/$g"; cp "$f" "$stage/groups/$g/agent.conf"

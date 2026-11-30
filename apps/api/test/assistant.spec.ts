@@ -384,6 +384,52 @@ describe('herramientas del SOC', () => {
     });
   });
 
+  it('entity_activity agrega en el Indexer los eventos de una IP y no pagina filas crudas', async () => {
+    const urls: string[] = [];
+    const actor = { roles: ['b89.soc.analyst'], capabilities: ['alerts.read', 'events.read'] };
+    const tools = buildSocTools(async (url) => {
+      urls.push(url);
+      if (url.startsWith('/api/alerts?'))
+        return { status: 200, body: { items: [], nextCursor: null } };
+      return {
+        status: 200,
+        body: {
+          status: 'ok',
+          summary: {
+            total: 250_000,
+            totalIsExact: true,
+            firstSeenAt: '2026-11-01T00:00:00.000Z',
+            lastSeenAt: '2026-11-02T00:00:00.000Z',
+            byRule: { buckets: [{ key: '101510', count: 250_000 }], omittedCount: 0 },
+            byCategory: { buckets: [{ key: 'b89_waf', count: 250_000 }], omittedCount: 0 },
+            byHost: { buckets: [{ key: 'api.b89.io', count: 250_000 }], omittedCount: 0 },
+            byAction: { buckets: [{ key: 'block', count: 250_000 }], omittedCount: 0 },
+            byCountry: { buckets: [{ key: 'PE', count: 250_000 }], omittedCount: 0 },
+            byPath: { buckets: [{ key: '/login', count: 250_000 }], omittedCount: 0 },
+          },
+        },
+      };
+    }, actor);
+    const result = await tools
+      .find((tool) => tool.name === 'entity_activity')
+      ?.run({ entity: '203.0.113.10', from: '2026-11-01T00:00:00Z', to: '2026-11-02T00:00:00Z' });
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain('/api/events/ip-summary?');
+    expect(urls[1]).toContain('ip=203.0.113.10');
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        events: {
+          total: 250_000,
+          totalIsExact: true,
+          byAction: { buckets: [{ key: 'block', count: 250_000 }] },
+          byCountry: { buckets: [{ key: 'PE', count: 250_000 }] },
+          byPath: { buckets: [{ key: '/login', count: 250_000 }] },
+        },
+      },
+    });
+  });
+
   it('get_alert_context une la alerta, su regla con MITRE y runbook, y el evento de origen', async () => {
     const lead = {
       roles: ['b89.soc.lead'],

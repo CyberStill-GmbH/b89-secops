@@ -134,7 +134,8 @@ export interface InvocationReservationRequest {
   readonly reservedMicroUsd: number;
   readonly rateCardVersion: string;
   /** Techo diario del tenant (día UTC) en micro-USD estimados. */
-  readonly dailyCeilingMicroUsd: number;
+  /** Null solo para una investigación manual con excepción administrativa auditada. */
+  readonly dailyCeilingMicroUsd: number | null;
   /** Invocaciones no liberadas permitidas por trabajo. */
   readonly maxCallsPerRun: number;
 }

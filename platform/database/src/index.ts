@@ -83,6 +83,8 @@ export {
   type SourcePollObservationRow,
 } from './ingestion-stores.js';
 export { PrismaWazuhPushInboxStore } from './wazuh-push-inbox-store.js';
+export { PrismaCloudflareBlockStore } from './cloudflare-block-store.js';
+export { PrismaCloudflareNightContainmentStore } from './cloudflare-night-containment-store.js';
 export {
   PrismaDlpPolicyStore,
   type DlpPolicyRow,

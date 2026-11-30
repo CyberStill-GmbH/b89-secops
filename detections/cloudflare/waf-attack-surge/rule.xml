@@ -5,7 +5,8 @@
   Rango B89: 101740-101749. Se instala como b89_soc_cloudflare_waf_attack_surge.xml.
 -->
 <group name="b89_provider,cloudflare,b89_waf,">
-  <rule id="101740" level="12" frequency="50" timeframe="600" ignore="600">
+  <!-- Volume of requests already blocked/challenged is an investigation signal, not a critical incident. -->
+  <rule id="101740" level="8" frequency="50" timeframe="600" ignore="600">
     <if_matched_sid>101510</if_matched_sid>
     <same_field>cloudflare.firewall.host</same_field>
     <different_field>cloudflare.firewall.client_ip</different_field>

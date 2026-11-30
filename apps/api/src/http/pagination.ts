@@ -21,6 +21,8 @@ export interface PageQuery {
 }
 
 export interface PageKey {
+  /** Orden primario ascendente opcional (por ejemplo P1 antes de P4). */
+  readonly sort?: string;
   readonly at: number;
   readonly id: string;
 }
@@ -33,6 +35,7 @@ export interface Page<T> {
 interface CursorPayload {
   readonly v: 1;
   readonly s: string;
+  readonly k?: string;
   readonly t: number;
   readonly i: string;
 }
@@ -60,22 +63,32 @@ function decodeCursor(raw: string, scope: string, correlationId: string): PageKe
   if (
     payload.v !== 1 ||
     payload.s !== scope ||
+    (payload.k !== undefined && typeof payload.k !== 'string') ||
     typeof payload.t !== 'number' ||
     !Number.isFinite(payload.t) ||
     typeof payload.i !== 'string'
   ) {
     throw invalid();
   }
-  return { at: payload.t, id: payload.i };
+  return { ...(payload.k !== undefined ? { sort: payload.k } : {}), at: payload.t, id: payload.i };
 }
 
 function encodeCursor(scope: string, key: PageKey): string {
-  const payload: CursorPayload = { v: 1, s: scope, t: key.at, i: key.id };
+  const payload: CursorPayload = {
+    v: 1,
+    s: scope,
+    ...(key.sort !== undefined ? { k: key.sort } : {}),
+    t: key.at,
+    i: key.id,
+  };
   return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
 }
 
-/** Más reciente primero; a igual instante, el id desempata para que el orden sea total. */
-function newestFirst(left: PageKey, right: PageKey): number {
+/** Orden primario opcional, luego más reciente e id descendente para un orden total. */
+function comparePageKeys(left: PageKey, right: PageKey): number {
+  const leftSort = left.sort ?? '';
+  const rightSort = right.sort ?? '';
+  if (leftSort !== rightSort) return leftSort < rightSort ? -1 : 1;
   if (left.at !== right.at) return right.at - left.at;
   return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
 }
@@ -93,8 +106,8 @@ export function paginate<T>(
 ): Page<T> {
   const size = pageSizeOf(query.pageSize, correlationId);
   const after = query.cursor ? decodeCursor(query.cursor, scope, correlationId) : undefined;
-  const ordered = [...rows].sort((left, right) => newestFirst(keyOf(left), keyOf(right)));
-  const remaining = after ? ordered.filter((row) => newestFirst(after, keyOf(row)) < 0) : ordered;
+  const ordered = [...rows].sort((left, right) => comparePageKeys(keyOf(left), keyOf(right)));
+  const remaining = after ? ordered.filter((row) => comparePageKeys(after, keyOf(row)) < 0) : ordered;
   const items = remaining.slice(0, size);
   const last = items.at(-1);
   return {

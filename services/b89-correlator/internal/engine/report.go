@@ -58,6 +58,9 @@ func (r *Runner) BuildReport(from, to time.Time, top int, redact bool) Report {
 		}
 		list = append(list, c)
 	}
+	for j:= range list {
+		list[j].B89Alerts = nil
+	}
 	wItems, wGroups, wRed := r.Eng.GroupStats()
 	topEntities := r.Eng.Top(top, "", to)
 	if redact {

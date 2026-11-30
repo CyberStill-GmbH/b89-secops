@@ -496,13 +496,23 @@ export class InvestigationRunner {
       : undefined;
     context.settings = settings;
     const base = this.options.limits;
+    const explicitBudgetOverride =
+      job.trigger === 'user' &&
+      job.source === 'manual' &&
+      job.initiatedBy !== null &&
+      job.idempotencyKey.startsWith('manual:budget-override:') &&
+      settings?.enabled === true &&
+      settings.budget.dailyCeilingMicroUsd !== null &&
+      base.dailyCeilingMicroUsd !== null;
     const limits: InvestigationRunnerLimits = settings
       ? {
           ...base,
           dailyCeilingMicroUsd:
             !settings.enabled || settings.budget.dailyCeilingMicroUsd === null
               ? null
-              : base.dailyCeilingMicroUsd === null
+              : explicitBudgetOverride
+                ? null
+                : base.dailyCeilingMicroUsd === null
                 ? settings.budget.dailyCeilingMicroUsd
                 : Math.min(base.dailyCeilingMicroUsd, settings.budget.dailyCeilingMicroUsd),
           maxOutputTokens: Math.min(base.maxOutputTokens, settings.budget.maxOutputTokens),
@@ -646,7 +656,7 @@ export class InvestigationRunner {
     // ── 3. Modelo (una sola llamada) ─────────────────────────────────────────────────────────
     const skip = async (reason: string): Promise<void> =>
       this.note(context, 'model', 'skipped', { reason });
-    if (limits.dailyCeilingMicroUsd === null) {
+    if (limits.dailyCeilingMicroUsd === null && !explicitBudgetOverride) {
       const reason = settings && !settings.enabled ? 'ANALYST_DISABLED' : 'INFERENCE_DISABLED';
       await skip(reason);
       return fallback(reason);
