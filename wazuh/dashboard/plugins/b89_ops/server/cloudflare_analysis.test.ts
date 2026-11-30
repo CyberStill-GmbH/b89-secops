@@ -22,6 +22,7 @@ import {
   OFF_HOURS_SCRIPT,
   parseBaseline,
   SENSITIVE_CLAUSE,
+  MONEY_CALLERS,
 } from './cloudflare_analysis';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -145,7 +146,7 @@ describe('consultas del análisis', () => {
     expect(JSON.stringify(filters)).toContain(REQUEST.from);
     const aggs = body.aggs as Json;
     expect(aggs.backoffice.aggs.ips.terms.size).toBe(150);
-    expect(aggs.money.aggs.callers.terms.size).toBe(60);
+    expect(aggs.money.aggs.callers.terms.size).toBe(MONEY_CALLERS);
     expect(aggs.money.aggs.histogram.date_histogram.fixed_interval).toBe('30m');
     expect(aggs.money.aggs.callers.aggs.off_hours.filter).toBe(OFF_HOURS_SCRIPT);
   });

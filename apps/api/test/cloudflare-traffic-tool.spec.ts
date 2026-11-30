@@ -58,7 +58,11 @@ describe('Bunny · tráfico de Cloudflare', () => {
             },
           ],
         },
-        aggregations: { first: { value_as_string: '2026-11-16T17:00:16Z' } },
+        // `muestreado` comes from the indexed event.sampled flag, not from an assumption.
+        aggregations: {
+          first: { value_as_string: '2026-11-16T17:00:16Z' },
+          sampleFlags: { buckets: [{ key: true, doc_count: 2 }] },
+        },
       }),
       () => NOW,
     );

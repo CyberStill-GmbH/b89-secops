@@ -94,6 +94,7 @@ describe('entidades de un evento de wazuh-alerts-*', () => {
     expect(entityClauses([{ kind: 'zone', value: 'b89.io' }])).toEqual([
       { term: { 'data.cloudflare.zone_name': 'b89.io' } },
       { term: { 'data.cloudflare.audit.zone_name': 'b89.io' } },
+      { term: { 'data.cloudflare.http.host': 'b89.io' } },
     ]);
     expect(entityKql([{ kind: 'project', value: 'a"b' }])).toBe('data.snyk.project.name:"a\\"b"');
   });

@@ -4,6 +4,11 @@
 
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { vi } from 'vitest';
+
+// The money section reads capabilities from the console context; render it as a role without
+// allowlist or triage capabilities so no network call is attempted during static rendering.
+vi.mock('./console_context', () => ({ useConsole: () => ({ can: () => false }) }));
 import { AnomalyRow, buildFindings, buildSession, CloudflareAnalysis, IpStats } from '../../common';
 import { AnalysisContent, AnomaliesSection, TimelineList } from './cloudflare_analysis_view';
 import {
