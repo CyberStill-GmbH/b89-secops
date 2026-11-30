@@ -1,11 +1,22 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { Body, Controller, Get, Header, Inject, Param, Post, Put, Req, Res, StreamableFile } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Inject,
+  Param,
+  Post,
+  Put,
+  Req,
+  Res,
+  StreamableFile,
+} from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FastifyReply } from 'fastify';
 
 import { recordAudit } from '@b89/audit';
-import type { IncomingRequest } from '../http/http-contracts.js';
+import type { IncomingRequest, OutgoingReply } from '../http/http-contracts.js';
 import { ApiError } from '../http/api-error.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
@@ -44,7 +55,14 @@ const WINDOWS_SID = /^S-1-(?:\d+-){1,14}\d+$/iu;
 const MAX_HOSTNAME = /^[A-Za-z0-9_.-]{1,128}$/u;
 const AGENT_ID = /^[A-Za-z0-9_.-]{1,16}$/u;
 const POLICY_VERSION = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]{1,32})?$/u;
-const INSTALLER_PLATFORMS = new Set(['windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm64', 'linux-x64', 'linux-arm64']);
+const INSTALLER_PLATFORMS = new Set([
+  'windows-x64',
+  'windows-arm64',
+  'macos-x64',
+  'macos-arm64',
+  'linux-x64',
+  'linux-arm64',
+]);
 const INSTALLER_DIR = '/app/ferrispector-packages';
 
 interface DlpPolicyDocument {
@@ -85,10 +103,11 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   const policyVersion = value['policyVersion'];
   const enabledRuleIds = value['enabledRuleIds'];
   const fingerprintsSha256 = value['fingerprintsSha256'];
-  const quarantineExactFingerprints = value['quarantineExactFingerprints'] ?? (updating ? undefined : false);
-  const usbControl = value['usbControl'] ?? (updating
-    ? undefined
-    : { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] });
+  const quarantineExactFingerprints =
+    value['quarantineExactFingerprints'] ?? (updating ? undefined : false);
+  const usbControl =
+    value['usbControl'] ??
+    (updating ? undefined : { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] });
   if (typeof policyVersion !== 'string' || !POLICY_VERSION.test(policyVersion)) {
     return invalid('policyVersion');
   }
@@ -97,7 +116,11 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   }
   const rules = new Set<string>();
   for (const id of enabledRuleIds) {
-    if (typeof id !== 'string' || !(DLP_RULE_IDS as readonly string[]).includes(id) || rules.has(id)) {
+    if (
+      typeof id !== 'string' ||
+      !(DLP_RULE_IDS as readonly string[]).includes(id) ||
+      rules.has(id)
+    ) {
       return invalid('enabledRuleIds');
     }
     rules.add(id);
@@ -107,32 +130,53 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   }
   const fingerprints = new Set<string>();
   for (const fingerprint of fingerprintsSha256) {
-    if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/u.test(fingerprint) || fingerprints.has(fingerprint)) {
+    if (
+      typeof fingerprint !== 'string' ||
+      !/^[0-9a-f]{64}$/u.test(fingerprint) ||
+      fingerprints.has(fingerprint)
+    ) {
       return invalid('fingerprintsSha256');
     }
     fingerprints.add(fingerprint);
   }
-  if (typeof quarantineExactFingerprints !== 'boolean') return invalid('quarantineExactFingerprints');
-  if (quarantineExactFingerprints && fingerprints.size === 0) return invalid('quarantineExactFingerprints');
-  if (!isRecord(usbControl) || typeof usbControl['enabled'] !== 'boolean' ||
-      typeof usbControl['supportedPlanConfirmed'] !== 'boolean' ||
-      !Array.isArray(usbControl['allowedGroups']) || usbControl['allowedGroups'].length > MAX_USB_GROUPS) {
+  if (typeof quarantineExactFingerprints !== 'boolean')
+    return invalid('quarantineExactFingerprints');
+  if (quarantineExactFingerprints && fingerprints.size === 0)
+    return invalid('quarantineExactFingerprints');
+  if (
+    !isRecord(usbControl) ||
+    typeof usbControl['enabled'] !== 'boolean' ||
+    typeof usbControl['supportedPlanConfirmed'] !== 'boolean' ||
+    !Array.isArray(usbControl['allowedGroups']) ||
+    usbControl['allowedGroups'].length > MAX_USB_GROUPS
+  ) {
     return invalid('usbControl');
   }
   const groupIds = new Set<string>();
   let identityCount = 0;
   const allowedGroups: { id: string; name: string; identities: string[] }[] = [];
   for (const candidate of usbControl['allowedGroups']) {
-    if (!isRecord(candidate) || typeof candidate['id'] !== 'string' || !UUID.test(candidate['id']) ||
-        groupIds.has(candidate['id'].toLowerCase()) || typeof candidate['name'] !== 'string' ||
-        candidate['name'].trim().length < 1 || candidate['name'].trim().length > 64 ||
-        !Array.isArray(candidate['identities']) || candidate['identities'].length > MAX_USB_IDENTITIES) {
+    if (
+      !isRecord(candidate) ||
+      typeof candidate['id'] !== 'string' ||
+      !UUID.test(candidate['id']) ||
+      groupIds.has(candidate['id'].toLowerCase()) ||
+      typeof candidate['name'] !== 'string' ||
+      candidate['name'].trim().length < 1 ||
+      candidate['name'].trim().length > 64 ||
+      !Array.isArray(candidate['identities']) ||
+      candidate['identities'].length > MAX_USB_IDENTITIES
+    ) {
       return invalid('usbControl.allowedGroups');
     }
     const identities = new Set<string>();
     for (const identity of candidate['identities']) {
-      if (typeof identity !== 'string' || identity.length > 184 ||
-          !WINDOWS_SID.test(identity) || identities.has(identity.toLowerCase())) {
+      if (
+        typeof identity !== 'string' ||
+        identity.length > 184 ||
+        !WINDOWS_SID.test(identity) ||
+        identities.has(identity.toLowerCase())
+      ) {
         return invalid('usbControl.allowedGroups.identities');
       }
       identities.add(identity);
@@ -146,8 +190,12 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       identities: [...identities].sort((a, b) => a.localeCompare(b)),
     });
   }
-  if (usbControl['enabled'] && (!usbControl['supportedPlanConfirmed'] || allowedGroups.length === 0 ||
-      allowedGroups.some((group) => group.identities.length === 0))) {
+  if (
+    usbControl['enabled'] &&
+    (!usbControl['supportedPlanConfirmed'] ||
+      allowedGroups.length === 0 ||
+      allowedGroups.some((group) => group.identities.length === 0))
+  ) {
     return invalid('usbControl');
   }
   return {
@@ -163,19 +211,26 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   };
 }
 
-function parsePolicyUpdate(body: unknown, correlationId: string): {
+function parsePolicyUpdate(
+  body: unknown,
+  correlationId: string,
+): {
   readonly expectedRevision: number;
   readonly document: DlpPolicyDocument;
 } {
   if (!isRecord(body)) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
   const expectedRevision = expectedRevisionOf(body, correlationId);
-  const parsed = documentOf({
-    policyVersion: body['policyVersion'],
-    enabledRuleIds: body['enabledRuleIds'],
-    fingerprintsSha256: body['fingerprintsSha256'],
-    quarantineExactFingerprints: body['quarantineExactFingerprints'],
-    usbControl: body['usbControl'],
-  }, correlationId, true);
+  const parsed = documentOf(
+    {
+      policyVersion: body['policyVersion'],
+      enabledRuleIds: body['enabledRuleIds'],
+      fingerprintsSha256: body['fingerprintsSha256'],
+      quarantineExactFingerprints: body['quarantineExactFingerprints'],
+      usbControl: body['usbControl'],
+    },
+    correlationId,
+    true,
+  );
   return { expectedRevision, document: parsed };
 }
 
@@ -189,8 +244,11 @@ function defaultPolicy(): DlpPolicyDocument {
   };
 }
 
-function currentPolicy(row: { readonly revision: number; readonly document: unknown; readonly updatedAt: Date } | undefined,
-  correlationId: string) {
+function currentPolicy(
+  row:
+    { readonly revision: number; readonly document: unknown; readonly updatedAt: Date } | undefined,
+  correlationId: string,
+) {
   const policy = row ? documentOf(row.document, correlationId) : defaultPolicy();
   return {
     revision: row?.revision ?? 0,
@@ -212,11 +270,11 @@ function endpointView(endpoint: DlpEndpointRecord, currentRevision: number, now:
     ? 'revoked'
     : endpoint.enrolledAt && endpoint.credentialVersion !== 1
       ? 're-enrollment-required'
-    : !endpoint.lastSeenAt || now.getTime() - endpoint.lastSeenAt.getTime() > DLP_ONLINE_WINDOW_MS
-      ? 'offline'
-      : endpoint.appliedRevision < currentRevision
-        ? 'updating'
-        : 'current';
+      : !endpoint.lastSeenAt || now.getTime() - endpoint.lastSeenAt.getTime() > DLP_ONLINE_WINDOW_MS
+        ? 'offline'
+        : endpoint.appliedRevision < currentRevision
+          ? 'updating'
+          : 'current';
   return {
     id: endpoint.id,
     hostname: endpoint.hostname,
@@ -254,7 +312,10 @@ export class DlpPolicyController {
     const resolved = mutate
       ? await mutatingActor(this.runtime, request)
       : await readingActor(this.runtime, request);
-    if (!resolved.actor.capabilities.has(capability) || resolved.actor.tenantId !== this.runtime.tenantId) {
+    if (
+      !resolved.actor.capabilities.has(capability) ||
+      resolved.actor.tenantId !== this.runtime.tenantId
+    ) {
       throw new ApiError('RESOURCE_UNAVAILABLE', resolved.correlationId);
     }
     // Misma regla que canales (decisión del dueño): la administración de plataforma usa su sesión
@@ -337,16 +398,22 @@ export class DlpPolicyController {
     if (!saved) throw new ApiError('STATE_CONFLICT', correlationId);
     const row = await store.policy(actor.tenantId);
     const policy = currentPolicy(row, correlationId);
-    await this.audit(actor, correlationId, 'dlp.policy.updated', { type: 'dlp_policy', id: actor.tenantId }, {
-      revision: policy.revision,
-      policyVersion: policy.policyVersion,
-      enabledRuleIds: policy.enabledRuleIds.join(',').slice(0, 1_000),
-      enabledRuleCount: policy.enabledRuleIds.length,
-      fingerprintCount: policy.fingerprintsSha256.length,
-      quarantineExactFingerprints: policy.quarantineExactFingerprints,
-      usbControlEnabled: policy.usbControl.enabled,
-      usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
-    });
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.policy.updated',
+      { type: 'dlp_policy', id: actor.tenantId },
+      {
+        revision: policy.revision,
+        policyVersion: policy.policyVersion,
+        enabledRuleIds: policy.enabledRuleIds.join(',').slice(0, 1_000),
+        enabledRuleCount: policy.enabledRuleIds.length,
+        fingerprintCount: policy.fingerprintsSha256.length,
+        quarantineExactFingerprints: policy.quarantineExactFingerprints,
+        usbControlEnabled: policy.usbControl.enabled,
+        usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
+      },
+    );
     return { correlationId, ...policy, propagationIntervalSeconds: 30 };
   }
 
@@ -409,12 +476,20 @@ export class DlpPolicyController {
     }
     if (!created) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     try {
-      await this.audit(actor, correlationId, 'dlp.endpoint.enrollment_token_created', { type: 'dlp_endpoint', id }, {
-        expiresAt: expiresAt.toISOString(),
-      });
+      await this.audit(
+        actor,
+        correlationId,
+        'dlp.endpoint.enrollment_token_created',
+        { type: 'dlp_endpoint', id },
+        {
+          expiresAt: expiresAt.toISOString(),
+        },
+      );
     } catch {
       // Do not leave a valid, untracked enrollment secret if durable audit is unavailable.
-      await store.cancelEnrollment({ tenantId: actor.tenantId, id, at: this.runtime.now() }).catch(() => false);
+      await store
+        .cancelEnrollment({ tenantId: actor.tenantId, id, at: this.runtime.now() })
+        .catch(() => false);
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
     return { correlationId, id, token, expiresAt: expiresAt.toISOString() };
@@ -425,10 +500,11 @@ export class DlpPolicyController {
   public async downloadInstaller(
     @Req() request: IncomingRequest,
     @Param('platform') platform: string,
-    @Res({ passthrough: true }) reply: FastifyReply,
+    @Res({ passthrough: true }) reply: OutgoingReply,
   ) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure');
-    if (!INSTALLER_PLATFORMS.has(platform)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (!INSTALLER_PLATFORMS.has(platform))
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     const filename = `RabbitDLP-${platform}.zip`;
     let bytes: Buffer;
     try {
@@ -437,10 +513,16 @@ export class DlpPolicyController {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
     reply.header('X-Content-SHA256', createHash('sha256').update(bytes).digest('hex'));
-    await this.audit(actor, correlationId, 'dlp.installer.requested', { type: 'dlp_installer', id: platform }, {
-      filename,
-      bytes: bytes.byteLength,
-    });
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.installer.requested',
+      { type: 'dlp_installer', id: platform },
+      {
+        filename,
+        bytes: bytes.byteLength,
+      },
+    );
     return new StreamableFile(bytes, {
       type: 'application/zip',
       disposition: `attachment; filename="${filename}"`,
@@ -497,7 +579,13 @@ export class DlpPolicyController {
       at: this.runtime.now(),
     });
     if (!cancelled) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    await this.audit(actor, correlationId, 'dlp.endpoint.enrollment_token_cancelled', { type: 'dlp_endpoint', id }, {});
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.endpoint.enrollment_token_cancelled',
+      { type: 'dlp_endpoint', id },
+      {},
+    );
     return { correlationId, id, cancelled: true };
   }
 
@@ -505,9 +593,19 @@ export class DlpPolicyController {
   public async revokeEndpoint(@Req() request: IncomingRequest, @Param('id') id: string) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
     if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    const revoked = await this.store(correlationId).revokeEndpoint({ tenantId: actor.tenantId, id, at: this.runtime.now() });
+    const revoked = await this.store(correlationId).revokeEndpoint({
+      tenantId: actor.tenantId,
+      id,
+      at: this.runtime.now(),
+    });
     if (!revoked) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    await this.audit(actor, correlationId, 'dlp.endpoint.revoked', { type: 'dlp_endpoint', id }, {});
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.endpoint.revoked',
+      { type: 'dlp_endpoint', id },
+      {},
+    );
     return { correlationId, id, revoked: true };
   }
 
@@ -518,8 +616,12 @@ export class DlpPolicyController {
     if (!token || !isRecord(body)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     const hostname = body['hostname'];
     const agentId = body['agentId'];
-    if (typeof hostname !== 'string' || !MAX_HOSTNAME.test(hostname) ||
-        typeof agentId !== 'string' || !AGENT_ID.test(agentId)) {
+    if (
+      typeof hostname !== 'string' ||
+      !MAX_HOSTNAME.test(hostname) ||
+      typeof agentId !== 'string' ||
+      !AGENT_ID.test(agentId)
+    ) {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['hostname', 'agentId']);
     }
     const endpointCredential = randomBytes(32).toString('base64url');
@@ -543,7 +645,12 @@ export class DlpPolicyController {
       correlationId,
       metadata: { hostname, agentId },
     });
-    return { correlationId, endpointId: endpoint.id, endpointCredential, enrolledAt: endpoint.enrolledAt?.toISOString() };
+    return {
+      correlationId,
+      endpointId: endpoint.id,
+      endpointCredential,
+      enrolledAt: endpoint.enrolledAt?.toISOString(),
+    };
   }
 
   @Get('agent/policy')
@@ -559,18 +666,51 @@ export class DlpPolicyController {
   public async acknowledgePolicy(@Req() request: IncomingRequest, @Body() body: unknown) {
     const { correlationId, endpoint } = await this.agent(request);
     const usb = isRecord(body) && isRecord(body['usbControl']) ? body['usbControl'] : undefined;
-    const allowedUsbStatuses = ['disabled', 'active', 'pending', 'unsupported', 'conflict', 'error', 'not-applicable'] as const;
-    const allowedUsbCodes = [
-      'POLICY_DISABLED', 'POLICY_ACTIVE', 'POLICY_PENDING', 'WINDOWS_UNSUPPORTED',
-      'DEFENDER_UNAVAILABLE', 'DEFENDER_POLICY_CONFLICT', 'DEFENDER_APPLY_FAILED', 'NOT_WINDOWS',
+    const allowedUsbStatuses = [
+      'disabled',
+      'active',
+      'pending',
+      'unsupported',
+      'conflict',
+      'error',
+      'not-applicable',
     ] as const;
-    if (!isRecord(body) || typeof body['revision'] !== 'number' || !Number.isInteger(body['revision']) ||
-        body['revision'] < 0 || typeof body['policyVersion'] !== 'string' || !POLICY_VERSION.test(body['policyVersion']) ||
-        !usb || typeof usb['status'] !== 'string' || !(allowedUsbStatuses as readonly string[]).includes(usb['status']) ||
-        !(usb['code'] === null || (typeof usb['code'] === 'string' && (allowedUsbCodes as readonly string[]).includes(usb['code'])))) {
-      throw new ApiError('VALIDATION_FAILED', correlationId, ['revision', 'policyVersion', 'usbControl']);
+    const allowedUsbCodes = [
+      'POLICY_DISABLED',
+      'POLICY_ACTIVE',
+      'POLICY_PENDING',
+      'WINDOWS_UNSUPPORTED',
+      'DEFENDER_UNAVAILABLE',
+      'DEFENDER_POLICY_CONFLICT',
+      'DEFENDER_APPLY_FAILED',
+      'NOT_WINDOWS',
+    ] as const;
+    if (
+      !isRecord(body) ||
+      typeof body['revision'] !== 'number' ||
+      !Number.isInteger(body['revision']) ||
+      body['revision'] < 0 ||
+      typeof body['policyVersion'] !== 'string' ||
+      !POLICY_VERSION.test(body['policyVersion']) ||
+      !usb ||
+      typeof usb['status'] !== 'string' ||
+      !(allowedUsbStatuses as readonly string[]).includes(usb['status']) ||
+      !(
+        usb['code'] === null ||
+        (typeof usb['code'] === 'string' &&
+          (allowedUsbCodes as readonly string[]).includes(usb['code']))
+      )
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, [
+        'revision',
+        'policyVersion',
+        'usbControl',
+      ]);
     }
-    const policy = currentPolicy(await this.store(correlationId).policy(this.runtime.tenantId), correlationId);
+    const policy = currentPolicy(
+      await this.store(correlationId).policy(this.runtime.tenantId),
+      correlationId,
+    );
     if (body['revision'] !== policy.revision || body['policyVersion'] !== policy.policyVersion) {
       throw new ApiError('STATE_CONFLICT', correlationId);
     }
@@ -579,7 +719,7 @@ export class DlpPolicyController {
       tenantId: this.runtime.tenantId,
       revision: policy.revision,
       policyVersion: policy.policyVersion,
-      usbControlStatus: usb['status'] as typeof allowedUsbStatuses[number],
+      usbControlStatus: usb['status'] as (typeof allowedUsbStatuses)[number],
       usbControlCode: usb['code'] as string | null,
       at: this.runtime.now(),
     });

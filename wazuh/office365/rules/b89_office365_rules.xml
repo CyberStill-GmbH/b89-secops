@@ -113,7 +113,7 @@
     <field name="office365.Parameters" type="pcre2" negate="yes">"Name":\s*"(ForwardTo|ForwardAsAttachmentTo|RedirectTo|DeleteMessage|SoftDeleteMessage|MarkAsRead)"</field>
     <description>B89 M365: $(office365.UserId) creó o modificó una regla de bandeja que solo mueve correo a una carpeta.</description>
     <options>no_full_log</options>
-    <group>exchange,</group>
+    <group>exchange,b89_defense_evasion,</group>
     <mitre>
       <id>T1564.008</id>
     </mitre>

@@ -19,7 +19,7 @@
  *   distinguen y una diferencia de capitalización no puede apagar un ajuste.
  * - 1.2.0 (2026-11-25, docs/detection-engineering/07): una alerta del proveedor de severidad
  *   media o menor solo se promueve con contexto de negocio o de ataque
- *   (`PROMOTION_CONTEXT_REASONS`). Antes, todo nivel Wazuh 4–7 (medium = 40 ≥ 35) abría una
+ *   (`PROMOTION_CONTEXT_REASONS`). Antes, todo nivel de origen 4–7 (medium = 40 ≥ 35) abría una
  *   alerta P3 por sí solo, y la repetición del mismo ruido sumaba puntos en vez de agrupar.
  *   Los puntajes y prioridades no cambian; cambia qué se promueve (`isPromotable`).
  */
@@ -107,7 +107,7 @@ export const PRIORITY_THRESHOLDS = Object.freeze({ P1: 85, P2: 65, P3: 35 });
 /** Umbral de promoción a alerta SOC. Por debajo, el evento permanece consultable. */
 export const PROMOTION_THRESHOLD = PRIORITY_THRESHOLDS.P3;
 
-/** Severidades que se promueven por sí solas al superar el umbral (nivel Wazuh ≥ 8). */
+/** Severidades que se promueven por sí solas al superar el umbral (nivel de origen ≥ 8). */
 const SELF_PROMOTING_SEVERITIES: ReadonlySet<SecurityEvent['severity']['normalized']> = new Set([
   'high',
   'critical',

@@ -114,6 +114,7 @@ export const HIGH_IMPACT_RULES: ReadonlyMap<number, string> = new Map<number, st
   [101743, 'priority_hint:P1-P2'],
   [101744, 'priority_hint:P1-P2'],
   [101745, 'priority_hint:P1-P2'],
+  [101746, 'priority_hint:P1-P2'],
   [101750, 'priority_hint:P1-P2,tactic:credential-access,tactic:lateral-movement'],
   [101752, 'priority_hint:P1-P2,tactic:persistence,tactic:privilege-escalation'],
   [101755, 'priority_hint:P1-P2,tactic:credential-access,tactic:defense-evasion,tactic:lateral-movement,tactic:persistence,tactic:privilege-escalation'],

@@ -1194,7 +1194,8 @@ export class SecOpsRuntime {
         context: () => this.learningEngineContext(),
       },
       ...(learning.worker ? { policy: learning.worker } : {}),
-      workerId: `api-${process.pid}`,
+      // Unique per API process (container PIDs repeat); `process` is read only at the entrypoint.
+      workerId: `api-${randomUUID()}`,
       tenantId: this.tenantId,
     });
   }
