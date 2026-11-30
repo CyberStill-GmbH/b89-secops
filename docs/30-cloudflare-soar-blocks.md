@@ -34,3 +34,31 @@ El runtime de Cloudflare y el generador del token deben confirmar los permisos y
 La exclusión de falso positivo es append-only, con tenant, IP exacta, actor, motivo y vencimiento. El estado es `pending` hasta que el productor SOAR consulta `isIpExcluded(tenantId, ip, at)` antes de agregar bloqueos. Por tanto, la API no afirma que se evitará un rebloqueo hasta que esa comprobación esté integrada en la ruta de admisión del SOAR.
 
 Cada solicitud de retirada genera un evento append-only en la auditoría SOC. La API solo actúa sobre el Account IP List configurado y no elimina elementos sin el marcador de propiedad B89.
+
+## Listas separadas
+
+`B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` (esta consola), `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID` (contención nocturna,
+[16](detection-engineering/16-cloudflare-night-containment-runtime.md)) y `B89_CLOUDFLARE_EXCLUSION_LIST_ID` deben
+ser listas distintas; si coinciden, el API no arranca (`CONFIG_VALUE_INVALID`). La contención nocturna es dueña de su
+lista mediante leases duraderos: si la consola borrara uno de sus elementos, el lease quedaría desincronizado. Sus
+bloqueos vencen solos (60 min, máximo 4 h) y quedan auditados; no se muestran en esta consola.
+
+## Conciliación con Cloudflare
+
+El adaptador sigue la [API de listas](https://developers.cloudflare.com/api/resources/rules/subresources/lists/):
+lista elementos con `per_page=500` y el cursor `result_info.cursors.after`, borra con el cuerpo
+`{"items":[{"id":…}]}` y consulta la operación masiva (`pending`, `running`, `completed`, `failed`).
+Cloudflare admite una sola operación masiva pendiente por cuenta y rechaza las demás.
+
+Cada `GET` concilia las retiradas en `unblocking` (`reconcileUnblock`):
+
+| Situación | Resultado |
+| --- | --- |
+| Hay `operation_id` y Cloudflare informa `completed` / `failed` | `unblocked` / `failed` |
+| Hay `operation_id` y Cloudflare informa `pending`/`running` o no responde | Sigue `unblocking` |
+| No hay `operation_id` y el elemento ya no está en la lista | `unblocked` |
+| No hay `operation_id`, el elemento sigue y pasaron 5 min | `failed` (reintentable; borrar por ID es idempotente) |
+
+Nunca se infiere éxito de un error del proveedor. Cada cambio conciliado se audita como
+`cloudflare.block.unblock_confirmed` o `cloudflare.block.unblock_failed` (actor de servicio
+`svc:cloudflare-block-reconciler`, con el solicitante original en los metadatos).

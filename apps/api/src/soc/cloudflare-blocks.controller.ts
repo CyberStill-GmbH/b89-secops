@@ -5,11 +5,18 @@ import type { IncomingRequest } from '../http/http-contracts.js';
 import { ApiError } from '../http/api-error.js';
 import { correlationIdOf } from '../http/request-context.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
-import { cloudflareListRevision, isValidBlockIp, parseBlockMetadata } from '../runtime/cloudflare-blocks.js';
+import {
+  cloudflareListRevision,
+  isValidBlockIp,
+  parseBlockMetadata,
+  reconcileUnblock,
+} from '../runtime/cloudflare-blocks.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 
 const STEP_UP_MS = 30 * 60_000;
+/** Service identity for audit events written while reconciling Cloudflare bulk operations. */
+const RECONCILER_ACTOR = 'svc:cloudflare-block-reconciler';
 const MAX_JUSTIFICATION = 1000;
 const ITEM_ID = /^[A-Za-z0-9_-]{1,128}$/u;
 type UnblockMode = 'once' | 'false_positive';
@@ -31,7 +38,10 @@ export class CloudflareBlocksController {
 
   private async reader(request: IncomingRequest) {
     const resolved = await readingActor(this.runtime, request);
-    if (!resolved.actor.capabilities.has('cloudflare.block.read') || resolved.actor.tenantId !== this.runtime.tenantId) {
+    if (
+      !resolved.actor.capabilities.has('cloudflare.block.read') ||
+      resolved.actor.tenantId !== this.runtime.tenantId
+    ) {
       throw new ApiError('RESOURCE_UNAVAILABLE', resolved.correlationId);
     }
     return resolved;
@@ -39,7 +49,10 @@ export class CloudflareBlocksController {
 
   private async administrator(request: IncomingRequest) {
     const resolved = await mutatingActor(this.runtime, request);
-    if (!resolved.actor.capabilities.has('cloudflare.block.manage') || resolved.actor.tenantId !== this.runtime.tenantId) {
+    if (
+      !resolved.actor.capabilities.has('cloudflare.block.manage') ||
+      resolved.actor.tenantId !== this.runtime.tenantId
+    ) {
       throw new ApiError('RESOURCE_UNAVAILABLE', resolved.correlationId);
     }
     if (this.runtime.now().getTime() - resolved.session.createdAt.getTime() > STEP_UP_MS) {
@@ -54,32 +67,62 @@ export class CloudflareBlocksController {
     const { actor, correlationId } = await this.reader(request);
     const { provider, store } = this.provider(correlationId);
     try {
-      const [cloudItems, previous] = await Promise.all([provider.list(), store.operations(actor.tenantId)]);
+      const [cloudItems, previous] = await Promise.all([
+        provider.list(),
+        store.operations(actor.tenantId),
+      ]);
       const currentById = new Map(cloudItems.map((item) => [item.id, item]));
       const ledger = new Map(previous.map((operation) => [operation.itemId, operation]));
-      // Reconcile provider bulk operations. Absence from the dedicated list confirms removal
-      // only when Cloudflare itself reports that the queued operation is no longer pending.
+      // Reconcile provider bulk operations (reconcileUnblock): with an operation ID only Cloudflare's
+      // own state settles it; without one, absence from the dedicated list confirms removal and a
+      // still-listed item becomes retryable after a grace period.
       for (const operation of previous) {
         if (operation.status !== 'unblocking') continue;
         try {
-          const cloudItemExists = currentById.has(operation.itemId);
-          const providerState = operation.operationId ? await provider.operation(operation.operationId) : undefined;
-          if (providerState === 'complete' || (!operation.operationId && !cloudItemExists)) {
-            const updated = await store.updateOperation({
-              tenantId: actor.tenantId, itemId: operation.itemId, expectedRevision: operation.revision,
-              status: 'unblocked', operationId: operation.operationId,
-              exclusionStatus: operation.exclusionStatus, at: this.runtime.now(),
-            });
-            if (updated) ledger.set(updated.itemId, updated);
-          } else if (providerState === 'failed') {
-            const updated = await store.updateOperation({
-              tenantId: actor.tenantId, itemId: operation.itemId, expectedRevision: operation.revision,
-              status: 'failed', operationId: operation.operationId,
-              exclusionStatus: operation.exclusionStatus, at: this.runtime.now(),
-            });
-            if (updated) ledger.set(updated.itemId, updated);
-          }
-        } catch { /* provider outage keeps the operation pending; never infer success */ }
+          const providerState = operation.operationId
+            ? await provider.operation(operation.operationId)
+            : undefined;
+          const now = this.runtime.now();
+          const next = reconcileUnblock({
+            operationId: operation.operationId,
+            providerState,
+            itemStillListed: currentById.has(operation.itemId),
+            updatedAt: operation.updatedAt,
+            now,
+          });
+          if (!next) continue;
+          const updated = await store.updateOperation({
+            tenantId: actor.tenantId,
+            itemId: operation.itemId,
+            expectedRevision: operation.revision,
+            status: next,
+            operationId: operation.operationId,
+            exclusionStatus: operation.exclusionStatus,
+            at: now,
+          });
+          if (!updated) continue;
+          ledger.set(updated.itemId, updated);
+          await recordAudit(this.runtime.audit, {
+            id: randomUUID(),
+            tenantId: actor.tenantId,
+            occurredAt: now,
+            actor: { id: RECONCILER_ACTOR, type: 'service' },
+            action:
+              next === 'unblocked'
+                ? 'cloudflare.block.unblock_confirmed'
+                : 'cloudflare.block.unblock_failed',
+            resource: { type: 'cloudflare_ip_list_item', id: operation.itemId },
+            outcome: next === 'unblocked' ? 'succeeded' : 'failed',
+            correlationId,
+            metadata: {
+              revision: updated.revision,
+              providerOperation: operation.operationId !== null,
+              requestedBy: operation.actorId,
+            },
+          });
+        } catch {
+          /* provider outage keeps the operation pending; never infer success */
+        }
       }
       const itemsById = new Map(cloudItems.map((item) => [item.id, item]));
       for (const operation of ledger.values()) {
@@ -90,19 +133,21 @@ export class CloudflareBlocksController {
         const metadata = parseBlockMetadata(item.comment);
         if (!metadata) return [];
         const operation = ledger.get(item.id);
-        return [{
-          id: item.id,
-          revision: operation?.revision ?? 0,
-          ip: item.ip,
-          reason: metadata.reason,
-          source: metadata.source,
-          firstSeenAt: item.createdAt.toISOString(),
-          expiresAt: item.expiresAt?.toISOString() ?? null,
-          status: operation?.status ?? 'blocked',
-          zoneName: metadata.zoneName,
-          alertId: metadata.alertId,
-          canUnblock: !operation || operation.status === 'failed',
-        }];
+        return [
+          {
+            id: item.id,
+            revision: operation?.revision ?? 0,
+            ip: item.ip,
+            reason: metadata.reason,
+            source: metadata.source,
+            firstSeenAt: item.createdAt.toISOString(),
+            expiresAt: item.expiresAt?.toISOString() ?? null,
+            status: operation?.status ?? 'blocked',
+            zoneName: metadata.zoneName,
+            alertId: metadata.alertId,
+            canUnblock: !operation || operation.status === 'failed',
+          },
+        ];
       });
       return {
         correlationId,
@@ -116,18 +161,36 @@ export class CloudflareBlocksController {
   }
 
   @Post(':id/unblock')
-  public async unblock(@Req() request: IncomingRequest, @Param('id') id: string, @Body() body: unknown) {
+  public async unblock(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
     const { actor, correlationId } = await this.administrator(request);
-    if (!ITEM_ID.test(id) || !record(body)) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+    if (!ITEM_ID.test(id) || !record(body))
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
     const expectedRevision = body.expectedRevision;
     const justification = body.justification;
     const mode = body.mode;
     const exclusionHours = body.exclusionHours;
-    if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
-        typeof justification !== 'string' || justification.trim().length < 8 || justification.length > MAX_JUSTIFICATION ||
-        (mode !== 'once' && mode !== 'false_positive') ||
-        (mode === 'false_positive' ? exclusionHours !== 24 && exclusionHours !== 168 : exclusionHours !== undefined)) {
-      throw new ApiError('VALIDATION_FAILED', correlationId, ['expectedRevision', 'justification', 'mode', 'exclusionHours']);
+    if (
+      typeof expectedRevision !== 'number' ||
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0 ||
+      typeof justification !== 'string' ||
+      justification.trim().length < 8 ||
+      justification.length > MAX_JUSTIFICATION ||
+      (mode !== 'once' && mode !== 'false_positive') ||
+      (mode === 'false_positive'
+        ? exclusionHours !== 24 && exclusionHours !== 168
+        : exclusionHours !== undefined)
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, [
+        'expectedRevision',
+        'justification',
+        'mode',
+        'exclusionHours',
+      ]);
     }
     const { provider, store } = this.provider(correlationId);
     try {
@@ -141,11 +204,16 @@ export class CloudflareBlocksController {
       }
       const now = this.runtime.now();
       const operation = await store.beginOperation({
-        tenantId: actor.tenantId, itemId: id, item, actorId: actor.subjectId,
+        tenantId: actor.tenantId,
+        itemId: id,
+        item,
+        actorId: actor.subjectId,
         expectedRevision,
-        justification: justification.trim(), mode: mode as UnblockMode,
-        exclusionHours: mode === 'false_positive' ? exclusionHours as number : null,
-        requestedAt: now, status: 'unblocking',
+        justification: justification.trim(),
+        mode: mode as UnblockMode,
+        exclusionHours: mode === 'false_positive' ? (exclusionHours as number) : null,
+        requestedAt: now,
+        status: 'unblocking',
         exclusionStatus: mode === 'false_positive' ? 'pending' : 'not_requested',
       });
       if (!operation) throw new ApiError('STATE_CONFLICT', correlationId);
@@ -154,19 +222,35 @@ export class CloudflareBlocksController {
       // record; producer enforcement is separately wired through isIpExcluded().
       if (mode === 'false_positive') {
         await store.createExclusion({
-          tenantId: actor.tenantId, ip: item.ip, justification: justification.trim(), actorId: actor.subjectId,
-          createdAt: now, expiresAt: new Date(now.getTime() + (exclusionHours as number) * 60 * 60_000),
+          tenantId: actor.tenantId,
+          ip: item.ip,
+          justification: justification.trim(),
+          actorId: actor.subjectId,
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + (exclusionHours as number) * 60 * 60_000),
         });
       }
       await recordAudit(this.runtime.audit, {
-        id: randomUUID(), tenantId: actor.tenantId, occurredAt: now,
+        id: randomUUID(),
+        tenantId: actor.tenantId,
+        occurredAt: now,
         actor: { id: actor.subjectId, type: 'user', sessionId: actor.sessionId },
-        action: 'cloudflare.block.unblock_requested', resource: { type: 'cloudflare_ip_list_item', id },
-        outcome: 'succeeded', correlationId,
-        metadata: { mode, exclusionHours: mode === 'false_positive' ? exclusionHours as number : null, justification: justification.trim() },
+        action: 'cloudflare.block.unblock_requested',
+        resource: { type: 'cloudflare_ip_list_item', id },
+        outcome: 'succeeded',
+        correlationId,
+        metadata: {
+          mode,
+          exclusionHours: mode === 'false_positive' ? (exclusionHours as number) : null,
+          justification: justification.trim(),
+        },
       });
       let operationId: string | null = null;
-      try { operationId = await provider.removeItem(id); } catch { /* reconcile from durable ledger and list on next GET */ }
+      try {
+        operationId = await provider.removeItem(id);
+      } catch {
+        /* reconcile from durable ledger and list on next GET */
+      }
       const exclusionStatus = mode === 'false_positive' ? 'pending' : 'not_requested';
       let blockStatus: 'unblocking' | 'unblocked' | 'failed' = 'unblocking';
       if (operationId) {
@@ -174,20 +258,33 @@ export class CloudflareBlocksController {
           const state = await provider.operation(operationId);
           if (state === 'complete') blockStatus = 'unblocked';
           else if (state === 'failed') blockStatus = 'failed';
-        } catch { /* keep pending */ }
+        } catch {
+          /* keep pending */
+        }
       }
       const saved = await store.updateOperation({
-        tenantId: actor.tenantId, itemId: id, expectedRevision: operation.revision,
-        status: blockStatus, operationId, exclusionStatus, at: this.runtime.now(),
+        tenantId: actor.tenantId,
+        itemId: id,
+        expectedRevision: operation.revision,
+        status: blockStatus,
+        operationId,
+        exclusionStatus,
+        at: this.runtime.now(),
       });
       if (!saved) throw new ApiError('STATE_CONFLICT', correlationId);
       return {
         correlationId,
         blockStatus: saved.status,
-        unblockStatus: saved.status === 'unblocked' ? 'applied' : saved.status === 'failed' ? 'failed' : 'pending',
+        unblockStatus:
+          saved.status === 'unblocked'
+            ? 'applied'
+            : saved.status === 'failed'
+              ? 'failed'
+              : 'pending',
         exclusionStatus: saved.exclusionStatus,
         exclusionExpiresAt: saved.exclusionHours
-          ? new Date(saved.requestedAt.getTime() + saved.exclusionHours * 60 * 60_000).toISOString() : null,
+          ? new Date(saved.requestedAt.getTime() + saved.exclusionHours * 60 * 60_000).toISOString()
+          : null,
       };
     } catch (error) {
       if (error instanceof ApiError) throw error;
