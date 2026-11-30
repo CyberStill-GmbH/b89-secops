@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CloudflareNightProvider,
+  cloudflareBlockConfigError,
   isLimaContainmentWindow,
   isPublicExactIp,
   overlappingCloudflareLists,
@@ -129,6 +130,38 @@ describe('overlappingCloudflareLists', () => {
         B89_CLOUDFLARE_EXCLUSION_LIST_ID: 'x',
       }),
     ).toBe('B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID/B89_CLOUDFLARE_EXCLUSION_LIST_ID');
+  });
+});
+
+describe('cloudflareBlockConfigError', () => {
+  it('la lista de consola es opcional: token y cuenta bastan para la contención nocturna', () => {
+    expect(cloudflareBlockConfigError({})).toBeUndefined();
+    expect(
+      cloudflareBlockConfigError({
+        B89_CLOUDFLARE_RESPONSE_TOKEN: 't',
+        B89_CLOUDFLARE_ACCOUNT_ID: 'a',
+        B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID: 'n',
+      }),
+    ).toBeUndefined();
+    expect(
+      cloudflareBlockConfigError({
+        B89_CLOUDFLARE_RESPONSE_TOKEN: 't',
+        B89_CLOUDFLARE_ACCOUNT_ID: 'a',
+        B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID: 'l',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('una lista de consola sin token o cuenta es un error de configuración', () => {
+    expect(cloudflareBlockConfigError({ B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID: 'l' })).toMatch(
+      /^CONFIG_REQUIRED_VALUE_MISSING/u,
+    );
+    expect(
+      cloudflareBlockConfigError({
+        B89_CLOUDFLARE_RESPONSE_TOKEN: 't',
+        B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID: 'l',
+      }),
+    ).toMatch(/^CONFIG_REQUIRED_VALUE_MISSING/u);
   });
 });
 

@@ -185,7 +185,6 @@ cf_response_token_ref="$(grep -s '^B89_CLOUDFLARE_RESPONSE_TOKEN_REF=.' "$SECRET
 cf_account_id="$(grep -s '^B89_CLOUDFLARE_ACCOUNT_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
 cf_auto_list="$(grep -s '^B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
 cf_night_list="$(grep -s '^B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
-cf_auto_list="${cf_auto_list:-$cf_night_list}"
 cf_exclusion_list="$(grep -s '^B89_CLOUDFLARE_EXCLUSION_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
 cf_waf_zone="$(grep -s '^B89_CLOUDFLARE_WAF_ZONE_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
 cf_waf_rule="$(grep -s '^B89_CLOUDFLARE_WAF_RULE_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
@@ -195,7 +194,9 @@ for cf_id in "$cf_account_id" "$cf_auto_list" "$cf_night_list" "$cf_exclusion_li
     echo 'Cloudflare: identificador inválido en services.env; no se reescribe configuración' >&2; exit 1;
   }
 done
-if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && -n $cf_auto_list ]]; then
+# La lista de consola (AUTO_BLOCK) y la nocturna son listas distintas (B16): nunca se usa una como la
+# otra. Token y cuenta se escriben si hay alguna de las dos; la lista de consola solo si existe.
+if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && ( -n $cf_auto_list || -n $cf_night_list ) ]]; then
   [[ $cf_response_token != *$'\n'* && $cf_response_token != *$'\r'* ]] || {
     echo 'Cloudflare: token inválido en services.env; no se reescribe configuración' >&2; exit 1;
   }
@@ -204,10 +205,14 @@ if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_i
   else
     printf "B89_CLOUDFLARE_RESPONSE_TOKEN_REF='%s'\n" "$cf_response_token_ref" >>"$ROOT/config/api.env"
   fi
-  printf 'B89_CLOUDFLARE_ACCOUNT_ID=%s\nB89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=%s\n' \
-    "$cf_account_id" "$cf_auto_list" >>"$SECRETS/api.env"
+  printf 'B89_CLOUDFLARE_ACCOUNT_ID=%s\n' "$cf_account_id" >>"$SECRETS/api.env"
+  if [[ -n $cf_auto_list ]]; then
+    printf 'B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=%s\n' "$cf_auto_list" >>"$SECRETS/api.env"
+    log 'Cloudflare: lectura de bloqueos y retirada manual configuradas'
+  else
+    log 'Cloudflare: sin lista de consola; bloqueos manuales deshabilitados (la nocturna usa su propia lista)'
+  fi
   chmod 600 "$SECRETS/api.env"
-  log 'Cloudflare: lectura de bloqueos y retirada manual configuradas'
 else
   log 'Cloudflare: falta token/account/list; administración de bloqueos queda deshabilitada'
 fi

@@ -380,6 +380,23 @@ export function overlappingCloudflareLists(
   return undefined;
 }
 
+/**
+ * The response token and account are shared by the console block list and the night executor; the
+ * console list is optional. Only a configured console list requires the token and account, so the
+ * night executor can run without borrowing its own list as the console list.
+ */
+export function cloudflareBlockConfigError(
+  environment: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (
+    environment['B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID'] &&
+    (!environment['B89_CLOUDFLARE_RESPONSE_TOKEN'] || !environment['B89_CLOUDFLARE_ACCOUNT_ID'])
+  ) {
+    return 'CONFIG_REQUIRED_VALUE_MISSING: B89_CLOUDFLARE_RESPONSE_TOKEN/B89_CLOUDFLARE_ACCOUNT_ID/B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID';
+  }
+  return undefined;
+}
+
 export function isLimaContainmentWindow(at: Date): boolean {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: LIMA_TIME_ZONE,

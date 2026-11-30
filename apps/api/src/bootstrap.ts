@@ -56,6 +56,7 @@ import {
 import {
   CloudflareNightContainmentService,
   CloudflareNightProvider,
+  cloudflareBlockConfigError,
   overlappingCloudflareLists,
   type NightContainmentStore,
 } from './runtime/cloudflare-night-containment.js';
@@ -597,11 +598,8 @@ export async function buildApi(
     environment['B89_CLOUDFLARE_ACCOUNT_ID'],
     environment['B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID'],
   ];
-  if (cloudflareBlockConfig.some(Boolean) && cloudflareBlockConfig.some((value) => !value)) {
-    throw new Error(
-      'CONFIG_REQUIRED_VALUE_MISSING: B89_CLOUDFLARE_RESPONSE_TOKEN/B89_CLOUDFLARE_ACCOUNT_ID/B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID',
-    );
-  }
+  const cloudflareConfigError = cloudflareBlockConfigError(environment);
+  if (cloudflareConfigError) throw new Error(cloudflareConfigError);
   // The console block list, the night executor's lease-owned list and the exclusion list must differ.
   const overlappingLists = overlappingCloudflareLists(environment);
   if (overlappingLists)

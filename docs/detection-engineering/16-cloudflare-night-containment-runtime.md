@@ -13,6 +13,8 @@ Required values:
 - `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID`: dedicated temporary IP list, never the manual/admin block list. It must differ from
   `B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` (console) and `B89_CLOUDFLARE_EXCLUSION_LIST_ID`; otherwise the API refuses to start
   (`overlappingCloudflareLists`). The executor owns this list through leases, so the console must never delete from it.
+  The console list is optional: token and account alone are enough for the night executor (`cloudflareBlockConfigError`),
+  and `deploy-host.sh` no longer substitutes the night list when `B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` is absent.
 - `B89_CLOUDFLARE_EXCLUSION_LIST_ID`: dedicated IP list with all B89 customer, payment, provider, admin and authorized-scanner networks.
 - `B89_CLOUDFLARE_WAF_ZONE_ID` and `B89_CLOUDFLARE_WAF_RULE_ID`.
 - Existing `B89_WAZUH_PUSH_SECRET`, shared with the trusted Wazuh Manager. The dispatch uses its own HMAC domain (`cloudflare-night-containment-v1`) so signatures cannot be replayed as generic ingestion pushes.
