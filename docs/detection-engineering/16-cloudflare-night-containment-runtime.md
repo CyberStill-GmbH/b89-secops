@@ -1,6 +1,6 @@
 # Cloudflare night containment runtime contract
 
-Status: implementation prepared, **not enabled or deployed**. API/runtime wiring, deployed list/rule IDs, token scope, signed Manager dispatch, and a controlled-zone acceptance check must all be confirmed before enabling it. Missing configuration or any Cloudflare read failure returns a blocked outcome and does not mutate the provider. The dispatch adapter and a separately gated activation script are prepared; neither has been executed.
+Status (2026-11-30): **enabled by owner decision before the live acceptance test** (B14/B15 gate waived by the owner). API flag on, Wazuh dispatch for 101517 active, WAF rule and both lists in place. It acts only once Cloudflare Logpush delivers HTTP logs: the timer `b89-cloudflare-logpush-provision` (every 15 min, `provision-logpush.sh`) creates the jobs as soon as the response token has *Zone · Logs · Edit*, with no further manual step. Missing configuration or any Cloudflare read failure still returns a blocked outcome and does not mutate the provider.
 
 ## Required wiring and environment
 

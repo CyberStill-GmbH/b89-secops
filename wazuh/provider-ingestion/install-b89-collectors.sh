@@ -119,6 +119,7 @@ for d in common bitdefender snyk cloudflare sharepoint; do
   install -d -m 0750 "$ROOT/provider-ingestion/$d"
   install -m 0640 "${HERE}/$d"/*.py "$ROOT/provider-ingestion/$d/"
 done
+install -m 0750 "${HERE}/cloudflare/provision-logpush.sh" "$ROOT/provider-ingestion/cloudflare/"
 install -m 0640 "${REPO_WAZUH}/alert-mail/b89_alert_mail.py" "$ROOT/alert-mail/"
 find "$ROOT" -name '*.py' -exec sed -i 's/\r$//' {} +
 read_file() { if [[ -s ${CS}/$1 ]]; then tr -d '\r\n' <"${CS}/$1"; fi; }
@@ -347,26 +348,42 @@ if [[ $CF == true ]]; then
   else
     log 'Cloudflare: no se pudo preparar el índice de tráfico; el indexador queda apagado'
   fi
-  set +e
-  prov="$(/usr/bin/python3 -I "$PI/cloudflare/provision_logpush.py" --config "$ETC/cloudflare-logpush.json" 2>&1)"
-  rc=$?
-  set -e
-  case $rc in
-    0) log "Cloudflare Logpush: jobs al día: $(printf '%s' "$prov" | tr '\n' ' ')"
-       if [[ ! -s $STATE/cloudflare-logpush-active-since ]]; then
-         date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE/cloudflare-logpush-active-since"
-         log 'Cloudflare Logpush activo: el tráfico por GraphQL se cierra en este instante (sin duplicar)'
-         python3 - "$ETC/cloudflare-traffic.json" "$(cat "$STATE/cloudflare-logpush-active-since")" <<'PY'
-import json, sys
-path, until = sys.argv[1:3]
-config = json.load(open(path, encoding="utf-8"))
-config["until"] = until
-json.dump(config, open(path, "w", encoding="utf-8"), indent=1)
-PY
-       fi ;;
-    2) log 'Cloudflare Logpush: el token no tiene «Logs: Write» (zona); jobs sin crear, el receptor queda listo' ;;
-    *) log "Cloudflare Logpush: no se pudieron conciliar los jobs ($(printf '%s' "$prov" | tail -1))" ;;
-  esac
+  # Jobs Logpush: ahora y cada 15 min (timer), para que arranquen solos cuando el token reciba
+  # «Zone · Logs · Edit». El script es idempotente y sale 0 mientras falte el permiso.
+  cat >/etc/systemd/system/b89-cloudflare-logpush-provision.service <<UNIT
+[Unit]
+Description=B89 Cloudflare Logpush jobs (provisión y conciliación)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0027
+ExecStart=/bin/bash $PI/cloudflare/provision-logpush.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=${CS} ${PI}
+ReadWritePaths=${STATE} ${ETC}
+TimeoutStartSec=300
+UNIT
+  cat >/etc/systemd/system/b89-cloudflare-logpush-provision.timer <<UNIT
+[Unit]
+Description=Programa B89 Cloudflare Logpush jobs
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60s
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  log "Cloudflare Logpush: $(bash "$PI/cloudflare/provision-logpush.sh" 2>&1 | tail -1 || true)"
+  systemctl enable --now b89-cloudflare-logpush-provision.timer >/dev/null
 else
   systemctl disable --now b89-collector-cloudflare-logpush.timer b89-collector-cloudflare-traffic.timer \
     b89-collector-cloudflare-index.timer >/dev/null 2>&1 || true
