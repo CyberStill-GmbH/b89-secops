@@ -912,3 +912,20 @@ worktree; no se hizo commit ni despliegue.
   Prueba de `provision_logpush.py` alineada con `firewall_events` (a1c6ebc3).
 - Previos y ajenos en main (sin tocar): 6 pruebas en `modules/connectors` y `tests/architecture`.
 - Se integra `3b3de2cd` (propagar decisiones a grupos idénticos), que estaba en producción y no en main.
+### Claude · 2026-11-30 · Producción desalineada de main: consolidado en main 293263c6, despliegue pendiente
+
+- **Hallazgo**: producción (release 20261126T213102) se desplegó desde el worktree `.deploy-main-9717109`
+  (`codex/deploy-main-20261125` + 97 cambios sin commitear, incl. la migración aplicada
+  `20261125120000_cloudflare_ip_reviews`). Desplegar `main` tal cual habría borrado funciones en vivo.
+  Además, el manager seguía con `b89_cloudflare_rules.xml` del 22-nov: las versiones posteriores nunca
+  cargaron (error de `<var>`), así que ninguna regla Cloudflare nueva estaba activa.
+- **Consolidado**: `release/live-snapshot-20261126` (`bf78d2da`, estado en vivo verificado archivo por
+  archivo contra `/opt/b89/src`, sin claves ni temporales) + merge de main → `main` = `293263c6`. Conflictos
+  resueltos: bootstrap/soc.module (revisiones de IP + bloqueos + contención), runner (sobrepresupuesto +
+  anulación manual), docs/10 (B14/B15/B16), instalador Windows (RabbitDLP de main).
+- **Verificación**: typecheck del monorepo limpio; logtest igual que main (solo `web-attacks-owasp`
+  17/19/20); migraciones nuevas solo aditivas (`20261126130000`, `20261130120000`, `20261130140000`);
+  plugins construidos. Fallas previas que ya están en producción y no se tocaron: `cloudflare-traffic-tool`,
+  `high-impact-rules.generated`, 6 del plugin (análisis/tráfico/IA/DLP) y 2 de `test_cloudflare_traffic.py`.
+- **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
+  de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).
