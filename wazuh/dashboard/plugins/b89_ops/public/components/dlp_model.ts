@@ -9,7 +9,14 @@
  */
 
 import { B89ApiError } from '../api/client';
-import type { DlpEndpoint, DlpEnrollmentStatus, DlpEnrollmentToken, DlpPolicy, DlpUsbControlGroup, DlpUsbControlPolicy } from '../api/dlp';
+import type {
+  DlpEndpoint,
+  DlpEnrollmentStatus,
+  DlpEnrollmentToken,
+  DlpPolicy,
+  DlpUsbControlGroup,
+  DlpUsbControlPolicy,
+} from '../api/dlp';
 import { getDlpEnrollmentStatus } from '../api/dlp';
 import type { B89ApiClient } from '../api/client';
 
@@ -25,17 +32,72 @@ export interface DlpRule {
 }
 
 export const DLP_RULES: readonly DlpRule[] = [
-  { id: 'B89_CRED_PRIVATE_KEY_PEM', label: 'Claves privadas (PEM, SSH)', hint: 'Archivos de clave RSA, EC, OpenSSH o DSA.', advanced: false },
-  { id: 'B89_CRED_GITHUB_TOKEN', label: 'Tokens de GitHub', hint: 'Tokens clásicos y de grano fino.', advanced: false },
-  { id: 'B89_CRED_SLACK_TOKEN', label: 'Tokens de Slack', hint: 'Tokens de bot, usuario o aplicación de Slack.', advanced: false },
-  { id: 'B89_CRED_GOOGLE_API_KEY', label: 'Claves de API de Google', hint: 'Claves con el prefijo AIza.', advanced: false },
-  { id: 'B89_CRED_AZURE_STORAGE_KEY', label: 'Claves de Azure Storage', hint: 'AccountKey dentro de una cadena de conexión.', advanced: false },
-  { id: 'B89_CRED_OPENAI_API_KEY', label: 'Claves de API de OpenAI', hint: 'Claves con prefijo sk-.', advanced: false },
-  { id: 'B89_CRED_AWS_ACCESS_KEY_PAIR', label: 'Claves de acceso de AWS', hint: 'ID y clave secreta juntos en el mismo archivo.', advanced: true },
-  { id: 'B89_SECRET_DATABASE_CONNECTION', label: 'Conexiones a bases de datos con contraseña', hint: 'Cadenas de conexión con usuario y contraseña.', advanced: true },
-  { id: 'B89_SECRET_CREDENTIAL_ASSIGNMENT', label: 'Contraseñas escritas en archivos', hint: 'password, client_secret o api_key con un valor visible.', advanced: true },
-  { id: 'B89_PII_PERU_DNI_CONTEXTUAL', label: 'Números de DNI', hint: 'Ocho dígitos junto a la palabra DNI. Dato personal: requiere aprobación de privacidad.', advanced: true },
-  { id: 'B89_PII_PERU_RUC_CONTEXTUAL', label: 'Números de RUC', hint: 'Once dígitos junto a la palabra RUC.', advanced: true },
+  {
+    id: 'B89_CRED_PRIVATE_KEY_PEM',
+    label: 'Claves privadas (PEM, SSH)',
+    hint: 'Archivos de clave RSA, EC, OpenSSH o DSA.',
+    advanced: false,
+  },
+  {
+    id: 'B89_CRED_GITHUB_TOKEN',
+    label: 'Tokens de GitHub',
+    hint: 'Tokens clásicos y de grano fino.',
+    advanced: false,
+  },
+  {
+    id: 'B89_CRED_SLACK_TOKEN',
+    label: 'Tokens de Slack',
+    hint: 'Tokens de bot, usuario o aplicación de Slack.',
+    advanced: false,
+  },
+  {
+    id: 'B89_CRED_GOOGLE_API_KEY',
+    label: 'Claves de API de Google',
+    hint: 'Claves con el prefijo AIza.',
+    advanced: false,
+  },
+  {
+    id: 'B89_CRED_AZURE_STORAGE_KEY',
+    label: 'Claves de Azure Storage',
+    hint: 'AccountKey dentro de una cadena de conexión.',
+    advanced: false,
+  },
+  {
+    id: 'B89_CRED_OPENAI_API_KEY',
+    label: 'Claves de API de OpenAI',
+    hint: 'Claves con prefijo sk-.',
+    advanced: false,
+  },
+  {
+    id: 'B89_CRED_AWS_ACCESS_KEY_PAIR',
+    label: 'Claves de acceso de AWS',
+    hint: 'ID y clave secreta juntos en el mismo archivo.',
+    advanced: true,
+  },
+  {
+    id: 'B89_SECRET_DATABASE_CONNECTION',
+    label: 'Conexiones a bases de datos con contraseña',
+    hint: 'Cadenas de conexión con usuario y contraseña.',
+    advanced: true,
+  },
+  {
+    id: 'B89_SECRET_CREDENTIAL_ASSIGNMENT',
+    label: 'Contraseñas escritas en archivos',
+    hint: 'password, client_secret o api_key con un valor visible.',
+    advanced: true,
+  },
+  {
+    id: 'B89_PII_PERU_DNI_CONTEXTUAL',
+    label: 'Números de DNI',
+    hint: 'Ocho dígitos junto a la palabra DNI. Dato personal: requiere aprobación de privacidad.',
+    advanced: true,
+  },
+  {
+    id: 'B89_PII_PERU_RUC_CONTEXTUAL',
+    label: 'Números de RUC',
+    hint: 'Once dígitos junto a la palabra RUC.',
+    advanced: true,
+  },
 ];
 
 const RULE_LABEL = new Map(DLP_RULES.map((rule) => [rule.id, rule.label]));
@@ -94,7 +156,10 @@ export interface PolicyDiff {
 }
 
 export function policyDiff(
-  policy: Pick<DlpPolicy, 'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'>,
+  policy: Pick<
+    DlpPolicy,
+    'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'
+  >,
   rules: readonly string[],
   fingerprints: readonly string[],
   quarantineExactFingerprints = policy.quarantineExactFingerprints,
@@ -104,7 +169,8 @@ export function policyDiff(
   const after = new Set(rules);
   const hashesBefore = new Set(policy.fingerprintsSha256);
   const hashesAfter = new Set(fingerprints);
-  const order = (ids: string[]) => DLP_RULES.map((rule) => rule.id).filter((id) => ids.includes(id));
+  const order = (ids: string[]) =>
+    DLP_RULES.map((rule) => rule.id).filter((id) => ids.includes(id));
   return {
     enabled: order([...after].filter((id) => !before.has(id))),
     disabled: order([...before].filter((id) => !after.has(id))),
@@ -116,8 +182,12 @@ export function policyDiff(
 }
 
 export function hasChanges(diff: PolicyDiff): boolean {
-  return diff.enabled.length + diff.disabled.length + diff.fingerprintsAdded + diff.fingerprintsRemoved > 0 ||
-    diff.quarantineChanged || diff.usbControlChanged;
+  return (
+    diff.enabled.length + diff.disabled.length + diff.fingerprintsAdded + diff.fingerprintsRemoved >
+      0 ||
+    diff.quarantineChanged ||
+    diff.usbControlChanged
+  );
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -129,8 +199,10 @@ export function describeDiff(diff: PolicyDiff): string[] {
   const lines: string[] = [];
   if (diff.enabled.length) lines.push(`Activa: ${diff.enabled.map(ruleLabel).join(', ')}`);
   if (diff.disabled.length) lines.push(`Desactiva: ${diff.disabled.map(ruleLabel).join(', ')}`);
-  if (diff.fingerprintsAdded) lines.push(`Agrega ${plural(diff.fingerprintsAdded, 'documento', 'documentos')}`);
-  if (diff.fingerprintsRemoved) lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
+  if (diff.fingerprintsAdded)
+    lines.push(`Agrega ${plural(diff.fingerprintsAdded, 'documento', 'documentos')}`);
+  if (diff.fingerprintsRemoved)
+    lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia los grupos y el bloqueo USB');
   return lines;
@@ -140,7 +212,9 @@ export function normalizeUsbGroups(groups: readonly DlpUsbControlGroup[]): DlpUs
   return groups.map((group) => ({
     id: group.id.toLowerCase(),
     name: group.name.trim(),
-    identities: [...new Set(group.identities.map((identity) => identity.trim().toUpperCase()).filter(Boolean))].sort(),
+    identities: [
+      ...new Set(group.identities.map((identity) => identity.trim().toUpperCase()).filter(Boolean)),
+    ].sort(),
   }));
 }
 
@@ -175,7 +249,10 @@ export const HEALTH_LABEL: Record<EndpointHealth, string> = {
   revoked: 'Revocado',
 };
 
-export const HEALTH_TONE: Record<EndpointHealth, 'success' | 'primary' | 'warning' | 'danger' | 'hollow'> = {
+export const HEALTH_TONE: Record<
+  EndpointHealth,
+  'success' | 'primary' | 'warning' | 'danger' | 'hollow'
+> = {
   ok: 'success',
   updating: 'primary',
   offline: 'warning',
@@ -194,7 +271,14 @@ export const HEALTH_ACTION: Record<EndpointHealth, string | null> = {
   revoked: null,
 };
 
-const HEALTH_ORDER: readonly EndpointHealth[] = ['reinstall', 'offline', 'never', 'updating', 'ok', 'revoked'];
+const HEALTH_ORDER: readonly EndpointHealth[] = [
+  'reinstall',
+  'offline',
+  'never',
+  'updating',
+  'ok',
+  'revoked',
+];
 
 /** Lo que necesita atención primero; después por nombre. */
 export function sortEndpoints(endpoints: readonly DlpEndpoint[]): DlpEndpoint[] {
@@ -214,7 +298,14 @@ export interface FleetSummary {
 }
 
 export function summarizeFleet(endpoints: readonly DlpEndpoint[]): FleetSummary {
-  const counts: Record<EndpointHealth, number> = { ok: 0, updating: 0, offline: 0, never: 0, reinstall: 0, revoked: 0 };
+  const counts: Record<EndpointHealth, number> = {
+    ok: 0,
+    updating: 0,
+    offline: 0,
+    never: 0,
+    reinstall: 0,
+    revoked: 0,
+  };
   for (const endpoint of endpoints) counts[endpointHealth(endpoint)] += 1;
   const total = endpoints.length - counts.revoked;
   const attention = counts.offline + counts.never + counts.reinstall;
@@ -245,13 +336,19 @@ export function summarizeFleet(endpoints: readonly DlpEndpoint[]): FleetSummary 
     total,
     counts,
     attention,
-    headline: total === 1 ? 'El equipo está protegido y al día' : `Los ${total} equipos están protegidos y al día`,
+    headline:
+      total === 1
+        ? 'El equipo está protegido y al día'
+        : `Los ${total} equipos están protegidos y al día`,
     tone: 'success',
   };
 }
 
 /** Cuántos equipos activos ya confirmaron la revisión indicada. */
-export function rolloutProgress(endpoints: readonly DlpEndpoint[], revision: number): { applied: number; total: number } {
+export function rolloutProgress(
+  endpoints: readonly DlpEndpoint[],
+  revision: number,
+): { applied: number; total: number } {
   const active = endpoints.filter((endpoint) => endpointHealth(endpoint) !== 'revoked');
   return {
     applied: active.filter((endpoint) => (endpoint.currentRevision ?? -1) >= revision).length,
@@ -283,7 +380,8 @@ export function missingInstallFields(input: InstallInput): string[] {
   if (!input.watchRoot.trim()) missing.push('la carpeta');
   if (input.os === 'windows') {
     if (!input.wazuhManager.trim()) missing.push('el servidor Wazuh');
-    if (!/^[0-9a-f]{64}$/iu.test(input.packageSha256.trim())) missing.push('el SHA-256 del paquete');
+    if (!/^[0-9a-f]{64}$/iu.test(input.packageSha256.trim()))
+      missing.push('el SHA-256 del paquete');
   }
   return missing;
 }
@@ -293,7 +391,8 @@ export function missingInstallFields(input: InstallInput): string[] {
  * en una entrada oculta para que no quede en el historial ni en la lista de procesos.
  */
 export function installCommand(input: InstallInput): string {
-  const root = input.watchRoot.trim() || (input.os === 'windows' ? 'C:\\CARPETA\\APROBADA' : '/ruta/aprobada');
+  const root =
+    input.watchRoot.trim() || (input.os === 'windows' ? 'C:\\CARPETA\\APROBADA' : '/ruta/aprobada');
   const url = input.controlPlaneUrl.replace(/\/+$/u, '');
   if (input.os === 'windows') {
     return [
@@ -312,7 +411,12 @@ export function installCommand(input: InstallInput): string {
 
 export type WizardState =
   | { readonly step: 'closed' }
-  | { readonly step: 'create'; readonly busy: boolean; readonly error: unknown; readonly stepUp: boolean }
+  | {
+      readonly step: 'create';
+      readonly busy: boolean;
+      readonly error: unknown;
+      readonly stepUp: boolean;
+    }
   | { readonly step: 'waiting'; readonly token: DlpEnrollmentToken }
   | { readonly step: 'connected'; readonly hostname: string; readonly endpointId: string }
   | { readonly step: 'expired' };
@@ -336,7 +440,9 @@ export type EnrollmentCheck =
 export function wizardReducer(state: WizardState, event: WizardEvent): WizardState {
   switch (event.type) {
     case 'open':
-      return state.step === 'waiting' ? state : { step: 'create', busy: false, error: null, stepUp: false };
+      return state.step === 'waiting'
+        ? state
+        : { step: 'create', busy: false, error: null, stepUp: false };
     case 'close':
       return { step: 'closed' };
     case 'creating':
@@ -350,12 +456,17 @@ export function wizardReducer(state: WizardState, event: WizardEvent): WizardSta
     case 'status':
       if (state.step !== 'waiting') return state;
       if (event.status.state === 'connected') {
-        return { step: 'connected', hostname: event.status.hostname, endpointId: event.status.endpointId };
+        return {
+          step: 'connected',
+          hostname: event.status.hostname,
+          endpointId: event.status.endpointId,
+        };
       }
       if (event.status.state === 'expired') return { step: 'expired' };
       return state;
     case 'tick':
-      if (state.step === 'waiting' && Date.parse(state.token.expiresAt) <= event.now) return { step: 'expired' };
+      if (state.step === 'waiting' && Date.parse(state.token.expiresAt) <= event.now)
+        return { step: 'expired' };
       return state;
     default:
       return state;
@@ -374,7 +485,11 @@ export async function checkEnrollment(api: B89ApiClient, id: string): Promise<En
     return { state: 'unknown' };
   }
   if ((status.state === 'connected' || status.state === 'revoked') && status.endpoint) {
-    return { state: 'connected', hostname: status.endpoint.hostname, endpointId: status.endpoint.id };
+    return {
+      state: 'connected',
+      hostname: status.endpoint.hostname,
+      endpointId: status.endpoint.id,
+    };
   }
   if (status.state === 'expired') return { state: 'expired' };
   return { state: 'waiting' };

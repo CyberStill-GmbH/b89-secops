@@ -28,7 +28,13 @@ import {
 } from '@elastic/eui';
 import { LOGOUT_PATH } from '../../common';
 import { B89ApiError } from '../api/client';
-import type { DlpEndpoint, DlpEnrollmentToken, DlpPolicy, DlpUsbControlGroup, DlpUsbControlPolicy } from '../api/dlp';
+import type {
+  DlpEndpoint,
+  DlpEnrollmentToken,
+  DlpPolicy,
+  DlpUsbControlGroup,
+  DlpUsbControlPolicy,
+} from '../api/dlp';
 import {
   cancelDlpEnrollmentToken,
   createDlpEnrollmentToken,
@@ -72,12 +78,16 @@ const ROLLOUT_POLL_MS = 5_000;
 const ENROLLMENT_POLL_MS = 5_000;
 const INSTALL_PREFS_KEY = 'b89.dlp.install';
 
-const isStepUp = (error: unknown) => error instanceof B89ApiError && error.code === 'STEP_UP_REQUIRED';
+const isStepUp = (error: unknown) =>
+  error instanceof B89ApiError && error.code === 'STEP_UP_REQUIRED';
 
 function copy(text: string): Promise<boolean> {
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
   if (!clipboard) return Promise.resolve(false);
-  return clipboard.writeText(text).then(() => true, () => false);
+  return clipboard.writeText(text).then(
+    () => true,
+    () => false,
+  );
 }
 
 function readInstallPrefs(): Pick<InstallInput, 'os' | 'wazuhManager'> {
@@ -86,7 +96,8 @@ function readInstallPrefs(): Pick<InstallInput, 'os' | 'wazuhManager'> {
     const parsed = raw ? (JSON.parse(raw) as Partial<InstallInput>) : {};
     return {
       os: parsed.os === 'unix' ? 'unix' : 'windows',
-      wazuhManager: typeof parsed.wazuhManager === 'string' ? parsed.wazuhManager.slice(0, 255) : '',
+      wazuhManager:
+        typeof parsed.wazuhManager === 'string' ? parsed.wazuhManager.slice(0, 255) : '',
     };
   } catch {
     return { os: 'windows', wazuhManager: '' };
@@ -95,7 +106,10 @@ function readInstallPrefs(): Pick<InstallInput, 'os' | 'wazuhManager'> {
 
 function writeInstallPrefs(input: InstallInput) {
   try {
-    window.localStorage.setItem(INSTALL_PREFS_KEY, JSON.stringify({ os: input.os, wazuhManager: input.wazuhManager }));
+    window.localStorage.setItem(
+      INSTALL_PREFS_KEY,
+      JSON.stringify({ os: input.os, wazuhManager: input.wazuhManager }),
+    );
   } catch {
     // Solo es una comodidad: sin almacenamiento, la persona vuelve a escribir el servidor.
   }
@@ -104,26 +118,70 @@ function writeInstallPrefs(input: InstallInput) {
 // ======================================================================== piezas exportadas
 
 /** Aviso de reautenticación: solo aparece junto a la acción que la pidió. */
-export function StepUpNotice({ action, logoutHref, onDismiss }: { action: string; logoutHref: string; onDismiss?: () => void }) {
+export function StepUpNotice({
+  action,
+  logoutHref,
+  onDismiss,
+}: {
+  action: string;
+  logoutHref: string;
+  onDismiss?: () => void;
+}) {
   return (
-    <EuiCallOut color="warning" size="s" iconType="lock" title={`Para ${action}, vuelve a iniciar sesión`} className="b89Dlp__stepUp">
+    <EuiCallOut
+      color="warning"
+      size="s"
+      iconType="lock"
+      title={`Para ${action}, vuelve a iniciar sesión`}
+      className="b89Dlp__stepUp"
+    >
       <p>Por seguridad, esta acción pide un inicio de sesión de menos de 30 minutos.</p>
       <div className="b89Dlp__inlineActions">
-        <EuiButton size="s" href={logoutHref}>Cerrar sesión y volver a entrar</EuiButton>
-        {onDismiss && <EuiButtonEmpty size="s" onClick={onDismiss}>Ahora no</EuiButtonEmpty>}
+        <EuiButton size="s" href={logoutHref}>
+          Cerrar sesión y volver a entrar
+        </EuiButton>
+        {onDismiss && (
+          <EuiButtonEmpty size="s" onClick={onDismiss}>
+            Ahora no
+          </EuiButtonEmpty>
+        )}
       </div>
     </EuiCallOut>
   );
 }
 
 const INSTALLER_GROUPS = [
-  { platform: 'windows', label: 'Windows', options: [{ arch: 'x64', label: '64 bits · Intel o AMD' }, { arch: 'arm64', label: 'ARM64' }] },
-  { platform: 'macos', label: 'macOS', options: [{ arch: 'arm64', label: 'Apple Silicon' }, { arch: 'x64', label: 'Intel' }] },
-  { platform: 'linux', label: 'Linux', options: [{ arch: 'x64', label: '64 bits · Intel o AMD' }, { arch: 'arm64', label: 'ARM64' }] },
+  {
+    platform: 'windows',
+    label: 'Windows',
+    options: [
+      { arch: 'x64', label: '64 bits · Intel o AMD' },
+      { arch: 'arm64', label: 'ARM64' },
+    ],
+  },
+  {
+    platform: 'macos',
+    label: 'macOS',
+    options: [
+      { arch: 'arm64', label: 'Apple Silicon' },
+      { arch: 'x64', label: 'Intel' },
+    ],
+  },
+  {
+    platform: 'linux',
+    label: 'Linux',
+    options: [
+      { arch: 'x64', label: '64 bits · Intel o AMD' },
+      { arch: 'arm64', label: 'ARM64' },
+    ],
+  },
 ] as const;
 
 /** Descargas solo para administradores; cada paquete trae motor, reglas verificadas e instrucciones. */
-function InstallerDownloads({ api, onPackageDownloaded }: {
+function InstallerDownloads({
+  api,
+  onPackageDownloaded,
+}: {
   api: ReturnType<typeof useConsole>['api'];
   onPackageDownloaded: (platform: string, sha256: string) => void;
 }) {
@@ -156,7 +214,10 @@ function InstallerDownloads({ api, onPackageDownloaded }: {
       <div className="b89Panel__header">
         <div>
           <h2 id="b89-dlp-downloads">Instalar RabbitDLP</h2>
-          <p>Descarga el paquete para el equipo que vas a proteger. La clave de conexión se crea aparte.</p>
+          <p>
+            Descarga el paquete para el equipo que vas a proteger. La clave de conexión se crea
+            aparte.
+          </p>
         </div>
       </div>
       {error && <ErrorCallout error={error} />}
@@ -187,8 +248,15 @@ function InstallerDownloads({ api, onPackageDownloaded }: {
           </details>
         ))}
       </div>
-      {downloaded && <p className="b89Dlp__downloaded" role="status">{downloaded.filename} descargado. SHA-256: <Mono>{downloaded.sha256}</Mono></p>}
-      <p className="b89Dlp__downloadNote">El paquete incluye el motor y las reglas iniciales. Instálalo con permisos de administrador y luego conecta el equipo con una clave de un solo uso.</p>
+      {downloaded && (
+        <p className="b89Dlp__downloaded" role="status">
+          {downloaded.filename} descargado. SHA-256: <Mono>{downloaded.sha256}</Mono>
+        </p>
+      )}
+      <p className="b89Dlp__downloadNote">
+        El paquete incluye el motor y las reglas iniciales. Instálalo con permisos de administrador
+        y luego conecta el equipo con una clave de un solo uso.
+      </p>
     </section>
   );
 }
@@ -212,43 +280,81 @@ export function FleetStatus({
   const parts: { key: string; tone: string; text: string }[] = [];
   if (summary) {
     const { counts } = summary;
-    if (counts.ok) parts.push({ key: 'ok', tone: 'success', text: `${counts.ok} ${counts.ok === 1 ? 'protegido' : 'protegidos'}` });
-    if (counts.updating) parts.push({ key: 'updating', tone: 'primary', text: `${counts.updating} aplicando cambios` });
-    if (counts.offline + counts.never) parts.push({ key: 'offline', tone: 'warning', text: `${counts.offline + counts.never} sin conexión` });
-    if (counts.reinstall) parts.push({ key: 'reinstall', tone: 'danger', text: `${counts.reinstall} por reinstalar` });
+    if (counts.ok)
+      parts.push({
+        key: 'ok',
+        tone: 'success',
+        text: `${counts.ok} ${counts.ok === 1 ? 'protegido' : 'protegidos'}`,
+      });
+    if (counts.updating)
+      parts.push({
+        key: 'updating',
+        tone: 'primary',
+        text: `${counts.updating} aplicando cambios`,
+      });
+    if (counts.offline + counts.never)
+      parts.push({
+        key: 'offline',
+        tone: 'warning',
+        text: `${counts.offline + counts.never} sin conexión`,
+      });
+    if (counts.reinstall)
+      parts.push({ key: 'reinstall', tone: 'danger', text: `${counts.reinstall} por reinstalar` });
   }
   return (
-    <section className={`b89Dlp__status b89Dlp__status--${tone}`} aria-labelledby="b89-dlp-status" aria-live="polite">
+    <section
+      className={`b89Dlp__status b89Dlp__status--${tone}`}
+      aria-labelledby="b89-dlp-status"
+      aria-live="polite"
+    >
       <div>
-        <h2 id="b89-dlp-status">{summary === null ? 'No se pudo consultar el estado de los equipos' : summary.headline}</h2>
+        <h2 id="b89-dlp-status">
+          {summary === null ? 'No se pudo consultar el estado de los equipos' : summary.headline}
+        </h2>
         {parts.length > 0 && (
           <p className="b89Dlp__counts">
             {parts.map((part) => (
-              <span key={part.key} className={`b89Dlp__count b89Dlp__count--${part.tone}`}>{part.text}</span>
+              <span key={part.key} className={`b89Dlp__count b89Dlp__count--${part.tone}`}>
+                {part.text}
+              </span>
             ))}
           </p>
         )}
         {(unknown || stale) && (
           <p className="b89Dlp__stale">
             {unknown
-              ? endpointsError instanceof B89ApiError ? endpointsError.message : 'El servicio no respondió.'
+              ? endpointsError instanceof B89ApiError
+                ? endpointsError.message
+                : 'El servicio no respondió.'
               : 'No se pudo actualizar; se muestran los últimos datos recibidos.'}{' '}
-            <EuiButtonEmpty size="xs" flush="left" onClick={onRetry}>Reintentar</EuiButtonEmpty>
+            <EuiButtonEmpty size="xs" flush="left" onClick={onRetry}>
+              Reintentar
+            </EuiButtonEmpty>
           </p>
         )}
       </div>
       {policy && (
         <p className="b89Dlp__policyMeta">
-          {policy.revision === 0
-            ? 'Política inicial del paquete'
-            : <>Política revisión {policy.revision} · <Timestamp iso={policy.updatedAt} /></>}
+          {policy.revision === 0 ? (
+            'Política inicial del paquete'
+          ) : (
+            <>
+              Política revisión {policy.revision} · <Timestamp iso={policy.updatedAt} />
+            </>
+          )}
         </p>
       )}
     </section>
   );
 }
 
-function EndpointRow({ endpoint, policyRevision, usbControlEnabled, canConfigure, onRevoke }: {
+function EndpointRow({
+  endpoint,
+  policyRevision,
+  usbControlEnabled,
+  canConfigure,
+  onRevoke,
+}: {
   endpoint: DlpEndpoint;
   policyRevision: number | null;
   usbControlEnabled: boolean;
@@ -257,7 +363,8 @@ function EndpointRow({ endpoint, policyRevision, usbControlEnabled, canConfigure
 }) {
   const health = endpointHealth(endpoint);
   const action = HEALTH_ACTION[health];
-  const lagging = health === 'updating' && policyRevision !== null && endpoint.currentRevision !== null;
+  const lagging =
+    health === 'updating' && policyRevision !== null && endpoint.currentRevision !== null;
   const usbStatus = endpoint.usbControlStatus ?? 'unknown';
   const usbLabel: Record<string, string> = {
     active: 'USB: Defender confirmó la política',
@@ -272,18 +379,35 @@ function EndpointRow({ endpoint, policyRevision, usbControlEnabled, canConfigure
   return (
     <tr data-health={health}>
       <th scope="row">
-        <span className="b89Dlp__host" data-b89-no-translate="">{endpoint.hostname}</span>
+        <span className="b89Dlp__host" data-b89-no-translate="">
+          {endpoint.hostname}
+        </span>
       </th>
       <td>
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
-        {lagging && <small>Tiene la revisión {endpoint.currentRevision}; la vigente es {policyRevision}.</small>}
+        {lagging && (
+          <small>
+            Tiene la revisión {endpoint.currentRevision}; la vigente es {policyRevision}.
+          </small>
+        )}
         {action && <small>{action}</small>}
         {usbControlEnabled && <small>{usbLabel[usbStatus] ?? usbLabel.unknown}</small>}
       </td>
-      <td>{health === 'never' ? <span className="b89Muted">Nunca</span> : <Timestamp iso={endpoint.lastSeenAt} />}</td>
+      <td>
+        {health === 'never' ? (
+          <span className="b89Muted">Nunca</span>
+        ) : (
+          <Timestamp iso={endpoint.lastSeenAt} />
+        )}
+      </td>
       <td className="b89Dlp__rowAction">
         {canConfigure && health !== 'revoked' && (
-          <EuiButtonEmpty size="xs" color="danger" onClick={() => onRevoke(endpoint)} aria-label={`Revocar ${endpoint.hostname}`}>
+          <EuiButtonEmpty
+            size="xs"
+            color="danger"
+            onClick={() => onRevoke(endpoint)}
+            aria-label={`Revocar ${endpoint.hostname}`}
+          >
             Revocar
           </EuiButtonEmpty>
         )}
@@ -318,12 +442,21 @@ export function EndpointList({
             <th scope="col">Equipo</th>
             <th scope="col">Estado</th>
             <th scope="col">Último contacto</th>
-            <th scope="col"><span className="b89VisuallyHidden">Acciones</span></th>
+            <th scope="col">
+              <span className="b89VisuallyHidden">Acciones</span>
+            </th>
           </tr>
         </thead>
         <tbody>
           {rows.map((endpoint) => (
-            <EndpointRow key={endpoint.id} endpoint={endpoint} policyRevision={policyRevision} usbControlEnabled={usbControlEnabled} canConfigure={canConfigure} onRevoke={onRevoke} />
+            <EndpointRow
+              key={endpoint.id}
+              endpoint={endpoint}
+              policyRevision={policyRevision}
+              usbControlEnabled={usbControlEnabled}
+              canConfigure={canConfigure}
+              onRevoke={onRevoke}
+            />
           ))}
         </tbody>
       </table>
@@ -338,7 +471,9 @@ export function EndpointList({
         <p className="b89Dlp__empty">
           Aún no hay equipos conectados.
           {canConfigure && onConnect && (
-            <EuiButtonEmpty size="s" onClick={onConnect}>Conectar el primero</EuiButtonEmpty>
+            <EuiButtonEmpty size="s" onClick={onConnect}>
+              Conectar el primero
+            </EuiButtonEmpty>
           )}
         </p>
       ) : (
@@ -410,7 +545,11 @@ export function ConnectWizard({
     <section className="b89Panel b89Dlp__wizard" aria-labelledby="b89-dlp-wizard">
       <div className="b89Panel__header">
         <h2 id="b89-dlp-wizard">Conectar un equipo</h2>
-        {state.step !== 'waiting' && <EuiButtonEmpty size="s" onClick={onClose}>Cerrar</EuiButtonEmpty>}
+        {state.step !== 'waiting' && (
+          <EuiButtonEmpty size="s" onClick={onClose}>
+            Cerrar
+          </EuiButtonEmpty>
+        )}
       </div>
       <ol className="b89Dlp__steps">
         {STEP_TITLES.map((title, index) => (
@@ -419,7 +558,9 @@ export function ConnectWizard({
             className={`b89Dlp__step${index === current ? ' b89Dlp__step--active' : ''}${index < current ? ' b89Dlp__step--done' : ''}`}
             aria-current={index === current ? 'step' : undefined}
           >
-            <span className="b89Dlp__stepMark" aria-hidden="true">{index < current ? <EuiIcon type="check" size="s" /> : index + 1}</span>
+            <span className="b89Dlp__stepMark" aria-hidden="true">
+              {index < current ? <EuiIcon type="check" size="s" /> : index + 1}
+            </span>
             <span className="b89Dlp__stepTitle">{title}</span>
           </li>
         ))}
@@ -443,18 +584,33 @@ export function ConnectWizard({
                     ? 'No se pudo reservar la clave. Comprueba el permiso de administración de DLP y el límite de equipos; si continúa, comparte la referencia con Plataforma.'
                     : 'La solicitud no se completó. Revisa tu sesión y vuelve a intentarlo.'}
               </p>
-              {state.error.correlationId && <p>Referencia: <Mono>{state.error.correlationId}</Mono></p>}
-              <EuiButtonEmpty size="s" flush="left" onClick={onCreate}>Intentar de nuevo</EuiButtonEmpty>
+              {state.error.correlationId && (
+                <p>
+                  Referencia: <Mono>{state.error.correlationId}</Mono>
+                </p>
+              )}
+              <EuiButtonEmpty size="s" flush="left" onClick={onCreate}>
+                Intentar de nuevo
+              </EuiButtonEmpty>
             </EuiCallOut>
-          ) : state.error ? <ErrorCallout error={state.error} /> : null}
-          <EuiButton fill onClick={onCreate} isLoading={state.busy}>Crear clave</EuiButton>
+          ) : state.error ? (
+            <ErrorCallout error={state.error} />
+          ) : null}
+          <EuiButton fill onClick={onCreate} isLoading={state.busy}>
+            Crear clave
+          </EuiButton>
         </div>
       )}
 
       {token && (
         <div className="b89Dlp__stepBody">
           <div className="b89Dlp__osPicker" role="group" aria-label="Sistema del equipo">
-            {([['windows', 'Windows'], ['unix', 'macOS o Linux']] as const).map(([os, label]) => (
+            {(
+              [
+                ['windows', 'Windows'],
+                ['unix', 'macOS o Linux'],
+              ] as const
+            ).map(([os, label]) => (
               <EuiButton
                 key={os}
                 size="s"
@@ -472,7 +628,9 @@ export function ConnectWizard({
               <EuiFieldText
                 compressed
                 value={install.watchRoot}
-                placeholder={install.os === 'windows' ? 'C:\\Datos\\Proyecto' : '/Users/ana/Proyecto'}
+                placeholder={
+                  install.os === 'windows' ? 'C:\\Datos\\Proyecto' : '/Users/ana/Proyecto'
+                }
                 onChange={(event) => set({ watchRoot: event.target.value })}
                 aria-label="Carpeta que se revisará"
               />
@@ -481,11 +639,21 @@ export function ConnectWizard({
               <>
                 <label>
                   <span>Servidor Wazuh</span>
-                  <EuiFieldText compressed value={install.wazuhManager} onChange={(event) => set({ wazuhManager: event.target.value })} aria-label="Servidor Wazuh" />
+                  <EuiFieldText
+                    compressed
+                    value={install.wazuhManager}
+                    onChange={(event) => set({ wazuhManager: event.target.value })}
+                    aria-label="Servidor Wazuh"
+                  />
                 </label>
                 <label>
                   <span>SHA-256 del paquete</span>
-                  <EuiFieldText compressed value={install.packageSha256} onChange={(event) => set({ packageSha256: event.target.value })} aria-label="SHA-256 del paquete" />
+                  <EuiFieldText
+                    compressed
+                    value={install.packageSha256}
+                    onChange={(event) => set({ packageSha256: event.target.value })}
+                    aria-label="SHA-256 del paquete"
+                  />
                 </label>
               </>
             )}
@@ -495,10 +663,14 @@ export function ConnectWizard({
               ? 'En PowerShell como administrador, dentro de la carpeta del paquete:'
               : 'En una terminal, dentro de la carpeta del paquete descomprimido:'}
           </p>
-          <pre className="b89Dlp__command" data-b89-no-translate="">{command}</pre>
+          <pre className="b89Dlp__command" data-b89-no-translate="">
+            {command}
+          </pre>
           <div className="b89Dlp__inlineActions">
             <CopyButton text={command} label="Copiar comando" />
-            {missing.length > 0 && <span className="b89Dlp__missing">Falta {missing.join(', ')}.</span>}
+            {missing.length > 0 && (
+              <span className="b89Dlp__missing">Falta {missing.join(', ')}.</span>
+            )}
           </div>
           <p className="b89Dlp__hint">Cuando el instalador pida la clave, pega esta:</p>
           <div className="b89Dlp__token">
@@ -507,37 +679,65 @@ export function ConnectWizard({
           </div>
           <p className="b89Dlp__waiting" role="status">
             <EuiLoadingSpinner size="m" /> Esperando al equipo… aparecerá aquí solo.{' '}
-            <span className="b89Muted">La clave vence en {minutesLeft(token.expiresAt, now)} min.</span>
+            <span className="b89Muted">
+              La clave vence en {minutesLeft(token.expiresAt, now)} min.
+            </span>
           </p>
-          <EuiButtonEmpty size="s" color="danger" flush="left" onClick={onCancel}>Cancelar y anular la clave</EuiButtonEmpty>
+          <EuiButtonEmpty size="s" color="danger" flush="left" onClick={onCancel}>
+            Cancelar y anular la clave
+          </EuiButtonEmpty>
         </div>
       )}
 
       {state.step === 'connected' && (
         <div className="b89Dlp__stepBody">
-          <EuiCallOut color="success" iconType="check" size="s" title={`${state.hostname} se conectó`}>
+          <EuiCallOut
+            color="success"
+            iconType="check"
+            size="s"
+            title={`${state.hostname} se conectó`}
+          >
             <p>Recibirá la política vigente en menos de un minuto.</p>
           </EuiCallOut>
           <div className="b89Dlp__inlineActions">
-            <EuiButton fill size="s" onClick={onClose}>Listo</EuiButton>
-            <EuiButtonEmpty size="s" onClick={onCreate}>Conectar otro equipo</EuiButtonEmpty>
+            <EuiButton fill size="s" onClick={onClose}>
+              Listo
+            </EuiButton>
+            <EuiButtonEmpty size="s" onClick={onCreate}>
+              Conectar otro equipo
+            </EuiButtonEmpty>
           </div>
         </div>
       )}
 
       {state.step === 'expired' && (
         <div className="b89Dlp__stepBody">
-          <EuiCallOut color="warning" size="s" title="La clave venció sin que el equipo se conectara">
-            <p>Si el instalador mostró un error, revísalo y vuelve a intentar con una clave nueva.</p>
+          <EuiCallOut
+            color="warning"
+            size="s"
+            title="La clave venció sin que el equipo se conectara"
+          >
+            <p>
+              Si el instalador mostró un error, revísalo y vuelve a intentar con una clave nueva.
+            </p>
           </EuiCallOut>
-          <EuiButton size="s" onClick={onCreate}>Crear otra clave</EuiButton>
+          <EuiButton size="s" onClick={onCreate}>
+            Crear otra clave
+          </EuiButton>
         </div>
       )}
     </section>
   );
 }
 
-function RuleSwitch({ ruleId, label, hint, checked, disabled, onToggle }: {
+function RuleSwitch({
+  ruleId,
+  label,
+  hint,
+  checked,
+  disabled,
+  onToggle,
+}: {
   ruleId: string;
   label: string;
   hint: string;
@@ -554,8 +754,21 @@ function RuleSwitch({ ruleId, label, hint, checked, disabled, onToggle }: {
         disabled={disabled}
         onChange={(event) => onToggle(ruleId, event.target.checked)}
       />
-      <EuiToolTip content={<>{hint}<br />ID: {ruleId}</>}>
-        <EuiIcon type="iInCircle" color="subdued" tabIndex={0} aria-label={`Más información sobre ${label}`} />
+      <EuiToolTip
+        content={
+          <>
+            {hint}
+            <br />
+            ID: {ruleId}
+          </>
+        }
+      >
+        <EuiIcon
+          type="iInCircle"
+          color="subdued"
+          tabIndex={0}
+          aria-label={`Más información sobre ${label}`}
+        />
       </EuiToolTip>
     </li>
   );
@@ -601,17 +814,27 @@ export function RulesPanel({
     <section className="b89Panel" aria-labelledby="b89-dlp-rules">
       <div className="b89Panel__header">
         <h2 id="b89-dlp-rules">Qué detecta</h2>
-        <span className="b89Panel__meta">{rules.length} de {DLP_RULES.length} reglas activas</span>
+        <span className="b89Panel__meta">
+          {rules.length} de {DLP_RULES.length} reglas activas
+        </span>
       </div>
       <ul className="b89Dlp__rules">{basic.map(renderRule)}</ul>
       <details className="b89Guide__details b89Dlp__more" open={advancedOn > 0 ? true : undefined}>
-        <summary>Reglas avanzadas · {advancedOn} de {advanced.length} activas</summary>
-        <p className="b89Dlp__hint">Pueden dar falsos positivos. DNI y RUC son datos personales: actívalos solo con aprobación de privacidad.</p>
+        <summary>
+          Reglas avanzadas · {advancedOn} de {advanced.length} activas
+        </summary>
+        <p className="b89Dlp__hint">
+          Pueden dar falsos positivos. DNI y RUC son datos personales: actívalos solo con aprobación
+          de privacidad.
+        </p>
         <ul className="b89Dlp__rules">{advanced.map(renderRule)}</ul>
       </details>
       <details className="b89Guide__details b89Dlp__more">
         <summary>Documentos específicos · {parsed.values.length}</summary>
-        <p className="b89Dlp__hint">Alerta cuando aparece una copia exacta de un documento. Pega su huella SHA-256, una por línea; el documento nunca sale del equipo.</p>
+        <p className="b89Dlp__hint">
+          Alerta cuando aparece una copia exacta de un documento. Pega su huella SHA-256, una por
+          línea; el documento nunca sale del equipo.
+        </p>
         {canConfigure && (
           <label className="b89Dlp__import">
             <span>Importar desde .txt</span>
@@ -627,7 +850,9 @@ export function RulesPanel({
             onChange={(event) => onQuarantineChange(event.target.checked)}
           />
           <p className="b89Dlp__hint">
-            Solo actúa sobre huellas SHA-256 de esta lista. El archivo se mueve a una carpeta local protegida y se puede restaurar con permisos de administrador. Las coincidencias de reglas de contenido siguen siendo alertas.
+            Solo actúa sobre huellas SHA-256 de esta lista. El archivo se mueve a una carpeta local
+            protegida y se puede restaurar con permisos de administrador. Las coincidencias de
+            reglas de contenido siguen siendo alertas.
           </p>
         </div>
         <EuiTextArea
@@ -643,12 +868,19 @@ export function RulesPanel({
         />
         {parsed.invalid.length > 0 && (
           <p className="b89Dlp__error">
-            {parsed.invalid.length === 1 ? 'La línea' : 'Las líneas'} {parsed.invalid.slice(0, 8).join(', ')}
-            {parsed.invalid.length > 8 ? '…' : ''} no {parsed.invalid.length === 1 ? 'es una huella válida' : 'son huellas válidas'} (64 caracteres 0-9, a-f).
+            {parsed.invalid.length === 1 ? 'La línea' : 'Las líneas'}{' '}
+            {parsed.invalid.slice(0, 8).join(', ')}
+            {parsed.invalid.length > 8 ? '…' : ''} no{' '}
+            {parsed.invalid.length === 1 ? 'es una huella válida' : 'son huellas válidas'} (64
+            caracteres 0-9, a-f).
           </p>
         )}
       </details>
-      {fingerprintError && <p className="b89Dlp__error" role="alert">{fingerprintError}</p>}
+      {fingerprintError && (
+        <p className="b89Dlp__error" role="alert">
+          {fingerprintError}
+        </p>
+      )}
     </section>
   );
 }
@@ -664,19 +896,33 @@ export function UsbControlPanel({
   validationError: string | null;
   onChange: (policy: DlpUsbControlPolicy) => void;
 }) {
-  const updateGroup = (id: string, update: Partial<DlpUsbControlGroup>) => onChange({
-    ...policy,
-    allowedGroups: policy.allowedGroups.map((group) => group.id === id ? { ...group, ...update } : group),
-  });
+  const updateGroup = (id: string, update: Partial<DlpUsbControlGroup>) =>
+    onChange({
+      ...policy,
+      allowedGroups: policy.allowedGroups.map((group) =>
+        group.id === id ? { ...group, ...update } : group,
+      ),
+    });
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-usb">
       <div className="b89Panel__header">
         <h2 id="b89-dlp-usb">Control de USB</h2>
         <span className="b89Panel__meta">Grupos administrados por B89 SOC</span>
       </div>
-      <p>RabbitDLP aplicará Device Control de Microsoft Defender en Windows. Los SIDs permitidos podrán usar almacenamiento extraíble; los demás quedarán bloqueados. Las cuentas siguen activas: se restringe el USB, no el inicio de sesión.</p>
-      <p className="b89Dlp__hint">B89 recibe el estado de la política, no cada intento USB. Defender registra los bloqueos en su informe Device control; el SOC puede consultarlos en Microsoft Defender.</p>
-      {validationError && <EuiCallOut color="danger" size="s" title="Revisa los grupos USB"><p>{validationError}</p></EuiCallOut>}
+      <p>
+        RabbitDLP aplicará Device Control de Microsoft Defender en Windows. Los SIDs permitidos
+        podrán usar almacenamiento extraíble; los demás quedarán bloqueados. Las cuentas siguen
+        activas: se restringe el USB, no el inicio de sesión.
+      </p>
+      <p className="b89Dlp__hint">
+        B89 recibe el estado de la política, no cada intento USB. Defender registra los bloqueos en
+        su informe Device control; el SOC puede consultarlos en Microsoft Defender.
+      </p>
+      {validationError && (
+        <EuiCallOut color="danger" size="s" title="Revisa los grupos USB">
+          <p>{validationError}</p>
+        </EuiCallOut>
+      )}
       <EuiSwitch
         compressed
         label="Activar bloqueo USB por identidad"
@@ -685,24 +931,48 @@ export function UsbControlPanel({
         onChange={(event) => onChange({ ...policy, enabled: event.target.checked })}
       />
       <EuiCallOut color="warning" size="s" title="Requisito de Windows">
-        <p>Se necesita Microsoft Defender for Endpoint Plan 1/2 o Defender for Business y una política local sin conflictos con Intune o GPO. La consola no puede validar licencias: compruébalas antes de habilitar. B89 reportará por equipo si el motor aceptó la política.</p>
+        <p>
+          Se necesita Microsoft Defender for Endpoint Plan 1/2 o Defender for Business y una
+          política local sin conflictos con Intune o GPO. La consola no puede validar licencias:
+          compruébalas antes de habilitar. B89 reportará por equipo si el motor aceptó la política.
+        </p>
         <EuiSwitch
           compressed
           label="Confirmo que los equipos tienen Defender compatible y que B89 administrará su política USB local"
           checked={policy.supportedPlanConfirmed}
           disabled={!canConfigure || policy.enabled}
-          onChange={(event) => onChange({ ...policy, supportedPlanConfirmed: event.target.checked })}
+          onChange={(event) =>
+            onChange({ ...policy, supportedPlanConfirmed: event.target.checked })
+          }
         />
       </EuiCallOut>
       <div className="b89Dlp__usbGroups">
         <div className="b89Dlp__panelActions">
           <strong>Identidades permitidas</strong>
-          {canConfigure && <EuiButtonEmpty size="s" iconType="plusInCircle" onClick={() => onChange({
-            ...policy,
-            allowedGroups: [...policy.allowedGroups, { id: crypto.randomUUID(), name: '', identities: [] }],
-          })}>Agregar grupo</EuiButtonEmpty>}
+          {canConfigure && (
+            <EuiButtonEmpty
+              size="s"
+              iconType="plusInCircle"
+              onClick={() =>
+                onChange({
+                  ...policy,
+                  allowedGroups: [
+                    ...policy.allowedGroups,
+                    { id: crypto.randomUUID(), name: '', identities: [] },
+                  ],
+                })
+              }
+            >
+              Agregar grupo
+            </EuiButtonEmpty>
+          )}
         </div>
-        {policy.allowedGroups.length === 0 && <p className="b89Dlp__hint">Agrega al menos un grupo permitido antes de activar el bloqueo, para evitar bloquear el USB a todas las cuentas.</p>}
+        {policy.allowedGroups.length === 0 && (
+          <p className="b89Dlp__hint">
+            Agrega al menos un grupo permitido antes de activar el bloqueo, para evitar bloquear el
+            USB a todas las cuentas.
+          </p>
+        )}
         {policy.allowedGroups.map((group) => (
           <div className="b89Dlp__usbGroup" key={group.id}>
             <div className="b89Dlp__panelActions">
@@ -713,10 +983,22 @@ export function UsbControlPanel({
                 placeholder="Ej. Personal de soporte"
                 onChange={(event) => updateGroup(group.id, { name: event.target.value })}
               />
-              {canConfigure && <EuiButtonEmpty size="s" color="danger" onClick={() => onChange({
-                ...policy,
-                allowedGroups: policy.allowedGroups.filter((candidate) => candidate.id !== group.id),
-              })}>Eliminar grupo</EuiButtonEmpty>}
+              {canConfigure && (
+                <EuiButtonEmpty
+                  size="s"
+                  color="danger"
+                  onClick={() =>
+                    onChange({
+                      ...policy,
+                      allowedGroups: policy.allowedGroups.filter(
+                        (candidate) => candidate.id !== group.id,
+                      ),
+                    })
+                  }
+                >
+                  Eliminar grupo
+                </EuiButtonEmpty>
+              )}
             </div>
             <EuiTextArea
               aria-label={`SIDs autorizados de ${group.name || 'grupo USB'}`}
@@ -726,12 +1008,23 @@ export function UsbControlPanel({
               resize="vertical"
               fullWidth
               placeholder="Un SID de Windows por línea, ej. S-1-5-21-…"
-              onChange={(event) => updateGroup(group.id, { identities: event.target.value.split(/\r?\n/u).map((item) => item.trim()).filter(Boolean) })}
+              onChange={(event) =>
+                updateGroup(group.id, {
+                  identities: event.target.value
+                    .split(/\r?\n/u)
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                })
+              }
             />
           </div>
         ))}
       </div>
-      <p className="b89Dlp__hint">Usa el SID de un usuario o grupo local/Active Directory. En Windows puedes obtener el del usuario con <code>whoami /user</code>; el SID de un grupo se consulta en Active Directory. B89 no sincroniza membresías de usuarios.</p>
+      <p className="b89Dlp__hint">
+        Usa el SID de un usuario o grupo local/Active Directory. En Windows puedes obtener el del
+        usuario con <code>whoami /user</code>; el SID de un grupo se consulta en Active Directory.
+        B89 no sincroniza membresías de usuarios.
+      </p>
     </section>
   );
 }
@@ -763,23 +1056,33 @@ export function SaveBar({
     <div className="b89Dlp__saveBar" role="region" aria-label="Cambios sin guardar">
       {conflict ? (
         <EuiCallOut color="warning" size="s" title="Alguien guardó otra versión mientras editabas">
-          <EuiButtonEmpty size="xs" flush="left" onClick={onReload}>Cargar la versión nueva (descarta tus cambios)</EuiButtonEmpty>
+          <EuiButtonEmpty size="xs" flush="left" onClick={onReload}>
+            Cargar la versión nueva (descarta tus cambios)
+          </EuiButtonEmpty>
         </EuiCallOut>
       ) : (
         <>
           <div>
             <strong>Cambios sin guardar</strong>
             <ul className="b89Dlp__diff">
-              {describeDiff(diff).map((line) => <li key={line}>{line}</li>)}
+              {describeDiff(diff).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
             </ul>
           </div>
           <div className="b89Dlp__inlineActions">
-            <EuiButton fill size="s" onClick={onSave} isLoading={saving}>Guardar y enviar a los equipos</EuiButton>
-            <EuiButtonEmpty size="s" onClick={onDiscard} disabled={saving}>Descartar</EuiButtonEmpty>
+            <EuiButton fill size="s" onClick={onSave} isLoading={saving}>
+              Guardar y enviar a los equipos
+            </EuiButton>
+            <EuiButtonEmpty size="s" onClick={onDiscard} disabled={saving}>
+              Descartar
+            </EuiButtonEmpty>
           </div>
         </>
       )}
-      {stepUp && <StepUpNotice action="guardar" logoutHref={logoutHref} onDismiss={onDismissStepUp} />}
+      {stepUp && (
+        <StepUpNotice action="guardar" logoutHref={logoutHref} onDismiss={onDismissStepUp} />
+      )}
     </div>
   );
 }
@@ -799,16 +1102,33 @@ export function RolloutNotice({
   onDismiss: () => void;
 }) {
   const done = total > 0 && applied >= total;
-  const title = total === 0
-    ? `Revisión ${revision} guardada. No hay equipos conectados que la reciban.`
-    : done
-      ? `Revisión ${revision} aplicada en ${total === 1 ? 'el equipo' : `los ${total} equipos`}`
-      : `Revisión ${revision} guardada · ${applied} de ${total} ${total === 1 ? 'equipo la aplicó' : 'equipos la aplicaron'}`;
+  const title =
+    total === 0
+      ? `Revisión ${revision} guardada. No hay equipos conectados que la reciban.`
+      : done
+        ? `Revisión ${revision} aplicada en ${total === 1 ? 'el equipo' : `los ${total} equipos`}`
+        : `Revisión ${revision} guardada · ${applied} de ${total} ${total === 1 ? 'equipo la aplicó' : 'equipos la aplicaron'}`;
   return (
-    <EuiCallOut color={done || total === 0 ? 'success' : 'primary'} size="s" iconType={done ? 'check' : 'clock'} title={title} className="b89Dlp__rollout">
-      {changes.length > 0 && <ul className="b89Dlp__diff">{changes.map((line) => <li key={line}>{line}</li>)}</ul>}
-      {!done && total > 0 && <p className="b89Muted">Los equipos en línea la reciben en menos de un minuto.</p>}
-      <EuiButtonEmpty size="xs" flush="left" onClick={onDismiss}>Cerrar</EuiButtonEmpty>
+    <EuiCallOut
+      color={done || total === 0 ? 'success' : 'primary'}
+      size="s"
+      iconType={done ? 'check' : 'clock'}
+      title={title}
+      className="b89Dlp__rollout"
+    >
+      {changes.length > 0 && (
+        <ul className="b89Dlp__diff">
+          {changes.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {!done && total > 0 && (
+        <p className="b89Muted">Los equipos en línea la reciben en menos de un minuto.</p>
+      )}
+      <EuiButtonEmpty size="xs" flush="left" onClick={onDismiss}>
+        Cerrar
+      </EuiButtonEmpty>
     </EuiCallOut>
   );
 }
@@ -855,10 +1175,13 @@ export function FindingsPanel({
         <EuiLoadingContent lines={2} />
       ) : findings.readable === 'forbidden' ? (
         <p className="b89Dlp__hint">
-          Tu rol no tiene permiso para ver los eventos del SIEM, así que no se pueden mostrar los hallazgos.
+          Tu rol no tiene permiso para ver los eventos del SIEM, así que no se pueden mostrar los
+          hallazgos.
         </p>
       ) : findings.readable === 'error' ? (
-        <p className="b89Dlp__hint">No se pudieron leer los hallazgos del SIEM. Vuelve a intentarlo en unos minutos.</p>
+        <p className="b89Dlp__hint">
+          No se pudieron leer los hallazgos del SIEM. Vuelve a intentarlo en unos minutos.
+        </p>
       ) : (
         <>
           <p className="b89Dlp__findingsHeadline">
@@ -879,7 +1202,9 @@ export function FindingsPanel({
                 {findings.agentIssues.map((issue) => (
                   <li key={`${issue.host}-${issue.ruleId}`}>
                     <strong data-b89-no-translate="">{issue.host}</strong>:{' '}
-                    {issue.ruleId === '101114' ? 'no recibe la política' : 'no puede revisar archivos'}
+                    {issue.ruleId === '101114'
+                      ? 'no recibe la política'
+                      : 'no puede revisar archivos'}
                     {issue.last ? (
                       <>
                         {' · '}
@@ -910,7 +1235,11 @@ export function FindingsPanel({
                   {findings.byHost.map((item) => (
                     <li key={item.host}>
                       <a
-                        href={discoverHref(basePath, range, `rule.groups:b89_dlp and agent.name:"${item.host}"`)}
+                        href={discoverHref(
+                          basePath,
+                          range,
+                          `rule.groups:b89_dlp and agent.name:"${item.host}"`,
+                        )}
                         data-b89-no-translate=""
                       >
                         {item.host}
@@ -949,7 +1278,8 @@ export function FindingsPanel({
                           {finding.extension ?? 'sin extensión'}
                           {finding.sha256 && (
                             <small>
-                              Huella: <Mono title={finding.sha256}>{finding.sha256.slice(0, 12)}…</Mono>
+                              Huella:{' '}
+                              <Mono title={finding.sha256}>{finding.sha256.slice(0, 12)}…</Mono>
                             </small>
                           )}
                         </td>
@@ -958,7 +1288,10 @@ export function FindingsPanel({
                   </tbody>
                 </table>
               </div>
-              <a className="b89InlineLink" href={discoverHref(basePath, range, 'rule.groups:b89_dlp')}>
+              <a
+                className="b89InlineLink"
+                href={discoverHref(basePath, range, 'rule.groups:b89_dlp')}
+              >
                 Ver todos en el SIEM
               </a>
             </details>
@@ -1006,13 +1339,21 @@ export function DlpView() {
   const [rules, setRules] = useState<string[]>([]);
   const [fingerprintsText, setFingerprintsText] = useState('');
   const [quarantineExactFingerprints, setQuarantineExactFingerprints] = useState(false);
-  const [usbControl, setUsbControl] = useState<DlpUsbControlPolicy>({ enabled: false, supportedPlanConfirmed: false, allowedGroups: [] });
+  const [usbControl, setUsbControl] = useState<DlpUsbControlPolicy>({
+    enabled: false,
+    supportedPlanConfirmed: false,
+    allowedGroups: [],
+  });
   const [usbControlError, setUsbControlError] = useState<string | null>(null);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveStepUp, setSaveStepUp] = useState(false);
   const [conflict, setConflict] = useState(false);
-  const [rollout, setRollout] = useState<{ revision: number; changes: string[]; at: number } | null>(null);
+  const [rollout, setRollout] = useState<{
+    revision: number;
+    changes: string[];
+    at: number;
+  } | null>(null);
 
   const [wizard, dispatch] = useReducer(wizardReducer, { step: 'closed' } as WizardState);
   const [install, setInstall] = useState<InstallInput>(() => ({
@@ -1068,10 +1409,15 @@ export function DlpView() {
 
   // Mientras una revisión recién guardada se distribuye, se consulta más seguido (5 min máx.).
   const progress = policy && endpoints ? rolloutProgress(endpoints, policy.revision) : null;
-  const fastPoll = Boolean(rollout && progress && progress.applied < progress.total && now - rollout.at < 5 * 60_000);
+  const fastPoll = Boolean(
+    rollout && progress && progress.applied < progress.total && now - rollout.at < 5 * 60_000,
+  );
   useEffect(() => {
     if (!canRead) return undefined;
-    const timer = window.setInterval(() => void loadEndpoints(), fastPoll ? ROLLOUT_POLL_MS : ENDPOINT_POLL_MS);
+    const timer = window.setInterval(
+      () => void loadEndpoints(),
+      fastPoll ? ROLLOUT_POLL_MS : ENDPOINT_POLL_MS,
+    );
     return () => window.clearInterval(timer);
   }, [canRead, fastPoll, loadEndpoints]);
 
@@ -1085,7 +1431,12 @@ export function DlpView() {
   // Paso 3: detectar solo cuándo el equipo usa la clave.
   const waitingId = wizard.step === 'waiting' ? wizard.token.id : null;
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   useEffect(() => {
     if (!waitingId) return undefined;
     let cancelled = false;
@@ -1104,9 +1455,17 @@ export function DlpView() {
 
   const parsed = useMemo(() => parseFingerprints(fingerprintsText), [fingerprintsText]);
   const diff = useMemo(
-    () => (policy ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl) : {
-      enabled: [], disabled: [], fingerprintsAdded: 0, fingerprintsRemoved: 0, quarantineChanged: false, usbControlChanged: false,
-    }),
+    () =>
+      policy
+        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl)
+        : {
+            enabled: [],
+            disabled: [],
+            fingerprintsAdded: 0,
+            fingerprintsRemoved: 0,
+            quarantineChanged: false,
+            usbControlChanged: false,
+          },
     [policy, rules, parsed.values, quarantineExactFingerprints, usbControl],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
@@ -1130,7 +1489,8 @@ export function DlpView() {
       await cancelDlpEnrollmentToken(api, id);
     } catch (error) {
       // Si ya se usó o venció, no hay nada que anular; cualquier otro error se muestra.
-      if (!(error instanceof B89ApiError && error.code === 'RESOURCE_UNAVAILABLE')) setActionError(error);
+      if (!(error instanceof B89ApiError && error.code === 'RESOURCE_UNAVAILABLE'))
+        setActionError(error);
       void loadEndpoints();
     }
   };
@@ -1159,16 +1519,30 @@ export function DlpView() {
       setUsbControlError('Cada grupo necesita un nombre de 1 a 64 caracteres.');
       return;
     }
-    if (normalizedGroups.some((group) => group.identities.some((sid) => !/^S-1-(?:\d+-){1,14}\d+$/iu.test(sid)))) {
-      setUsbControlError('Usa SIDs de Windows válidos en cada grupo. Puedes consultarlos en Windows con whoami /user o en las propiedades de Active Directory.');
+    if (
+      normalizedGroups.some((group) =>
+        group.identities.some((sid) => !/^S-1-(?:\d+-){1,14}\d+$/iu.test(sid)),
+      )
+    ) {
+      setUsbControlError(
+        'Usa SIDs de Windows válidos en cada grupo. Puedes consultarlos en Windows con whoami /user o en las propiedades de Active Directory.',
+      );
       return;
     }
     if (usbControl.enabled && !usbControl.supportedPlanConfirmed) {
-      setUsbControlError('Confirma que los equipos tienen Defender compatible antes de activar el bloqueo.');
+      setUsbControlError(
+        'Confirma que los equipos tienen Defender compatible antes de activar el bloqueo.',
+      );
       return;
     }
-    if (usbControl.enabled && (normalizedGroups.length === 0 || normalizedGroups.some((group) => group.identities.length === 0))) {
-      setUsbControlError('Agrega al menos un SID a cada grupo permitido antes de activar el bloqueo.');
+    if (
+      usbControl.enabled &&
+      (normalizedGroups.length === 0 ||
+        normalizedGroups.some((group) => group.identities.length === 0))
+    ) {
+      setUsbControlError(
+        'Agrega al menos un SID a cada grupo permitido antes de activar el bloqueo.',
+      );
       return;
     }
     setUsbControlError(null);
@@ -1225,7 +1599,8 @@ export function DlpView() {
       setFingerprintsText((previous) => [previous.trim(), text.trim()].filter(Boolean).join('\n'));
       setFingerprintError(null);
     };
-    reader.onerror = () => setFingerprintError('No se pudo leer el archivo. Usa un .txt con una huella por línea.');
+    reader.onerror = () =>
+      setFingerprintError('No se pudo leer el archivo. Usa un .txt con una huella por línea.');
     reader.readAsText(file);
   };
 
@@ -1247,12 +1622,28 @@ export function DlpView() {
     <B89Page
       title="DLP de endpoints"
       icon={<FerrispectorMark size={30} basePath={basePath} />}
-      actions={canConfigure
-        ? wizard.step === 'closed' && <EuiButton fill iconType="plusInCircle" onClick={openWizard}>Conectar un equipo</EuiButton>
-        : <EuiBadge color="hollow">Solo lectura</EuiBadge>}
+      actions={
+        canConfigure ? (
+          wizard.step === 'closed' && (
+            <EuiButton fill iconType="plusInCircle" onClick={openWizard}>
+              Conectar un equipo
+            </EuiButton>
+          )
+        ) : (
+          <EuiBadge color="hollow">Solo lectura</EuiBadge>
+        )
+      }
     >
       <div className="b89Dlp" lang="es-PE" translate="no">
-        {policyError && <ErrorCallout error={policyError} onRetry={() => { void loadPolicy(); void loadEndpoints(); }} />}
+        {policyError && (
+          <ErrorCallout
+            error={policyError}
+            onRetry={() => {
+              void loadPolicy();
+              void loadEndpoints();
+            }}
+          />
+        )}
         {Boolean(actionError) && <ErrorCallout error={actionError} />}
 
         <div className="b89Dlp__overview">
@@ -1271,7 +1662,8 @@ export function DlpView() {
             <InstallerDownloads
               api={api}
               onPackageDownloaded={(platform, sha256) => {
-                if (platform.startsWith('windows-')) updateInstall({ ...install, packageSha256: sha256 });
+                if (platform.startsWith('windows-'))
+                  updateInstall({ ...install, packageSha256: sha256 });
               }}
             />
           )}
@@ -1303,7 +1695,11 @@ export function DlpView() {
         )}
 
         {revokeStepUp && (
-          <StepUpNotice action="revocar un equipo" logoutHref={logoutHref} onDismiss={() => setRevokeStepUp(false)} />
+          <StepUpNotice
+            action="revocar un equipo"
+            logoutHref={logoutHref}
+            onDismiss={() => setRevokeStepUp(false)}
+          />
         )}
 
         {endpoints !== null && (
@@ -1312,46 +1708,63 @@ export function DlpView() {
             policyRevision={policy?.revision ?? null}
             usbControlEnabled={policy?.usbControl.enabled ?? false}
             canConfigure={canConfigure}
-            onRevoke={(endpoint) => { setRevokeStepUp(false); setRevokeTarget(endpoint); }}
+            onRevoke={(endpoint) => {
+              setRevokeStepUp(false);
+              setRevokeTarget(endpoint);
+            }}
             onConnect={wizard.step === 'closed' ? openWizard : undefined}
           />
         )}
 
         {loading && !policy ? (
           <EuiLoadingContent lines={4} />
-        ) : policy && (
-          <>
-            <RulesPanel
-              rules={rules}
-              fingerprintsText={fingerprintsText}
-              fingerprintError={fingerprintError}
-              quarantineExactFingerprints={quarantineExactFingerprints}
-              canConfigure={canConfigure}
-              onToggle={(id, on) => setRules((current) => (on ? [...current.filter((rule) => rule !== id), id] : current.filter((rule) => rule !== id)))}
-              onFingerprintsChange={(text) => { setFingerprintsText(text); setFingerprintError(null); }}
-              onQuarantineChange={setQuarantineExactFingerprints}
-              onImport={importFile}
-            />
-            <UsbControlPanel
-              policy={usbControl}
-              canConfigure={canConfigure}
-              validationError={usbControlError}
-              onChange={(next) => { setUsbControl({ ...next, allowedGroups: [...next.allowedGroups] }); setUsbControlError(null); }}
-            />
-            {canConfigure && (
-              <SaveBar
-                diff={diff}
-                saving={saving}
-                stepUp={saveStepUp}
-                conflict={conflict}
-                logoutHref={logoutHref}
-                onSave={() => void save()}
-                onDiscard={() => applyPolicy(policy)}
-                onReload={() => void loadPolicy()}
-                onDismissStepUp={() => setSaveStepUp(false)}
+        ) : (
+          policy && (
+            <>
+              <RulesPanel
+                rules={rules}
+                fingerprintsText={fingerprintsText}
+                fingerprintError={fingerprintError}
+                quarantineExactFingerprints={quarantineExactFingerprints}
+                canConfigure={canConfigure}
+                onToggle={(id, on) =>
+                  setRules((current) =>
+                    on
+                      ? [...current.filter((rule) => rule !== id), id]
+                      : current.filter((rule) => rule !== id),
+                  )
+                }
+                onFingerprintsChange={(text) => {
+                  setFingerprintsText(text);
+                  setFingerprintError(null);
+                }}
+                onQuarantineChange={setQuarantineExactFingerprints}
+                onImport={importFile}
               />
-            )}
-          </>
+              <UsbControlPanel
+                policy={usbControl}
+                canConfigure={canConfigure}
+                validationError={usbControlError}
+                onChange={(next) => {
+                  setUsbControl({ ...next, allowedGroups: [...next.allowedGroups] });
+                  setUsbControlError(null);
+                }}
+              />
+              {canConfigure && (
+                <SaveBar
+                  diff={diff}
+                  saving={saving}
+                  stepUp={saveStepUp}
+                  conflict={conflict}
+                  logoutHref={logoutHref}
+                  onSave={() => void save()}
+                  onDiscard={() => applyPolicy(policy)}
+                  onReload={() => void loadPolicy()}
+                  onDismissStepUp={() => setSaveStepUp(false)}
+                />
+              )}
+            </>
+          )
         )}
       </div>
 
@@ -1367,7 +1780,8 @@ export function DlpView() {
           defaultFocusedButton="cancel"
         >
           <p lang="es-PE" translate="no">
-            El equipo dejará de recibir la política. RabbitDLP seguirá instalado; para quitarlo, desinstálalo en el equipo.
+            El equipo dejará de recibir la política. RabbitDLP seguirá instalado; para quitarlo,
+            desinstálalo en el equipo.
           </p>
         </EuiConfirmModal>
       )}
