@@ -12,6 +12,19 @@ set -euo pipefail
 SKIP_API_BUILD="${SKIP_API_BUILD:-0}"
 [[ $SKIP_API_BUILD == 0 || $SKIP_API_BUILD == 1 ]] || { echo 'SKIP_API_BUILD debe ser 0 o 1' >&2; exit 64; }
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# Production must be reproducible from git: the 2026-11-26 release ran 97 uncommitted changes that main
+# did not have (docs/06 §1). Refuse a dirty tree unless the operator explicitly accepts it.
+RELEASE_SHA="$(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
+RELEASE_DIRTY=0
+if [[ -n "$(git -C "$REPO" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+  RELEASE_DIRTY=1
+  if [[ ${B89_SHIP_ALLOW_DIRTY:-0} != 1 ]]; then
+    echo 'El árbol tiene cambios sin commitear: commitea o usa un worktree limpio (B89_SHIP_ALLOW_DIRTY=1 para forzar).' >&2
+    exit 65
+  fi
+  echo 'AVISO: se despliega un árbol con cambios sin commitear (B89_SHIP_ALLOW_DIRTY=1).' >&2
+fi
+[[ $RELEASE_SHA =~ ^[0-9a-f]{40}$|^unknown$ ]] || { echo 'commit inválido' >&2; exit 64; }
 RELEASE_ID="$(date -u +%Y%m%dT%H%M%S)-$(printf '%04x' "$RANDOM")"
 REMOTE_STAGE="/opt/b89/staging/$RELEASE_ID"
 REMOTE_HELPER="$REMOTE_STAGE/infra/aws-poweruser/scripts/deploy-staged-host.sh"
@@ -115,7 +128,7 @@ tar -C "$REPO" -czf - \
   --exclude='pytest-cache-files-*' --exclude='.pytest-tmp-wazuh-agent' \
   --exclude='./output' --exclude='./artifacts' --exclude='./test-results' \
   --exclude='.terraform' --exclude='*.tfplan' --exclude='*.tfstate*' \
-  . | ssh_remote "sudo install -d -o root -g root -m 0755 /opt/b89/staging && sudo mkdir -m 0755 '$REMOTE_STAGE' && sudo tar -C '$REMOTE_STAGE' -xzf - && sudo find '$REMOTE_STAGE' -type f \\( -name '*.sh' -o -name '*.tsv' -o -name '*.yml' -o -name '*.yaml' -o -name '*.template' -o -name '*.conf' \\) -exec sed -i 's/\\r$//' {} +"
+  . | ssh_remote "sudo install -d -o root -g root -m 0755 /opt/b89/staging && sudo mkdir -m 0755 '$REMOTE_STAGE' && sudo tar -C '$REMOTE_STAGE' -xzf - && sudo find '$REMOTE_STAGE' -type f \\( -name '*.sh' -o -name '*.tsv' -o -name '*.yml' -o -name '*.yaml' -o -name '*.template' -o -name '*.conf' \\) -exec sed -i 's/\\r$//' {} + && printf 'commit=%s\\ndirty=%s\\n' '$RELEASE_SHA' '$RELEASE_DIRTY' | sudo tee '$REMOTE_STAGE/.b89-release' >/dev/null"
 
 # Staging is unique and does not change the live source tree. The remote helper acquires the
 # same nonblocking lock as direct deploy-host.sh, atomically switches /opt/b89/src and runs the

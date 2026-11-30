@@ -124,7 +124,14 @@
   </rule>
 
   <!-- ===== Agregaciones por IP ===== -->
-  <rule id="102011" level="8" frequency="5" timeframe="600">
+  <!-- Wazuh 4.14 registra el evento de un detector una vez por cada padre de su if_sid en las listas de
+       if_matched_group: 102001-102007 tienen 6 padres, así que cada ataque cuenta 6 veces (medido con
+       wazuh-logtest, docs/detection-engineering/16). frequency="20" dispara exactamente en el 5.º ataque
+       de la IP (4 previos × 6 + 1 ≥ 20 > 3 × 6 + 1) y 102012 con frequency="2" en el 2.º. Si cambian los
+       padres de los detectores, recalcular: los casos 16-20 de fixtures.jsonl lo detectan. Dar a los
+       detectores un solo padre dejaría que una inyección ocultara las ramas del backoffice y de la lista
+       blanca de pagos. -->
+  <rule id="102011" level="8" frequency="20" timeframe="600">
     <if_matched_group>b89_cf_http_attack</if_matched_group>
     <same_field>cloudflare.http.client_ip</same_field>
     <field name="b89.source">^logpush$</field>

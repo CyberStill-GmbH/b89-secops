@@ -38,7 +38,19 @@ curso.** Motivos, todos en el código:
 
 Antes de desplegar: avisar en [COORDINACION-CLAUDE-CODEX.md](../COORDINACION-CLAUDE-CODEX.md) o al
 equipo, partir de un árbol limpio (`git status` vacío o solo lo que se quiere publicar) y preferir el
-redespliegue **por componente** (sección 3). `SKIP_API_BUILD=1` conserva las imágenes vigentes del
+redespliegue **por componente** (sección 3).
+
+- `ship.sh` **se niega** a enviar un árbol con cambios sin commitear (salida 65). `B89_SHIP_ALLOW_DIRTY=1`
+  lo fuerza y queda registrado. Cada release guarda `commit=` y `dirty=` en
+  `/opt/b89/releases/<id>/.b89-release`: producción debe poder reconstruirse desde git. El 2026-11-26 se
+  desplegaron 97 cambios que `main` no tenía y hubo que reconstruirlos el 2026-11-30.
+- `ship.sh`/`deploy-host.sh` **no instalan** las reglas de los colectores (`b89_cloudflare_rules.xml`,
+  Bitdefender, Snyk) ni las reglas del programa (`b89_soc_*`). Después de un despliegue que las cambie,
+  ejecutar en el host, con el lock de despliegue: `install-b89-collectors.sh` y luego
+  `detections/tools/deploy-detections.sh` (ambos validan con `wazuh-analysisd -t` y revierten). Ojo:
+  `install-b89-collectors.sh` activa `b89-alert-mail.timer` si el token tiene `Mail.Send`.
+- Verificar que el manager cargó lo esperado: `grep -c '<rule id' /var/ossec/etc/rules/b89_cloudflare_rules.xml`
+  dentro del contenedor del manager. Entre el 22 y el 30-nov quedó un archivo viejo porque el nuevo no cargaba. `SKIP_API_BUILD=1` conserva las imágenes vigentes del
 API y del migrador si `apps/api` tiene trabajo que aún no compila.
 
 ## 2. Despliegue completo (nodo nuevo o reconstrucción)

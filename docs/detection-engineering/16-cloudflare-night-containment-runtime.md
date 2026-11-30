@@ -96,9 +96,10 @@ Production kept running an older file. The following behaviours shaped the fixes
    the alert threshold); before, 101519, 101521, 101528 and 102014 could never fire.
 4. A rule with several `if_sid` parents is registered once per parent in **group** lists, so `if_matched_group`
    counts its events several times (SID lists are not affected: 101517 fires exactly on the 15th 101516).
-   Known open issue: 102011/102012 count the OWASP detectors 102001–102007 (six parents each) and fire early;
-   `web-attacks-owasp` cases 17, 19 and 20 document it. Giving them one parent would let an injection hide the
-   backoffice or payments-allowlist branch, so it needs a redesign.
+   102011/102012 count the OWASP detectors 102001–102007, which keep six parents on purpose (one parent would let
+   an injection hide the backoffice or payments-allowlist branch). Measured multiplicity is exactly 6, so 102011
+   uses `frequency="20"` (fires on the 5th attack: 4 × 6 + 1 ≥ 20 > 3 × 6 + 1) and 102012 keeps `frequency="2"`
+   (2nd attack). `web-attacks-owasp` cases 16–20 pin this; recompute if the detectors' parents change.
 5. A correlation that counts a group only sees sources loaded before it: 101513 is defined after 101539/101541.
 6. With three `<list>` elements in one rule, Wazuh ignored one; use at most two per rule.
 

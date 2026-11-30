@@ -168,7 +168,9 @@ lists:
     purpose: "Salidas corporativas (oficina, VPN, automatización propia en nube) que usan el backoffice de pagos: degradación de 101531/101532/101537/101538, nunca supresión"
   - name: b89-cf-payment-approved-egress
     path: etc/lists/b89-cf-payment-approved-egress
-    source: detections/lists/b89-cf-payment-approved-egress
+    # Lista de entorno: la mantiene en caliente sync_allowlist.py desde la lista blanca de la base de datos
+    # (cada 2 min). deploy-detections.sh solo la crea si falta; nunca la pisa con esta copia de ejemplo.
+    example: detections/lists/b89-cf-payment-approved-egress
     used_by: [101746]
     purpose: "Declared client/provider IPs and CIDRs; backoffice activity from matching networks remains searchable for audit without opening alerts"
   - name: b89-critical-zones
