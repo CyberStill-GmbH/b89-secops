@@ -22,8 +22,10 @@ export interface CloudflareBlock {
 
 export interface CloudflareBlocksResponse {
   readonly correlationId: string;
+  /** false when no console block list is configured; the panel is then hidden. */
+  readonly configured?: boolean;
   readonly canManage: boolean;
-  readonly revision: number;
+  readonly revision: number | string;
   readonly items: readonly CloudflareBlock[];
 }
 

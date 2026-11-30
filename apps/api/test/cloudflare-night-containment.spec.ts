@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CloudflareNightContainmentService,
   CloudflareNightProvider,
   cloudflareBlockConfigError,
   isLimaContainmentWindow,
@@ -13,6 +14,8 @@ import {
   overlappingCloudflareLists,
   validateNightDispatch,
   type NightContainmentDispatch,
+  type NightContainmentLease,
+  type NightContainmentStore,
 } from '../src/runtime/cloudflare-night-containment.js';
 
 interface Call {
@@ -228,5 +231,122 @@ describe('reglas de admisión', () => {
     expect(
       validateNightDispatch({ ...valid, eventTimestamp: '2026-11-30T03:01:00Z' }, now, 'zone'),
     ).toBe('event_stale');
+  });
+});
+
+describe('readiness: categorías de exclusión', () => {
+  const zoneRules = {
+    rules: [
+      {
+        id: 'rule',
+        action: 'block',
+        enabled: true,
+        expression: '(ip.src in $night and not ip.src in $exclusions)',
+      },
+    ],
+  };
+  function readinessFetch(comments: readonly string[]) {
+    return fakeFetch((call) => {
+      const path = call.url.pathname;
+      if (path.endsWith('/entrypoint')) return envelope(zoneRules);
+      if (path.endsWith(`/lists/${TEMP_LIST}`))
+        return envelope({ id: TEMP_LIST, name: 'night', kind: 'ip' });
+      if (path.endsWith(`/lists/${EXCLUSION_LIST}`))
+        return envelope({ id: EXCLUSION_LIST, name: 'exclusions', kind: 'ip' });
+      if (path.endsWith(`/lists/${EXCLUSION_LIST}/items`))
+        return envelope(
+          comments.map((comment, i) => ({ id: String(i), ip: `8.8.${i}.0/24`, comment })),
+        );
+      return envelope([]);
+    }).fetcher;
+  }
+
+  it('exige customer, provider y admin; payment y scanner son opcionales', async () => {
+    await expect(
+      provider(
+        readinessFetch(['category=customer', 'category=provider;src=x', 'category=admin']),
+      ).readiness(),
+    ).resolves.toMatchObject({ ready: true });
+    await expect(
+      provider(readinessFetch(['category=customer', 'category=provider'])).readiness(),
+    ).rejects.toThrow('CLOUDFLARE_CONTAINMENT_EXCLUSION_CATEGORIES_INCOMPLETE');
+  });
+});
+
+describe('liberación manual de un bloqueo nocturno', () => {
+  const at = new Date('2026-12-01T03:00:00Z');
+  function lease(overrides: Partial<NightContainmentLease> = {}): NightContainmentLease {
+    return {
+      tenantId: 't',
+      ip: '8.8.8.8',
+      executionKey: 'k',
+      comment: 'b89-night-soar:v1:x',
+      itemId: 'item-1',
+      addOperationId: 'op-add',
+      removeOperationId: null,
+      status: 'active',
+      revision: 3,
+      startedAt: new Date(at.getTime() - 10 * 60_000),
+      expiresAt: new Date(at.getTime() + 50 * 60_000),
+      hardExpiresAt: new Date(at.getTime() + 230 * 60_000),
+      updatedAt: at,
+      ...overrides,
+    };
+  }
+  function service(current: NightContainmentLease | undefined) {
+    const updates: unknown[] = [];
+    const audits: string[] = [];
+    const store = {
+      lease: async () => current,
+      updateLease: async (input: { expectedRevision: number; expiresAt: Date; status: string }) => {
+        updates.push(input);
+        return current && input.expectedRevision === current.revision
+          ? { ...current, ...input, revision: current.revision + 1 }
+          : undefined;
+      },
+      leasesToReconcile: async () => [],
+      recentLeases: async () => (current ? [{ ...current, alertRef: null }] : []),
+    } as unknown as NightContainmentStore;
+    const svc = new CloudflareNightContainmentService({
+      tenantId: 't',
+      zoneId: 'zone',
+      provider: {} as CloudflareNightProvider,
+      store,
+      clock: () => at,
+      audit: async (input) => {
+        audits.push(input.action);
+      },
+    });
+    return { svc, updates, audits };
+  }
+
+  it('adelanta el vencimiento a ahora con la revisión esperada y lo audita', async () => {
+    const { svc, updates, audits } = service(lease());
+    await expect(svc.requestRelease('8.8.8.8', 3)).resolves.toBe('release_scheduled');
+    expect(updates).toEqual([
+      expect.objectContaining({
+        expectedRevision: 3,
+        status: 'active',
+        expiresAt: at,
+        itemId: 'item-1',
+      }),
+    ]);
+    expect(audits).toEqual(['cloudflare.night_containment.release_requested']);
+  });
+
+  it('rechaza revisiones viejas y bloqueos que no están activos sin tocar nada', async () => {
+    const stale = service(lease());
+    await expect(stale.svc.requestRelease('8.8.8.8', 2)).resolves.toBe('conflict');
+    expect(stale.updates).toEqual([]);
+    const removing = service(lease({ status: 'removing' }));
+    await expect(removing.svc.requestRelease('8.8.8.8', 3)).resolves.toBe('not_active');
+    const missing = service(undefined);
+    await expect(missing.svc.requestRelease('8.8.8.8', 1)).resolves.toBe('not_active');
+  });
+
+  it('el modelo de lectura recupera la alerta desde el comentario si falta el despacho', async () => {
+    const { svc } = service(lease());
+    const [row] = await svc.leases();
+    expect(row).toMatchObject({ ip: '8.8.8.8', alertRef: 'unknown' });
   });
 });

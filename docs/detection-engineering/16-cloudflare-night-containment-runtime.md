@@ -20,7 +20,7 @@ Required values:
 - Existing `B89_WAZUH_PUSH_SECRET`, shared with the trusted Wazuh Manager. The dispatch uses its own HMAC domain (`cloudflare-night-containment-v1`) so signatures cannot be replayed as generic ingestion pushes.
 - PostgreSQL migration `20261130140000_cloudflare_night_containment`.
 
-The Cloudflare token needs Account Filter Lists Edit (which also permits list reads) and Zone WAF Read for the configured zone. It does not need permission to write WAF rules. The runtime also requires a live callback over the durable B89 payments/business allowlist; if that database read is unavailable, it blocks. It does not use seed data as proof. The runtime checks both Cloudflare IP lists, requires all five exclusion categories to be represented by item comments such as `category=customer`, `category=payment`, `category=provider`, `category=admin`, and `category=scanner`, and verifies that the configured enabled WAF rule has action `block` and references the dedicated block list while excluding the approved list. Missing categories, an empty/invalid list, a missing rule, or an API error blocks the response.
+The Cloudflare token needs Account Filter Lists Edit (which also permits list reads) and Zone WAF Read for the configured zone. It does not need permission to write WAF rules. The runtime also requires a live callback over the durable B89 payments/business allowlist; if that database read is unavailable, it blocks. It does not use seed data as proof. The runtime checks both Cloudflare IP lists, requires the exclusion categories `customer`, `provider` and `admin` to be represented by item comments such as `category=customer` (owner decision 2026-11-30: the durable allowlist only classifies client/provider networks and there are no authorized scanners; `category=payment` and `category=scanner` are accepted but optional), and verifies that the configured enabled WAF rule has action `block` and references the dedicated block list while excluding the approved list. Missing categories, an empty/invalid list, a missing rule, or an API error blocks the response.
 
 ## Signed dispatch
 
@@ -107,3 +107,9 @@ Production kept running an older file. The following behaviours shaped the fixes
 
 Regression cases: `wazuh/provider-ingestion/tests/collector-cases.jsonl` now covers 101517 (15 Logpush probes) and
 101519 (60 Logpush 4xx).
+
+## Console view and early release
+
+`GET /api/cloudflare/night-containment` (capability `cloudflare.block.read`) lists open leases and those removed in the last 72 hours, with alert reference, start, expiry and hard cap; when the executor is not configured it returns `enabled: false` instead of an error. The b89_ops *Integraciones* view shows it as **Contención nocturna (Cloudflare)**.
+
+`POST /api/cloudflare/night-containment/:ip/release` (capability `cloudflare.block.manage`, recent sign-in, justification of 8+ characters, `expectedRevision`) is the operator early release. It never deletes from Cloudflare itself: it moves the active lease's expiry to now under revision fencing, audits `cloudflare.night_containment.release_requested` with the user, and lets the reconciler remove the exact item it owns. A released IP can be blocked again by a new valid alert; to exclude it permanently, add it to the exclusion list.

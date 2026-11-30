@@ -20,6 +20,7 @@ import { B89Page } from './console_context';
 import { ErrorCallout } from './primitives';
 import { linkedMetrics, ProviderSeverity, ServiceModel, serviceModels } from './service_cards';
 import { CloudflareBlocksPanel } from './cloudflare_blocks_panel';
+import { CloudflareNightContainmentPanel } from './cloudflare_night_containment_panel';
 
 /**
  * «Integraciones»: cada servicio con su estado, qué recoge, cada cuánto, con qué reglas, la
@@ -54,6 +55,7 @@ export function IntegrationsView({ basePath }: { basePath: string }) {
       }
     >
       <div className="b89Overview" lang="es-PE" translate="no">
+      <CloudflareNightContainmentPanel />
       <CloudflareBlocksPanel />
       {data.overview.error != null && !data.overview.data && (
         <ErrorCallout error={data.overview.error} onRetry={data.overview.reload} />

@@ -130,6 +130,21 @@ export class PrismaCloudflareNightContainmentStore {
     return rows[0] ? dates(rows[0]) : undefined;
   }
 
+  /** Read model for the console: leases touched since `since`, newest first, with their alert reference. */
+  public async recentLeases(tenantId: string, since: Date, limit: number): Promise<readonly (NightLeaseRow & { alertRef: string | null })[]> {
+    const rows = await this.client.$queryRaw<(NightLeaseRow & { alertRef: string | null })[]>`
+      SELECT l."tenant_id" AS "tenantId", l."ip"::text AS "ip", l."execution_key" AS "executionKey", l."item_comment" AS "comment",
+             l."item_id" AS "itemId", l."add_operation_id" AS "addOperationId", l."remove_operation_id" AS "removeOperationId",
+             l."status", l."revision", l."started_at" AS "startedAt", l."expires_at" AS "expiresAt",
+             l."hard_expires_at" AS "hardExpiresAt", l."updated_at" AS "updatedAt", d."alert_ref" AS "alertRef"
+        FROM "cloudflare_night_leases" l
+        LEFT JOIN "cloudflare_night_dispatches" d
+          ON d."tenant_id" = l."tenant_id" AND d."execution_key" = l."execution_key"
+       WHERE l."tenant_id" = ${tenantId} AND (l."status" <> 'removed' OR l."updated_at" >= ${since})
+       ORDER BY CASE WHEN l."status" = 'removed' THEN 1 ELSE 0 END, l."updated_at" DESC LIMIT ${limit}`;
+    return rows.map((row) => ({ ...dates(row), alertRef: row.alertRef ?? null }));
+  }
+
   public async leasesToReconcile(tenantId: string, at: Date, limit: number): Promise<readonly NightLeaseRow[]> {
     const rows = await this.client.$queryRaw<NightLeaseRow[]>`
       SELECT "tenant_id" AS "tenantId", "ip"::text AS "ip", "execution_key" AS "executionKey", "item_comment" AS "comment",

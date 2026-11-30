@@ -65,6 +65,11 @@ export class CloudflareBlocksController {
   @Header('Cache-Control', 'no-store')
   public async list(@Req() request: IncomingRequest) {
     const { actor, correlationId } = await this.reader(request);
+    // Without a console list (B16: it is never the night list) this view is not configured, which is
+    // a state to show, not an error.
+    if (!this.runtime.cloudflareBlocks || !this.runtime.cloudflareBlockStore) {
+      return { correlationId, configured: false, canManage: false, revision: '', items: [] };
+    }
     const { provider, store } = this.provider(correlationId);
     try {
       const [cloudItems, previous] = await Promise.all([
@@ -151,6 +156,7 @@ export class CloudflareBlocksController {
       });
       return {
         correlationId,
+        configured: true,
         canManage: actor.capabilities.has('cloudflare.block.manage'),
         revision: cloudflareListRevision(cloudItems, [...ledger.values()]),
         items,

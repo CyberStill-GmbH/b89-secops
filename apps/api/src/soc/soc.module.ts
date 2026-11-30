@@ -28,6 +28,7 @@ import { AllowlistController } from './allowlist.controller.js';
 import { CloudflareIpReviewController } from './cloudflare-ip-review.controller.js';
 import { CloudflareBlocksController } from './cloudflare-blocks.controller.js';
 import { CloudflareNightContainmentController, CLOUDFLARE_NIGHT_CONTAINMENT } from './cloudflare-night-containment.controller.js';
+import { CloudflareNightContainmentViewController } from './cloudflare-night-containment-view.controller.js';
 import { OperationsController } from './operations.controller.js';
 import { SocController } from './soc.controller.js';
 import { WazuhPushController } from './wazuh-push.controller.js';
@@ -49,6 +50,7 @@ export class SocModule {
         AllowlistController,
         CloudflareIpReviewController,
         CloudflareBlocksController,
+        CloudflareNightContainmentViewController,
         OperationsController,
         AdminSessionsController,
         IncidentWorkController,

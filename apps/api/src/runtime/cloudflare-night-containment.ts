@@ -7,13 +7,10 @@ export const NIGHT_CONTAINMENT_EVENT_MAX_AGE_MS = 20 * 60_000;
 export const NIGHT_CONTAINMENT_INITIAL_LEASE_MS = 60 * 60_000;
 export const NIGHT_CONTAINMENT_MAX_LEASE_MS = 4 * 60 * 60_000;
 const LIMA_TIME_ZONE = 'America/Lima';
-const REQUIRED_EXCLUSION_CATEGORIES = [
-  'customer',
-  'payment',
-  'provider',
-  'admin',
-  'scanner',
-] as const;
+// Owner decision 2026-11-30: B89's durable allowlist classifies networks only as client/provider, and
+// there are no authorized scanners. customer/provider/admin must be present; payment and scanner are
+// accepted when an operator adds them but are not required to start containment.
+const REQUIRED_EXCLUSION_CATEGORIES = ['customer', 'provider', 'admin'] as const;
 
 export interface NightContainmentDispatch {
   readonly alertRef: string;
@@ -107,7 +104,15 @@ export interface NightContainmentStore {
     at: Date,
     limit: number,
   ): Promise<readonly NightContainmentLease[]>;
+  /** Console read model: open leases plus those removed since `since`, newest first. */
+  recentLeases?(
+    tenantId: string,
+    since: Date,
+    limit: number,
+  ): Promise<readonly (NightContainmentLease & { readonly alertRef: string | null })[]>;
 }
+
+export type NightReleaseOutcome = 'release_scheduled' | 'not_active' | 'conflict';
 
 interface CfList {
   readonly id: string;
@@ -527,6 +532,43 @@ export class CloudflareNightContainmentService {
       hardExpiresAt: lease.hardExpiresAt,
       ...(operationId ? { operationId } : {}),
     });
+  }
+
+  /** Console read model: open leases and those removed in the last `sinceHours` hours. */
+  public async leases(sinceHours = 72, limit = 200) {
+    if (!this.options.store.recentLeases) throw new Error('NIGHT_CONTAINMENT_READ_MODEL_UNAVAILABLE');
+    const since = new Date(this.clock().getTime() - sinceHours * 60 * 60_000);
+    const rows = await this.options.store.recentLeases(this.options.tenantId, since, limit);
+    return rows.map((lease) => ({
+      ...lease,
+      alertRef: lease.alertRef ?? alertRefFromComment(lease.comment),
+    }));
+  }
+
+  /**
+   * Operator early release: moves an active lease's expiry to now under revision fencing and lets the
+   * normal reconciler remove the exact item. It never deletes from Cloudflare directly, so an operator
+   * cannot race the executor or remove an item it does not own.
+   */
+  public async requestRelease(ip: string, expectedRevision: number): Promise<NightReleaseOutcome> {
+    const lease = await this.options.store.lease(this.options.tenantId, ip);
+    if (!lease || lease.status !== 'active') return 'not_active';
+    if (lease.revision !== expectedRevision) return 'conflict';
+    const at = this.clock();
+    await this.auditLease(lease, 'cloudflare.night_containment.release_requested', 'operator_release', at);
+    const saved = await this.updateStatus(
+      lease,
+      'active',
+      lease.itemId,
+      lease.addOperationId,
+      lease.removeOperationId,
+      at,
+      at,
+    );
+    if (!saved) return 'conflict';
+    // Best effort: start removal now; the scheduled reconciler retries otherwise.
+    await this.reconcile(10).catch(() => 0);
+    return 'release_scheduled';
   }
 
   public async dispatch(input: NightContainmentDispatch): Promise<{
