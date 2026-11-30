@@ -144,6 +144,28 @@ server {
     proxy_read_timeout 5s;
   }
 
+  # Wazuh Manager (regla 101517) -> contención nocturna de Cloudflare. Igual que la ingesta: pública
+  # en el edge, autenticada por el HMAC con dominio propio (cloudflare-night-containment-v1) y sin
+  # identidad de navegador. Sin esta ruta el despacho caía en el login y nunca llegaba al API.
+  location = /api/soar/cloudflare/night-containment/dispatch {
+    limit_except POST { deny all; }
+    limit_req zone=b89_wazuh_push burst=50 nodelay;
+    limit_req_status 429;
+    client_max_body_size 16k;
+    client_body_buffer_size 16k;
+    proxy_pass http://b89_api;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_set_header x-proxy-user "";
+    proxy_set_header x-proxy-roles "";
+    proxy_buffering off;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 15s;
+  }
+
   # Inicio y cierre de sesión B89: además de proxyear al API, borran la sesión de B89 Respond
   # (cookies de Shuffle acotadas a /b89-respond). Así una sesión de Shuffle nunca sobrevive a un
   # cambio de persona en el navegador. En el logout, un mirror avisa al puente para que cierre
