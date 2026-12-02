@@ -194,13 +194,18 @@ class Indexer:
 def send(indexer, docs: list[tuple[str, str, dict]]) -> tuple[int, int]:
     lines = []
     for index, doc_id, doc in docs:
-        lines.append(json.dumps({"index": {"_index": index, "_id": doc_id}}))
+        # GraphQL arrives with a delay. The same RayID may already have a full Logpush record.
+        event = doc["event"]
+        action = "create" if event["dataset"] == "http" and event["source"].startswith("graphql-") else "index"
+        lines.append(json.dumps({action: {"_index": index, "_id": doc_id}}))
         lines.append(json.dumps(doc, ensure_ascii=False))
     result = indexer.bulk(("\n".join(lines) + "\n").encode("utf-8"))
     failed = 0
     retryable = False
     for item in result.get("items", []):
-        status = (item.get("index") or {}).get("status", 500)
+        if (item.get("create") or {}).get("status") == 409:
+            continue  # The request is already indexed.
+        status = (item.get("index") or item.get("create") or {}).get("status", 500)
         if status >= 300:
             failed += 1
             retryable = retryable or status in (429, 503)
