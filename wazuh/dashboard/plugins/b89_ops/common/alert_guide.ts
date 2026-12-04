@@ -199,7 +199,7 @@ const DNS_RECON: AlertGuide = {
   whatToDo: ['No requiere acción. Revisa que la transferencia de zona esté deshabilitada.'],
 };
 
-// DLP de endpoints (Ferrispector): reglas 101110-101116 (docs/detection-engineering/runbooks/dlp-endpoint.md).
+// DLP de endpoints (Ferrispector): reglas 101110-101118 (docs/detection-engineering/runbooks/dlp-endpoint.md).
 const DLP_SENSITIVE: AlertGuide = {
   urgency: 'review',
   headline: 'Hay datos personales o contraseñas escritas en un archivo de un equipo.',
@@ -322,6 +322,13 @@ const RULE_GUIDES: Readonly<Record<string, AlertGuide>> = {
   '101114': DLP_AGENT_HEALTH,
   '101115': { ...DLP_AGENT_HEALTH, urgency: 'info' },
   '101116': DLP_AGENT_HEALTH,
+  '101117': { ...DLP_AGENT_HEALTH, urgency: 'info' },
+  '101118': {
+    ...DLP_AGENT_HEALTH,
+    headline: 'El equipo lleva varios minutos sin confirmar la conexión del agente DLP.',
+    whatHappened:
+      'Diez latidos fallidos en diez minutos indican una interrupción sostenida entre Ferrispector y la consola. El agente puede seguir revisando archivos, pero su estado remoto no se confirma.',
+  },
   // Backoffice de pagos
   '101531': STOLEN_CREDENTIAL,
   '101545': {

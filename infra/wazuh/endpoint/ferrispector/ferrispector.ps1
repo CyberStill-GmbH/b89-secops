@@ -16,11 +16,106 @@ $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'rabbitdlp-device-control.ps1')
 . (Join-Path $PSScriptRoot 'rabbitdlp-quarantine.ps1')
 
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+
+#pragma warning disable 618
+#pragma warning disable SYSLIB0014
+public sealed class B89FerrispectorHeartbeat : IDisposable
+{
+    private readonly string url;
+    private readonly string token;
+    private readonly string eventPath;
+    private readonly Timer timer;
+    private int active;
+    private int disposed;
+
+    public B89FerrispectorHeartbeat(string controlPlaneUrl, string agentToken, string outputPath)
+    {
+        url = controlPlaneUrl.TrimEnd('/') + "/api/dlp/agent/heartbeat";
+        token = agentToken;
+        eventPath = outputPath;
+        timer = new Timer(Ping, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30));
+    }
+
+    private void Ping(object state)
+    {
+        if (Volatile.Read(ref disposed) != 0 || Interlocked.CompareExchange(ref active, 1, 0) != 0) return;
+        try
+        {
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.Method = "POST";
+            request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+            request.ContentLength = 0;
+            request.Timeout = 15000;
+            request.ReadWriteTimeout = 15000;
+            using (var response = (HttpWebResponse)request.GetResponse()) { }
+        }
+        catch (WebException error)
+        {
+            var response = error.Response as HttpWebResponse;
+            if (response != null && response.StatusCode == HttpStatusCode.NotFound)
+            {
+                timer.Change(Timeout.Infinite, Timeout.Infinite);
+                response.Dispose();
+                return;
+            }
+            if (response != null) response.Dispose();
+            try
+            {
+                var line = "{\"integration\":\"b89_ferrispector\",\"event_type\":\"heartbeat_error\",\"error_code\":\"DLP_HEARTBEAT_UNAVAILABLE\",\"observed_at\":\"" + DateTime.UtcNow.ToString("o") + "\"}";
+                AppendEvent(eventPath, line);
+            }
+            catch { }
+        }
+        catch
+        {
+            try
+            {
+                var line = "{\"integration\":\"b89_ferrispector\",\"event_type\":\"heartbeat_error\",\"error_code\":\"DLP_HEARTBEAT_UNAVAILABLE\",\"observed_at\":\"" + DateTime.UtcNow.ToString("o") + "\"}";
+                AppendEvent(eventPath, line);
+            }
+            catch { }
+        }
+        finally { Interlocked.Exchange(ref active, 0); }
+    }
+
+    public static void AppendEvent(string path, string line)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (!String.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        using (var mutex = new Mutex(false, "Local\\B89FerrispectorEvents"))
+        {
+            if (!mutex.WaitOne(TimeSpan.FromSeconds(5))) throw new IOException("Event writer is busy.");
+            try
+            {
+                var bytes = new UTF8Encoding(false).GetBytes(line + Environment.NewLine);
+                using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush();
+                }
+            }
+            finally { mutex.ReleaseMutex(); }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) == 0) timer.Dispose();
+    }
+}
+'@
+
 function Write-FerrispectorEvent {
   param([Parameter(Mandatory = $true)][hashtable] $Event)
   $Event['observed_at'] = [DateTime]::UtcNow.ToString('o')
   $line = $Event | ConvertTo-Json -Compress -Depth 6
-  Add-Content -LiteralPath $script:EventPath -Value $line -Encoding utf8
+  [B89FerrispectorHeartbeat]::AppendEvent($script:EventPath, $line)
 }
 
 function Invoke-FerrispectorScan {
@@ -183,10 +278,14 @@ function Sync-FerrispectorPolicy {
     $script:LastPolicySyncAt = [DateTime]::UtcNow
   }
   catch {
-    Write-FerrispectorEvent @{
-      integration = 'b89_ferrispector'
-      event_type = 'policy_sync_error'
-      error_code = 'DLP_POLICY_UNAVAILABLE'
+    $status = 0
+    try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+    if ($status -ne 404) {
+      Write-FerrispectorEvent @{
+        integration = 'b89_ferrispector'
+        event_type = 'policy_sync_error'
+        error_code = 'DLP_POLICY_UNAVAILABLE'
+      }
     }
   }
 }
@@ -282,6 +381,7 @@ if ($config.reconcile_interval_minutes -is [int] -and $config.reconcile_interval
 $pending = [System.Collections.Concurrent.BlockingCollection[string]]::new(1000)
 $watchers = [Collections.Generic.List[IO.FileSystemWatcher]]::new()
 $subscriptions = [Collections.Generic.List[object]]::new()
+$script:HeartbeatPinger = $null
 try {
   foreach ($root in $roots) {
     if (-not (Test-Path -LiteralPath $root -PathType Container)) { throw "Watch root does not exist: $root" }
@@ -304,6 +404,12 @@ try {
     $subscriptions.Add($subscription)
     $watchers.Add($watcher)
     $watcher.EnableRaisingEvents = $true
+  }
+
+  if ($script:ControlPlaneUrl -and $script:AgentToken) {
+    $script:HeartbeatPinger = [B89FerrispectorHeartbeat]::new(
+      $script:ControlPlaneUrl, $script:AgentToken, $script:EventPath
+    )
   }
 
   # Scan the approved roots once at startup and reconcile periodically so an event missed
@@ -362,6 +468,7 @@ try {
   }
 }
 finally {
+  if ($script:HeartbeatPinger) { $script:HeartbeatPinger.Dispose() }
   foreach ($watcher in $watchers) { $watcher.EnableRaisingEvents = $false; $watcher.Dispose() }
   foreach ($subscription in $subscriptions) { Unregister-Event -SourceIdentifier $subscription.SourceIdentifier -ErrorAction SilentlyContinue }
   $pending.Dispose()

@@ -94,7 +94,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "Triage de 10 minutos",
     "Configurar y resolver el control USB",
     "101110–101112 · Hallazgos",
-    "101113–101116 · Salud del agente"
+    "101113–101118 · Salud del agente",
+    "Integridad de archivos (FIM)",
+    "Flujo operativo"
    ],
    "ruleIds": [
     "101110",
@@ -103,10 +105,12 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101113",
     "101114",
     "101115",
-    "101116"
+    "101116",
+    "101117",
+    "101118"
    ],
    "useCases": [],
-   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101116 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede denegar almacenamiento USB a los SIDs que el\nSOC no autorice mediante Device Control de Microsoft Defender. El bloqueo USB está apagado por defecto y\nno bloquea el inicio de sesión de la cuenta. macOS y Linux solo reportan; no aplican esta política USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Control de USB**, el SOC crea grupos de autorización y agrega un SID de Windows por línea. El SID puede pertenecer a un usuario o a un grupo local/de Active Directory. RabbitDLP no sincroniza membresías; usa los SIDs que recibe Windows. Antes de guardar el bloqueo, el operador debe verificar una licencia compatible de Defender y confirmar que no existe otra política de Device Control. La consola no valida la licencia. En cada equipo, revisa el estado reportado: `active`, `pending`, `conflict`, `unsupported` o `error`. `active` significa que Defender confirmó la política, no que se haya probado el bloqueo físico.\n\nLos eventos de dispositivos denegados se consultan en **Microsoft Defender → Reports → Endpoints → Device control** o Advanced Hunting (`DeviceEvents` con `ActionType == \"RemovableStoragePolicyTriggered\"`). B89 recibe el estado de la política, pero todavía no ingiere esos eventos detallados. Para verlos como alertas en el SIEM, falta conectar y validar la fuente de eventos de Defender.\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101116 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa."
+   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101116 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede denegar almacenamiento USB a los SIDs que el\nSOC no autorice mediante Device Control de Microsoft Defender. El bloqueo USB está apagado por defecto y\nno bloquea el inicio de sesión de la cuenta. macOS y Linux solo reportan; no aplican esta política USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Control de USB**, el SOC crea grupos de autorización y agrega un SID de Windows por línea. El SID puede pertenecer a un usuario o a un grupo local/de Active Directory. RabbitDLP no sincroniza membresías; usa los SIDs que recibe Windows. Antes de guardar el bloqueo, el operador debe verificar una licencia compatible de Defender y confirmar que no existe otra política de Device Control. La consola no valida la licencia. En cada equipo, revisa el estado reportado: `active`, `pending`, `conflict`, `unsupported` o `error`. `active` significa que Defender confirmó la política, no que se haya probado el bloqueo físico.\n\nLos eventos de dispositivos denegados se consultan en **Microsoft Defender → Reports → Endpoints → Device control** o Advanced Hunting (`DeviceEvents` con `ActionType == \"RemovableStoragePolicyTriggered\"`). B89 recibe el estado de la política, pero todavía no ingiere esos eventos detallados. Para verlos como alertas en el SIEM, falta conectar y validar la fuente de eventos de Defender.\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos y\n   101113–101118 detectan errores de sincronización, escaneo y latido.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos.\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
   },
   {
    "id": "escalada-de-privilegios",
@@ -855,7 +859,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101742",
     "101743",
     "101744",
-    "101745"
+    "101745",
+    "101746"
    ],
    "mitre": [
     "T1190",
@@ -1003,7 +1008,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101113",
     "101114",
     "101115",
-    "101116"
+    "101116",
+    "101117",
+    "101118"
    ],
    "mitre": [],
    "priorityHint": "P4",
@@ -1012,7 +1019,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "Archivos bloqueados por otro programa mientras se escriben."
    ],
    "dataSources": [
-    "Ferrispector (eventos policy_sync_error y scan_error) vía agente Wazuh"
+    "Ferrispector (latidos de control plane, policy_sync_error y scan_error) vía agente Wazuh"
    ]
   },
   {
@@ -2467,7 +2474,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "T1564.008"
    ],
    "groups": [
-    "exchange"
+    "exchange",
+    "b89_defense_evasion"
    ],
    "file": "wazuh/office365/rules/b89_office365_rules.xml",
    "useCases": [
@@ -2604,6 +2612,40 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "id": "101116",
    "level": 6,
    "description": "B89 DLP: Ferrispector falla al revisar muchos archivos del mismo equipo; la protección puede estar incompleta.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-002"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101117": {
+   "id": "101117",
+   "level": 3,
+   "description": "B89 DLP: Ferrispector no pudo enviar su latido al servidor.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-002"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101118": {
+   "id": "101118",
+   "level": 7,
+   "description": "B89 DLP: el equipo lleva unos 5 minutos sin poder confirmar su conexión con el servidor.",
    "mitre": [],
    "groups": [
     "b89_dlp",
@@ -3572,7 +3614,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "description": "Cloudflare $(cloudflare.firewall.action): solicitud a $(cloudflare.firewall.host)$(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip). Causa registrada: $(cloudflare.firewall.rule_description) ($(cloudflare.firewall.source), regla $(cloudflare.firewall.rule_id)).",
    "mitre": [],
    "groups": [
-    "b89_waf"
+    "b89_waf",
+    "b89_cf_enforced"
    ],
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
    "useCases": [
@@ -3689,7 +3732,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101518": {
    "id": "101518",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: respuesta 4xx a $(cloudflare.http.client_ip).",
    "mitre": [],
    "groups": [
@@ -3712,7 +3755,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101520": {
    "id": "101520",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: error 5xx en $(cloudflare.http.host).",
    "mitre": [],
    "groups": [
@@ -3771,7 +3814,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101527": {
    "id": "101527",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: NXDOMAIN para $(cloudflare.dns.query).",
    "mitre": [],
    "groups": [
@@ -3904,6 +3947,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "groups": [
     "b89_waf",
+    "b89_cf_enforced",
     "b89_web_injection",
     "b89_owasp_signal",
     "b89_attack"
@@ -3934,6 +3978,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "groups": [
     "b89_waf",
+    "b89_cf_enforced",
     "b89_web_attack",
     "b89_owasp_signal",
     "b89_attack"
@@ -5138,6 +5183,21 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "id": "101745",
    "level": 3,
    "description": "B89 Cloudflare: backoffice de pagos usado desde la salida corporativa conocida $(cloudflare.http.client_ip) ($(cloudflare.http.asn_name)): $(cloudflare.http.method) $(cloudflare.http.path).",
+   "mitre": [],
+   "groups": [
+    "b89_http",
+    "b89_backoffice",
+    "b89_trusted_principal"
+   ],
+   "file": "detections/cloudflare/noise-tuning/rule.xml",
+   "useCases": [
+    "B89-TUNE-CF-001"
+   ]
+  },
+  "101746": {
+   "id": "101746",
+   "level": 3,
+   "description": "B89 Cloudflare: actividad del backoffice desde una IP aprobada de cliente o proveedor ($(cloudflare.http.client_ip)); se conserva para auditoría sin generar alerta.",
    "mitre": [],
    "groups": [
     "b89_http",
@@ -7406,7 +7466,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "102000": {
    "id": "102000",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: respuesta 4xx a $(cloudflare.http.client_ip) (datos muestreados).",
    "mitre": [],
    "groups": [],
