@@ -434,6 +434,22 @@ export class DlpPolicyController {
     return { correlationId, ...policy };
   }
 
+  /**
+   * Lightweight liveness signal for long scans. Policy reads and acknowledgements also refresh
+   * lastSeenAt, but they run in the scanner's work loop and cannot guarantee a heartbeat while a
+   * single large file is being inspected.
+   */
+  @Post('agent/heartbeat')
+  @Header('Cache-Control', 'no-store')
+  public async heartbeatAgent(@Req() request: IncomingRequest) {
+    const { correlationId, endpoint } = await this.agent(request);
+    return {
+      correlationId,
+      endpointId: endpoint.id,
+      receivedAt: this.runtime.now().toISOString(),
+    };
+  }
+
   @Post('agent/ack')
   public async acknowledgePolicy(@Req() request: IncomingRequest, @Body() body: unknown) {
     const { correlationId, endpoint } = await this.agent(request);

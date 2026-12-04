@@ -26,6 +26,7 @@ export function dlpOverviewModel(
 ): DlpOverviewModel {
   if (!endpoints) return { tone: 'unknown', text: 'No se pudo consultar el estado de los equipos.' };
   const fleet = summarizeFleet(endpoints);
+  const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
   const parts: string[] = [];
   if (fleet.total === 0) parts.push('Ningún equipo conectado todavía');
   else if (fleet.attention > 0) parts.push(fleet.headline);
@@ -34,11 +35,14 @@ export function dlpOverviewModel(
   if (findings && findings.readable === 'ok') {
     found = findings.total;
     parts.push(found === 0 ? 'sin hallazgos en 24 h' : `${found} ${found === 1 ? 'hallazgo' : 'hallazgos'} en 24 h`);
-    if (findings.agentIssues.length) {
-      parts.push(`${findings.agentIssues.length} con fallas del agente`);
+    if (issueHostCount) {
+      parts.push(`${issueHostCount} con fallas del agente`);
+    }
+    if (findings.fim.total > 0) {
+      parts.push(`${findings.fim.total} cambios FIM`);
     }
   }
-  const warn = fleet.attention > 0 || found > 0 || (findings?.agentIssues.length ?? 0) > 0;
+  const warn = fleet.attention > 0 || found > 0 || issueHostCount > 0;
   return { tone: warn ? 'warn' : 'ok', text: parts.join(' · ') };
 }
 
@@ -60,10 +64,8 @@ export function DlpOverviewLine({ basePath }: { basePath: string }) {
   useEffect(() => {
     let active = true;
     const load = async () => {
-      const [endpoints, findings] = await Promise.all([
-        getDlpEndpoints(api).then((result) => result.items, () => null),
-        getDlpFindings(basePath, '24h'),
-      ]);
+      const endpoints = await getDlpEndpoints(api).then((result) => result.items, () => null);
+      const findings = await getDlpFindings(basePath, '24h', undefined, endpoints ?? []);
       if (active) setModel(dlpOverviewModel(endpoints, findings));
     };
     void load();

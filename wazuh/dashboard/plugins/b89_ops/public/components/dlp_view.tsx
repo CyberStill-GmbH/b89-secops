@@ -605,6 +605,27 @@ export function RolloutNotice({
 }
 
 const WINDOW_LABEL: Record<DlpWindow, string> = { '24h': '24 h', '7d': '7 días', '30d': '30 días' };
+const HEALTH_RULE_LABEL: Readonly<Record<string, string>> = {
+  '101114': 'no recibe la política',
+  '101116': 'no puede revisar muchos archivos',
+  '101118': 'no confirma el latido de forma sostenida',
+};
+const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; source: 'finding' | 'health' | 'diagnostic' }> = [
+  { id: '101110', label: 'Dato sensible o personal', level: 5, source: 'finding' },
+  { id: '101111', label: 'Credencial reconocible', level: 8, source: 'finding' },
+  { id: '101112', label: 'Documento protegido por huella', level: 10, source: 'finding' },
+  { id: '101113', label: 'Error al sincronizar política (diagnóstico)', level: 3, source: 'diagnostic' },
+  { id: '101114', label: 'Política sin sincronizar', level: 7, source: 'health' },
+  { id: '101115', label: 'Error al revisar archivo (diagnóstico)', level: 3, source: 'diagnostic' },
+  { id: '101116', label: 'Errores repetidos de escaneo', level: 6, source: 'health' },
+  { id: '101117', label: 'Error de latido (diagnóstico)', level: 3, source: 'diagnostic' },
+  { id: '101118', label: 'Latido fallido de forma sostenida', level: 7, source: 'health' },
+];
+const FIM_CHANGE_LABEL: Readonly<Record<string, string>> = {
+  '550': 'Modificado',
+  '553': 'Eliminado',
+  '554': 'Agregado',
+};
 
 /** Enlace a Discover con una consulta KQL y el periodo elegido. */
 function discoverHref(basePath: string, range: DlpWindow, query: string): string {
@@ -618,16 +639,22 @@ export function FindingsPanel({
   range,
   onRange,
   basePath,
+  totalEndpointCount = 0,
 }: {
   findings: DlpFindings | null;
   range: DlpWindow;
   onRange: (range: DlpWindow) => void;
   basePath: string;
+  totalEndpointCount?: number;
 }) {
+  const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
+  const findingRuleCounts = new Map((findings?.byFindingRule ?? []).map((item) => [item.ruleId, item.count]));
+  const healthRuleCounts = new Map((findings?.byAlertRule ?? []).map((item) => [item.ruleId, item.count]));
+  const diagnosticRuleCounts = new Map((findings?.byDiagnosticRule ?? []).map((item) => [item.ruleId, item.count]));
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-findings">
       <div className="b89Panel__header">
-        <h2 id="b89-dlp-findings">Qué encontró</h2>
+        <h2 id="b89-dlp-findings">Monitoreo y alertas</h2>
         <span className="b89Dlp__windows" role="group" aria-label="Periodo">
           {(Object.keys(WINDOW_LABEL) as DlpWindow[]).map((value) => (
             <EuiButtonEmpty
@@ -652,6 +679,28 @@ export function FindingsPanel({
         <p className="b89Dlp__hint">No se pudieron leer los hallazgos del SIEM. Vuelve a intentarlo en unos minutos.</p>
       ) : (
         <>
+          <div className="b89Dlp__metrics" aria-label="Estadísticas del periodo">
+            <div className="b89Dlp__metric b89Dlp__metric--primary">
+              <span>Hallazgos DLP</span>
+              <strong className="b89Tabular">{findings.total}</strong>
+              <small>{WINDOW_LABEL[range]}</small>
+            </div>
+            <div className="b89Dlp__metric">
+              <span>Equipos afectados</span>
+              <strong className="b89Tabular">{findings.affectedHosts}</strong>
+              <small>con hallazgos DLP</small>
+            </div>
+            <div className={`b89Dlp__metric${findings.agentIssues.length ? ' b89Dlp__metric--warning' : ''}`}>
+              <span>Alertas de salud</span>
+              <strong className="b89Tabular">{findings.byAlertRule.reduce((sum, item) => sum + item.count, 0)}</strong>
+              <small>{issueHostCount} equipos por revisar</small>
+            </div>
+            <div className="b89Dlp__metric">
+              <span>Cambios FIM</span>
+              <strong className="b89Tabular">{findings.fim.total}</strong>
+              <small>{findings.fim.scopedHosts} equipos en alcance · {WINDOW_LABEL[range]}</small>
+            </div>
+          </div>
           <p className="b89Dlp__findingsHeadline">
             {findings.total === 0
               ? `Sin hallazgos en ${WINDOW_LABEL[range]}.`
@@ -660,23 +709,60 @@ export function FindingsPanel({
               ? ` · en ${findings.byHost.length} ${findings.byHost.length === 1 ? 'equipo' : 'equipos'}`
               : ''}
           </p>
+          <section className="b89Dlp__ruleMonitor" aria-labelledby="b89-dlp-rules-live">
+            <div className="b89Dlp__sectionHeading">
+              <div>
+                <h3 id="b89-dlp-rules-live">Reglas establecidas</h3>
+                <p>Conteos por periodo · nivel SIEM Wazuh, separado de la prioridad SOC B89.</p>
+              </div>
+            </div>
+            <ul className="b89Dlp__ruleMonitorGrid">
+              {SOC_RULES.map((rule) => {
+                const count = rule.source === 'finding'
+                  ? findingRuleCounts.get(rule.id) ?? 0
+                  : rule.source === 'health'
+                    ? healthRuleCounts.get(rule.id) ?? 0
+                    : diagnosticRuleCounts.get(rule.id) ?? 0;
+                return (
+                  <li key={rule.id}>
+                    <a href={discoverHref(basePath, range, `rule.id:${rule.id}`)}>
+                      <span>{rule.label}</span>
+                      <small>Regla {rule.id} · nivel {rule.level}</small>
+                    </a>
+                    <strong className="b89Tabular">{count}</strong>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
           {findings.agentIssues.length > 0 && (
             <EuiCallOut
               size="s"
               color="warning"
-              title={`${findings.agentIssues.length} ${findings.agentIssues.length === 1 ? 'equipo tiene' : 'equipos tienen'} fallas del agente`}
+              title={`${issueHostCount} ${issueHostCount === 1 ? 'equipo tiene' : 'equipos tienen'} fallas del agente`}
             >
               <ul className="b89Dlp__issues">
                 {findings.agentIssues.map((issue) => (
                   <li key={`${issue.host}-${issue.ruleId}`}>
                     <strong data-b89-no-translate="">{issue.host}</strong>:{' '}
-                    {issue.ruleId === '101114' ? 'no recibe la política' : 'no puede revisar archivos'}
+                    {HEALTH_RULE_LABEL[issue.ruleId] ?? 'Falla sostenida del agente'}
                     {issue.last ? (
                       <>
                         {' · '}
                         <Timestamp iso={issue.last} focusable={false} />
                       </>
                     ) : null}
+                  </li>
+                ))}
+              </ul>
+              <ul className="b89Dlp__ruleCounts" aria-label="Alertas por regla">
+                {findings.byAlertRule.map((item) => (
+                  <li key={item.ruleId}>
+                    <a href={discoverHref(basePath, range, `rule.id:${item.ruleId}`)}>
+                      <span>{HEALTH_RULE_LABEL[item.ruleId] ?? 'Alerta de salud'}</span>
+                      <code>{item.ruleId}</code>
+                    </a>
+                    <strong className="b89Tabular">{item.count}</strong>
                   </li>
                 ))}
               </ul>
@@ -754,20 +840,79 @@ export function FindingsPanel({
               </a>
             </details>
           )}
+          <section className="b89Dlp__fim" aria-labelledby="b89-dlp-fim">
+            <div className="b89Dlp__sectionHeading">
+              <div>
+                <h3 id="b89-dlp-fim">Integridad de archivos (FIM)</h3>
+                <p>Cambios de archivos informados por Wazuh en equipos DLP enrolados.</p>
+              </div>
+              <a href={`${basePath}/app/file-integrity-monitoring`}>Abrir monitor FIM</a>
+            </div>
+            {findings.fim.scopedHosts === 0 ? (
+              <p className="b89Dlp__hint">No hay equipos DLP disponibles para correlacionar cambios FIM.</p>
+            ) : findings.fim.total === 0 ? (
+              <>
+                {totalEndpointCount > findings.fim.scopedHosts && (
+                  <p className="b89Dlp__scopeNote">La consulta está limitada a {findings.fim.scopedHosts} de {totalEndpointCount} equipos para mantenerla rápida.</p>
+                )}
+                <p className="b89Dlp__hint">Sin cambios FIM en {WINDOW_LABEL[range]} para los {findings.fim.scopedHosts} equipos en alcance.</p>
+              </>
+            ) : (
+              <>
+                {totalEndpointCount > findings.fim.scopedHosts && (
+                  <p className="b89Dlp__scopeNote">La consulta está limitada a {findings.fim.scopedHosts} de {totalEndpointCount} equipos para mantenerla rápida.</p>
+                )}
+                <ul className="b89Dlp__fimCounts" aria-label="Cambios FIM por regla">
+                  {findings.fim.byRule.map((item) => (
+                    <li key={item.ruleId}>
+                      <span className={`b89Dlp__fimDot b89Dlp__fimDot--${item.ruleId}`} aria-hidden="true" />
+                      <span>{FIM_CHANGE_LABEL[item.ruleId] ?? 'Otro cambio'}</span>
+                      <code>{item.ruleId}</code>
+                      <strong className="b89Tabular">{item.count}</strong>
+                    </li>
+                  ))}
+                </ul>
+                <div className="b89TableScroll">
+                  <table className="b89Dlp__table b89Dlp__fimTable">
+                    <thead><tr><th scope="col">Cuándo</th><th scope="col">Equipo</th><th scope="col">Cambio</th><th scope="col">Archivo</th></tr></thead>
+                    <tbody>
+                      {findings.fim.latest.map((event) => (
+                        <tr key={event.id || `${event.at}-${event.host}-${event.ruleId}`}>
+                          <td><Timestamp iso={event.at} focusable={false} /></td>
+                          <th scope="row" data-b89-no-translate="">{event.host}</th>
+                          <td>{FIM_CHANGE_LABEL[event.ruleId] ?? 'Otro cambio'} <code>{event.ruleId}</code></td>
+                          <td>
+                            {event.path ? <Mono title={event.path}>{event.path}</Mono> : 'Ruta no disponible'}
+                            {event.sha256 && <small>SHA-256: <Mono title={event.sha256}>{event.sha256.slice(0, 12)}…</Mono></small>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <a className="b89InlineLink" href={discoverHref(basePath, range, 'rule.id:(550 or 553 or 554)')}>
+                  Investigar todos los cambios FIM en el SIEM
+                </a>
+              </>
+            )}
+          </section>
         </>
       )}
     </section>
   );
 }
 
-function FindingsLoader({ basePath }: { basePath: string }) {
+function FindingsLoader({ basePath, enrolledEndpoints, totalEndpointCount }: { basePath: string; enrolledEndpoints: readonly DlpEndpoint[]; totalEndpointCount: number }) {
   const [range, setRange] = useState<DlpWindow>('7d');
   const [findings, setFindings] = useState<DlpFindings | null>(null);
+  const endpointScopeKey = enrolledEndpoints.map((endpoint) => `${endpoint.agentId ?? ''}:${endpoint.hostname}`).join(',');
+  const endpointScope = useRef(enrolledEndpoints);
+  endpointScope.current = enrolledEndpoints;
   useEffect(() => {
     let active = true;
     setFindings(null);
     const load = () =>
-      void getDlpFindings(basePath, range).then((result) => {
+      void getDlpFindings(basePath, range, undefined, endpointScope.current).then((result) => {
         if (active) setFindings(result);
       });
     load();
@@ -776,8 +921,8 @@ function FindingsLoader({ basePath }: { basePath: string }) {
       active = false;
       globalThis.clearInterval(timer);
     };
-  }, [basePath, range]);
-  return <FindingsPanel findings={findings} range={range} onRange={setRange} basePath={basePath} />;
+  }, [basePath, range, endpointScopeKey]);
+  return <FindingsPanel findings={findings} range={range} onRange={setRange} basePath={basePath} totalEndpointCount={totalEndpointCount} />;
 }
 
 // ======================================================================== pantalla
@@ -894,6 +1039,9 @@ export function DlpView() {
     [policy, rules, parsed.values],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
+  // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
+  const fimEndpoints = endpoints ?? [];
+  const fimEndpointCount = fimEndpoints.length;
 
   const createToken = async () => {
     dispatch({ type: 'creating' });
@@ -1027,7 +1175,7 @@ export function DlpView() {
           />
         )}
 
-        <FindingsLoader basePath={basePath} />
+        <FindingsLoader basePath={basePath} enrolledEndpoints={fimEndpoints} totalEndpointCount={fimEndpointCount} />
 
         {rollout && policy && progress && rollout.revision === policy.revision && (
           <RolloutNotice

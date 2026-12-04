@@ -89,9 +89,11 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "title": "DLP de endpoints (Ferrispector)",
    "path": "docs/detection-engineering/runbooks/dlp-endpoint.md",
    "sections": [
+    "Flujo operativo",
     "Triage de 10 minutos",
     "101110–101112 · Hallazgos",
-    "101113–101116 · Salud del agente"
+    "101113–101118 · Salud del agente",
+    "Integridad de archivos (FIM)"
    ],
    "ruleIds": [
     "101110",
@@ -100,10 +102,12 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101113",
     "101114",
     "101115",
-    "101116"
+    "101116",
+    "101117",
+    "101118"
    ],
    "useCases": [],
-   "markdown": "# Runbook · DLP de endpoints (Ferrispector)\n\nReglas 101110–101116 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Ferrispector detecta; no\nbloquea, no mueve y no borra archivos. Los eventos traen el equipo, la regla, la extensión, el tamaño y la\nhuella SHA-256 del archivo; nunca la ruta ni el contenido.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Contacta a la persona que usa el equipo y pídele que ubique el archivo por su huella SHA-256 (la consola la muestra en el detalle técnico).\n4. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; luego borra el archivo.\n5. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n6. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101116 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa."
+   "markdown": "# Runbook · DLP de endpoints (Ferrispector)\n\nReglas 101110–101118 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Ferrispector detecta; no\nbloquea, no mueve y no borra archivos. Los eventos traen el equipo, la regla, la extensión, el tamaño y la\nhuella SHA-256 del archivo; nunca la ruta ni el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos y\n   101113–101118 detectan errores de sincronización, escaneo y latido.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos.\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Contacta a la persona que usa el equipo y pídele que ubique el archivo por su huella SHA-256 (la consola la muestra en el detalle técnico).\n4. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; luego borra el archivo.\n5. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n6. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido."
   },
   {
    "id": "escalada-de-privilegios",
@@ -967,7 +971,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101113",
     "101114",
     "101115",
-    "101116"
+    "101116",
+    "101117",
+    "101118"
    ],
    "mitre": [],
    "priorityHint": "P4",
@@ -976,7 +982,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "Archivos bloqueados por otro programa mientras se escriben."
    ],
    "dataSources": [
-    "Ferrispector (eventos policy_sync_error y scan_error) vía agente Wazuh"
+    "Ferrispector (latidos de control plane, policy_sync_error y scan_error) vía agente Wazuh"
    ]
   },
   {
@@ -2458,6 +2464,40 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "id": "101116",
    "level": 6,
    "description": "B89 DLP: Ferrispector falla al revisar muchos archivos del mismo equipo; la protección puede estar incompleta.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-002"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101117": {
+   "id": "101117",
+   "level": 3,
+   "description": "B89 DLP: Ferrispector no pudo enviar su latido al servidor.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-002"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101118": {
+   "id": "101118",
+   "level": 7,
+   "description": "B89 DLP: el equipo lleva unos 5 minutos sin poder confirmar su conexión con el servidor.",
    "mitre": [],
    "groups": [
     "b89_dlp",

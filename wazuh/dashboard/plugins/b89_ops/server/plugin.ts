@@ -37,6 +37,7 @@ import {
   dlpFindingsQuery,
   dlpWindow,
   emptyDlpFindings,
+  normalizeDlpScope,
   parseDlpFindings,
 } from '../common/dlp_findings';
 import {
@@ -312,16 +313,24 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
     router.get(
       {
         path: DLP_FINDINGS_ROUTE,
-        validate: { query: schema.object({ window: schema.maybe(schema.string({ maxLength: 8 })) }) },
+        validate: {
+          query: schema.object({
+            window: schema.maybe(schema.string({ maxLength: 8 })),
+            hosts: schema.maybe(schema.string({ maxLength: 52_000 })),
+            agents: schema.maybe(schema.string({ maxLength: 13_000 })),
+          }),
+        },
       },
       async (context, request, response) => {
-        const window = dlpWindow((request.query as { window?: string }).window);
+        const query = request.query as { window?: string; hosts?: string; agents?: string };
+        const window = dlpWindow(query.window);
+        const scope = normalizeDlpScope(query.hosts?.split(',') ?? [], query.agents?.split(',') ?? []);
         try {
           const result = await currentUser(context).search({
             index: 'wazuh-alerts-*',
-            body: dlpFindingsQuery(window),
+            body: dlpFindingsQuery(window, scope.hosts, scope.agentIds),
           });
-          return response.ok({ body: parseDlpFindings(window, result.body), headers: json });
+          return response.ok({ body: parseDlpFindings(window, result.body, scope.hosts, scope.agentIds), headers: json });
         } catch (error) {
           const readable = readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error';
           return response.ok({ body: emptyDlpFindings(window, readable), headers: json });

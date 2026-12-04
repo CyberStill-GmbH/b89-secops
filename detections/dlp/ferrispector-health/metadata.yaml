@@ -15,7 +15,7 @@ hypothesis: >-
   Si Ferrispector no recibe la política o no puede leer archivos, el equipo deja de estar protegido
   sin que nadie lo note.
 data_sources:
-- Ferrispector (eventos policy_sync_error y scan_error) vía agente Wazuh
+- Ferrispector (latidos de control plane, policy_sync_error y scan_error) vía agente Wazuh
 rules:
   file: infra/wazuh/endpoint/rules/b89_endpoint_rules.xml
   ids:
@@ -23,6 +23,8 @@ rules:
   - 101114
   - 101115
   - 101116
+  - 101117
+  - 101118
 mitre: []
 severity:
   levels: '3, 6, 7'
@@ -41,4 +43,4 @@ tests:
   fixtures: infra/wazuh/endpoint/tests/dlp-cases.jsonl
   expected: infra/wazuh/endpoint/tests/dlp-expected-rules.txt
 runbook: docs/detection-engineering/runbooks/dlp-endpoint.md
-notes: 'Las reglas de frecuencia (101114, 101116) se validan con wazuh-logtest en contenedor.'
+notes: 'Las reglas de frecuencia (101114, 101116, 101118) se validan con wazuh-logtest en contenedor.'
