@@ -29,6 +29,7 @@ import {
   RawTrafficQuery,
   TEXT_MAX,
   TRAFFIC_ROUTES,
+  TRAFFIC_INDEX,
   UA_MAX,
 } from '../common/cloudflare_traffic';
 import { readabilityOf } from './overview';
@@ -44,6 +45,9 @@ import {
   NIGHT_ACTIVITY_ROUTE,
   emptyNightActivity,
   nightActivityQuery,
+  nightLogpushQuery,
+  parseNightLogpush,
+  NightLogpush,
   parseNightActivity,
 } from '../common/night_containment';
 import {
@@ -347,16 +351,18 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
     // «Contención nocturna»: actividad de ataque en Cloudflare (7 días por hora, Lima) con la
     // identidad de quien mira. Sin permiso responde «forbidden» y la pantalla lo explica.
     router.get({ path: NIGHT_ACTIVITY_ROUTE, validate: false }, async (context, _request, response) => {
-      try {
-        const result = await currentUser(context).search({
-          index: 'wazuh-alerts-*',
-          body: nightActivityQuery(),
-        });
-        return response.ok({ body: parseNightActivity(result.body), headers: json });
-      } catch (error) {
-        const readable = readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error';
-        return response.ok({ body: emptyNightActivity(readable), headers: json });
-      }
+      const zone = config.nightZoneId;
+      if (!zone) return response.ok({ body: emptyNightActivity('error'), headers: json });
+      const client = currentUser(context);
+      const [activity, logpush] = await Promise.all([
+        client.search({ index: 'wazuh-alerts-*', body: nightActivityQuery(zone) })
+          .then((result) => parseNightActivity(result.body))
+          .catch((error) => emptyNightActivity(readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error')),
+        client.search({ index: TRAFFIC_INDEX, body: nightLogpushQuery(zone) })
+          .then((result) => parseNightLogpush(result.body))
+          .catch((error): NightLogpush => ({ status: readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error' })),
+      ]);
+      return response.ok({ body: { ...activity, logpush }, headers: json });
     });
 
     // «Tráfico de Cloudflare» → «Análisis»: solo rango y zona; el servidor arma las

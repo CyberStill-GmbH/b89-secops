@@ -42,6 +42,7 @@ const integration = (
  * *proxy auth* (ver b89-secops-unified/wazuh/edge/b89-edge.conf).
  */
 export const configSchema = schema.object({
+  nightZoneId: schema.string({ defaultValue: '', maxLength: 128 }),
   enabled: schema.boolean({ defaultValue: true }),
   /**
    * Prefijo público de la API de B89 en el mismo origen que el dashboard. El navegador

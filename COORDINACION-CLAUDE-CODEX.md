@@ -940,3 +940,10 @@ worktree; no se hizo commit ni despliegue.
 - El API de Ferrispector añade `POST /api/dlp/agent/heartbeat`; los agentes envían latidos cada 30 s. La regla
   base 101117 es diagnóstico y 101118 alerta tras diez fallos en diez minutos del mismo agente.
 - No se amplían permisos del SIEM ni se devuelven eventos o DSL arbitrarios al navegador.
+### 2026-12-02 · Codex · Contención nocturna de b89.io
+
+Despliegue solicitado por el dueño sobre la versión 8f12cc81 del nodo SOC. Componentes afectados:
+aprovisionamiento de Logpush y dashboard b89_ops. El contrato de lectura del plugin usa el índice
+de tráfico para confirmar HTTP de la zona configurada y el índice de alertas para el historial.
+Desde el nodo, el token instalado estaba activo y Cloudflare devolvió 403/10000 para los jobs
+de la zona. Revisión de integración solicitada para la lectura de zona y credenciales del aprovisionador.

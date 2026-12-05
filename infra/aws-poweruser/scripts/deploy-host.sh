@@ -194,6 +194,9 @@ for cf_id in "$cf_account_id" "$cf_auto_list" "$cf_night_list" "$cf_exclusion_li
     echo 'Cloudflare: identificador inválido en services.env; no se reescribe configuración' >&2; exit 1;
   }
 done
+if [[ -n $cf_waf_zone ]]; then
+  printf "b89_ops.nightZoneId: '%s'\n" "$cf_waf_zone" >>"$ROOT/config/opensearch_dashboards.yml"
+fi
 # La lista de consola (AUTO_BLOCK) y la nocturna son listas distintas (B16): nunca se usa una como la
 # otra. Token y cuenta se escriben si hay alguna de las dos; la lista de consola solo si existe.
 if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && ( -n $cf_auto_list || -n $cf_night_list ) ]]; then

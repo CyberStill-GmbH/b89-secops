@@ -43,12 +43,15 @@ export interface NightTopIp {
   readonly count: number;
 }
 
+export type NightLogpush =
+  | { readonly status: 'recent' | 'stale'; readonly events24h: number; readonly lastAt: string }
+  | { readonly status: 'empty'; readonly events24h: 0 }
+  | { readonly status: 'forbidden' | 'error' };
+
 export interface NightActivity {
   readonly readable: NightReadable;
   readonly hours: readonly NightHour[];
-  /** Eventos HTTP recibidos por Logpush en las últimas 24 h (0 = Logpush no entrega). */
-  readonly logpushEvents24h: number;
-  readonly lastLogpushAt: string | null;
+  readonly logpush: NightLogpush;
   /** IPs que escanearon rutas sensibles de noche (101517 y 102013). */
   readonly topScannersAtNight: readonly NightTopIp[];
   readonly topEnforcedAtNight: readonly NightTopIp[];
@@ -62,8 +65,7 @@ export function emptyNightActivity(readable: NightReadable): NightActivity {
   return {
     readable,
     hours: [],
-    logpushEvents24h: 0,
-    lastLogpushAt: null,
+    logpush: { status: 'error' },
     topScannersAtNight: [],
     topEnforcedAtNight: [],
   };
@@ -72,8 +74,8 @@ export function emptyNightActivity(readable: NightReadable): NightActivity {
 // Campos excluyentes por tipo de evento (HTTP de Logpush / evento de firewall): no se cuentan doble.
 const IP_FIELDS = ['data.cloudflare.http.client_ip', 'data.cloudflare.firewall.client_ip'];
 
-/** Una sola búsqueda acotada: 7 días por hora (Lima), Logpush 24 h y los principales orígenes. */
-export function nightActivityQuery(): Record<string, unknown> {
+/** Una sola búsqueda acotada: 7 días por hora (Lima), con los principales orígenes de la zona. */
+export function nightActivityQuery(zoneId: string): Record<string, unknown> {
   const nightScript = {
     source:
       "def h = doc['timestamp'].value.toInstant().atZone(java.time.ZoneId.of('America/Lima')).getHour(); return h >= params.s || h < params.e;",
@@ -97,6 +99,15 @@ export function nightActivityQuery(): Record<string, unknown> {
         filter: [
           { range: { timestamp: { gte: 'now-7d/h', lte: 'now' } } },
           { term: { 'rule.groups': 'cloudflare' } },
+          {
+            bool: {
+              should: [
+                { term: { 'data.cloudflare.scope_id': zoneId } },
+                { term: { 'data.cloudflare.zone_id': zoneId } },
+              ],
+              minimum_should_match: 1,
+            },
+          },
         ],
       },
     },
@@ -115,17 +126,6 @@ export function nightActivityQuery(): Record<string, unknown> {
           sampledScans: { filter: { term: { 'rule.id': NIGHT_SAMPLED_SCAN_RULE } } },
           enforced: { filter: enforcedFilter },
         },
-      },
-      logpush: {
-        filter: {
-          bool: {
-            filter: [
-              { range: { timestamp: { gte: 'now-24h' } } },
-              { term: { 'data.b89.source': 'logpush' } },
-            ],
-          },
-        },
-        aggs: { last: { max: { field: 'timestamp' } } },
       },
       scanners_night: {
         filter: {
@@ -150,6 +150,55 @@ export function nightActivityQuery(): Record<string, unknown> {
         },
       },
     },
+  };
+}
+
+/** El índice de tráfico contiene también las peticiones que no generan alerta en Wazuh. */
+export function nightLogpushQuery(zoneId: string): Record<string, unknown> {
+  return {
+    size: 0,
+    track_total_hits: true,
+    query: {
+      bool: {
+        filter: [
+          { term: { 'event.dataset': 'http' } },
+          { term: { 'event.source': 'logpush' } },
+          { term: { 'zone.id': zoneId } },
+          { range: { '@timestamp': { gte: 'now-24h', lte: 'now' } } },
+        ],
+      },
+    },
+    aggs: { last: { max: { field: '@timestamp' } } },
+  };
+}
+
+export function parseNightLogpush(body: unknown, now = Date.now()): NightLogpush {
+  const response = obj(body);
+  const total = obj(obj(response.hits).total);
+  const count = total.value;
+  const last = obj(obj(response.aggregations).last).value;
+  if (
+    response.timed_out ||
+    obj(response._shards).failed !== 0 ||
+    total.relation !== 'eq' ||
+    typeof count !== 'number' ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  )
+    return { status: 'error' };
+  if (count === 0 && last === null) return { status: 'empty', events24h: 0 };
+  if (
+    count === 0 ||
+    typeof last !== 'number' ||
+    !Number.isFinite(last) ||
+    last > now ||
+    last < now - 25 * 60 * 60_000
+  )
+    return { status: 'error' };
+  return {
+    status: now - last <= 15 * 60_000 ? 'recent' : 'stale',
+    events24h: count,
+    lastAt: new Date(last).toISOString(),
   };
 }
 
@@ -190,32 +239,28 @@ function topIps(...aggregations: unknown[]): NightTopIp[] {
 export function parseNightActivity(body: unknown): NightActivity {
   const aggs = obj(obj(body).aggregations);
   const rawHours = obj(aggs.hours).buckets;
-  const hours: NightHour[] = Array.isArray(rawHours)
-    ? rawHours.flatMap((bucket) => {
-        const key = obj(bucket).key;
-        if (typeof key !== 'number' || !Number.isFinite(key)) return [];
-        const at = new Date(key).toISOString();
-        return [
-          {
-            at,
-            limaHour: limaHourOf(at),
-            probes: count(obj(bucket).probes),
-            scans: count(obj(bucket).scans),
-            sampledScans: count(obj(bucket).sampledScans),
-            enforced: count(obj(bucket).enforced),
-          },
-        ];
-      })
-    : [];
-  const logpush = obj(aggs.logpush);
-  const last = obj(logpush.last).value;
+  if (!Array.isArray(rawHours) || obj(body).timed_out || Number(obj(obj(body)._shards).failed) > 0)
+    return emptyNightActivity('error');
+  const hours: NightHour[] = rawHours.flatMap((bucket) => {
+    const key = obj(bucket).key;
+    if (typeof key !== 'number' || !Number.isFinite(key)) return [];
+    const at = new Date(key).toISOString();
+    return [
+      {
+        at,
+        limaHour: limaHourOf(at),
+        probes: count(obj(bucket).probes),
+        scans: count(obj(bucket).scans),
+        sampledScans: count(obj(bucket).sampledScans),
+        enforced: count(obj(bucket).enforced),
+      },
+    ];
+  });
   const enforcedNight = obj(aggs.enforced_night);
   return {
     readable: 'ok',
     hours,
-    logpushEvents24h: count(logpush),
-    lastLogpushAt:
-      typeof last === 'number' && Number.isFinite(last) ? new Date(last).toISOString() : null,
+    logpush: { status: 'error' },
     topScannersAtNight: topIps(obj(aggs.scanners_night).ips),
     topEnforcedAtNight: topIps(enforcedNight.ip0, enforcedNight.ip1),
   };

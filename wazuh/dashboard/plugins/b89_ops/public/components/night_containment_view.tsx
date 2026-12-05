@@ -21,7 +21,7 @@ import {
   getNightContainment,
 } from '../api/cloudflare_night_containment';
 import { B89Page, useConsole } from './console_context';
-import { NightLeasesSection, OPEN_LEASE } from './cloudflare_night_containment_panel';
+import { NightLeasesSection } from './cloudflare_night_containment_panel';
 import { formatNumber } from './overview_parts';
 import { ErrorCallout, HealthMark, Mono, relativeTime, useAsync } from './primitives';
 
@@ -67,7 +67,7 @@ function trafficHref(basePath: string, ip: string): string {
 }
 
 /** Qué pasa ahora, en una frase, y con qué tono. */
-function phaseOf(
+export function phaseOf(
   data: NightContainmentResponse | undefined,
   activity: NightActivity | undefined,
 ): { tone: 'success' | 'warning' | 'danger' | 'primary'; title: string; text: string } {
@@ -86,11 +86,25 @@ function phaseOf(
         (data.checks.problem && PROBLEM_TEXT[data.checks.problem]) ||
         'Un control de Cloudflare falla; la contención no actúa hasta corregirlo.',
     };
-  if (activity && activity.readable === 'ok' && activity.logpushEvents24h === 0)
+  if (
+    !data.checks?.ready ||
+    activity?.readable !== 'ok' ||
+    !activity?.logpush ||
+    ['forbidden', 'error'].includes(activity.logpush.status)
+  )
     return {
       tone: 'warning',
-      title: 'Encendida, esperando los logs de Cloudflare',
-      text: 'Cloudflare Logpush no entrega el tráfico HTTP en tiempo real (el token necesita «Zone · Logs · Edit» en b89.io). Arranca sola en cuanto llegue: B89 reintenta cada 15 min. Mientras tanto no se bloquea nada; abajo ves los escaneos que se habrían bloqueado.',
+      title: 'Estado sin verificar',
+      text: 'La consola necesita verificar el tráfico HTTP, las alertas y los controles de Cloudflare.',
+    };
+  if (activity.logpush.status !== 'recent')
+    return {
+      tone: 'warning',
+      title:
+        activity.logpush.status === 'stale'
+          ? 'Última petición hace más de 15 min'
+          : 'Esperando tráfico HTTP de b89.io',
+      text: 'B89 busca peticiones HTTP de Logpush en el índice de tráfico. La contención evalúa cada alerta nueva de la regla 101517.',
     };
   return {
     tone: 'success',
@@ -106,22 +120,29 @@ function Chain({
   data: NightContainmentResponse | undefined;
   activity: NightActivity | undefined;
 }) {
-  const logpush: [Tone, string, string] =
-    !activity || activity.readable !== 'ok'
-      ? ['neutral', 'Sin lectura', 'Tu rol no puede leer las alertas de Cloudflare.']
-      : activity.logpushEvents24h > 0
-        ? [
-            'ok',
-            'Llegan',
-            `${formatNumber(activity.logpushEvents24h)} eventos en 24 h${
-              activity.lastLogpushAt ? `; último ${relativeTime(activity.lastLogpushAt)}` : ''
-            }.`,
-          ]
-        : [
-            'warn',
-            'Sin datos',
-            'Falta el permiso «Zone · Logs · Edit» del token; se reintenta solo.',
-          ];
+  const delivery = activity?.logpush;
+  let logpush: [Tone, string, string] = [
+    'neutral',
+    'Sin lectura',
+    'No se pudo verificar el índice de tráfico.',
+  ];
+  if (delivery?.status === 'forbidden')
+    logpush = ['neutral', 'Sin acceso', 'Tu rol necesita acceso de lectura al índice de tráfico.'];
+  if (delivery?.status === 'recent' || delivery?.status === 'stale')
+    logpush = [
+      delivery.status === 'recent' ? 'ok' : 'warn',
+      delivery.status === 'recent' ? 'Llegan' : 'Sin tráfico reciente',
+      formatNumber(delivery.events24h) +
+        ' peticiones en 24 h. Última ' +
+        relativeTime(delivery.lastAt) +
+        '.',
+    ];
+  if (delivery?.status === 'empty')
+    logpush = [
+      'warn',
+      'Sin datos en 24 h',
+      'No se han observado peticiones HTTP de Logpush para esta zona.',
+    ];
   const checks = data?.checks;
   const waf: [Tone, string, string] = !data?.enabled
     ? ['neutral', 'Sin verificar', 'Se verifica cuando la contención está encendida.']
@@ -145,7 +166,7 @@ function Chain({
     {
       title: '2. Detección (regla 101517 → B89)',
       state: data?.enabled
-        ? ['ok', 'Conectada', '15+ sondeos a rutas sensibles en 2 min desde una IP.']
+        ? ['info', 'Configurada', '15+ sondeos a rutas sensibles en 2 min desde una IP.']
         : ['neutral', 'Apagada', 'Wazuh no envía la alerta mientras la contención esté apagada.'],
     },
     { title: '3. Regla WAF en b89.io', state: waf },
@@ -196,8 +217,7 @@ function NightChart({ hours }: { hours: readonly NightHour[] }) {
     <div className="b89NightChart">
       <ul className="b89NightChart__legend" aria-label="Leyenda">
         <li>
-          <span style={{ background: SCAN_COLOR }} /> Escaneos de rutas sensibles (se bloquearían de
-          noche)
+          <span style={{ background: SCAN_COLOR }} /> Escaneos de rutas sensibles
         </li>
         <li>
           <span style={{ background: WAF_COLOR }} /> Bloqueados por el WAF de Cloudflare
@@ -297,17 +317,30 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
     state.reload();
     activity.reload();
   };
-  const data = state.data ?? undefined;
-  const activityData = activity.data ?? undefined;
+  React.useEffect(() => {
+    if (!allowedToRead) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        state.reload();
+        activity.reload();
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [allowedToRead, state.reload, activity.reload]);
+  const data = state.error ? undefined : (state.data ?? undefined);
+  const activityData = activity.error ? undefined : (activity.data ?? undefined);
   const hours = activity.data?.hours ?? [];
   const night = hours.filter((hour) => isNightHour(hour.limaHour));
   const sum = (items: readonly NightHour[], pick: (hour: NightHour) => number) =>
     items.reduce((total, hour) => total + pick(hour), 0);
-  const phase = phaseOf(data, activityData);
-  const openLeases = data
-    ? data.leases.filter((lease) => OPEN_LEASE.has(lease.status)).length
-    : null;
-  const readable = activity.data?.readable === 'ok';
+  const phase = state.error
+    ? {
+        tone: 'warning' as const,
+        title: 'Estado sin verificar',
+        text: 'La API de contención no respondió.',
+      }
+    : phaseOf(data, activityData);
+  const readable = activityData?.readable === 'ok';
 
   return (
     <B89Page
@@ -337,9 +370,11 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
             }
             title={
               <span>
-                <EuiBadge color={data?.enabled ? 'success' : 'hollow'}>
-                  {data?.enabled ? 'Encendida' : 'Apagada'}
-                </EuiBadge>{' '}
+                {data && (
+                  <EuiBadge color={data.enabled ? 'success' : 'hollow'}>
+                    {data?.enabled ? 'Encendida' : 'Apagada'}
+                  </EuiBadge>
+                )}{' '}
                 {phase.title}
               </span>
             }
@@ -354,18 +389,27 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
           <div className="b89KpiRow">
             <Kpi
               label="IPs bloqueadas ahora"
-              value={openLeases}
+              value={data?.checks?.ready ? data.checks.listedNow : null}
               sub="En la lista b89_night_auto_block"
             />
             <Kpi
-              label="Bloqueos en 72 h"
-              value={data ? data.leases.length : null}
-              sub="Aplicados por la automatización"
+              label="Bloqueos confirmados (72 h)"
+              value={
+                data
+                  ? data.leases.filter(
+                      (lease) =>
+                        ['active', 'cleanup_pending', 'removing', 'removed'].includes(
+                          lease.status,
+                        ) && Date.parse(lease.startedAt) >= Date.now() - 72 * 60 * 60_000,
+                    ).length
+                  : null
+              }
+              sub="Entre los registros consultados"
             />
             <Kpi
               label="Escaneos nocturnos (7 d)"
               value={readable ? sum(night, (hour) => hour.scans + hour.sampledScans) : null}
-              sub="Candidatos a bloqueo: rutas sensibles"
+              sub="Detecciones de Logpush y del tráfico muestreado"
             />
             <Kpi
               label="Frenados por el WAF de noche"
@@ -383,9 +427,9 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
             </EuiTitle>
             <EuiText size="xs" color="subdued">
               <p>
-                Lo rojo dentro de la franja sombreada es lo que la contención bloquea. Mientras no
-                llegue Logpush, los escaneos salen del tráfico muestreado (regla 102013) y sirven de
-                referencia.
+                La franja sombreada marca el horario de contención. Los escaneos incluyen las
+                alertas de Logpush (101517) y las del tráfico muestreado (102013). Solo la regla
+                101517 activa la evaluación de bloqueo.
               </p>
             </EuiText>
             <EuiSpacer size="m" />
@@ -408,20 +452,22 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
           </section>
           <EuiSpacer size="l" />
 
-          <div className="b89NightTopRow">
-            <TopIps
-              title="IPs que más escanean de noche"
-              hint="Las que la contención bloquearía primero. Clic para ver su tráfico."
-              items={activity.data?.topScannersAtNight ?? []}
-              basePath={basePath}
-            />
-            <TopIps
-              title="IPs que el WAF bloqueó de noche"
-              hint="Ataques que Cloudflare ya frenó con sus reglas."
-              items={activity.data?.topEnforcedAtNight ?? []}
-              basePath={basePath}
-            />
-          </div>
+          {readable && (
+            <div className="b89NightTopRow">
+              <TopIps
+                title="IPs que más escanean de noche"
+                hint="Ordenadas por escaneos observados. Selecciona una IP para ver su tráfico."
+                items={activity.data?.topScannersAtNight ?? []}
+                basePath={basePath}
+              />
+              <TopIps
+                title="IPs que el WAF bloqueó de noche"
+                hint="Ataques que Cloudflare ya frenó con sus reglas."
+                items={activity.data?.topEnforcedAtNight ?? []}
+                basePath={basePath}
+              />
+            </div>
+          )}
           <EuiSpacer size="l" />
 
           {state.loading && !data ? (
