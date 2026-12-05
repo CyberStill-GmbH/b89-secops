@@ -54,9 +54,11 @@ mapping = {
     "BITBUCKET_EMAIL": "bitbucket-username", "BITBUCKET_USER": "bitbucket-username",
     "BITBUCKET_API_TOKEN": "bitbucket-token", "BITBUCKET_APP_PASSWORD": "bitbucket-token",
     "BITBUCKET_TOKEN": "bitbucket-token",
+    "BITBUCKET_API_KEY": "bitbucket-token",
     "JIRA_BASE_URL": "jira-base-url", "JIRA_URL": "jira-base-url", "JIRA_SITE": "jira-base-url",
     "JIRA_EMAIL": "jira-email", "JIRA_USER": "jira-email", "JIRA_USERNAME": "jira-email",
     "JIRA_API_TOKEN": "jira-api-token", "JIRA_TOKEN": "jira-api-token",
+    "JIRA_API_KEY": "jira-api-token",
     # Una sola cuenta Atlassian para ambos productos.
     "ATLASSIAN_EMAIL": "atlassian-email", "ATLASSIAN_API_TOKEN": "atlassian-api-token",
     "TENANT_ID": "entra-tenant-id", "CLIENT_ID": "entra-client-id", "CLIENT_SECRET": "entra-client-secret",
