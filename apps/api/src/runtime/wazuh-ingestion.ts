@@ -46,7 +46,14 @@ export const OFFICE365_SUBSCRIPTIONS = Object.freeze([
  * de AWS: grupo de regla que los identifica en `wazuh-alerts-*`. Cada uno se mide como stream
  * `provider.<grupo>` en la salud de la fuente, junto a las suscripciones de Office 365.
  */
-export const PROVIDER_ACTIVITY_GROUPS = Object.freeze(['bitdefender', 'snyk', 'cloudflare', 'aws']);
+export const PROVIDER_ACTIVITY_GROUPS = Object.freeze([
+  'bitdefender',
+  'snyk',
+  'cloudflare',
+  'aws',
+  'bitbucket',
+  'jira',
+]);
 export const PROVIDER_STREAMS = Object.freeze(
   PROVIDER_ACTIVITY_GROUPS.map((group) => `provider.${group}`),
 );

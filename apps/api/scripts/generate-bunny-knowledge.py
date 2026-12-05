@@ -43,6 +43,7 @@ RULE_FILES = sorted(
         "wazuh/office365/rules/b89_office365_rules.xml",
         "wazuh/platform-monitoring/rules/b89_watch_platform_rules.xml",
         "wazuh/platform-monitoring/rules/b89_watch_vulnprio_rules.xml",
+        "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml",
         "wazuh/provider-ingestion/rules/b89_bitdefender_rules.xml",
         "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
         "wazuh/provider-ingestion/rules/b89_snyk_rules.xml",

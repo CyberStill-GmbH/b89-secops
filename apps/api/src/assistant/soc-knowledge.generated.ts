@@ -855,7 +855,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101742",
     "101743",
     "101744",
-    "101745"
+    "101745",
+    "101746"
    ],
    "mitre": [
     "T1190",
@@ -2467,7 +2468,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "T1564.008"
    ],
    "groups": [
-    "exchange"
+    "exchange",
+    "b89_defense_evasion"
    ],
    "file": "wazuh/office365/rules/b89_office365_rules.xml",
    "useCases": [
@@ -3572,7 +3574,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "description": "Cloudflare $(cloudflare.firewall.action): solicitud a $(cloudflare.firewall.host)$(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip). Causa registrada: $(cloudflare.firewall.rule_description) ($(cloudflare.firewall.source), regla $(cloudflare.firewall.rule_id)).",
    "mitre": [],
    "groups": [
-    "b89_waf"
+    "b89_waf",
+    "b89_cf_enforced"
    ],
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
    "useCases": [
@@ -3689,7 +3692,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101518": {
    "id": "101518",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: respuesta 4xx a $(cloudflare.http.client_ip).",
    "mitre": [],
    "groups": [
@@ -3712,7 +3715,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101520": {
    "id": "101520",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: error 5xx en $(cloudflare.http.host).",
    "mitre": [],
    "groups": [
@@ -3771,7 +3774,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101527": {
    "id": "101527",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: NXDOMAIN para $(cloudflare.dns.query).",
    "mitre": [],
    "groups": [
@@ -3904,6 +3907,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "groups": [
     "b89_waf",
+    "b89_cf_enforced",
     "b89_web_injection",
     "b89_owasp_signal",
     "b89_attack"
@@ -3934,6 +3938,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "groups": [
     "b89_waf",
+    "b89_cf_enforced",
     "b89_web_attack",
     "b89_owasp_signal",
     "b89_attack"
@@ -5138,6 +5143,21 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "id": "101745",
    "level": 3,
    "description": "B89 Cloudflare: backoffice de pagos usado desde la salida corporativa conocida $(cloudflare.http.client_ip) ($(cloudflare.http.asn_name)): $(cloudflare.http.method) $(cloudflare.http.path).",
+   "mitre": [],
+   "groups": [
+    "b89_http",
+    "b89_backoffice",
+    "b89_trusted_principal"
+   ],
+   "file": "detections/cloudflare/noise-tuning/rule.xml",
+   "useCases": [
+    "B89-TUNE-CF-001"
+   ]
+  },
+  "101746": {
+   "id": "101746",
+   "level": 3,
+   "description": "B89 Cloudflare: actividad del backoffice desde una IP aprobada de cliente o proveedor ($(cloudflare.http.client_ip)); se conserva para auditoría sin generar alerta.",
    "mitre": [],
    "groups": [
     "b89_http",
@@ -7406,7 +7426,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "102000": {
    "id": "102000",
-   "level": 0,
+   "level": 1,
    "description": "B89 Cloudflare: respuesta 4xx a $(cloudflare.http.client_ip) (datos muestreados).",
    "mitre": [],
    "groups": [],
@@ -7807,6 +7827,283 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "useCases": [
     "B89-DET-CF-004"
    ]
+  },
+  "102030": {
+   "id": "102030",
+   "level": 0,
+   "description": "B89 Bitbucket: evento del collector de postura.",
+   "mitre": [],
+   "groups": [],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102031": {
+   "id": "102031",
+   "level": 3,
+   "description": "B89 Bitbucket: postura de $(bitbucket.workspace): $(bitbucket.posture.repos) repos, $(bitbucket.posture.public_repos) públicos, $(bitbucket.posture.main_unprotected) sin protección en la rama principal.",
+   "mitre": [],
+   "groups": [
+    "b89_posture_metric"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102032": {
+   "id": "102032",
+   "level": 12,
+   "description": "B89 Bitbucket: el repositorio $(bitbucket.repo.name) pasó de privado a PÚBLICO.",
+   "mitre": [
+    "T1567"
+   ],
+   "groups": [
+    "b89_code_exposure"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102033": {
+   "id": "102033",
+   "level": 10,
+   "description": "B89 Bitbucket: se creó el repositorio PÚBLICO $(bitbucket.repo.name).",
+   "mitre": [
+    "T1567"
+   ],
+   "groups": [
+    "b89_code_exposure"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102034": {
+   "id": "102034",
+   "level": 9,
+   "description": "B89 Bitbucket: se quitó protección de la rama $(bitbucket.repo.main_branch) en $(bitbucket.repo.name).",
+   "mitre": [
+    "T1195.002"
+   ],
+   "groups": [
+    "b89_control_weakened"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102035": {
+   "id": "102035",
+   "level": 5,
+   "description": "B89 Bitbucket: la rama $(bitbucket.repo.main_branch) de $(bitbucket.repo.name) no exige revisión ni restringe push.",
+   "mitre": [],
+   "groups": [
+    "b89_posture_finding"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102036": {
+   "id": "102036",
+   "level": 7,
+   "description": "B89 Bitbucket: webhook nuevo en $(bitbucket.repo.name) hacia $(bitbucket.change.target).",
+   "mitre": [
+    "T1567"
+   ],
+   "groups": [
+    "b89_control_weakened"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102037": {
+   "id": "102037",
+   "level": 3,
+   "description": "B89 Bitbucket: se quitó un webhook de $(bitbucket.repo.name) ($(bitbucket.change.target)).",
+   "mitre": [],
+   "groups": [],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102038": {
+   "id": "102038",
+   "level": 8,
+   "description": "B89 Bitbucket: llave de despliegue nueva en $(bitbucket.repo.name): $(bitbucket.change.target).",
+   "mitre": [
+    "T1098.004"
+   ],
+   "groups": [
+    "b89_control_weakened"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102039": {
+   "id": "102039",
+   "level": 10,
+   "description": "B89 Bitbucket: $(bitbucket.member.name) es ahora administrador del workspace $(bitbucket.workspace).",
+   "mitre": [
+    "T1098"
+   ],
+   "groups": [
+    "b89_privilege_change"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102040": {
+   "id": "102040",
+   "level": 5,
+   "description": "B89 Bitbucket: $(bitbucket.member.name) dejó de ser administrador del workspace $(bitbucket.workspace).",
+   "mitre": [],
+   "groups": [
+    "b89_privilege_change"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102041": {
+   "id": "102041",
+   "level": 9,
+   "description": "B89 Bitbucket: se eliminó (o dejó de ser visible) el repositorio $(bitbucket.repo.name).",
+   "mitre": [
+    "T1485"
+   ],
+   "groups": [],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102042": {
+   "id": "102042",
+   "level": 3,
+   "description": "B89 Bitbucket: control reforzado en $(bitbucket.repo.name) ($(b89.event_type)).",
+   "mitre": [],
+   "groups": [],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102043": {
+   "id": "102043",
+   "level": 5,
+   "description": "B89 Bitbucket: cobertura incompleta, la credencial no puede leer $(bitbucket.gap).",
+   "mitre": [],
+   "groups": [
+    "b89_coverage_gap"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102044": {
+   "id": "102044",
+   "level": 12,
+   "description": "B89 Bitbucket: se quitaron protecciones de rama en 3 o más repositorios en 15 min.",
+   "mitre": [
+    "T1195.002"
+   ],
+   "groups": [
+    "b89_control_weakened",
+    "b89_correlation"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102045": {
+   "id": "102045",
+   "level": 13,
+   "description": "B89 Bitbucket: borrado masivo, 5 o más repositorios eliminados en 1 h.",
+   "mitre": [
+    "T1485"
+   ],
+   "groups": [
+    "b89_correlation"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102050": {
+   "id": "102050",
+   "level": 0,
+   "description": "B89 Jira: evento del collector de auditoría.",
+   "mitre": [],
+   "groups": [],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102051": {
+   "id": "102051",
+   "level": 3,
+   "description": "B89 Jira: $(jira.audit.summary) ($(jira.audit.category)).",
+   "mitre": [],
+   "groups": [
+    "b89_audit_trail"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102052": {
+   "id": "102052",
+   "level": 10,
+   "description": "B89 Jira: privilegio de administrador concedido: $(jira.audit.summary) ($(jira.audit.object.name)).",
+   "mitre": [
+    "T1098"
+   ],
+   "groups": [
+    "b89_privilege_change"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102053": {
+   "id": "102053",
+   "level": 8,
+   "description": "B89 Jira: cambio de permiso global: $(jira.audit.summary).",
+   "mitre": [
+    "T1098"
+   ],
+   "groups": [
+    "b89_privilege_change"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102054": {
+   "id": "102054",
+   "level": 6,
+   "description": "B89 Jira: esquema de permisos modificado: $(jira.audit.object.name).",
+   "mitre": [],
+   "groups": [
+    "b89_control_weakened"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102055": {
+   "id": "102055",
+   "level": 9,
+   "description": "B89 Jira: proyecto eliminado o archivado: $(jira.audit.object.name).",
+   "mitre": [
+    "T1485"
+   ],
+   "groups": [],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102056": {
+   "id": "102056",
+   "level": 6,
+   "description": "B89 Jira: cambio en la seguridad de incidencias: $(jira.audit.summary).",
+   "mitre": [],
+   "groups": [
+    "b89_control_weakened"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102057": {
+   "id": "102057",
+   "level": 5,
+   "description": "B89 Jira: se retiró un administrador: $(jira.audit.object.name).",
+   "mitre": [],
+   "groups": [
+    "b89_privilege_change"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102058": {
+   "id": "102058",
+   "level": 7,
+   "description": "B89 Jira: app instalada o cambiada: $(jira.audit.summary).",
+   "mitre": [
+    "T1176"
+   ],
+   "groups": [
+    "b89_control_weakened"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
+  },
+  "102059": {
+   "id": "102059",
+   "level": 12,
+   "description": "B89 Jira: ráfaga de cambios de privilegio, 10 o más del mismo autor en 15 min.",
+   "mitre": [
+    "T1098"
+   ],
+   "groups": [
+    "b89_correlation"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_atlassian_rules.xml"
   },
   "102100": {
    "id": "102100",
@@ -9140,6 +9437,15 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     }
    ]
   },
+  "T1176": {
+   "name": "Software Extensions",
+   "tactics": [
+    {
+     "id": "TA0003",
+     "name": "Persistencia"
+    }
+   ]
+  },
   "T1190": {
    "name": "Exploit Public-Facing Application",
    "tactics": [
@@ -9151,6 +9457,15 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "T1195": {
    "name": "Supply Chain Compromise",
+   "tactics": [
+    {
+     "id": "TA0001",
+     "name": "Acceso inicial"
+    }
+   ]
+  },
+  "T1195.002": {
+   "name": "Supply Chain Compromise: Compromise Software Supply Chain",
    "tactics": [
     {
      "id": "TA0001",

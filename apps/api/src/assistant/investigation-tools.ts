@@ -34,7 +34,16 @@ const MAX_ALERT_PAGES = 5;
 const MAX_EVENT_PAGES = 3;
 const RAW_MAX_CHARS = 4_000;
 
-export const PROVIDERS = ['snyk', 'bitdefender', 'cloudflare', 'aws', 'm365', 'wazuh'] as const;
+export const PROVIDERS = [
+  'snyk',
+  'bitdefender',
+  'cloudflare',
+  'aws',
+  'm365',
+  'bitbucket',
+  'jira',
+  'wazuh',
+] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 class InputError extends Error {}
@@ -52,6 +61,8 @@ export function limaLabel(iso: unknown): string | null {
 export function providerOf(title: unknown): Provider {
   const text = typeof title === 'string' ? title.toLocaleLowerCase('es') : '';
   if (text.includes('snyk')) return 'snyk';
+  if (text.includes('bitbucket')) return 'bitbucket';
+  if (/jira/u.test(text)) return 'jira';
   if (text.includes('bitdefender') || text.includes('gravityzone')) return 'bitdefender';
   if (text.includes('cloudflare')) return 'cloudflare';
   if (/\baws\b|cloudtrail|guardduty|\biam\b/u.test(text)) return 'aws';

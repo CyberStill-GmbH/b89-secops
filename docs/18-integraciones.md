@@ -17,6 +17,8 @@
 | Bitdefender GravityZone | Collector `gravityzone.py` (systemd) | 10 min | 101400–101411 (+ 101720–101729) | Activo |
 | Snyk | Collector `issues.py` (systemd) | 15 min | 101450–101458 (+ 101730–101739) | Activo |
 | Cloudflare | Collector `security.py` (systemd) | 5 min | 101500–101513 (+ 101740–101749) | Activo |
+| Bitbucket Cloud | Collector `atlassian.py bitbucket` (postura, diferencias) | 60 min | 102030–102045 | **Instalado sin activar**: faltan `BITBUCKET_*` en `services.env` ([abajo](#bitbucket-y-jira-atlassian)) |
+| Jira Cloud | Collector `atlassian.py jira` (auditoría) | 10 min | 102050–102059 | **Instalado sin activar**: faltan `JIRA_*` en `services.env` |
 | AWS (cuenta B89) | EventBridge → SNS → webhook → receptor `aws-events` | Push, casi tiempo real | 101600–101699 (+ 101710–101719) | Activo (17 suscripciones) |
 | Correo de alertas | `b89_alert_mail.py` → Microsoft Graph `sendMail` | `ALERT_INTERVAL_MIN` | Nivel ≥ 8 | **Bloqueado**: falta `Mail.Send` |
 | Bunny | API de Anthropic (Claude) | Bajo demanda | — | Activo si hay clave ([15](15-bunny-asistente.md)) |
@@ -35,7 +37,7 @@ del manager (`/var/ossec/logs/b89-collectors/`) y el manager los lee con
 sudo bash /opt/b89/src/wazuh/provider-ingestion/install-b89-collectors.sh
 ```
 
-`B89_ENABLE_{BITDEFENDER,SNYK,CLOUDFLARE,ALERT_MAIL}=true|false` fuerza cada uno; por defecto se
+`B89_ENABLE_{BITDEFENDER,SNYK,CLOUDFLARE,BITBUCKET,JIRA,ALERT_MAIL}=true|false` fuerza cada uno; por defecto se
 activa el que tenga sus secretos. El instalador valida con `wazuh-analysisd -t`, revierte si falla y
 reinicia solo el manager. Estado: `systemctl list-timers 'b89-*'`.
 
@@ -163,6 +165,62 @@ Sophos y Cato no tienen latido: no son fuentes contratadas.
 - **Permisos:** token de servicio con lectura de la organización. Secretos: `SNYK_TOKEN`,
   `SNYK_ORG_ID`, `SNYK_API_URL`.
 - **Nota:** un evento por cambio de issue; sin cambios no hay eventos nuevos.
+
+## Bitbucket y Jira (Atlassian)
+
+Pantalla: **Investigación → Bitbucket y Jira** (`/app/b89-atlassian`). Muestra el estado de los dos
+collectors, la postura del workspace, las políticas que dispararon, la actividad por día de los
+últimos 30 días, los repos y autores con más cambios y los últimos 25 eventos. Cada número enlaza a
+Explorar. Los collectors aparecen también en **Salud de fuentes** (`bitbucket`, `jira`) con su
+latido.
+
+- **Bitbucket recoge** (solo lectura, `api.bitbucket.org/2.0`): repos del workspace (visibilidad,
+  rama principal), restricciones de rama que la cubren, webhooks (solo el host), llaves de despliegue
+  y dueños del workspace. Compara con la lectura anterior y emite un evento por cambio; la primera
+  corrida solo fija la línea base. Cada corrida emite un resumen de postura (102031, nivel 3) que
+  alimenta las métricas. Un 403 en un endpoint opcional no detiene la corrida: emite
+  `coverage_gap` (102043).
+- **Jira recoge** `GET /rest/api/3/auditing/record` con cursor, 15 min de solape y deduplicación
+  por id. Cada registro se normaliza en `jira.audit.kind` (alta/baja de grupo, permiso global,
+  esquema de permisos, seguridad de incidencias, proyecto, usuario, flujo, apps) y
+  `jira.audit.admin_group` (grupo de administración).
+- **Políticas** ([b89_atlassian_rules.xml](../wazuh/provider-ingestion/rules/b89_atlassian_rules.xml)):
+
+  | Regla | Nivel | Detecta |
+  | --- | --- | --- |
+  | 102032 | 12 | Repo privado que pasa a público |
+  | 102033 | 10 | Repo creado como público |
+  | 102039 | 10 | Nuevo administrador del workspace |
+  | 102034 | 9 | Se quita protección de la rama principal |
+  | 102041 | 9 | Repo eliminado |
+  | 102038 | 8 | Llave de despliegue nueva |
+  | 102036 | 7 | Webhook nuevo |
+  | 102035 | 5 | Rama principal sin revisión ni push restringido (una vez al día por repo) |
+  | 102043 | 5 | Cobertura incompleta (permiso faltante) |
+  | 102044 | 12 | Protecciones quitadas en 3+ repos en 15 min |
+  | 102045 | 13 | 5+ repos eliminados en 1 h |
+  | 102052 | 10 | Privilegio de administrador concedido en Jira |
+  | 102053 | 8 | Cambio de permiso global |
+  | 102055 | 9 | Proyecto eliminado o archivado |
+  | 102058 | 7 | App instalada o cambiada |
+  | 102054 / 102056 | 6 | Esquema de permisos / seguridad de incidencias |
+  | 102059 | 12 | 10+ cambios de privilegio del mismo autor en 15 min |
+
+  Las de nivel ≥ 7 entran en la cola y las notificaciones como cualquier alerta B89. Monitor-only:
+  no hay respuesta automática.
+- **Secretos** (`/opt/b89/secrets/services.env`): `BITBUCKET_WORKSPACE`, `BITBUCKET_USERNAME` (o
+  `BITBUCKET_EMAIL`), `BITBUCKET_API_TOKEN` (o `BITBUCKET_APP_PASSWORD`); `JIRA_BASE_URL`
+  (`https://<sitio>.atlassian.net`), `JIRA_EMAIL`, `JIRA_API_TOKEN`. Con una sola cuenta
+  Atlassian basta `ATLASSIAN_EMAIL` y `ATLASSIAN_API_TOKEN`.
+- **Permisos:** Bitbucket, lectura de repositorios y de administración del workspace (sin esta
+  última no se ven los admins ni las protecciones: queda como `coverage_gap`). Jira, una cuenta
+  administradora (la auditoría solo la leen administradores de Jira).
+- **Límite conocido:** Bitbucket se mide por diferencia entre lecturas: B89 ve el cambio, no a su
+  autor. El autor exige Atlassian Guard (API de eventos de la organización).
+- **Activar:** agregar los secretos y volver a correr `install-b89-collectors.sh` (o forzar con
+  `B89_ENABLE_BITBUCKET=true` / `B89_ENABLE_JIRA=true`). Pruebas: `python -m pytest
+  wazuh/provider-ingestion/tests/test_atlassian.py` y la suite `atlassian` de
+  `detections/tools/test-in-container.sh`.
 
 ## Cloudflare
 

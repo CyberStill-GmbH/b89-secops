@@ -46,6 +46,8 @@ const STREAM_LABEL: Readonly<Record<string, string>> = {
   'provider.snyk': 'Snyk',
   'provider.cloudflare': 'Cloudflare',
   'provider.aws': 'AWS',
+  'provider.bitbucket': 'Bitbucket',
+  'provider.jira': 'Jira',
 };
 
 function minutes(ms: number): string {
