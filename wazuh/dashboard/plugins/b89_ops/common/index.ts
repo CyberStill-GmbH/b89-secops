@@ -96,6 +96,14 @@ export const B89_APPS = [
     category: 'soc',
   },
   {
+    id: 'b89-atlassian',
+    view: 'atlassian',
+    title: 'Bitbucket y Jira',
+    icon: 'b89-audit.svg',
+    order: 36.7,
+    category: 'soc',
+  },
+  {
     id: 'b89-policies',
     view: 'policies',
     title: 'Políticas',
@@ -183,3 +191,4 @@ export * from './ai_activity';
 export * from './cloudflare_traffic';
 export * from './cloudflare_analysis';
 export * from './night_containment';
+export * from './atlassian';

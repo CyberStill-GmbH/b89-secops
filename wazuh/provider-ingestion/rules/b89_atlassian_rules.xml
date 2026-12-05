@@ -1,0 +1,234 @@
+<!--
+  B89 · Bitbucket Cloud (postura del workspace) y Jira Cloud (auditoría)
+  wazuh/provider-ingestion/atlassian/atlassian.py. IDs reservados: Bitbucket 102030-102049, Jira 102050-102069.
+
+  Bitbucket: el collector compara la postura con la lectura anterior y emite un evento por cambio.
+  No ve al autor (la API de postura no lo da); el autor está en Atlassian Guard si se contrata.
+  Jira: registro de auditoría normalizado en jira.audit.kind (vocabulario estable, no texto libre).
+
+  Política de severidad (modules/telemetry): exposición de código o de privilegios ≥ 10; cambios que
+  debilitan controles 7-9; postura sostenida 5; métricas e higiene 3. Monitor-only: sin respuesta activa.
+-->
+<group name="b89_provider,bitbucket,b89_devsecops,">
+  <rule id="102030" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="b89.vendor">^bitbucket$</field>
+    <description>B89 Bitbucket: evento del collector de postura.</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="102031" level="3">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^posture_summary$</field>
+    <description>B89 Bitbucket: postura de $(bitbucket.workspace): $(bitbucket.posture.repos) repos, $(bitbucket.posture.public_repos) públicos, $(bitbucket.posture.main_unprotected) sin protección en la rama principal.</description>
+    <options>no_full_log</options>
+    <group>b89_posture_metric,</group>
+  </rule>
+
+  <rule id="102032" level="12">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^repo_made_public$</field>
+    <description>B89 Bitbucket: el repositorio $(bitbucket.repo.name) pasó de privado a PÚBLICO.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1567</id></mitre>
+    <group>b89_code_exposure,</group>
+  </rule>
+
+  <rule id="102033" level="10">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^repo_created_public$</field>
+    <description>B89 Bitbucket: se creó el repositorio PÚBLICO $(bitbucket.repo.name).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1567</id></mitre>
+    <group>b89_code_exposure,</group>
+  </rule>
+
+  <rule id="102034" level="9">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^branch_protection_removed$</field>
+    <description>B89 Bitbucket: se quitó protección de la rama $(bitbucket.repo.main_branch) en $(bitbucket.repo.name).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1195.002</id></mitre>
+    <group>b89_control_weakened,</group>
+  </rule>
+
+  <rule id="102035" level="5">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^main_unprotected$</field>
+    <description>B89 Bitbucket: la rama $(bitbucket.repo.main_branch) de $(bitbucket.repo.name) no exige revisión ni restringe push.</description>
+    <options>no_full_log</options>
+    <group>b89_posture_finding,</group>
+  </rule>
+
+  <rule id="102036" level="7">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^webhook_added$</field>
+    <description>B89 Bitbucket: webhook nuevo en $(bitbucket.repo.name) hacia $(bitbucket.change.target).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1567</id></mitre>
+    <group>b89_control_weakened,</group>
+  </rule>
+
+  <rule id="102037" level="3">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^webhook_removed$</field>
+    <description>B89 Bitbucket: se quitó un webhook de $(bitbucket.repo.name) ($(bitbucket.change.target)).</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="102038" level="8">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^deploy_key_added$</field>
+    <description>B89 Bitbucket: llave de despliegue nueva en $(bitbucket.repo.name): $(bitbucket.change.target).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1098.004</id></mitre>
+    <group>b89_control_weakened,</group>
+  </rule>
+
+  <rule id="102039" level="10">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^workspace_admin_added$</field>
+    <description>B89 Bitbucket: $(bitbucket.member.name) es ahora administrador del workspace $(bitbucket.workspace).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1098</id></mitre>
+    <group>b89_privilege_change,</group>
+  </rule>
+
+  <rule id="102040" level="5">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^workspace_admin_removed$</field>
+    <description>B89 Bitbucket: $(bitbucket.member.name) dejó de ser administrador del workspace $(bitbucket.workspace).</description>
+    <options>no_full_log</options>
+    <group>b89_privilege_change,</group>
+  </rule>
+
+  <rule id="102041" level="9">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^repo_deleted$</field>
+    <description>B89 Bitbucket: se eliminó (o dejó de ser visible) el repositorio $(bitbucket.repo.name).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1485</id></mitre>
+  </rule>
+
+  <rule id="102042" level="3">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^branch_protection_added$|^deploy_key_removed$</field>
+    <description>B89 Bitbucket: control reforzado en $(bitbucket.repo.name) ($(b89.event_type)).</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="102043" level="5">
+    <if_sid>102030</if_sid>
+    <field name="b89.event_type">^coverage_gap$</field>
+    <description>B89 Bitbucket: cobertura incompleta, la credencial no puede leer $(bitbucket.gap).</description>
+    <options>no_full_log</options>
+    <group>b89_coverage_gap,</group>
+  </rule>
+
+  <rule id="102044" level="12" frequency="3" timeframe="900">
+    <if_matched_sid>102034</if_matched_sid>
+    <same_field>bitbucket.workspace</same_field>
+    <description>B89 Bitbucket: se quitaron protecciones de rama en 3 o más repositorios en 15 min.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1195.002</id></mitre>
+    <group>b89_control_weakened,b89_correlation,</group>
+  </rule>
+
+  <rule id="102045" level="13" frequency="5" timeframe="3600">
+    <if_matched_sid>102041</if_matched_sid>
+    <same_field>bitbucket.workspace</same_field>
+    <description>B89 Bitbucket: borrado masivo, 5 o más repositorios eliminados en 1 h.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1485</id></mitre>
+    <group>b89_correlation,</group>
+  </rule>
+</group>
+
+<group name="b89_provider,jira,b89_devsecops,">
+  <rule id="102050" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="b89.vendor">^jira$</field>
+    <description>B89 Jira: evento del collector de auditoría.</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="102051" level="3">
+    <if_sid>102050</if_sid>
+    <field name="b89.event_type">^audit$</field>
+    <description>B89 Jira: $(jira.audit.summary) ($(jira.audit.category)).</description>
+    <options>no_full_log</options>
+    <group>b89_audit_trail,</group>
+  </rule>
+
+  <rule id="102052" level="10">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^group_member_added$|^global_permission_changed$</field>
+    <field name="jira.audit.admin_group">^true$</field>
+    <description>B89 Jira: privilegio de administrador concedido: $(jira.audit.summary) ($(jira.audit.object.name)).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1098</id></mitre>
+    <group>b89_privilege_change,</group>
+  </rule>
+
+  <rule id="102053" level="8">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^global_permission_changed$</field>
+    <field name="jira.audit.admin_group">^false$</field>
+    <description>B89 Jira: cambio de permiso global: $(jira.audit.summary).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1098</id></mitre>
+    <group>b89_privilege_change,</group>
+  </rule>
+
+  <rule id="102054" level="6">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^permission_scheme_changed$</field>
+    <description>B89 Jira: esquema de permisos modificado: $(jira.audit.object.name).</description>
+    <options>no_full_log</options>
+    <group>b89_control_weakened,</group>
+  </rule>
+
+  <rule id="102055" level="9">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^project_deleted$</field>
+    <description>B89 Jira: proyecto eliminado o archivado: $(jira.audit.object.name).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1485</id></mitre>
+  </rule>
+
+  <rule id="102056" level="6">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^security_scheme_changed$</field>
+    <description>B89 Jira: cambio en la seguridad de incidencias: $(jira.audit.summary).</description>
+    <options>no_full_log</options>
+    <group>b89_control_weakened,</group>
+  </rule>
+
+  <rule id="102057" level="5">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^group_member_removed$</field>
+    <field name="jira.audit.admin_group">^true$</field>
+    <description>B89 Jira: se retiró un administrador: $(jira.audit.object.name).</description>
+    <options>no_full_log</options>
+    <group>b89_privilege_change,</group>
+  </rule>
+
+  <rule id="102058" level="7">
+    <if_sid>102051</if_sid>
+    <field name="jira.audit.kind">^api_token_or_app$</field>
+    <description>B89 Jira: app instalada o cambiada: $(jira.audit.summary).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1176</id></mitre>
+    <group>b89_control_weakened,</group>
+  </rule>
+
+  <rule id="102059" level="12" frequency="10" timeframe="900">
+    <if_matched_group>b89_privilege_change</if_matched_group>
+    <same_field>jira.audit.author_id</same_field>
+    <description>B89 Jira: ráfaga de cambios de privilegio, 10 o más del mismo autor en 15 min.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1098</id></mitre>
+    <group>b89_correlation,</group>
+  </rule>
+
+</group>

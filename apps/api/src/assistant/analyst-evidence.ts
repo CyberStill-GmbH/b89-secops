@@ -94,6 +94,8 @@ const PROVIDER_LABEL: Readonly<Record<string, string>> = {
   cloudflare: 'Cloudflare',
   bitdefender: 'Bitdefender GravityZone',
   snyk: 'Snyk',
+  bitbucket: 'Bitbucket',
+  jira: 'Jira',
 };
 
 export interface AnalystEvidenceSources {
