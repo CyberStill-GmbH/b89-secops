@@ -301,6 +301,54 @@ describe('conexión de equipos DLP', () => {
     expect(await controller.enrollmentStatus(console(), issued.id)).toMatchObject({ state: 'revoked' });
   });
 
+  it('el control USB local de Windows no pide AD, SIDs ni licencia de Defender', async () => {
+    const { controller } = harness();
+    const issued = await controller.createEnrollmentToken(console());
+    const { endpointCredential } = await controller.enrollAgent(agent(issued.token), { hostname: 'PC-1', agentId: 'a1' });
+
+    const initial = await controller.getPolicy(console());
+    expect(initial.usbControl).toMatchObject({ enabled: false, engine: 'windows-local', access: 'read-only' });
+
+    const saved = await controller.putPolicy(console(), {
+      expectedRevision: 0,
+      policyVersion: '1.1.0',
+      enabledRuleIds: ['B89_CRED_GITHUB_TOKEN'],
+      fingerprintsSha256: [],
+      quarantineExactFingerprints: false,
+      usbControl: { enabled: true, engine: 'windows-local', access: 'block', supportedPlanConfirmed: false, allowedGroups: [] },
+    });
+    expect(saved.usbControl).toMatchObject({ enabled: true, engine: 'windows-local', access: 'block' });
+
+    const policy = await controller.getAgentPolicy(agent(endpointCredential));
+    expect(policy.usbControl).toMatchObject({ engine: 'windows-local', access: 'block' });
+    await controller.acknowledgePolicy(agent(endpointCredential), {
+      revision: policy.revision,
+      policyVersion: policy.policyVersion,
+      usbControl: { status: 'active', code: 'LOCAL_POLICY_ACTIVE' },
+    });
+    expect((await controller.listEndpoints(console())).items[0]).toMatchObject({
+      status: 'current',
+      usbControlStatus: 'active',
+      usbControlCode: 'LOCAL_POLICY_ACTIVE',
+    });
+
+    // Defender sigue exigiendo identidades y confirmación de licencia; un modo desconocido no pasa.
+    for (const usbControl of [
+      { enabled: true, engine: 'defender', access: 'block', supportedPlanConfirmed: false, allowedGroups: [] },
+      { enabled: true, engine: 'windows-local', access: 'write-only', supportedPlanConfirmed: false, allowedGroups: [] },
+      { enabled: true, engine: 'intune', access: 'block', supportedPlanConfirmed: false, allowedGroups: [] },
+    ]) {
+      expect(await failure(() => controller.putPolicy(console(), {
+        expectedRevision: 1,
+        policyVersion: '1.2.0',
+        enabledRuleIds: ['B89_CRED_GITHUB_TOKEN'],
+        fingerprintsSha256: [],
+        quarantineExactFingerprints: false,
+        usbControl,
+      }))).toBe(422);
+    }
+  });
+
   it('las personas de solo lectura no crean claves ni consultan su estado', async () => {
     const { controller } = harness({ capabilities: ['dlp.read'] });
     expect(await failure(() => controller.createEnrollmentToken(console()))).toBeGreaterThanOrEqual(400);

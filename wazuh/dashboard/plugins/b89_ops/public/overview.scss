@@ -1220,6 +1220,7 @@ a.b89Kpi__chip {
   &--primary::before { background: $ouiColorPrimary; }
   &--warning::before { background: $ouiColorWarning; }
   &--danger::before { background: $ouiColorDanger; }
+  &--subdued { color: $ouiTextSubduedColor; }
 }
 
 .b89Dlp__policyMeta,
@@ -1335,33 +1336,118 @@ a.b89Kpi__chip {
   border-top: 1px solid $ouiBorderColor;
 }
 
-.b89Dlp__usbGroups {
-  display: grid;
-  gap: $ouiSizeS;
-  margin-top: $ouiSize;
+// Control de USB: tres opciones excluyentes como tarjetas (radio nativo, accesible con teclado).
+.b89Dlp__sub {
+  margin: $ouiSizeXS 0 0;
+  color: $ouiTextSubduedColor;
+  font-size: $ouiFontSizeS;
+  line-height: 1.45;
 }
-
-.b89Dlp__panelActions {
+.b89Dlp__choice {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: $ouiSizeS;
+  margin: $ouiSizeS 0 0;
+  padding: 0;
+  border: 0;
+  @media (max-width: $b89OvMobile) {
+    grid-template-columns: 1fr;
+  }
+}
+.b89Dlp__choiceCard {
+  display: flex;
+  align-items: flex-start;
+  gap: $ouiSizeS;
+  padding: $ouiSizeM;
+  border: 1px solid $ouiBorderColor;
+  border-radius: $b89OvRadius;
+  background: $ouiColorEmptyShade;
+  cursor: pointer;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+  input {
+    margin-top: 3px;
+    accent-color: $ouiColorPrimary;
+  }
+  strong {
+    display: block;
+    font-size: $ouiFontSizeS;
+  }
+  small {
+    display: block;
+    margin-top: 4px;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  &:hover {
+    border-color: $ouiColorPrimary;
+  }
+  &:focus-within {
+    outline: 2px solid $ouiColorPrimary;
+    outline-offset: 2px;
+  }
+  &--selected {
+    border-color: $ouiColorPrimary;
+    box-shadow: inset 0 0 0 1px $ouiColorPrimary;
+  }
+  fieldset:disabled & {
+    cursor: default;
+    opacity: 0.85;
+  }
+}
+.b89Dlp__notes {
+  margin: $ouiSize 0 0;
+  padding-left: $ouiSize;
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.b89Dlp__sectionTitle {
+  margin: $ouiSizeS 0 0;
+  font-size: $ouiFontSizeM;
+  font-weight: $ouiFontWeightBold;
+}
+// Guía de un equipo sin conexión, plegada dentro de su fila.
+.b89Dlp__fix {
+  margin-top: 4px;
+  font-size: 12px;
+  summary {
+    color: $ouiColorPrimary;
+    cursor: pointer;
+    font-weight: $ouiFontWeightMedium;
+  }
+  summary:focus-visible {
+    outline: 2px solid $ouiColorPrimary;
+    outline-offset: 2px;
+  }
+  ol {
+    max-width: 560px;
+    margin: $ouiSizeXS 0 0;
+    padding-left: $ouiSize;
+    line-height: 1.5;
+  }
+  li + li {
+    margin-top: 4px;
+  }
+}
+.b89Dlp__toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: $ouiSizeS;
-}
-
-.b89Dlp__usbGroup {
-  display: grid;
-  gap: $ouiSizeS;
-  padding: $ouiSize;
-  border-left: 3px solid $ouiColorPrimary;
-  background: $ouiColorLightestShade;
-
-  .b89Dlp__panelActions > .euiFieldText {
-    flex: 1 1 280px;
-    max-width: 100%;
+  margin-bottom: $ouiSizeS;
+  .euiFormControlLayout {
+    max-width: 260px;
   }
 }
-
+.b89Dlp__segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: $ouiBorderRadius;
+  background: $ouiColorLightestShade;
+}
 .b89Dlp__error {
   margin: $ouiSizeS 0 0;
   color: $ouiColorDanger;

@@ -10,11 +10,18 @@
 
 export const DLP_FINDINGS_ROUTE = '/api/b89_ops/dlp/findings';
 export const DLP_FINDING_RULES = ['101110', '101111', '101112'] as const;
-/** Reglas de salud base y sostenidas del agente. */
-export const DLP_HEALTH_RULES = ['101113', '101114', '101115', '101116', '101117', '101118'] as const;
-/** Solo estas reglas sostenidas se cuentan como alertas que requieren atención. */
-export const DLP_ACTIONABLE_HEALTH_RULES = ['101114', '101116', '101118'] as const;
-export const DLP_DIAGNOSTIC_HEALTH_RULES = ['101113', '101115', '101117'] as const;
+/**
+ * Salud del agente y control USB: 101113-101118 (política, escaneo, latido), 101119-101121 (USB:
+ * conexión, varios dispositivos, política no aplicada) y 101122 (carpeta vigilada no disponible).
+ */
+export const DLP_HEALTH_RULES = [
+  '101113', '101114', '101115', '101116', '101117', '101118',
+  '101119', '101120', '101121', '101122',
+] as const;
+/** Solo estas reglas se cuentan como alertas que requieren atención. */
+export const DLP_ACTIONABLE_HEALTH_RULES = ['101114', '101116', '101118', '101120', '101121', '101122'] as const;
+/** Contexto y eventos sueltos: se cuentan, pero no marcan el equipo como «por revisar». */
+export const DLP_DIAGNOSTIC_HEALTH_RULES = ['101113', '101115', '101117', '101119'] as const;
 /** Reglas nativas Wazuh FIM: modificación, eliminación y alta de archivo. */
 export const DLP_FIM_RULES = ['550', '553', '554'] as const;
 export const DLP_WINDOWS = ['24h', '7d', '30d'] as const;

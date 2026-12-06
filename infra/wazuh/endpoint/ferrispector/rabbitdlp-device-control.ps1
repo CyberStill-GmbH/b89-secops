@@ -1,4 +1,4 @@
-function Get-RabbitDlpUsbValues {
+﻿function Get-RabbitDlpUsbValues {
   param([string] $GroupsXml, [string] $RulesXml)
   return @(
     @{ path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Features'; name = 'DeviceControlEnabled'; type = 'DWord'; data = 1 },
@@ -7,6 +7,43 @@ function Get-RabbitDlpUsbValues {
     @{ path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Device Control\Policy Groups'; name = 'PolicyGroups'; type = 'String'; data = $GroupsXml },
     @{ path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Device Control\Policy Rules'; name = 'PolicyRules'; type = 'String'; data = $RulesXml }
   )
+}
+
+# Motor «windows-local»: la directiva nativa «Acceso de almacenamiento extraíble» del equipo
+# (RemovableStorage.admx). No necesita Active Directory, Intune ni licencias de Defender for
+# Endpoint; aplica a todas las cuentas del equipo, administradores incluidos.
+$script:RabbitDlpLocalUsbRoot = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices'
+$script:RabbitDlpLocalUsbWriteClasses = @(
+  '{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}', # Discos extraíbles: memorias USB, tarjetas SD, discos externos
+  '{53f56308-b6bf-11d0-94f2-00a0c91efb8b}', # CD y DVD
+  '{53f56311-b6bf-11d0-94f2-00a0c91efb8b}', # Disquetes
+  '{53f5630b-b6bf-11d0-94f2-00a0c91efb8b}', # Cintas
+  '{6AC27878-A6FA-4155-BA85-F98F491D4F33}', # WPD: teléfonos y reproductores por MTP
+  '{F33FDC04-D1AC-4E8E-9A30-19BBD4B108AE}'  # WPD: dispositivos portátiles
+)
+
+function Get-RabbitDlpUsbEngine {
+  param($Policy)
+  if ([string]$Policy.engine -eq 'windows-local') { return 'windows-local' }
+  return 'defender'
+}
+
+function Get-RabbitDlpLocalUsbValues {
+  param([ValidateSet('read-only', 'block')][string] $Access)
+  if ($Access -eq 'block') {
+    return @(@{ path = $script:RabbitDlpLocalUsbRoot; name = 'Deny_All'; type = 'DWord'; data = 1 })
+  }
+  return @($script:RabbitDlpLocalUsbWriteClasses | ForEach-Object {
+    @{ path = (Join-Path $script:RabbitDlpLocalUsbRoot $_); name = 'Deny_Write'; type = 'DWord'; data = 1 }
+  })
+}
+
+function Test-RabbitDlpUsbValueSetEqual {
+  param([array] $Left, [array] $Right)
+  $key = { param($value) ([string]$value.path).ToLowerInvariant() + '|' + ([string]$value.name).ToLowerInvariant() }
+  $leftKeys = @($Left | ForEach-Object { & $key $_ } | Sort-Object -Unique)
+  $rightKeys = @($Right | ForEach-Object { & $key $_ } | Sort-Object -Unique)
+  return ($leftKeys -join ',') -eq ($rightKeys -join ',')
 }
 
 function Test-RabbitDlpUsbValueEqual {
@@ -141,41 +178,69 @@ function Set-RabbitDlpUsbPolicy {
     Remove-RabbitDlpUsbPolicy -DataRoot $DataRoot
     return @{ status = 'disabled'; code = 'POLICY_DISABLED' }
   }
-  $version = [Environment]::OSVersion.Version
-  if ($version.Major -ne 10 -or $version.Build -lt 17763) {
-    return @{ status = 'unsupported'; code = 'WINDOWS_UNSUPPORTED' }
+  $engine = Get-RabbitDlpUsbEngine -Policy $Policy
+  if ($engine -eq 'windows-local') {
+    $conflictCode = 'LOCAL_POLICY_CONFLICT'
+    $failCode = 'LOCAL_APPLY_FAILED'
+    $access = if ([string]$Policy.access -eq 'block') { 'block' } else { 'read-only' }
+    $desired = Get-RabbitDlpLocalUsbValues -Access $access
+    # Windows aplica la directiva al montar el dispositivo: no hay motor externo que confirmar.
+    $appliedStatus = { param([string] $AppliedAt) @{ status = 'active'; code = 'LOCAL_POLICY_ACTIVE' } }
   }
-  if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
-    return @{ status = 'unsupported'; code = 'DEFENDER_UNAVAILABLE' }
-  }
-  $mdmRoot = 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Defender'
-  $mdmProperties = if (Test-Path -LiteralPath $mdmRoot) { Get-ItemProperty -LiteralPath $mdmRoot -ErrorAction SilentlyContinue } else { $null }
-  $managedDeviceControl = $false
-  if ($mdmProperties) {
-    foreach ($name in @('DeviceControlEnabled', 'DefaultEnforcement', 'SecuredDevicesConfiguration')) {
-      if ($mdmProperties.PSObject.Properties.Name -contains $name) { $managedDeviceControl = $true }
+  else {
+    $conflictCode = 'DEFENDER_POLICY_CONFLICT'
+    $failCode = 'DEFENDER_APPLY_FAILED'
+    $version = [Environment]::OSVersion.Version
+    if ($version.Major -ne 10 -or $version.Build -lt 17763) {
+      return @{ status = 'unsupported'; code = 'WINDOWS_UNSUPPORTED' }
     }
+    if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+      return @{ status = 'unsupported'; code = 'DEFENDER_UNAVAILABLE' }
+    }
+    $mdmRoot = 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Defender'
+    $mdmProperties = if (Test-Path -LiteralPath $mdmRoot) { Get-ItemProperty -LiteralPath $mdmRoot -ErrorAction SilentlyContinue } else { $null }
+    $managedDeviceControl = $false
+    if ($mdmProperties) {
+      foreach ($name in @('DeviceControlEnabled', 'DefaultEnforcement', 'SecuredDevicesConfiguration')) {
+        if ($mdmProperties.PSObject.Properties.Name -contains $name) { $managedDeviceControl = $true }
+      }
+    }
+    if ($managedDeviceControl -or (Test-Path -LiteralPath (Join-Path $mdmRoot 'DeviceControl'))) {
+      return @{ status = 'conflict'; code = $conflictCode }
+    }
+    $xml = Get-RabbitDlpUsbXml -Policy $Policy
+    $desired = Get-RabbitDlpUsbValues -GroupsXml $xml.groups -RulesXml $xml.rules
+    $appliedStatus = { param([string] $AppliedAt) Get-RabbitDlpUsbAppliedStatus -AppliedAt $AppliedAt }
   }
-  if ($managedDeviceControl -or (Test-Path -LiteralPath (Join-Path $mdmRoot 'DeviceControl'))) {
-    return @{ status = 'conflict'; code = 'DEFENDER_POLICY_CONFLICT' }
+
+  # Cambio de motor o de modo (p. ej. solo lectura → bloqueo): se retira primero lo que RabbitDLP
+  # aplicó antes, con la misma verificación de propiedad, para no dejar valores huérfanos.
+  if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+    try {
+      $existing = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -ErrorAction Stop
+      if ($existing.owner -eq 'rabbitdlp' -and $existing.applyState -eq 'applied' -and
+          ($existing.lastApplied -is [array]) -and
+          -not (Test-RabbitDlpUsbValueSetEqual -Left @($existing.lastApplied) -Right $desired)) {
+        Remove-RabbitDlpUsbPolicy -DataRoot $DataRoot
+      }
+    }
+    catch { return @{ status = 'conflict'; code = $conflictCode } }
   }
-  $xml = Get-RabbitDlpUsbXml -Policy $Policy
-  $desired = Get-RabbitDlpUsbValues -GroupsXml $xml.groups -RulesXml $xml.rules
   $state = $null
   $previousApplied = @()
   $previousAppliedAt = $null
   if (Test-Path -LiteralPath $statePath -PathType Leaf) {
     try { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -ErrorAction Stop }
-    catch { return @{ status = 'error'; code = 'DEFENDER_APPLY_FAILED' } }
+    catch { return @{ status = 'error'; code = $failCode } }
     if ($state.owner -ne 'rabbitdlp' -or -not ($state.lastApplied -is [array])) {
-      return @{ status = 'conflict'; code = 'DEFENDER_POLICY_CONFLICT' }
+      return @{ status = 'conflict'; code = $conflictCode }
     }
     if ($state.applyState -eq 'pending') {
       $pendingApplied = @($state.lastApplied)
       $previousApplied = @($state.previousApplied)
       $previousAppliedAt = $state.previousAppliedAt
       try { Restore-RabbitDlpUsbSnapshot -Pending $pendingApplied -Previous $previousApplied }
-      catch { return @{ status = 'conflict'; code = 'DEFENDER_POLICY_CONFLICT' } }
+      catch { return @{ status = 'conflict'; code = $conflictCode } }
       if ($previousApplied.Count -gt 0) {
         $state = [ordered]@{
           owner = 'rabbitdlp'; original = @(); lastApplied = $previousApplied
@@ -191,10 +256,10 @@ function Set-RabbitDlpUsbPolicy {
     }
   }
   if ($state) {
-    if (-not ($state.lastApplied -is [array])) { return @{ status = 'conflict'; code = 'DEFENDER_POLICY_CONFLICT' } }
+    if (-not ($state.lastApplied -is [array])) { return @{ status = 'conflict'; code = $conflictCode } }
     foreach ($previous in $state.lastApplied) {
       if (-not (Test-RabbitDlpUsbValueEqual -Expected $previous)) {
-        return @{ status = 'conflict'; code = 'DEFENDER_POLICY_CONFLICT' }
+        return @{ status = 'conflict'; code = $conflictCode }
       }
     }
     $previousApplied = @($state.lastApplied)
@@ -203,7 +268,7 @@ function Set-RabbitDlpUsbPolicy {
   else {
     foreach ($candidate in $desired) {
       if ($null -ne (Get-RabbitDlpCurrentUsbValue -Expected $candidate)) {
-        return @{ status = 'conflict'; code = 'DEFENDER_POLICY_CONFLICT' }
+        return @{ status = 'conflict'; code = $conflictCode }
       }
     }
   }
@@ -211,7 +276,7 @@ function Set-RabbitDlpUsbPolicy {
   foreach ($candidate in $desired) {
     if (-not (Test-RabbitDlpUsbValueEqual -Expected $candidate)) { $alreadyApplied = $false; break }
   }
-  if ($state -and $alreadyApplied) { return Get-RabbitDlpUsbAppliedStatus -AppliedAt ([string]$state.appliedAt) }
+  if ($state -and $alreadyApplied) { return (& $appliedStatus ([string]$state.appliedAt)) }
 
   $appliedAt = [DateTime]::UtcNow.ToString('o')
   $pendingState = [ordered]@{
@@ -223,7 +288,7 @@ function Set-RabbitDlpUsbPolicy {
     Move-Item -LiteralPath ($statePath + '.tmp') -Destination $statePath -Force
     foreach ($value in $desired) { Set-RabbitDlpUsbValue -Value $value }
     foreach ($value in $desired) {
-      if (-not (Test-RabbitDlpUsbValueEqual -Expected $value)) { throw 'Windows no confirmó todos los valores de Device Control.' }
+      if (-not (Test-RabbitDlpUsbValueEqual -Expected $value)) { throw 'Windows no confirmó todos los valores de la política USB.' }
     }
     $appliedState = [ordered]@{
       owner = 'rabbitdlp'; original = @(); lastApplied = $desired; appliedAt = $appliedAt
@@ -231,7 +296,7 @@ function Set-RabbitDlpUsbPolicy {
     }
     $appliedState | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath ($statePath + '.tmp') -Encoding utf8
     Move-Item -LiteralPath ($statePath + '.tmp') -Destination $statePath -Force
-    return Get-RabbitDlpUsbAppliedStatus -AppliedAt $appliedAt
+    return (& $appliedStatus $appliedAt)
   }
   catch {
     try {
@@ -247,7 +312,7 @@ function Set-RabbitDlpUsbPolicy {
       else { Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue }
     }
     catch { }
-    return @{ status = 'error'; code = 'DEFENDER_APPLY_FAILED' }
+    return @{ status = 'error'; code = $failCode }
   }
 }
 

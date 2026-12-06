@@ -316,8 +316,10 @@ def process_file(config, path, state):
                                  "yara_rule_id": "B89_DLP_EXACT_FILE_FINGERPRINT", "file_sha256": file_hash,
                                  "file_extension": extension, "file_size_bytes": info.st_size,
                                  "policy_sha256": state["policy_sha256"]}
-        result = subprocess.run([config["yara_path"], "scan", "--compiled-rules", config["rules_path"],
-                                 "--output-format=ndjson", "-m", "-g", str(path)],
+        # yr 1.x: --compiled-rules is a flag and RULES_PATH is variadic, so every option must come
+        # before the two positionals; the old order made each scan fail with "unexpected argument".
+        result = subprocess.run([config["yara_path"], "scan", "--compiled-rules",
+                                 "--output-format=ndjson", "-m", "-g", config["rules_path"], str(path)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, check=False)
         if result.returncode:

@@ -66,7 +66,7 @@ describe('hallazgos DLP en el SIEM', () => {
     const query = JSON.stringify(dlpFindingsQuery('24h'));
     expect(query).toContain('"rule.id":["101110","101111","101112"]');
     expect(query).toContain('now-24h');
-    expect(query).toContain('"rule.id":["101113","101114","101115","101116","101117","101118"]');
+    expect(query).toContain('"rule.id":["101113","101114","101115","101116","101117","101118","101119","101120","101121","101122"]');
     expect(dlpWindow('1y')).toBe('7d');
   });
 

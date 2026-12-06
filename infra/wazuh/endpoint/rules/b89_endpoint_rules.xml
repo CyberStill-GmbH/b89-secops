@@ -93,4 +93,50 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
   </rule>
+  <!--
+    Almacenamiento extraíble (101119-101121). Ferrispector informa la llegada de un volumen USB
+    (WMI Win32_VolumeChangeEvent) con modelo, serie, tamaño y la política vigente; nunca nombres
+    de archivo. 101119 es contexto (nivel 3); 101120 eleva varios dispositivos distintos en una
+    hora en el mismo equipo (preparación de exfiltración, T1052.001); 101121 marca que la política
+    USB pedida por el SOC no quedó aplicada.
+  -->
+  <rule id="101119" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^usb_storage_connected$</field>
+    <description>B89 DLP: se conectó almacenamiento USB en $(endpoint): $(device_model) (política $(usb_policy)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_dlp_usb,</group>
+  </rule>
+  <rule id="101120" level="7" frequency="3" timeframe="3600" ignore="1800">
+    <if_matched_sid>101119</if_matched_sid>
+    <same_field>agent.id</same_field>
+    <different_field>device_serial</different_field>
+    <description>B89 DLP: tres o más dispositivos USB distintos conectados en una hora en el mismo equipo; revisar posible copia masiva de datos.</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_dlp_usb,</group>
+  </rule>
+  <rule id="101121" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^usb_policy_error$</field>
+    <description>B89 DLP: el equipo $(endpoint) no aplicó la política USB del SOC ($(error_code)); el almacenamiento extraíble puede estar sin restricción.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_health,b89_dlp_usb,</group>
+  </rule>
+  <!-- Carpeta aprobada no disponible: el agente sigue en línea pero esa carpeta queda sin revisar. -->
+  <rule id="101122" level="5">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^watch_root_unavailable$</field>
+    <description>B89 DLP: una carpeta vigilada no está disponible en $(endpoint) ($(error_code)); la protección de esa carpeta está detenida.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_health,</group>
+  </rule>
 </group>

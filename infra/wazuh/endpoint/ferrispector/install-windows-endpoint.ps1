@@ -23,6 +23,26 @@ param(
   [string] $ProgressFilePath
 )
 
+# Inno Setup is a 32-bit process: ShellExecuteEx on {sys}\...\powershell.exe is redirected to
+# SysWOW64, so this script used to run as 32-bit PowerShell. That installed the engine under
+# "Program Files (x86)" and registered the 32-bit host for the agent. Relaunch natively.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+  $nativePowerShell = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+  if (-not (Test-Path -LiteralPath $nativePowerShell -PathType Leaf)) {
+    throw 'RabbitDLP necesita PowerShell de 64 bits y no lo encontró en este Windows.'
+  }
+  if ($RegistrationPassword -or @($WatchRoot).Count -gt 1) {
+    throw 'Ejecuta el instalador desde Windows PowerShell de 64 bits (no x86) para usar varias carpetas o una contraseña de registro.'
+  }
+  $forwarded = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+  foreach ($name in @('RabbitDlpPackage', 'ExpectedPackageSha256', 'WazuhManager', 'WazuhAgentGroup', 'WazuhAgentName',
+      'WatchRoot', 'DlpControlPlaneUrl', 'SetupConfigPath', 'ProgressFilePath')) {
+    if ($PSBoundParameters.ContainsKey($name)) { $forwarded += @("-$name", [string](@($PSBoundParameters[$name])[0])) }
+  }
+  & $nativePowerShell @forwarded
+  exit $LASTEXITCODE
+}
+
 $script:RabbitDlpSetupMode = [bool]$SetupConfigPath
 $script:RabbitDlpConfigPath = $null
 $script:RabbitDlpConfigBackupPath = $null
@@ -499,7 +519,9 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   # Bind installation identity to the entire verified package so a wrapper,
   # installer, notice, or policy change always creates a distinct release.
   $releaseId = "yara-x-$($manifest.engineVersion)-$architecture-$($packageHash.Substring(0, 16))"
-  $installRoot = Join-Path $env:ProgramFiles 'B89\RabbitDLP'
+  # ProgramW6432 is the 64-bit Program Files even from a 32-bit host.
+  $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+  $installRoot = Join-Path $programFiles 'B89\RabbitDLP'
   $releasesRoot = Join-Path $installRoot 'releases'
   $releasePath = Join-Path $releasesRoot $releaseId
   $script:RabbitDlpReleasePath = $releasePath
@@ -543,13 +565,40 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     if ($controlPlane.Scheme -ne 'https' -or $controlPlane.UserInfo -or $controlPlane.Query -or $controlPlane.Fragment) {
       throw 'DlpControlPlaneUrl must be an HTTPS origin or base path without credentials, query or fragment.'
     }
-    if ($DlpEnrollmentToken) {
+    # Upgrade/repair: with no new key, keep the endpoint's existing enrollment for the same console
+    # instead of creating a duplicate endpoint that leaves the old one «Sin conexión» forever.
+    $existingEnrollment = $null
+    if (-not $DlpEnrollmentToken -and (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+      try {
+        $candidate = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop
+        if ($candidate.schema_version -eq 2 -and
+            [string]$candidate.agent_credential -match '^[A-Za-z0-9_-]{40,64}$' -and
+            [string]$candidate.agent_id -match '^[A-Za-z0-9_.-]{1,16}$' -and
+            ([string]$candidate.control_plane_url).TrimEnd('/') -eq $controlPlane.AbsoluteUri.TrimEnd('/')) {
+          $existingEnrollment = $candidate
+        }
+      }
+      catch { $existingEnrollment = $null }
+    }
+    if ($existingEnrollment) {
+      $config.control_plane_url = $controlPlane.AbsoluteUri.TrimEnd('/')
+      $config.agent_credential = [string]$existingEnrollment.agent_credential
+      $config.agent_id = [string]$existingEnrollment.agent_id
+      $existingEnrollment = $null
+      $script:RabbitDlpEnrollmentCompleted = $true
+      Write-RabbitDlpProgress -Step 4 -Percent 68 -Message 'Se conservó la inscripción existente de este equipo.'
+    }
+    elseif ($DlpEnrollmentToken) {
       $secureToken = ConvertTo-SecureString -String $DlpEnrollmentToken -AsPlainText -Force
       $DlpEnrollmentToken = $null
+    }
+    elseif ($script:RabbitDlpSetupMode) {
+      throw 'Este equipo no tiene una inscripción reutilizable para esa consola. Crea una clave en DLP de endpoints y pégala en el asistente.'
     }
     else {
       $secureToken = Read-Host 'Token de inscripción de DLP (se usa una vez para inscribir este equipo)' -AsSecureString
     }
+    if ($secureToken) {
     $tokenBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
     try {
       $enrollmentToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenBstr)
@@ -569,6 +618,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
       $enrollmentToken = $null
       [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenBstr)
       $secureToken.Dispose()
+    }
     }
   }
   $script:RabbitDlpConfigPath = $configPath
@@ -611,15 +661,24 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   if ($config.agent_credential) { $config.agent_credential = $null }
   $enrollment = $null
 
-  $powerShell = (Get-Process -Id $PID).Path
+  # Always the native PowerShell; (Get-Process -Id $PID).Path registered the 32-bit host before.
+  $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $runnerPath = Join-Path $releasePath 'ferrispector.ps1'
   $taskArguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$runnerPath`" -Mode Watch -ConfigPath `"$configPath`""
   $action = New-ScheduledTaskAction -Execute $powerShell -Argument $taskArguments
-  $trigger = New-ScheduledTaskTrigger -AtStartup
+  # Startup plus a 5-minute watchdog: if the agent stops for any reason (crash, restarts used up,
+  # someone ending it), Task Scheduler starts it again; IgnoreNew keeps a single instance.
+  $triggers = @(
+    (New-ScheduledTaskTrigger -AtStartup),
+    (New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 5))
+  )
   $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+  # The defaults refuse to start on battery and stop the task when a laptop is unplugged. With the
+  # old startup-only trigger the endpoint then stayed «Sin conexión» until the next reboot.
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
   Write-RabbitDlpProgress -Step 5 -Percent 78 -Message 'Registrando el servicio RabbitDLP para iniciar con Windows.'
-  Register-ScheduledTask -TaskName 'RabbitDLP' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Monitorea las carpetas aprobadas; gestiona cuarentena de huellas exactas y control USB opcional.' -Force | Out-Null
+  Register-ScheduledTask -TaskName 'RabbitDLP' -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Monitorea las carpetas aprobadas; gestiona cuarentena de huellas exactas y control USB opcional.' -Force | Out-Null
   $script:RabbitDlpNewTaskCreated = $true
   Write-RabbitDlpProgress -Step 5 -Percent 88 -Message 'Vinculando los eventos JSON con el agente Wazuh.'
   $agentConfigPath = 'C:\Program Files (x86)\ossec-agent\ossec.conf'
@@ -663,8 +722,17 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   if ($script:RabbitDlpWazuhConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpWazuhConfigBackupPath)) {
     Remove-Item -LiteralPath $script:RabbitDlpWazuhConfigBackupPath -Force -ErrorAction SilentlyContinue
   }
-  $oldInstallRoot = Join-Path $env:ProgramFiles 'B89\Ferrispector'
-  if (Test-Path -LiteralPath $oldInstallRoot) { Remove-Item -LiteralPath $oldInstallRoot -Recurse -Force -ErrorAction SilentlyContinue }
+  # Old layouts: the pre-RabbitDLP folder and the engine releases that the 32-bit installer host
+  # left under "Program Files (x86)". The running task now points at $installRoot only.
+  $oldInstallRoots = @(Join-Path $programFiles 'B89\Ferrispector')
+  if (${env:ProgramFiles(x86)}) {
+    $oldInstallRoots += Join-Path ${env:ProgramFiles(x86)} 'B89\Ferrispector'
+    $wowRoot = Join-Path ${env:ProgramFiles(x86)} 'B89\RabbitDLP'
+    if ($wowRoot -ne $installRoot) { $oldInstallRoots += $wowRoot }
+  }
+  foreach ($oldInstallRoot in $oldInstallRoots) {
+    if (Test-Path -LiteralPath $oldInstallRoot) { Remove-Item -LiteralPath $oldInstallRoot -Recurse -Force -ErrorAction SilentlyContinue }
+  }
   Write-RabbitDlpProgress -Step 7 -Percent 100 -Message 'RabbitDLP está instalado y conectado.'
 }
 catch {

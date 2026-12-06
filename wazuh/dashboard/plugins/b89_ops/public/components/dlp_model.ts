@@ -204,8 +204,72 @@ export function describeDiff(diff: PolicyDiff): string[] {
   if (diff.fingerprintsRemoved)
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
-  if (diff.usbControlChanged) lines.push('Cambia los grupos y el bloqueo USB');
+  if (diff.usbControlChanged) lines.push('Cambia el control de USB');
   return lines;
+}
+
+// ------------------------------------------------------------------ control USB
+
+/**
+ * Modo de USB que entiende una persona. `defender` solo aparece si la política ya lo usaba: es el
+ * modo heredado por SID, que necesita Active Directory/Entra y licencia de Defender for Endpoint.
+ */
+export type UsbMode = 'off' | 'read-only' | 'block' | 'defender';
+
+export function usbModeOf(policy: DlpUsbControlPolicy): UsbMode {
+  if (!policy.enabled) return 'off';
+  if ((policy.engine ?? 'defender') === 'defender') return 'defender';
+  return policy.access === 'read-only' ? 'read-only' : 'block';
+}
+
+/** Política para un modo local; conserva grupos y confirmación por si se vuelve al modo heredado. */
+export function usbPolicyForMode(mode: UsbMode, current: DlpUsbControlPolicy): DlpUsbControlPolicy {
+  if (mode === 'defender') return { ...current, enabled: true, engine: 'defender' };
+  if (mode === 'off') {
+    return { ...current, enabled: false, engine: 'windows-local', access: current.access ?? 'read-only' };
+  }
+  return { ...current, enabled: true, engine: 'windows-local', access: mode };
+}
+
+export const USB_MODE_LABEL: Record<UsbMode, string> = {
+  off: 'Sin restricción',
+  'read-only': 'Solo lectura',
+  block: 'Bloquear',
+  defender: 'Defender por identidad (heredado)',
+};
+
+/** Rótulo corto del estado USB que informa cada equipo; `null` si no hay nada que decir. */
+export function usbStatusLabel(
+  status: string | undefined,
+  code: string | null | undefined,
+  mode: UsbMode,
+): { text: string; tone: 'success' | 'primary' | 'warning' | 'danger' | 'subdued' } | null {
+  if (mode === 'off') return null;
+  const target = mode === 'read-only' ? 'solo lectura' : mode === 'block' ? 'bloqueado' : 'Defender';
+  switch (status) {
+    case 'active':
+      return { text: `USB ${target}`, tone: 'success' };
+    case 'pending':
+      return { text: 'USB: aplicando', tone: 'primary' };
+    case 'conflict':
+      return {
+        text:
+          code === 'LOCAL_POLICY_CONFLICT'
+            ? 'USB: otra directiva local o GPO ya controla el USB'
+            : 'USB: conflicto con otra política',
+        tone: 'warning',
+      };
+    case 'unsupported':
+      return { text: 'USB: este Windows no admite el modo elegido', tone: 'warning' };
+    case 'error':
+      return { text: 'USB: no se pudo aplicar', tone: 'danger' };
+    case 'not-applicable':
+      return { text: 'USB: solo Windows', tone: 'subdued' };
+    case 'disabled':
+      return { text: 'USB: pendiente de recibir la política', tone: 'subdued' };
+    default:
+      return { text: 'USB: sin confirmar', tone: 'subdued' };
+  }
 }
 
 export function normalizeUsbGroups(groups: readonly DlpUsbControlGroup[]): DlpUsbControlGroup[] {
@@ -265,11 +329,36 @@ export const HEALTH_TONE: Record<
 export const HEALTH_ACTION: Record<EndpointHealth, string | null> = {
   ok: null,
   updating: null,
-  offline: 'Revisa que el equipo esté encendido y con red.',
-  never: 'Revisa que el equipo esté encendido y con red.',
+  offline: 'Enciende el equipo, conéctalo a la red y, si es portátil, al cargador.',
+  never: 'La clave se usó, pero el agente no envió su primer latido.',
   reinstall: 'Revoca este equipo y vuelve a conectarlo con una clave nueva.',
   revoked: null,
 };
+
+/**
+ * Pasos concretos para un equipo sin conexión, del más probable al menos. Las causas reales vistas
+ * en campo: portátil con batería (la tarea programada no arrancaba), agente de una versión anterior
+ * que no inicia, y servidor inaccesible desde la red del equipo.
+ */
+export function offlineSteps(endpoint: DlpEndpoint, now: number): string[] {
+  const health = endpointHealth(endpoint);
+  if (health !== 'offline' && health !== 'never') return [];
+  const lastSeen = endpoint.lastSeenAt ? Date.parse(endpoint.lastSeenAt) : Number.NaN;
+  const days = Number.isFinite(lastSeen) ? Math.floor((now - lastSeen) / 86_400_000) : null;
+  const steps = [
+    'Confirma que el equipo está encendido, con red y, si es portátil, conectado al cargador o con la versión actual instalada (las versiones anteriores no arrancaban con batería).',
+    'En el equipo, abre «Diagnosticar RabbitDLP» como administrador (menú Inicio). Indica si la tarea está detenida, si el agente es antiguo o si no llega al servidor, y con «-Repair» corrige la tarea programada.',
+  ];
+  if (health === 'never' || (days !== null && days >= 2)) {
+    steps.push(
+      'Si sigue sin conexión, reinstala el paquete actual de esta página encima del anterior. Mantiene la conexión del equipo: no hace falta otra clave.',
+    );
+  }
+  steps.push(
+    'Si el diagnóstico dice que la credencial fue rechazada, revoca el equipo y conéctalo con una clave nueva.',
+  );
+  return steps;
+}
 
 const HEALTH_ORDER: readonly EndpointHealth[] = [
   'reinstall',

@@ -93,6 +93,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "Instalar un equipo",
     "Triage de 10 minutos",
     "Configurar y resolver el control USB",
+    "101119–101122 · USB y carpetas vigiladas",
+    "Equipo «Sin conexión»",
     "101110–101112 · Hallazgos",
     "101113–101118 · Salud del agente",
     "Integridad de archivos (FIM)",
@@ -107,10 +109,14 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101115",
     "101116",
     "101117",
-    "101118"
+    "101118",
+    "101119",
+    "101120",
+    "101121",
+    "101122"
    ],
    "useCases": [],
-   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101116 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede denegar almacenamiento USB a los SIDs que el\nSOC no autorice mediante Device Control de Microsoft Defender. El bloqueo USB está apagado por defecto y\nno bloquea el inicio de sesión de la cuenta. macOS y Linux solo reportan; no aplican esta política USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Control de USB**, el SOC crea grupos de autorización y agrega un SID de Windows por línea. El SID puede pertenecer a un usuario o a un grupo local/de Active Directory. RabbitDLP no sincroniza membresías; usa los SIDs que recibe Windows. Antes de guardar el bloqueo, el operador debe verificar una licencia compatible de Defender y confirmar que no existe otra política de Device Control. La consola no valida la licencia. En cada equipo, revisa el estado reportado: `active`, `pending`, `conflict`, `unsupported` o `error`. `active` significa que Defender confirmó la política, no que se haya probado el bloqueo físico.\n\nLos eventos de dispositivos denegados se consultan en **Microsoft Defender → Reports → Endpoints → Device control** o Advanced Hunting (`DeviceEvents` con `ActionType == \"RemovableStoragePolicyTriggered\"`). B89 recibe el estado de la política, pero todavía no ingiere esos eventos detallados. Para verlos como alertas en el SIEM, falta conectar y validar la fuente de eventos de Defender.\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos y\n   101113–101118 detectan errores de sincronización, escaneo y latido.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos.\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
+   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101122 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede dejar el almacenamiento USB en solo lectura o\nbloquearlo con la directiva local de Windows, sin Active Directory ni licencias de Defender. El control USB\nestá apagado por defecto y no bloquea el inicio de sesión. macOS y Linux solo reportan; no aplican la\npolítica USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Memorias y discos USB** el SOC elige uno de tres modos para todos los equipos Windows:\n\n| Modo | Efecto en el equipo |\n|---|---|\n| Sin restricción | El USB funciona; cada conexión se registra (101119). |\n| Solo lectura | Se pueden abrir archivos desde el USB, no copiar hacia él. Recomendado. |\n| Bloquear | Sin lectura ni escritura en discos extraíbles, teléfonos (MTP/WPD) y CD/DVD. |\n\nRabbitDLP escribe la directiva local «Acceso a almacenamiento extraíble»\n(`HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\RemovableStorageDevices`, motor `windows-local`). Aplica a\ntodas las cuentas del equipo, administradores incluidos, y no necesita AD, SIDs ni Defender for Endpoint.\nUn USB ya conectado toma la regla al reconectarlo. Si otra GPO, Intune u otra herramienta ya escribió esa\ndirectiva, el agente no la sobrescribe e informa `conflict` (`LOCAL_POLICY_CONFLICT`); un fallo de escritura\nes `error` (`LOCAL_APPLY_FAILED`) y genera 101121. `active` (`LOCAL_POLICY_ACTIVE`) significa que la\ndirectiva quedó escrita tal como se pidió.\n\nEl modo anterior por SID (Device Control de Microsoft Defender, motor `defender`) sigue aceptándose para\npolíticas que ya lo usaban, pero requiere AD/Entra y licencia MDE P1/P2. Sin AD, cambia a un modo local.\n\n## 101119–101122 · USB y carpetas vigiladas\n\n1. 101119 (nivel 3): llegada de un USB con modelo, serie, bus, tamaño y política vigente. Contexto; no se\n   envían nombres de archivo. Un dispositivo bloqueado puede no llegar a montarse y no generar el evento.\n2. 101120 (nivel 7, T1052.001): tres o más series distintas en una hora en el mismo agente. Pregunta si fue\n   soporte o una entrega autorizada y busca hallazgos DLP o cambios FIM en la misma ventana.\n3. 101121 (nivel 6): la política USB pedida no quedó aplicada. Ejecuta el diagnóstico en el equipo y decide\n   qué política debe mandar.\n4. 101122 (nivel 5): una carpeta vigilada no existe o no se pudo vigilar. El agente reintenta cada minuto y\n   repite el aviso como máximo una vez por hora.\n\n## Equipo «Sin conexión»\n\nCausas encontradas en campo, de la más frecuente a la menos:\n\n1. **Portátil con batería**: las versiones anteriores registraban la tarea programada con los valores de\n   Windows (no arranca ni sigue con batería) y solo al iniciar. La versión actual permite batería, reinicia\n   la tarea si se detiene y la revisa cada 5 minutos.\n2. **Agente de una versión anterior**: el instalador de 32 bits dejaba el agente en `Program Files (x86)`\n   y una versión no arrancaba en .NET Framework. La versión actual instala en `Program Files\\B89\\RabbitDLP`\n   y limpia las rutas antiguas.\n3. **Servidor inaccesible o credencial rechazada**: DNS, proxy, TLS o un equipo revocado.\n\nQué hacer: en el equipo, abre **Inicio → Diagnosticar RabbitDLP** como administrador (o\n`diagnose-windows-endpoint.ps1`). El informe queda en `%PUBLIC%\\Documents\\RabbitDLP-diagnostico.txt`\ne indica batería, estado de la tarea, si el agente corre, versión, carpetas vigiladas y la respuesta del\nlatido (404 = equipo desconocido, 401/403 = credencial rechazada). Con `-Repair` vuelve a registrar la\ntarea con los ajustes correctos. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de\nla consola es la misma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay\nque revocar el equipo y conectarlo con una clave nueva.\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos,\n   101113–101118 detectan errores de sincronización, escaneo y latido, 101119–101121 cubren el USB y\n   101122 las carpetas vigiladas no disponibles.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos (solo la cuarentena opcional de huellas exactas).\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
   },
   {
    "id": "escalada-de-privilegios",
@@ -1010,7 +1016,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101115",
     "101116",
     "101117",
-    "101118"
+    "101118",
+    "101122"
    ],
    "mitre": [],
    "priorityHint": "P4",
@@ -1019,7 +1026,30 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "Archivos bloqueados por otro programa mientras se escriben."
    ],
    "dataSources": [
-    "Ferrispector (latidos de control plane, policy_sync_error y scan_error) vía agente Wazuh"
+    "Ferrispector (latidos de control plane, policy_sync_error, scan_error y watch_root_unavailable) vía agente Wazuh"
+   ]
+  },
+  {
+   "id": "B89-DET-DLP-003",
+   "title": "DLP de endpoints · almacenamiento USB y su política local",
+   "source": "dlp",
+   "useCase": "dlp-removable-storage",
+   "status": "experimental",
+   "ruleIds": [
+    "101119",
+    "101120",
+    "101121"
+   ],
+   "mitre": [
+    "T1052.001"
+   ],
+   "priorityHint": "P3",
+   "falsePositives": [
+    "Soporte técnico probando varias memorias en un equipo de laboratorio.",
+    "Lectores de tarjetas SD que Windows presenta como varias unidades."
+   ],
+   "dataSources": [
+    "Ferrispector (usb_storage_connected y usb_policy_error) vía agente Wazuh; Windows con RabbitDLP 1.2+"
    ]
   },
   {
@@ -2646,6 +2676,79 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "id": "101118",
    "level": 7,
    "description": "B89 DLP: el equipo lleva unos 5 minutos sin poder confirmar su conexión con el servidor.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-002"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101119": {
+   "id": "101119",
+   "level": 3,
+   "description": "B89 DLP: se conectó almacenamiento USB en $(endpoint): $(device_model) (política $(usb_policy)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_usb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-003"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101120": {
+   "id": "101120",
+   "level": 7,
+   "description": "B89 DLP: tres o más dispositivos USB distintos conectados en una hora en el mismo equipo; revisar posible copia masiva de datos.",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_usb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-003"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101121": {
+   "id": "101121",
+   "level": 6,
+   "description": "B89 DLP: el equipo $(endpoint) no aplicó la política USB del SOC ($(error_code)); el almacenamiento extraíble puede estar sin restricción.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health",
+    "b89_dlp_usb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-003"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101122": {
+   "id": "101122",
+   "level": 5,
+   "description": "B89 DLP: una carpeta vigilada no está disponible en $(endpoint) ($(error_code)); la protección de esa carpeta está detenida.",
    "mitre": [],
    "groups": [
     "b89_dlp",
@@ -8835,6 +8938,15 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     {
      "id": "TA0007",
      "name": "Descubrimiento"
+    }
+   ]
+  },
+  "T1052.001": {
+   "name": "Exfiltration Over Physical Medium: Exfiltration over USB",
+   "tactics": [
+    {
+     "id": "TA0010",
+     "name": "Exfiltración"
     }
    ]
   },

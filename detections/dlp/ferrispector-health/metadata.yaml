@@ -5,17 +5,17 @@ title: DLP de endpoints · salud del agente Ferrispector
 source: dlp
 use_case: dlp-agent-health
 status: experimental
-version: 1.0.0
+version: 1.1.0
 owner: soc-detection-engineering
 reviewers:
 - b89.soc.lead
 created: '2026-11-23'
-updated: '2026-11-23'
+updated: '2026-12-06'
 hypothesis: >-
   Si Ferrispector no recibe la política o no puede leer archivos, el equipo deja de estar protegido
   sin que nadie lo note.
 data_sources:
-- Ferrispector (latidos de control plane, policy_sync_error y scan_error) vía agente Wazuh
+- Ferrispector (latidos de control plane, policy_sync_error, scan_error y watch_root_unavailable) vía agente Wazuh
 rules:
   file: infra/wazuh/endpoint/rules/b89_endpoint_rules.xml
   ids:
@@ -25,9 +25,10 @@ rules:
   - 101116
   - 101117
   - 101118
+  - 101122
 mitre: []
 severity:
-  levels: '3, 6, 7'
+  levels: '3, 5, 6, 7'
   priority_hint: P4
   rationale: Es salud de la plataforma, no un ataque; solo la falla sostenida merece revisión.
 false_positives:

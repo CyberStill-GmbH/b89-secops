@@ -32,7 +32,6 @@ import type {
   DlpEndpoint,
   DlpEnrollmentToken,
   DlpPolicy,
-  DlpUsbControlGroup,
   DlpUsbControlPolicy,
 } from '../api/dlp';
 import {
@@ -44,7 +43,7 @@ import {
   saveDlpPolicy,
 } from '../api/dlp';
 import { B89Page, useConsole } from './console_context';
-import type { FleetSummary, InstallInput, InstallOs, PolicyDiff, WizardState } from './dlp_model';
+import type { FleetSummary, InstallInput, InstallOs, PolicyDiff, UsbMode, WizardState } from './dlp_model';
 import {
   checkEnrollment,
   describeDiff,
@@ -64,6 +63,11 @@ import {
   sortEndpoints,
   summarizeFleet,
   normalizeUsbGroups,
+  offlineSteps,
+  USB_MODE_LABEL,
+  usbModeOf,
+  usbPolicyForMode,
+  usbStatusLabel,
   wizardReducer,
 } from './dlp_model';
 import { ErrorCallout, Mono, Timestamp } from './primitives';
@@ -229,7 +233,7 @@ function InstallerDownloads({
               <span className="b89Muted">Elegir arquitectura</span>
             </summary>
             <div className="b89Dlp__downloadChoices">
-              {group.options.map((option) => {
+              {(group.options as ReadonlyArray<{ arch: string; label: string }>).map((option) => {
                 const target = `${group.platform}-${option.arch}`;
                 return (
                   <EuiButton
@@ -351,37 +355,35 @@ export function FleetStatus({
 function EndpointRow({
   endpoint,
   policyRevision,
-  usbControlEnabled,
+  usbMode,
   canConfigure,
+  now,
   onRevoke,
 }: {
   endpoint: DlpEndpoint;
   policyRevision: number | null;
-  usbControlEnabled: boolean;
+  usbMode: UsbMode;
   canConfigure: boolean;
+  now: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
 }) {
   const health = endpointHealth(endpoint);
   const action = HEALTH_ACTION[health];
+  const steps = offlineSteps(endpoint, now);
   const lagging =
     health === 'updating' && policyRevision !== null && endpoint.currentRevision !== null;
-  const usbStatus = endpoint.usbControlStatus ?? 'unknown';
-  const usbLabel: Record<string, string> = {
-    active: 'USB: Defender confirmó la política',
-    pending: 'USB: aplicando política',
-    unsupported: 'USB: Windows/Defender no compatible',
-    conflict: 'USB: conflicto con otra política',
-    error: 'USB: no se pudo aplicar',
-    disabled: 'USB: sin bloqueo',
-    'not-applicable': 'USB: no disponible en este sistema',
-    unknown: 'USB: estado sin confirmar',
-  };
+  const usb = usbStatusLabel(endpoint.usbControlStatus, endpoint.usbControlCode, usbMode);
   return (
     <tr data-health={health}>
       <th scope="row">
         <span className="b89Dlp__host" data-b89-no-translate="">
           {endpoint.hostname}
         </span>
+        {endpoint.enrolledAt && (
+          <small>
+            Conectado <Timestamp iso={endpoint.enrolledAt} focusable={false} />
+          </small>
+        )}
       </th>
       <td>
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
@@ -391,8 +393,24 @@ function EndpointRow({
           </small>
         )}
         {action && <small>{action}</small>}
-        {usbControlEnabled && <small>{usbLabel[usbStatus] ?? usbLabel.unknown}</small>}
+        {steps.length > 0 && (
+          <details className="b89Dlp__fix">
+            <summary>Cómo resolverlo</summary>
+            <ol>
+              {steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </details>
+        )}
       </td>
+      {usbMode !== 'off' && (
+        <td>
+          {usb ? (
+            <span className={`b89Dlp__count b89Dlp__count--${usb.tone}`}>{usb.text}</span>
+          ) : null}
+        </td>
+      )}
       <td>
         {health === 'never' ? (
           <span className="b89Muted">Nunca</span>
@@ -419,21 +437,34 @@ function EndpointRow({
 export function EndpointList({
   endpoints,
   policyRevision,
-  usbControlEnabled = false,
+  usbMode = 'off',
   canConfigure,
+  now = Date.now(),
   onRevoke,
   onConnect,
 }: {
   endpoints: readonly DlpEndpoint[];
   policyRevision: number | null;
-  usbControlEnabled?: boolean;
+  usbMode?: UsbMode;
   canConfigure: boolean;
+  now?: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
   onConnect?: () => void;
 }) {
+  const [filter, setFilter] = useState<'all' | 'attention'>('all');
+  const [query, setQuery] = useState('');
   const sorted = sortEndpoints(endpoints);
   const active = sorted.filter((endpoint) => endpointHealth(endpoint) !== 'revoked');
   const revoked = sorted.filter((endpoint) => endpointHealth(endpoint) === 'revoked');
+  const needsAttention = (endpoint: DlpEndpoint) =>
+    ['offline', 'never', 'reinstall'].includes(endpointHealth(endpoint));
+  const attentionCount = active.filter(needsAttention).length;
+  const needle = query.trim().toLowerCase();
+  const visible = active.filter(
+    (endpoint) =>
+      (filter === 'all' || needsAttention(endpoint)) &&
+      (!needle || endpoint.hostname.toLowerCase().includes(needle)),
+  );
   const table = (rows: readonly DlpEndpoint[]) => (
     <div className="b89TableScroll">
       <table className="b89Dlp__table">
@@ -441,6 +472,7 @@ export function EndpointList({
           <tr>
             <th scope="col">Equipo</th>
             <th scope="col">Estado</th>
+            {usbMode !== 'off' && <th scope="col">USB</th>}
             <th scope="col">Último contacto</th>
             <th scope="col">
               <span className="b89VisuallyHidden">Acciones</span>
@@ -453,8 +485,9 @@ export function EndpointList({
               key={endpoint.id}
               endpoint={endpoint}
               policyRevision={policyRevision}
-              usbControlEnabled={usbControlEnabled}
+              usbMode={usbMode}
               canConfigure={canConfigure}
+              now={now}
               onRevoke={onRevoke}
             />
           ))}
@@ -466,6 +499,9 @@ export function EndpointList({
     <section className="b89Panel" aria-labelledby="b89-dlp-endpoints">
       <div className="b89Panel__header">
         <h2 id="b89-dlp-endpoints">Equipos</h2>
+        <span className="b89Panel__meta">
+          {active.length} {active.length === 1 ? 'conectado' : 'conectados'}
+        </span>
       </div>
       {active.length === 0 ? (
         <p className="b89Dlp__empty">
@@ -477,7 +513,46 @@ export function EndpointList({
           )}
         </p>
       ) : (
-        table(active)
+        <>
+          {(active.length > 6 || attentionCount > 0) && (
+            <div className="b89Dlp__toolbar">
+              <span className="b89Dlp__segmented" role="group" aria-label="Filtrar equipos">
+                <EuiButtonEmpty
+                  size="xs"
+                  isSelected={filter === 'all'}
+                  aria-pressed={filter === 'all'}
+                  onClick={() => setFilter('all')}
+                >
+                  Todos ({active.length})
+                </EuiButtonEmpty>
+                <EuiButtonEmpty
+                  size="xs"
+                  isSelected={filter === 'attention'}
+                  aria-pressed={filter === 'attention'}
+                  isDisabled={attentionCount === 0}
+                  onClick={() => setFilter('attention')}
+                >
+                  Por atender ({attentionCount})
+                </EuiButtonEmpty>
+              </span>
+              {active.length > 6 && (
+                <EuiFieldText
+                  compressed
+                  icon="search"
+                  placeholder="Buscar equipo"
+                  aria-label="Buscar equipo"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              )}
+            </div>
+          )}
+          {visible.length === 0 ? (
+            <p className="b89Dlp__hint">Ningún equipo coincide con el filtro.</p>
+          ) : (
+            table(visible)
+          )}
+        </>
       )}
       {revoked.length > 0 && (
         <details className="b89Guide__details b89Dlp__more">
@@ -885,6 +960,18 @@ export function RulesPanel({
   );
 }
 
+const USB_MODE_HINT: Record<Exclude<UsbMode, 'defender'>, string> = {
+  off: 'Las memorias y discos USB funcionan con normalidad. RabbitDLP igual registra cada conexión.',
+  'read-only':
+    'Se pueden abrir archivos desde un USB, pero no copiar archivos hacia él. Recomendado para frenar fugas sin bloquear el trabajo.',
+  block: 'Windows no permite leer ni escribir en almacenamiento extraíble, teléfonos (MTP) ni CD/DVD.',
+};
+
+/**
+ * Control de USB sin Active Directory: la directiva local «Acceso a almacenamiento extraíble» de
+ * Windows aplica a todas las cuentas del equipo. El modo por SID de Defender solo se muestra si la
+ * política ya lo usaba, para poder salir de él.
+ */
 export function UsbControlPanel({
   policy,
   canConfigure,
@@ -896,135 +983,66 @@ export function UsbControlPanel({
   validationError: string | null;
   onChange: (policy: DlpUsbControlPolicy) => void;
 }) {
-  const updateGroup = (id: string, update: Partial<DlpUsbControlGroup>) =>
-    onChange({
-      ...policy,
-      allowedGroups: policy.allowedGroups.map((group) =>
-        group.id === id ? { ...group, ...update } : group,
-      ),
-    });
+  const mode = usbModeOf(policy);
+  const modes: Exclude<UsbMode, 'defender'>[] = ['off', 'read-only', 'block'];
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-usb">
       <div className="b89Panel__header">
-        <h2 id="b89-dlp-usb">Control de USB</h2>
-        <span className="b89Panel__meta">Grupos administrados por B89 SOC</span>
+        <div>
+          <h2 id="b89-dlp-usb">Memorias y discos USB</h2>
+          <p className="b89Dlp__sub">
+            Se aplica en equipos Windows con la directiva local de Windows. No necesita Active
+            Directory, SIDs ni licencias de Defender.
+          </p>
+        </div>
+        <span className="b89Panel__meta">{USB_MODE_LABEL[mode]}</span>
       </div>
-      <p>
-        RabbitDLP aplicará Device Control de Microsoft Defender en Windows. Los SIDs permitidos
-        podrán usar almacenamiento extraíble; los demás quedarán bloqueados. Las cuentas siguen
-        activas: se restringe el USB, no el inicio de sesión.
-      </p>
-      <p className="b89Dlp__hint">
-        B89 recibe el estado de la política, no cada intento USB. Defender registra los bloqueos en
-        su informe Device control; el SOC puede consultarlos en Microsoft Defender.
-      </p>
       {validationError && (
-        <EuiCallOut color="danger" size="s" title="Revisa los grupos USB">
+        <EuiCallOut color="danger" size="s" title="Revisa el control de USB">
           <p>{validationError}</p>
         </EuiCallOut>
       )}
-      <EuiSwitch
-        compressed
-        label="Activar bloqueo USB por identidad"
-        checked={policy.enabled}
-        disabled={!canConfigure}
-        onChange={(event) => onChange({ ...policy, enabled: event.target.checked })}
-      />
-      <EuiCallOut color="warning" size="s" title="Requisito de Windows">
-        <p>
-          Se necesita Microsoft Defender for Endpoint Plan 1/2 o Defender for Business y una
-          política local sin conflictos con Intune o GPO. La consola no puede validar licencias:
-          compruébalas antes de habilitar. B89 reportará por equipo si el motor aceptó la política.
-        </p>
-        <EuiSwitch
-          compressed
-          label="Confirmo que los equipos tienen Defender compatible y que B89 administrará su política USB local"
-          checked={policy.supportedPlanConfirmed}
-          disabled={!canConfigure || policy.enabled}
-          onChange={(event) =>
-            onChange({ ...policy, supportedPlanConfirmed: event.target.checked })
-          }
-        />
-      </EuiCallOut>
-      <div className="b89Dlp__usbGroups">
-        <div className="b89Dlp__panelActions">
-          <strong>Identidades permitidas</strong>
-          {canConfigure && (
-            <EuiButtonEmpty
-              size="s"
-              iconType="plusInCircle"
-              onClick={() =>
-                onChange({
-                  ...policy,
-                  allowedGroups: [
-                    ...policy.allowedGroups,
-                    { id: crypto.randomUUID(), name: '', identities: [] },
-                  ],
-                })
-              }
-            >
-              Agregar grupo
-            </EuiButtonEmpty>
-          )}
-        </div>
-        {policy.allowedGroups.length === 0 && (
-          <p className="b89Dlp__hint">
-            Agrega al menos un grupo permitido antes de activar el bloqueo, para evitar bloquear el
-            USB a todas las cuentas.
-          </p>
-        )}
-        {policy.allowedGroups.map((group) => (
-          <div className="b89Dlp__usbGroup" key={group.id}>
-            <div className="b89Dlp__panelActions">
-              <EuiFieldText
-                aria-label="Nombre del grupo USB"
-                value={group.name}
-                readOnly={!canConfigure}
-                placeholder="Ej. Personal de soporte"
-                onChange={(event) => updateGroup(group.id, { name: event.target.value })}
-              />
-              {canConfigure && (
-                <EuiButtonEmpty
-                  size="s"
-                  color="danger"
-                  onClick={() =>
-                    onChange({
-                      ...policy,
-                      allowedGroups: policy.allowedGroups.filter(
-                        (candidate) => candidate.id !== group.id,
-                      ),
-                    })
-                  }
-                >
-                  Eliminar grupo
-                </EuiButtonEmpty>
-              )}
-            </div>
-            <EuiTextArea
-              aria-label={`SIDs autorizados de ${group.name || 'grupo USB'}`}
-              value={group.identities.join('\n')}
-              readOnly={!canConfigure}
-              rows={3}
-              resize="vertical"
-              fullWidth
-              placeholder="Un SID de Windows por línea, ej. S-1-5-21-…"
-              onChange={(event) =>
-                updateGroup(group.id, {
-                  identities: event.target.value
-                    .split(/\r?\n/u)
-                    .map((item) => item.trim())
-                    .filter(Boolean),
-                })
-              }
+      <fieldset className="b89Dlp__choice" disabled={!canConfigure}>
+        <legend className="b89VisuallyHidden">Qué pueden hacer los equipos con un USB</legend>
+        {modes.map((option) => (
+          <label
+            key={option}
+            className={`b89Dlp__choiceCard${mode === option ? ' b89Dlp__choiceCard--selected' : ''}`}
+          >
+            <input
+              type="radio"
+              name="b89-dlp-usb-mode"
+              value={option}
+              checked={mode === option}
+              onChange={() => onChange(usbPolicyForMode(option, policy))}
             />
-          </div>
+            <span>
+              <strong>{USB_MODE_LABEL[option]}</strong>
+              <small>{USB_MODE_HINT[option]}</small>
+            </span>
+          </label>
         ))}
-      </div>
-      <p className="b89Dlp__hint">
-        Usa el SID de un usuario o grupo local/Active Directory. En Windows puedes obtener el del
-        usuario con <code>whoami /user</code>; el SID de un grupo se consulta en Active Directory.
-        B89 no sincroniza membresías de usuarios.
-      </p>
+      </fieldset>
+      {mode === 'defender' && (
+        <EuiCallOut color="warning" size="s" title="Esta política usa el modo heredado por identidad">
+          <p>
+            Depende de SIDs de Active Directory y de Microsoft Defender for Endpoint. Sin AD no se
+            puede mantener: elige uno de los modos de arriba para pasar a la directiva local.
+          </p>
+        </EuiCallOut>
+      )}
+      <ul className="b89Dlp__notes">
+        <li>Aplica a todas las cuentas del equipo, incluidos los administradores.</li>
+        <li>Un USB que ya estaba conectado toma la nueva regla al desconectarlo y volver a conectarlo.</li>
+        <li>
+          Cada conexión llega al SIEM con modelo, serie y tamaño (regla 101119); tres dispositivos
+          distintos en una hora elevan la alerta 101120. Nunca se envían nombres de archivo.
+        </li>
+        <li>
+          Si una GPO u otra herramienta ya controla el USB, el equipo lo informa como conflicto y no
+          la sobrescribe.
+        </li>
+      </ul>
     </section>
   );
 }
@@ -1138,6 +1156,9 @@ const HEALTH_RULE_LABEL: Readonly<Record<string, string>> = {
   '101114': 'no recibe la política',
   '101116': 'no puede revisar muchos archivos',
   '101118': 'no confirma el latido de forma sostenida',
+  '101120': 'conectó varios USB distintos en una hora',
+  '101121': 'no aplicó la política USB',
+  '101122': 'tiene una carpeta vigilada no disponible',
 };
 const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; source: 'finding' | 'health' | 'diagnostic' }> = [
   { id: '101110', label: 'Dato sensible o personal', level: 5, source: 'finding' },
@@ -1149,6 +1170,10 @@ const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; sourc
   { id: '101116', label: 'Errores repetidos de escaneo', level: 6, source: 'health' },
   { id: '101117', label: 'Error de latido (diagnóstico)', level: 3, source: 'diagnostic' },
   { id: '101118', label: 'Latido fallido de forma sostenida', level: 7, source: 'health' },
+  { id: '101119', label: 'USB conectado (contexto)', level: 3, source: 'diagnostic' },
+  { id: '101120', label: 'Varios USB distintos en una hora', level: 7, source: 'health' },
+  { id: '101121', label: 'Política USB no aplicada', level: 6, source: 'health' },
+  { id: '101122', label: 'Carpeta vigilada no disponible', level: 5, source: 'health' },
 ];
 const FIM_CHANGE_LABEL: Readonly<Record<string, string>> = {
   '550': 'Modificado',
@@ -1484,6 +1509,8 @@ export function DlpView() {
   const [quarantineExactFingerprints, setQuarantineExactFingerprints] = useState(false);
   const [usbControl, setUsbControl] = useState<DlpUsbControlPolicy>({
     enabled: false,
+    engine: 'windows-local',
+    access: 'read-only',
     supportedPlanConfirmed: false,
     allowedGroups: [],
   });
@@ -1661,35 +1688,24 @@ export function DlpView() {
       return;
     }
     const normalizedGroups = normalizeUsbGroups(usbControl.allowedGroups);
-    if (normalizedGroups.some((group) => !group.name || group.name.length > 64)) {
-      setUsbControlError('Cada grupo necesita un nombre de 1 a 64 caracteres.');
-      return;
-    }
-    if (
-      normalizedGroups.some((group) =>
-        group.identities.some((sid) => !/^S-1-(?:\d+-){1,14}\d+$/iu.test(sid)),
-      )
-    ) {
-      setUsbControlError(
-        'Usa SIDs de Windows válidos en cada grupo. Puedes consultarlos en Windows con whoami /user o en las propiedades de Active Directory.',
-      );
-      return;
-    }
-    if (usbControl.enabled && !usbControl.supportedPlanConfirmed) {
-      setUsbControlError(
-        'Confirma que los equipos tienen Defender compatible antes de activar el bloqueo.',
-      );
-      return;
-    }
-    if (
-      usbControl.enabled &&
-      (normalizedGroups.length === 0 ||
-        normalizedGroups.some((group) => group.identities.length === 0))
-    ) {
-      setUsbControlError(
-        'Agrega al menos un SID a cada grupo permitido antes de activar el bloqueo.',
-      );
-      return;
+    // Los grupos por SID solo cuentan en el modo heredado de Defender; el modo local no los usa.
+    if (usbModeOf(usbControl) === 'defender') {
+      if (
+        normalizedGroups.length === 0 ||
+        normalizedGroups.some(
+          (group) =>
+            !group.name ||
+            group.name.length > 64 ||
+            group.identities.length === 0 ||
+            group.identities.some((sid) => !/^S-1-(?:\d+-){1,14}\d+$/iu.test(sid)),
+        ) ||
+        !usbControl.supportedPlanConfirmed
+      ) {
+        setUsbControlError(
+          'El modo heredado de Defender necesita grupos con SIDs válidos y licencia confirmada. Sin Active Directory, elige «Solo lectura» o «Bloquear».',
+        );
+        return;
+      }
     }
     setUsbControlError(null);
     const changes = describeDiff(diff);
@@ -1815,8 +1831,6 @@ export function DlpView() {
           )}
         </div>
 
-        <FindingsLoader basePath={basePath} enrolledEndpoints={fimEndpoints} totalEndpointCount={fimEndpointCount} />
-
         {rollout && policy && progress && rollout.revision === policy.revision && (
           <RolloutNotice
             revision={rollout.revision}
@@ -1852,8 +1866,9 @@ export function DlpView() {
           <EndpointList
             endpoints={endpoints}
             policyRevision={policy?.revision ?? null}
-            usbControlEnabled={policy?.usbControl.enabled ?? false}
+            usbMode={policy ? usbModeOf(policy.usbControl) : 'off'}
             canConfigure={canConfigure}
+            now={now}
             onRevoke={(endpoint) => {
               setRevokeStepUp(false);
               setRevokeTarget(endpoint);
@@ -1862,6 +1877,9 @@ export function DlpView() {
           />
         )}
 
+        <FindingsLoader basePath={basePath} enrolledEndpoints={fimEndpoints} totalEndpointCount={fimEndpointCount} />
+
+        <h2 className="b89Dlp__sectionTitle">Política de los equipos</h2>
         {loading && !policy ? (
           <EuiLoadingContent lines={4} />
         ) : (

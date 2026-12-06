@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
@@ -55,9 +55,18 @@ if ($wazuhChanged) {
   if ($wazuh -and $wazuh.Status -eq 'Running') { Restart-Service -Name 'WazuhSvc' -Force }
 }
 
+# Inno Setup removes only the files it installed; the engine releases are created by the install
+# script. Older builds ran that script as 32-bit PowerShell, so releases may sit under either
+# Program Files folder.
+$nativeProgramFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
 $programRoots = @(
-  (Join-Path $env:ProgramFiles 'B89\Ferrispector')
+  (Join-Path $nativeProgramFiles 'B89\Ferrispector'),
+  (Join-Path $nativeProgramFiles 'B89\RabbitDLP\releases')
 )
+if (${env:ProgramFiles(x86)}) {
+  $programRoots += Join-Path ${env:ProgramFiles(x86)} 'B89\Ferrispector'
+  $programRoots += Join-Path ${env:ProgramFiles(x86)} 'B89\RabbitDLP'
+}
 foreach ($path in $programRoots) {
   if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
 }

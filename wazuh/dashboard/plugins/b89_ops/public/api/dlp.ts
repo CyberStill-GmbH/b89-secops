@@ -23,8 +23,20 @@ export interface DlpUsbControlGroup {
   readonly identities: readonly string[];
 }
 
+/**
+ * `windows-local`: directiva local «Acceso a almacenamiento extraíble» de Windows; no necesita
+ * Active Directory, SIDs ni licencia de Defender y aplica a todas las cuentas del equipo.
+ * `defender`: Device Control de Microsoft Defender por SID (modo heredado; requiere MDE P1/P2).
+ */
+export type DlpUsbEngine = 'windows-local' | 'defender';
+export type DlpUsbAccess = 'read-only' | 'block';
+
 export interface DlpUsbControlPolicy {
   readonly enabled: boolean;
+  /** Servidores anteriores no lo envían: equivale a `defender`. */
+  readonly engine?: DlpUsbEngine;
+  /** Solo `windows-local`. Servidores anteriores no lo envían: equivale a `block`. */
+  readonly access?: DlpUsbAccess;
   readonly supportedPlanConfirmed: boolean;
   readonly allowedGroups: readonly DlpUsbControlGroup[];
 }

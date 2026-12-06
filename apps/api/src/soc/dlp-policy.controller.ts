@@ -64,6 +64,17 @@ const INSTALLER_PLATFORMS = new Set([
   'linux-arm64',
 ]);
 const INSTALLER_DIR = '/app/ferrispector-packages';
+const USB_ENGINES = ['windows-local', 'defender'] as const;
+const USB_ACCESS_MODES = ['read-only', 'block'] as const;
+type DlpUsbEngine = (typeof USB_ENGINES)[number];
+type DlpUsbAccess = (typeof USB_ACCESS_MODES)[number];
+const DISABLED_USB_CONTROL = Object.freeze({
+  enabled: false,
+  engine: 'windows-local' as DlpUsbEngine,
+  access: 'read-only' as DlpUsbAccess,
+  supportedPlanConfirmed: false,
+  allowedGroups: [] as const,
+});
 
 interface DlpPolicyDocument {
   readonly policyVersion: string;
@@ -72,6 +83,14 @@ interface DlpPolicyDocument {
   readonly quarantineExactFingerprints: boolean;
   readonly usbControl: {
     readonly enabled: boolean;
+    /**
+     * `windows-local`: the built-in «Removable Storage Access» machine policy. Needs no Active
+     * Directory, Intune or Defender for Endpoint license and applies to every account on the
+     * endpoint. `defender`: Defender Device Control allow-list by Windows SID (legacy, needs MDE).
+     */
+    readonly engine: DlpUsbEngine;
+    /** Only for `windows-local`: block writes (read-only) or block all access. */
+    readonly access: DlpUsbAccess;
     readonly supportedPlanConfirmed: boolean;
     readonly allowedGroups: readonly {
       readonly id: string;
@@ -105,9 +124,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   const fingerprintsSha256 = value['fingerprintsSha256'];
   const quarantineExactFingerprints =
     value['quarantineExactFingerprints'] ?? (updating ? undefined : false);
-  const usbControl =
-    value['usbControl'] ??
-    (updating ? undefined : { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] });
+  const usbControl = value['usbControl'] ?? (updating ? undefined : DISABLED_USB_CONTROL);
   if (typeof policyVersion !== 'string' || !POLICY_VERSION.test(policyVersion)) {
     return invalid('policyVersion');
   }
@@ -152,6 +169,17 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   ) {
     return invalid('usbControl');
   }
+  // Documents saved before the local engine existed were Defender allow-lists: keep that meaning.
+  const engine = usbControl['engine'] ?? 'defender';
+  const access = usbControl['access'] ?? 'block';
+  if (
+    typeof engine !== 'string' ||
+    !(USB_ENGINES as readonly string[]).includes(engine) ||
+    typeof access !== 'string' ||
+    !(USB_ACCESS_MODES as readonly string[]).includes(access)
+  ) {
+    return invalid('usbControl');
+  }
   const groupIds = new Set<string>();
   let identityCount = 0;
   const allowedGroups: { id: string; name: string; identities: string[] }[] = [];
@@ -190,8 +218,11 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       identities: [...identities].sort((a, b) => a.localeCompare(b)),
     });
   }
+  // Only the Defender allow-list needs identities and a license confirmation; blocking every
+  // identity by mistake is what those checks prevent. The local policy is machine-wide by design.
   if (
     usbControl['enabled'] &&
+    engine === 'defender' &&
     (!usbControl['supportedPlanConfirmed'] ||
       allowedGroups.length === 0 ||
       allowedGroups.some((group) => group.identities.length === 0))
@@ -205,6 +236,8 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     quarantineExactFingerprints,
     usbControl: {
       enabled: usbControl['enabled'],
+      engine: engine as DlpUsbEngine,
+      access: access as DlpUsbAccess,
       supportedPlanConfirmed: usbControl['supportedPlanConfirmed'],
       allowedGroups: allowedGroups.sort((a, b) => a.name.localeCompare(b.name)),
     },
@@ -240,7 +273,7 @@ function defaultPolicy(): DlpPolicyDocument {
     enabledRuleIds: [...DEFAULT_ENABLED_RULE_IDS],
     fingerprintsSha256: [],
     quarantineExactFingerprints: false,
-    usbControl: { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
+    usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
   };
 }
 
@@ -411,6 +444,8 @@ export class DlpPolicyController {
         fingerprintCount: policy.fingerprintsSha256.length,
         quarantineExactFingerprints: policy.quarantineExactFingerprints,
         usbControlEnabled: policy.usbControl.enabled,
+        usbControlEngine: policy.usbControl.engine,
+        usbControlAccess: policy.usbControl.access,
         usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
       },
     );
@@ -699,6 +734,9 @@ export class DlpPolicyController {
       'DEFENDER_UNAVAILABLE',
       'DEFENDER_POLICY_CONFLICT',
       'DEFENDER_APPLY_FAILED',
+      'LOCAL_POLICY_ACTIVE',
+      'LOCAL_POLICY_CONFLICT',
+      'LOCAL_APPLY_FAILED',
       'NOT_WINDOWS',
     ] as const;
     if (

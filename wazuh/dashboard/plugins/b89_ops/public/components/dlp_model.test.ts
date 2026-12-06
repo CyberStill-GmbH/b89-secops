@@ -14,11 +14,15 @@ import {
   minutesLeft,
   missingInstallFields,
   nextVersion,
+  offlineSteps,
   parseFingerprints,
   policyDiff,
   rolloutProgress,
   sortEndpoints,
   summarizeFleet,
+  usbModeOf,
+  usbPolicyForMode,
+  usbStatusLabel,
   wizardReducer,
 } from './dlp_model';
 import type { WizardState } from './dlp_model';
@@ -224,5 +228,38 @@ describe('asistente de conexión', () => {
     expect(await checkEnrollment(reply({ id: token.id, state: 'expired', expiresAt: token.expiresAt, endpoint: null }), token.id)).toEqual({ state: 'expired' });
     expect(await checkEnrollment(fail(new B89ApiError('RESOURCE_UNAVAILABLE', 404, null)), token.id)).toEqual({ state: 'expired' });
     expect(await checkEnrollment(fail(new TypeError('red caída')), token.id)).toEqual({ state: 'unknown' });
+  });
+});
+
+describe('control USB', () => {
+  const base = { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] };
+  it('traduce la política a un modo y vuelve sin perder grupos heredados', () => {
+    expect(usbModeOf(base)).toBe('off');
+    expect(usbModeOf({ ...base, enabled: true })).toBe('defender');
+    const readOnly = usbPolicyForMode('read-only', base);
+    expect(readOnly).toMatchObject({ enabled: true, engine: 'windows-local', access: 'read-only' });
+    expect(usbModeOf(readOnly)).toBe('read-only');
+    expect(usbModeOf(usbPolicyForMode('block', readOnly))).toBe('block');
+    expect(usbPolicyForMode('off', readOnly)).toMatchObject({ enabled: false, engine: 'windows-local' });
+  });
+  it('rotula el estado del equipo según el modo', () => {
+    expect(usbStatusLabel('active', 'LOCAL_POLICY_ACTIVE', 'read-only')?.text).toBe('USB solo lectura');
+    expect(usbStatusLabel('active', null, 'off')).toBeNull();
+    expect(usbStatusLabel('error', 'LOCAL_APPLY_FAILED', 'block')?.tone).toBe('danger');
+  });
+});
+
+describe('equipo sin conexión', () => {
+  const now = Date.parse('2026-11-30T15:00:00.000Z');
+  const off = (lastSeenAt: string | null): DlpEndpoint => ({
+    id: 'e1', hostname: 'ADRIAN', agentId: null, status: 'offline', lastSeenAt,
+    currentRevision: 1, currentPolicyVersion: '1.0.0',
+  });
+  it('propone diagnóstico primero y reinstalar solo si lleva días', () => {
+    const recent = offlineSteps(off('2026-11-30T14:00:00.000Z'), now);
+    expect(recent.join(' ')).toContain('Diagnosticar RabbitDLP');
+    expect(recent.join(' ')).not.toContain('reinstala');
+    expect(offlineSteps(off('2026-11-20T14:00:00.000Z'), now).join(' ')).toContain('reinstala');
+    expect(offlineSteps({ ...off(null), status: 'current' }, now)).toEqual([]);
   });
 });
