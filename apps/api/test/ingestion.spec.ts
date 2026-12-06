@@ -381,6 +381,65 @@ describe('pasada de ingesta', () => {
     expect(new Set(promoted).size).toBe(12);
   });
 
+  // Regresión «Ingesta B89: Caída»: el checkpoint vive en Postgres, pero el token lo firma una
+  // clave efímera por proceso. Tras reiniciar el API el proveedor lo rechaza como inválido
+  // (permanente) y, sin descartarlo, todas las pasadas fallaban en la primera página.
+  it.each(['PROVIDER_CURSOR_INVALID', 'PROVIDER_CURSOR_INCOMPATIBLE'])(
+    'descarta el search_after guardado rechazado con %s y reinicia el rango fijo',
+    async (code) => {
+      const watermark = new Date('2026-10-12T17:50:00.000Z');
+      const to = new Date('2026-10-12T17:59:30.000Z');
+      const tied = Array.from({ length: 12 }, (_, index) =>
+        office365Document(`stale-${code}-${index}`, watermark.toISOString()),
+      );
+      const reader = fakeReader(tied);
+      const claim = await state.claimCursor(KEY, NOW, 300_000);
+      await state.advanceCursor(claim!, watermark, NOW);
+      await state.saveContinuation(
+        claim!,
+        { from: watermark, to, cursor: 'old-process-token' },
+        NOW,
+      );
+      await state.releaseCursor(claim!);
+      const readPage = async (query: EventQuery) => {
+        if (query.cursor === 'old-process-token') {
+          throw Object.assign(new Error('cursor rejected'), { code, retryable: false });
+        }
+        return reader.readPage(query);
+      };
+      const pass = createIngestionPass({ ...base(), readPage });
+
+      expect(await pass()).toBe(1);
+      expect(reader.calls[0]?.from).toBe(watermark.toISOString());
+      expect(reader.calls[0]?.cursor).toBeUndefined();
+      expect(await pass()).toBe(0);
+      expect(new Set(promoted).size).toBe(12);
+      const observations = await state.recentObservations(KEY, 5);
+      expect(observations.every((item) => item.outcome === 'success')).toBe(true);
+    },
+  );
+
+  it('un error ajeno al cursor (permisos) no descarta el checkpoint guardado', async () => {
+    const watermark = new Date('2026-10-12T17:50:00.000Z');
+    const to = new Date('2026-10-12T17:59:30.000Z');
+    const claim = await state.claimCursor(KEY, NOW, 300_000);
+    await state.advanceCursor(claim!, watermark, NOW);
+    await state.saveContinuation(claim!, { from: watermark, to, cursor: 'kept-token' }, NOW);
+    await state.releaseCursor(claim!);
+    const readPage = async () => {
+      throw Object.assign(new Error('denied'), {
+        code: 'PROVIDER_AUTHORIZATION_DENIED',
+        retryable: false,
+      });
+    };
+    const pass = createIngestionPass({ ...base(), readPage });
+
+    await expect(pass()).rejects.toThrow('PROVIDER_AUTHORIZATION_DENIED');
+    expect(
+      state.cursors.get(`${KEY.tenantId}|${KEY.sourceId}|${KEY.dataset}`)?.continuation,
+    ).toMatchObject({ cursor: 'kept-token' });
+  });
+
   it('con más páginas que el tope pide otra pasada sin esperar el intervalo', async () => {
     const docs = Array.from({ length: 12 }, (_, index) =>
       office365Document(

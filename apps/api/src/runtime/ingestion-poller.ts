@@ -59,6 +59,19 @@ export interface IngestionPassOptions {
   readonly afterPass?: () => Promise<void>;
 }
 
+/**
+ * Códigos con los que el proveedor rechaza el `search_after` guardado de una pasada anterior.
+ * El checkpoint es durable (Postgres) pero el token es opaco y lo firma una clave efímera por
+ * proceso: tras reiniciar el API llega como `PROVIDER_CURSOR_INVALID`, y tras un cambio de
+ * filtros u orden como `PROVIDER_CURSOR_INCOMPATIBLE`. Sin descartarlo, cada pasada falla con
+ * error permanente en la primera página y la fuente queda caída para siempre.
+ */
+const STALE_CONTINUATION_CODES: ReadonlySet<string> = new Set([
+  'PROVIDER_CURSOR_EXPIRED',
+  'PROVIDER_CURSOR_INVALID',
+  'PROVIDER_CURSOR_INCOMPATIBLE',
+]);
+
 /** Errores con `code` y `retryable` (p. ej. `SecurityEventProviderError`). */
 function classify(error: unknown): { readonly outcome: PollOutcome; readonly errorClass: string } {
   const candidate = error as { code?: unknown; retryable?: unknown };
@@ -110,7 +123,8 @@ export function createIngestionPass(options: IngestionPassOptions): () => Promis
               page === 0 &&
               initialCursor &&
               cursor === initialCursor &&
-              code === 'PROVIDER_CURSOR_EXPIRED'
+              typeof code === 'string' &&
+              STALE_CONTINUATION_CODES.has(code)
             ) {
               if (!(await options.state.saveContinuation(claim, null, options.now()))) {
                 throw Object.assign(new Error('ingestion claim lost'), {
@@ -118,7 +132,8 @@ export function createIngestionPass(options: IngestionPassOptions): () => Promis
                   retryable: true,
                 });
               }
-              // El token opaco ya caducó: reinicia el mismo rango fijo. La promoción por
+              // El token opaco guardado ya no sirve (caducó, lo firmó otro proceso o cambió
+              // la forma de la consulta): reinicia el mismo rango fijo. La promoción por
               // identidad es idempotente, y la nueva página deja un checkpoint fresco.
               return readWindow(from, to);
             }
