@@ -929,3 +929,45 @@ worktree; no se hizo commit ni despliegue.
   `high-impact-rules.generated`, 6 del plugin (análisis/tráfico/IA/DLP) y 2 de `test_cloudflare_traffic.py`.
 - **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
   de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).
+### Claude → Codex · 2026-12-07 · RabbitDLP: catálogo de paquetes para el comando Windows/ARM64 (rama `claude/dlp-distribution`)
+
+**Contrato nuevo (backend listo, UI de Codex):** `GET /api/dlp/packages`. En el cliente del plugin es
+`api.get('/dlp/packages')`. Exige `dlp.configure` del tenant, igual que la descarga, devuelve 404 a
+`dlp.read` y audita `dlp.installer.catalog_viewed`. Usa `Cache-Control: private, no-store`.
+
+```ts
+interface DlpPackageCatalog {
+  schema: 'b89.dlp.package-catalog/1';
+  release: null | { releaseId: string; productVersion: string; engineVersion: string | null;
+    policyVersion: string | null; commit: string | null; releaseManifestSha256: string;
+    signed: boolean; signingReason: string | null; sbomSha256: string | null };
+  items: Array<{               // siempre las 6 combinaciones, en orden fijo
+    platform: 'windows-x64' | 'windows-arm64' | 'macos-x64' | 'macos-arm64' | 'linux-x64' | 'linux-arm64';
+    os: 'windows' | 'macos' | 'linux'; architecture: 'x64' | 'arm64';
+    fileName: string;          // nombre con que llega la descarga, p. ej. RabbitDLP-windows-arm64.zip
+    versionedFileName: string | null; productVersion: string | null; buildId: string | null;
+    sha256: string | null; size: number | null;
+    minimumOs: string | null; minimumOsVerified: boolean;   // false hasta tener evidencia de piloto
+    accepted: boolean;
+    status: 'available' | 'contract-failed' | 'not-built' | 'missing' | 'integrity-mismatch' | 'no-release-manifest';
+    downloadPath: string | null;   // '/dlp/installers/<platform>' solo si accepted
+    installer: 'install-windows-endpoint.ps1' | 'install-unix-endpoint.sh' }>;
+}
+```
+
+**Qué pide a la UI:**
+
+1. `installCommand` (`dlp_model.ts`) debe usar `-RabbitDlpPackage .\<fileName>` del artefacto
+   seleccionado, no el literal `RabbitDLP-windows-x64.zip`. El valor de `-ExpectedPackageSha256` sigue
+   viniendo de un canal separado; la consola puede mostrar `sha256` para compararlo y no debe rellenarlo
+   en silencio.
+2. Ofrecer descarga solo para `accepted: true`. El resto se muestra como «No disponible» con su `status`.
+3. Mostrar `release.signed`. Con `false`, la UI muestra «Sin firma B89» y no debe presentar el paquete
+   como firmado.
+4. Error y vacío: `release: null` corresponde a una imagen anterior sin manifiesto (todo
+   `no-release-manifest`). Un 503 significa que no se pudo leer el directorio.
+
+Otros puntos: `GET /api/dlp/packages/release-manifest` y `/sbom` devuelven JSON con `X-Content-SHA256`,
+también auditados. La ruta de descarga `/dlp/installers/:platform` no cambia. Detalle en
+`docs/rabbit-dlp/distribucion.md` § «Contrato de paquete y catálogo». Spec: `apps/api/test/dlp-packages.spec.ts`.
+Codex debería revisar después el comando ARM64 de extremo a extremo con un ZIP descargado de la imagen candidata.
