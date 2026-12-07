@@ -127,6 +127,10 @@ class PackageManifestContractTests(unittest.TestCase):
         legacy["platform"] = "unknown-linux-gnu"
         with self.assertRaisesRegex(contract.ContractError, "esquema"):
             contract.validate_manifest(legacy, "linux", "x64")
+        for mode in contract.ACCEPTED_INSTALL_MODES:
+            contract.validate_manifest({**manifest, "installMode": mode}, "linux", "x64")
+        with self.assertRaisesRegex(contract.ContractError, "modo de instalación"):
+            contract.validate_manifest({**manifest, "installMode": "anything else"}, "linux", "x64")
 
         engine = extracted / "bin" / "yr"
         engine.write_bytes(engine.read_bytes() + b"x")
@@ -247,7 +251,7 @@ class ReleaseTraceabilityTests(unittest.TestCase):
         output = self.directory / "signed"
         release = self.release(output, signing_hook=str(hook))
         self.assertTrue(release["signing"]["signed"])
-        self.assertEqual(sorted(builder.WINDOWS_SCRIPTS), release["signing"]["windowsScripts"])
+        self.assertEqual(sorted(builder.windows_scripts()), release["signing"]["windowsScripts"])
         self.assertTrue((output / "release-manifest.json.sig").is_file())
         windows = next(item for item in release["packages"] if item["platform"] == "windows-x64")
         self.assertTrue(windows["accepted"])

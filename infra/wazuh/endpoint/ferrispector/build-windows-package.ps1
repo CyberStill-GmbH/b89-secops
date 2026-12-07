@@ -128,6 +128,8 @@ try {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'restore-quarantined-file.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-package-contract.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'remove-windows-endpoint.ps1') -Destination $stagePath
+  $diagnoseScript = Join-Path $PSScriptRoot 'diagnose-windows-endpoint.ps1'
+  if (Test-Path -LiteralPath $diagnoseScript -PathType Leaf) { Copy-Item -LiteralPath $diagnoseScript -Destination $stagePath }
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $stagePath
 
   # Schema b89.rabbitdlp.package-manifest/1 (package_contract.py): same fields as the central builder.

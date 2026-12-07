@@ -30,8 +30,14 @@ PRODUCT_VERSION = "1.1.0"
 ENGINE = "YARA-X CLI"
 ENGINE_VERSION = "1.24.0"
 INSTALL_MODE = (
+    "detection, exact-fingerprint quarantine and optional removable-storage control "
+    "(local Windows policy or Defender); monitored roots are operator supplied"
+)
+# Descriptions written by earlier builders of this same schema; still accepted.
+ACCEPTED_INSTALL_MODES = (
+    INSTALL_MODE,
     "detection, exact-fingerprint quarantine and optional Defender device control; "
-    "monitored roots are operator supplied"
+    "monitored roots are operator supplied",
 )
 OPERATING_SYSTEMS = ("windows", "macos", "linux")
 ARCHITECTURES = ("x64", "arm64")
@@ -113,7 +119,7 @@ def validate_manifest(manifest: Mapping[str, Any], os_name: str, architecture: s
     if manifest.get("product") != PRODUCT or manifest.get("engine") != ENGINE \
             or manifest.get("engineVersion") != ENGINE_VERSION:
         raise ContractError("El paquete no es un paquete oficial de RabbitDLP con el motor fijado.")
-    if manifest.get("installMode") != INSTALL_MODE:
+    if manifest.get("installMode") not in ACCEPTED_INSTALL_MODES:
         raise ContractError("El modo de instalación del paquete no es reconocido.")
     expected = platform_id(os_name, architecture)
     if manifest.get("os") != os_name or manifest.get("architecture") != architecture \

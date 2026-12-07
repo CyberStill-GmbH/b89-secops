@@ -68,6 +68,8 @@ WINDOWS_SCRIPTS = (
     "rabbitdlp-package-contract.ps1",
     "remove-windows-endpoint.ps1",
 )
+# Shipped (and signed) when present in the checkout: added by the agent-health work.
+OPTIONAL_WINDOWS_SCRIPTS = ("diagnose-windows-endpoint.ps1",)
 UNIX_FILES = ("README.md", "policy/README.md", "ferrispector.py", "install-unix-endpoint.sh", "package_contract.py")
 EXECUTABLE_ENTRIES = {"bin/yr", "install-unix-endpoint.sh"}
 
@@ -113,6 +115,10 @@ def compile_policy(source: pathlib.Path, compiler: pathlib.Path, output: pathlib
     subprocess.run([str(compiler), "compile", str(source), "--output", str(output)], check=True)
 
 
+def windows_scripts() -> tuple[str, ...]:
+    return WINDOWS_SCRIPTS + tuple(name for name in OPTIONAL_WINDOWS_SCRIPTS if (ROOT / name).is_file())
+
+
 def package_files(kind: str, binary: pathlib.Path, compiled_policy: pathlib.Path,
                   sources: Mapping[str, pathlib.Path] | None = None) -> dict[str, pathlib.Path]:
     """Archive path -> source file. ``sources`` replaces repository files (e.g. signed scripts)."""
@@ -123,7 +129,7 @@ def package_files(kind: str, binary: pathlib.Path, compiled_policy: pathlib.Path
         "policy/fingerprints.sha256": ROOT / "policy" / "fingerprints.sha256",
         "THIRD-PARTY-NOTICES.txt": ROOT / "THIRD-PARTY-NOTICES.txt",
     }
-    for name in WINDOWS_SCRIPTS if is_windows else UNIX_FILES:
+    for name in windows_scripts() if is_windows else UNIX_FILES:
         files[name] = ROOT / name
     for name, path in (sources or {}).items():
         if name in files:
@@ -216,7 +222,7 @@ def sign_windows_scripts(hook: str | None, directory: pathlib.Path) -> dict[str,
         return {}
     directory.mkdir(parents=True, exist_ok=True)
     signed: dict[str, pathlib.Path] = {}
-    for name in WINDOWS_SCRIPTS:
+    for name in windows_scripts():
         target = directory / name
         shutil.copyfile(ROOT / name, target)
         run_signing_hook(hook, "authenticode", target)
