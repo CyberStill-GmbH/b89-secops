@@ -7,8 +7,11 @@ directory then holds, per platform:
 
 * ``RabbitDLP-<version>-<os>-<arch>-<sha12>.zip`` (+ ``.sha256``): immutable name bound to
   the package digest;
-* ``RabbitDLP-<os>-<arch>.zip`` (+ ``.sha256``): stable alias kept for the existing API
-  download route, only for packages that passed the contract;
+* ``RabbitDLP-<os>-<arch>.zip`` (+ ``.sha256``): stable alias of the package, only for packages
+  that passed the contract (input of the installers and of unattended deployments);
+* ``RabbitDLP-Setup-<os>-<arch>.{exe,pkg,run}`` (+ ``.sha256``): the graphical installer the console
+  downloads, built by ``rabbitdlp_installers.py`` from that same ZIP. Windows needs Inno Setup
+  (``RABBITDLP_ISCC``); ``RABBITDLP_REQUIRE_INSTALLERS=1`` fails the build if one is missing;
 
 and, for the whole release, ``release-manifest.json`` (commit, builder, versions, minimum
 OS, per-component hashes, contract result and signing state) and ``rabbitdlp-sbom.cdx.json``
@@ -42,6 +45,7 @@ from typing import Any, Mapping
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import package_contract as contract  # noqa: E402
+import rabbitdlp_installers as installers  # noqa: E402
 
 VERSION = contract.ENGINE_VERSION
 RELEASE_MANIFEST_SCHEMA = "b89.rabbitdlp.release-manifest/1"
@@ -49,6 +53,7 @@ RELEASE_MANIFEST = "release-manifest.json"
 SBOM_FILE = "rabbitdlp-sbom.cdx.json"
 POLICY_NAME = "approved-dlp-rules"
 POLICY_VERSION = "1.0.0"
+MINIMUM_MACOS = "12.0"  # Same floor as package_contract.MINIMUM_OS["macos"].
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ASSETS = {
     "windows-x64": ("yara-x-v1.24.0-x86_64-pc-windows-msvc.zip", "8b68b49e051b2d2787a74df5588fcf65d41bd21b27689061fd16a80516cb9336", "windows"),
@@ -322,14 +327,37 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
             write_checksum(versioned)
             errors, components = verify_package(versioned, platform)
             alias = output / f"RabbitDLP-{platform}.zip"
+            installer_path = output / installers.installer_file_name(platform)
+            installer: dict[str, Any] | None = None
+            installer_reason: str | None = None
             if errors:
-                # Never leave a stale alias that the download route would keep serving.
-                for stale in (alias, alias.with_name(alias.name + ".sha256")):
+                # Never leave a stale alias or installer that the download route would keep serving.
+                for stale in (alias, alias.with_name(alias.name + ".sha256"),
+                              installer_path, installer_path.with_name(installer_path.name + ".sha256")):
                     if stale.exists():
                         stale.unlink()
+                installer_reason = "package-contract-failed"
             else:
                 link_or_copy(versioned, alias)
                 write_checksum(alias)
+                built = installers.build_installer(versioned, output, platform=platform, version=product_version,
+                                                   minimum_macos=MINIMUM_MACOS)
+                if built is None:
+                    installer_reason = "no-iscc"  # Windows wizard needs Inno Setup (RABBITDLP_ISCC).
+                    for stale in (installer_path, installer_path.with_name(installer_path.name + ".sha256")):
+                        if stale.exists():
+                            stale.unlink()
+                else:
+                    installer_digest = write_checksum(built)
+                    installer = {
+                        "file": built.name,
+                        "kind": installers.INSTALLER_KIND[manifest["os"]],
+                        "mediaType": installers.INSTALLER_MEDIA_TYPE[installers.INSTALLER_KIND[manifest["os"]]],
+                        "sha256": installer_digest,
+                        "size": built.stat().st_size,
+                        "payloadSha256": digest,
+                    }
+                    print(f"Built {built.name} sha256={installer_digest}")
             packages.append({
                 "platform": platform,
                 "os": manifest["os"],
@@ -344,6 +372,8 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
                 "contractErrors": errors,
                 "manifestSha256": components["manifest.json"],
                 "windowsScriptsSigned": bool(signed_scripts) if kind == "windows" else None,
+                "installer": installer,
+                "installerUnavailableReason": installer_reason,
                 "components": components,
                 "manifest": manifest,
             })
@@ -436,6 +466,9 @@ def main() -> None:
           f"rejected={','.join(rejected) or '-'} signed={release['signing']['signed']}")
     if not accepted:
         raise SystemExit("No RabbitDLP package satisfied the manifest contract.")
+    missing = [item["platform"] for item in release["packages"] if item["accepted"] and not item["installer"]]
+    if missing and os.environ.get("RABBITDLP_REQUIRE_INSTALLERS", "").strip() == "1":
+        raise SystemExit("Graphical installers missing for: " + ", ".join(missing))
 
 
 if __name__ == "__main__":

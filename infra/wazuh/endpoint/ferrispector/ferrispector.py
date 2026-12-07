@@ -701,14 +701,32 @@ def run(config_path):
             heartbeat_thread.join(timeout=21)
 
 
-def enroll(config_path, url):
+def read_token_file(path):
+    """One-shot key handed over by a graphical installer: read once, then removed."""
+    target = Path(path)
+    try:
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise SystemExit("El archivo temporal de la clave debe pertenecer a root y tener permisos 0600.")
+        return target.read_text(encoding="utf-8").strip()
+    finally:
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def enroll(config_path, url, token_file=None):
     if os.geteuid() != 0:
         raise SystemExit("Ejecuta la instalación como administrador.")
     url = url.rstrip("/")
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise SystemExit("La URL del servicio debe ser HTTPS y no incluir credenciales ni parámetros.")
-    token = getpass.getpass("Clave de instalación de RabbitDLP (entrada oculta, se usa una vez): ").strip()
+    if token_file:
+        token = read_token_file(token_file)
+    else:
+        token = getpass.getpass("Clave de instalación de RabbitDLP (entrada oculta, se usa una vez): ").strip()
     if not token:
         raise SystemExit("No se proporcionó la clave de instalación.")
     agent_id = uuid.uuid4().hex[:16]
@@ -742,11 +760,13 @@ def main():
     initialize.add_argument("--data", required=True)
     initialize.add_argument("--watch-root", action="append", required=True)
     initialize.add_argument("--control-plane-url")
+    initialize.add_argument("--enrollment-token-file")
     service = sub.add_parser("run")
     service.add_argument("--config", required=True)
     enrollment = sub.add_parser("enroll")
     enrollment.add_argument("--config", required=True)
     enrollment.add_argument("--url", required=True)
+    enrollment.add_argument("--enrollment-token-file")
     restore = sub.add_parser("restore")
     restore.add_argument("--config", required=True)
     restore.add_argument("--id", required=True)
@@ -774,12 +794,12 @@ def main():
         shutil.copy2(Path(args.release, 'policy/fingerprints.sha256'), data / 'fingerprints.sha256')
         atomic_json(args.config, config)
         if args.control_plane_url:
-            enroll(args.config, args.control_plane_url)
+            enroll(args.config, args.control_plane_url, args.enrollment_token_file)
         print("Configuración local creada.")
     elif args.action == "run":
         run(args.config)
     elif args.action == "enroll":
-        enroll(args.config, args.url)
+        enroll(args.config, args.url, args.enrollment_token_file)
     elif args.action == "restore":
         if os.geteuid() != 0:
             raise SystemExit("La restauración necesita permisos de administrador.")

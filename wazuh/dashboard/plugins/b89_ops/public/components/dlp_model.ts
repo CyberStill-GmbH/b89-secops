@@ -447,53 +447,46 @@ export function rolloutProgress(
 
 // ------------------------------------------------------------------ instalación
 
-export type InstallOs = 'windows' | 'unix';
+export type InstallOs = 'windows' | 'macos' | 'linux';
 
 export interface InstallInput {
   readonly os: InstallOs;
   /** Origen público de la consola; el agente llama a `{origen}/api/dlp/agent/...`. */
   readonly controlPlaneUrl: string;
-  readonly watchRoot: string;
-  /** Solo Windows: el instalador lo exige aunque el agente Wazuh ya exista. */
-  readonly wazuhManager: string;
-  /** Solo Windows: SHA-256 del ZIP, recibido por un canal separado. */
-  readonly packageSha256: string;
 }
 
-const quotePowerShell = (value: string) => `'${value.replace(/'/gu, "''")}'`;
-const quoteShell = (value: string) => `'${value.replace(/'/gu, `'"'"'`)}'`;
-
-/** Campos que faltan para que el comando funcione tal cual. */
-export function missingInstallFields(input: InstallInput): string[] {
-  const missing: string[] = [];
-  if (!input.watchRoot.trim()) missing.push('la carpeta');
-  if (input.os === 'windows') {
-    if (!input.wazuhManager.trim()) missing.push('el servidor Wazuh');
-    if (!/^[0-9a-f]{64}$/iu.test(input.packageSha256.trim()))
-      missing.push('el SHA-256 del paquete');
-  }
-  return missing;
-}
+/** Cada sistema se instala con su asistente gráfico; nunca con un ZIP y un comando. */
+export const INSTALLER_LABEL: Readonly<Record<InstallOs, string>> = {
+  windows: 'asistente de Windows (.exe)',
+  macos: 'paquete del Instalador de macOS (.pkg)',
+  linux: 'asistente de Linux (.run)',
+};
 
 /**
- * Comando listo para pegar. La clave de instalación NO va en el comando: el instalador la pide
- * en una entrada oculta para que no quede en el historial ni en la lista de procesos.
+ * Pasos para la persona que instala. Las carpetas, el servidor Wazuh y la clave se piden dentro
+ * del asistente: la clave se pega en una entrada oculta y no queda en historiales ni procesos.
  */
-export function installCommand(input: InstallInput): string {
-  const root =
-    input.watchRoot.trim() || (input.os === 'windows' ? 'C:\\CARPETA\\APROBADA' : '/ruta/aprobada');
-  const url = input.controlPlaneUrl.replace(/\/+$/u, '');
-  if (input.os === 'windows') {
-    return [
-      '.\\install-windows-endpoint.ps1',
-      '-RabbitDlpPackage .\\RabbitDLP-windows-x64.zip',
-      `-ExpectedPackageSha256 ${input.packageSha256.trim().toLowerCase() || 'SHA256_DEL_PAQUETE'}`,
-      `-WazuhManager ${quotePowerShell(input.wazuhManager.trim() || 'SERVIDOR_WAZUH')}`,
-      `-WatchRoot ${quotePowerShell(root)}`,
-      `-DlpControlPlaneUrl ${quotePowerShell(url)}`,
-    ].join(' ');
+export function installerSteps(os: InstallOs): readonly string[] {
+  switch (os) {
+    case 'windows':
+      return [
+        'Descarga el asistente de Windows (.exe) de la arquitectura del equipo en «Instalar RabbitDLP».',
+        'Ábrelo con doble clic y acepta el permiso de administrador de Windows.',
+        'Sigue el asistente: confirma el servidor Wazuh, elige las carpetas aprobadas y, en «Conectar con B89», pega la URL y la clave de abajo.',
+      ];
+    case 'macos':
+      return [
+        'Descarga el paquete de macOS (.pkg) para Apple Silicon o Intel en «Instalar RabbitDLP».',
+        'Ábrelo con doble clic y sigue el Instalador de macOS. Mientras el paquete no esté firmado por B89, usa clic derecho → Abrir.',
+        'Al terminar, el instalador pide las carpetas aprobadas, la URL y la clave de abajo.',
+      ];
+    case 'linux':
+      return [
+        'Descarga el asistente de Linux (.run) de la arquitectura del equipo en «Instalar RabbitDLP».',
+        'Ábrelo con doble clic (en Propiedades, permite ejecutarlo como programa). El asistente comprueba su integridad antes de empezar.',
+        'Elige las carpetas aprobadas, pega la URL y la clave de abajo y confirma con la contraseña de administrador.',
+      ];
   }
-  return `sudo ./install-unix-endpoint.sh install --watch-root ${quoteShell(root)} --control-plane-url ${quoteShell(url)}`;
 }
 
 // ------------------------------------------------------------------ asistente de conexión

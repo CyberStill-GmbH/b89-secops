@@ -39,6 +39,12 @@ function zip(platform: string) {
   return Buffer.from(`synthetic package ${platform}`);
 }
 
+const KIND: Record<string, string> = { windows: 'exe', macos: 'pkg', linux: 'run' };
+const setupName = (platform: string) => `RabbitDLP-Setup-${platform}.${KIND[platform.split('-')[0]!]}`;
+function setup(platform: string) {
+  return Buffer.from(`synthetic graphical installer ${platform}`);
+}
+
 function entry(platform: string, overrides: Record<string, unknown> = {}) {
   const [os, architecture] = platform.split('-');
   const bytes = zip(platform);
@@ -54,6 +60,14 @@ function entry(platform: string, overrides: Record<string, unknown> = {}) {
     minimumOs: { description: `mínimo ${os}`, verified: false },
     accepted: true,
     contractErrors: [],
+    installer: {
+      file: setupName(platform),
+      kind: KIND[os!],
+      sha256: sha(setup(platform)),
+      size: setup(platform).byteLength,
+      payloadSha256: sha(bytes),
+    },
+    installerUnavailableReason: null,
     ...overrides,
   };
 }
@@ -147,14 +161,16 @@ describe('catálogo de paquetes DLP', () => {
       }),
       entry('macos-arm64'),
       entry('linux-x64'),
-      // linux-arm64 no se construyó en esta release.
+      entry('linux-arm64', { installer: null, installerUnavailableReason: 'no-iscc' }),
     ]);
-    await writeFile(join(directory, 'RabbitDLP-windows-x64.zip'), zip('windows-x64'));
-    await writeFile(join(directory, 'RabbitDLP-windows-arm64.zip'), zip('windows-arm64'));
-    // Un alias obsoleto de un paquete rechazado no debe ofrecerse.
-    await writeFile(join(directory, 'RabbitDLP-macos-x64.zip'), zip('macos-x64'));
+    await writeFile(join(directory, setupName('windows-x64')), setup('windows-x64'));
+    await writeFile(join(directory, setupName('windows-arm64')), setup('windows-arm64'));
+    // Un instalador obsoleto de un paquete rechazado no debe ofrecerse.
+    await writeFile(join(directory, setupName('macos-x64')), setup('macos-x64'));
     // macos-arm64 falta en disco; linux-x64 fue alterado después de la release.
-    await writeFile(join(directory, 'RabbitDLP-linux-x64.zip'), Buffer.from('tampered'));
+    await writeFile(join(directory, setupName('linux-x64')), Buffer.from('tampered'));
+    // El ZIP existe, pero sin instalador gráfico la consola no ofrece la descarga.
+    await writeFile(join(directory, 'RabbitDLP-linux-arm64.zip'), zip('linux-arm64'));
 
     const { controller, events } = harness();
     const catalog = await controller.list(request());
@@ -174,21 +190,22 @@ describe('catálogo de paquetes DLP', () => {
       ['macos-x64', 'contract-failed', false],
       ['macos-arm64', 'missing', false],
       ['linux-x64', 'integrity-mismatch', false],
-      ['linux-arm64', 'not-built', false],
+      ['linux-arm64', 'no-installer', false],
     ]);
 
     const arm = catalog.items.find((item) => item.platform === 'windows-arm64')!;
     expect(arm).toMatchObject({
       os: 'windows',
       architecture: 'arm64',
-      fileName: 'RabbitDLP-windows-arm64.zip',
+      fileName: 'RabbitDLP-Setup-windows-arm64.exe',
       versionedFileName: entry('windows-arm64').file,
       productVersion: '1.1.0',
-      sha256: sha(zip('windows-arm64')),
-      size: zip('windows-arm64').byteLength,
+      sha256: sha(setup('windows-arm64')),
+      size: setup('windows-arm64').byteLength,
+      packageSha256: sha(zip('windows-arm64')),
       minimumOsVerified: false,
       downloadPath: '/dlp/installers/windows-arm64',
-      installer: 'install-windows-endpoint.ps1',
+      installer: 'exe',
     });
     for (const item of catalog.items.filter((candidate) => !candidate.accepted)) {
       expect(item.downloadPath).toBeNull();
@@ -201,8 +218,8 @@ describe('catálogo de paquetes DLP', () => {
     ]);
   });
 
-  it('sin manifiesto de release no ofrece ningún paquete aunque existan los ZIP', async () => {
-    await writeFile(join(directory, 'RabbitDLP-windows-x64.zip'), zip('windows-x64'));
+  it('sin manifiesto de release no ofrece ningún paquete aunque existan los instaladores', async () => {
+    await writeFile(join(directory, setupName('windows-x64')), setup('windows-x64'));
     const catalog = await readDlpPackageCatalog(directory);
     expect(catalog.release).toBeNull();
     expect(catalog.items).toHaveLength(6);
@@ -220,11 +237,34 @@ describe('catálogo de paquetes DLP', () => {
 
   it('un paquete aceptado de otra arquitectura no se ofrece para la combinación pedida', async () => {
     await writeRelease([entry('windows-arm64', { architecture: 'x64' })]);
-    await writeFile(join(directory, 'RabbitDLP-windows-arm64.zip'), zip('windows-arm64'));
+    await writeFile(join(directory, setupName('windows-arm64')), setup('windows-arm64'));
     const arm = (await readDlpPackageCatalog(directory)).items.find(
       (item) => item.platform === 'windows-arm64',
     );
     expect(arm).toMatchObject({ accepted: false, status: 'contract-failed' });
+  });
+
+  it('cada sistema recibe su tipo de instalador y no se acepta uno ligado a otro paquete', async () => {
+    await writeRelease([
+      entry('macos-arm64'),
+      entry('linux-x64', {
+        installer: { ...entry('linux-x64').installer, payloadSha256: 'a'.repeat(64) },
+      }),
+    ]);
+    await writeFile(join(directory, setupName('macos-arm64')), setup('macos-arm64'));
+    await writeFile(join(directory, setupName('linux-x64')), setup('linux-x64'));
+    const items = (await readDlpPackageCatalog(directory)).items;
+    expect(items.find((item) => item.platform === 'macos-arm64')).toMatchObject({
+      accepted: true,
+      fileName: 'RabbitDLP-Setup-macos-arm64.pkg',
+      installer: 'pkg',
+    });
+    expect(items.find((item) => item.platform === 'linux-x64')).toMatchObject({
+      accepted: false,
+      status: 'no-installer',
+      fileName: 'RabbitDLP-Setup-linux-x64.run',
+      installer: 'run',
+    });
   });
 
   it('exige dlp.configure en el tenant, como la descarga', async () => {

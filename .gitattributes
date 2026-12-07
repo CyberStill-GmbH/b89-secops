@@ -6,3 +6,5 @@ wazuh/provider-ingestion/sophos/upstream/** text eol=lf
 # Los consume bash con `source` / `read` (build.sh de wazuh/dashboard y b89-respond): un CR rompe el build.
 *.lock text eol=lf
 *.tsv text eol=lf
+# Scripts del .pkg de RabbitDLP sin extensión: los ejecuta /bin/sh en macOS.
+infra/wazuh/endpoint/ferrispector/installers/macos/postinstall text eol=lf

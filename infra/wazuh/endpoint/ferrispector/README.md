@@ -8,7 +8,30 @@ El paquete usa la política `policy/starter-credentials.yar`: seis detectores de
 
 ## Conectar un equipo desde la consola
 
-En **DLP de endpoints → Conectar un equipo**: (1) crea la clave (un solo uso, vence en 30 minutos); (2) elige el sistema, escribe la carpeta aprobada y copia el comando ya armado con la URL de la consola; cuando el instalador lo pida, pega la clave; (3) la consola detecta sola cuándo el equipo se conecta. «Cancelar y anular la clave» invalida una clave sin usar.
+En **DLP de endpoints → Conectar un equipo**: (1) crea la clave (un solo uso, vence en 30 minutos); (2) elige el sistema, descarga su instalador y ábrelo con doble clic; el asistente pide las carpetas aprobadas y, cuando lo indique, pega la URL de la consola y la clave que muestra la pantalla; (3) la consola detecta sola cuándo el equipo se conecta. «Cancelar y anular la clave» invalida una clave sin usar.
+
+## Instaladores con asistente
+
+La consola descarga siempre un instalador gráfico, nunca un ZIP ni un comando:
+
+| Sistema | Archivo | Asistente |
+| --- | --- | --- |
+| Windows x64/ARM64 | `RabbitDLP-Setup-windows-<arq>.exe` | Asistente Inno Setup (`rabbitdlp-setup.iss`): Wazuh, carpetas, URL y clave, progreso por etapas, desinstalador en **Aplicaciones instaladas**. |
+| macOS Intel/Apple Silicon | `RabbitDLP-Setup-macos-<arq>.pkg` | Instalador de macOS (bienvenida, léeme, licencia, resumen). Al final, `installers/macos/postinstall` pide carpetas (`choose folder`), URL y clave con diálogos nativos. |
+| Linux x64/ARM64 | `RabbitDLP-Setup-linux-<arq>.run` | Asistente `installers/unix/rabbitdlp-setup-wizard.sh` con zenity (GNOME) o kdialog (KDE); en una terminal, whiptail o preguntas de texto. Eleva con pkexec o sudo. |
+
+Los tres se construyen con `rabbitdlp_installers.py` a partir del ZIP que ya superó el contrato del paquete, y quedan registrados en `release-manifest.json` (`packages[].installer`: archivo, SHA-256, tamaño y el SHA-256 del ZIP que llevan dentro). El `.run` comprueba el SHA-256 de su contenido y la arquitectura antes de abrir el asistente. El `.pkg` no instala archivos por sí mismo (paquete sin payload): el paquete del endpoint viaja en sus scripts y lo instala `install-unix-endpoint.sh`.
+
+Si RabbitDLP ya está instalado, los tres **actualizan** sin pedir clave y conservan carpetas, inscripción, eventos y cuarentena (Windows: deja la clave vacía; macOS y Linux: `install-unix-endpoint.sh upgrade`). La clave llega al paso con privilegios por la entrada estándar y se guarda en un archivo de root `0600` que el agente lee una vez y borra (`--enrollment-token-file`); nunca va en la línea de órdenes.
+
+La imagen de la API compila los `.exe` con Inno Setup bajo Wine (etapa `rabbitdlp` de `apps/api/Dockerfile`, imagen fijada por digest) y falla si falta algún instalador (`RABBITDLP_REQUIRE_INSTALLERS=1`). En local:
+
+```sh
+# macOS y Linux (.pkg y .run) en cualquier sistema con Python 3; Windows (.exe) si hay Inno Setup.
+RABBITDLP_ISCC='/ruta/ISCC.exe' python3 build-release-packages.py ./salida
+```
+
+Ningún instalador está firmado todavía con identidad de B89: Windows muestra «editor desconocido», macOS exige clic derecho → Abrir (sin firma de Developer ID ni notarización) y Linux pide marcar el archivo como ejecutable. Los registros de instalación quedan en `C:\ProgramData\B89\RabbitDLP\Logs`, `/Library/Logs/B89/rabbitdlp-setup.log` y `/var/log/b89-rabbitdlp-setup.log`.
 
 Cada evento reporta el ID de regla, hostname, SHA-256 del archivo, extensión, tamaño, hora y hash de política. No incluye rutas ni contenido. Los registros locales de cuarentena conservan la ruta original y los permisos solo bajo SYSTEM y Administradores; la ruta no se envía al SIEM. El token de inscripción no se escribe en eventos, logs de servicio ni argumentos de proceso. Se solicita de forma oculta y se usa una sola vez. El servidor devuelve endpointCredential, una credencial exclusiva del equipo, y solo esta credencial se guarda en config.json con permisos de administrador.
 
@@ -52,7 +75,7 @@ Antes de distribuirlo comercialmente, compila con la licencia comercial de Inno 
 
 ## Instalar en macOS o Linux
 
-Requisitos: macOS o Linux x64/ARM64, Python 3, un agente Wazuh ya instalado y conectado, y privilegios de administrador. Extrae el ZIP verificado y ejecuta el instalador con la ruta o rutas concretas aprobadas:
+Requisitos: macOS o Linux x64/ARM64, Python 3, un agente Wazuh ya instalado y conectado, y privilegios de administrador. Lo habitual es abrir el `.pkg` o el `.run` descargado de la consola (ver [Instaladores con asistente](#instaladores-con-asistente)). Para despliegues desatendidos, extrae el ZIP verificado y ejecuta el instalador con la ruta o rutas concretas aprobadas:
 
 ```sh
 sudo ./install-unix-endpoint.sh install \
@@ -60,7 +83,7 @@ sudo ./install-unix-endpoint.sh install \
   --control-plane-url https://dev.security.b89.io
 ```
 
-Repite `--watch-root` si hay más de una carpeta aprobada. La URL del control plane es opcional: sin ella, se usa la política local incluida y no hay cambios remotos. Con URL, el instalador pide el token de inscripción en una entrada oculta. No pegues el token como argumento de terminal.
+Repite `--watch-root` si hay más de una carpeta aprobada. La URL del control plane es opcional: sin ella, se usa la política local incluida y no hay cambios remotos. Con URL, el instalador pide el token de inscripción en una entrada oculta. No pegues el token como argumento de terminal. `sudo ./install-unix-endpoint.sh upgrade` sustituye motor, reglas y agente de una instalación existente sin tocar su configuración ni su inscripción.
 
 El instalador requiere que Wazuh ya exista y no cambia el manager ni las credenciales Wazuh. Agrega una entrada marcada a `ossec.conf` para que Wazuh lea `/var/lib/b89/ferrispector/events.jsonl` como JSON. Guarda una copia antes de editar ese archivo. Si el agente Wazuh no está instalado, primero instálalo y conéctalo con el procedimiento corporativo.
 

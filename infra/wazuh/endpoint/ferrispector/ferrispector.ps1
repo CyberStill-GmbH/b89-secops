@@ -52,6 +52,10 @@ public sealed class B89FerrispectorHeartbeat : IDisposable
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = "POST";
             request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+            // HttpWebRequest sends no User-Agent; the AWS load balancer's WAF answers 403 to such
+            // requests before they reach the API, which the agent then reported as a rejected
+            // credential while policy polls (Invoke-RestMethod, with a User-Agent) still worked.
+            request.UserAgent = "RabbitDLP-Agent/1.1 (Windows; heartbeat)";
             request.ContentLength = 0;
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;

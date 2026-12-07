@@ -29,6 +29,14 @@ import {
   recoveryPlan,
   type DlpPolicyDocument,
 } from './dlp-policy-preview.js';
+import {
+  DEFAULT_DLP_PACKAGES_DIRECTORY,
+  DLP_INSTALLER_MEDIA_TYPE,
+  DLP_PACKAGE_PLATFORMS,
+  type DlpPackagePlatform,
+  dlpInstallerFileName,
+  dlpInstallerKind,
+} from './dlp-packages.controller.js';
 import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
@@ -64,15 +72,8 @@ const WINDOWS_SID = /^S-1-(?:\d+-){1,14}\d+$/iu;
 const MAX_HOSTNAME = /^[A-Za-z0-9_.-]{1,128}$/u;
 const AGENT_ID = /^[A-Za-z0-9_.-]{1,16}$/u;
 const POLICY_VERSION = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]{1,32})?$/u;
-const INSTALLER_PLATFORMS = new Set([
-  'windows-x64',
-  'windows-arm64',
-  'macos-x64',
-  'macos-arm64',
-  'linux-x64',
-  'linux-arm64',
-]);
-const INSTALLER_DIR = '/app/ferrispector-packages';
+const INSTALLER_PLATFORMS = new Set<string>(DLP_PACKAGE_PLATFORMS);
+const INSTALLER_DIR = DEFAULT_DLP_PACKAGES_DIRECTORY;
 const USB_ENGINES = ['windows-local', 'defender'] as const;
 const USB_ACCESS_MODES = ['read-only', 'block'] as const;
 type DlpUsbEngine = (typeof USB_ENGINES)[number];
@@ -606,7 +607,8 @@ export class DlpPolicyController {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure');
     if (!INSTALLER_PLATFORMS.has(platform))
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    const filename = `RabbitDLP-${platform}.zip`;
+    // Siempre el instalador gráfico (.exe, .pkg o .run), nunca el ZIP del paquete.
+    const filename = dlpInstallerFileName(platform as DlpPackagePlatform);
     let bytes: Buffer;
     try {
       bytes = await readFile(join(INSTALLER_DIR, filename));
@@ -625,7 +627,7 @@ export class DlpPolicyController {
       },
     );
     return new StreamableFile(bytes, {
-      type: 'application/zip',
+      type: DLP_INSTALLER_MEDIA_TYPE[dlpInstallerKind(platform as DlpPackagePlatform)],
       disposition: `attachment; filename="${filename}"`,
       length: bytes.byteLength,
     });
