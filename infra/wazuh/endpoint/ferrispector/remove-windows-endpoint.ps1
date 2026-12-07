@@ -3,6 +3,14 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
+# Retira RabbitDLP instalado con el asistente EXE (lo ejecuta su desinstalador) o con el ZIP
+# (copia local en %ProgramData%\B89\RabbitDLP\remove-windows-endpoint.ps1). Quita la tarea y la
+# entrada localfile de Wazuh, conserva el agente Wazuh conectado y preserva la cuarentena.
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  throw 'Ejecuta la retirada de RabbitDLP desde PowerShell como administrador; no se modificó el equipo.'
+}
+
 $dataRoot = Join-Path $env:ProgramData 'B89\Ferrispector'
 $restoreToolsRoot = Join-Path $env:ProgramData 'B89\RabbitDLP'
 $usbStatePath = Join-Path $dataRoot 'usb-device-control-state.json'
@@ -69,6 +77,15 @@ if (${env:ProgramFiles(x86)}) {
 }
 foreach ($path in $programRoots) {
   if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+}
+
+# ZIP channel: nothing else removes the engine releases created by the install script. The EXE
+# uninstaller deletes its own {app} files afterwards; an empty root is removed here.
+$zipInstallRoot = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'B89\RabbitDLP'
+$zipReleases = Join-Path $zipInstallRoot 'releases'
+if (Test-Path -LiteralPath $zipReleases) { Remove-Item -LiteralPath $zipReleases -Recurse -Force }
+if ((Test-Path -LiteralPath $zipInstallRoot) -and -not (Get-ChildItem -LiteralPath $zipInstallRoot -Force | Select-Object -First 1)) {
+  Remove-Item -LiteralPath $zipInstallRoot -Force
 }
 
 if (Test-Path -LiteralPath $dataRoot) {

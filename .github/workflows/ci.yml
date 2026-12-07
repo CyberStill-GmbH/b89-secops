@@ -184,6 +184,12 @@ jobs:
           python3 -m py_compile wazuh/azure-release/assemble_release.py wazuh/azure-release/verify_wazuh_credentials_tar.py
           python3 -m py_compile infra/wazuh/teams/apply_teams_workflow.py
           bash -n wazuh/azure-release/install.sh
+      - name: RabbitDLP package manifest contract (offline, synthetic engine and rules)
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_*.py' -v
+          bash -n infra/wazuh/endpoint/ferrispector/install-unix-endpoint.sh
+          bash -n infra/wazuh/endpoint/ferrispector/build-unix-package.sh
 
   entrypoints:
     runs-on: ubuntu-24.04

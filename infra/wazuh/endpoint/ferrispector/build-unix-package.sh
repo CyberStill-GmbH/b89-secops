@@ -13,7 +13,8 @@ elif command -v sha256sum >/dev/null 2>&1; then
 else
   echo "Se requiere shasum o sha256sum." >&2; exit 1
 fi
-case "$(uname -s)" in Darwin) OS=apple-darwin ;; Linux) OS=unknown-linux-gnu ;; *) echo "El builder se ejecuta en macOS o Linux." >&2; exit 1 ;; esac
+# OS nombra el triple de YARA-X; PACKAGE_OS es el identificador canónico del manifiesto.
+case "$(uname -s)" in Darwin) OS=apple-darwin; PACKAGE_OS=macos ;; Linux) OS=unknown-linux-gnu; PACKAGE_OS=linux ;; *) echo "El builder se ejecuta en macOS o Linux." >&2; exit 1 ;; esac
 case "$ARCH" in arm64) TARGET=aarch64 ;; x64) TARGET=x86_64 ;; esac
 case "$(uname -m)-$TARGET" in aarch64-aarch64|arm64-aarch64|x86_64-x86_64|amd64-x86_64) ;; *) echo "La arquitectura del paquete debe coincidir con la máquina que ejecuta el builder." >&2; exit 1 ;; esac
 ASSET="yara-x-v$VERSION-$TARGET-$OS.tar.gz"
@@ -47,20 +48,27 @@ install -m 0644 "$ROOT/README.md" "$STAGE/README.md"
 install -m 0644 "$ROOT/policy/README.md" "$STAGE/policy/README.md"
 install -m 0644 "$ROOT/ferrispector.py" "$STAGE/ferrispector.py"
 install -m 0755 "$ROOT/install-unix-endpoint.sh" "$STAGE/install-unix-endpoint.sh"
+install -m 0644 "$ROOT/package_contract.py" "$STAGE/package_contract.py"
 ENGINE_SHA="$(sha_file "$STAGE/bin/yr")"
 RULES_SHA="$(sha_file "$STAGE/policy/dlp-rules.yarc")"
-python3 - "$STAGE/manifest.json" "$VERSION" "$OS" "$ARCH" "$URL" "$EXPECTED" "$ENGINE_SHA" "$RULES_SHA" <<'PY'
+POLICY_SHA="$(sha_file "$ROOT/policy/starter-credentials.yar")"
+CATALOG_SHA="$(sha_file "$STAGE/policy/fingerprints.sha256")"
+# Mismo esquema que build-release-packages.py (package_contract.py).
+python3 - "$ROOT" "$STAGE/manifest.json" "$PACKAGE_OS" "$ARCH" "$URL" "$EXPECTED" "$ENGINE_SHA" "$RULES_SHA" "$POLICY_SHA" "$CATALOG_SHA" <<'PY'
 import json, sys
-path, version, target, arch, url, archive_sha, engine_sha, rules_sha = sys.argv[1:]
+sys.path.insert(0, sys.argv[1])
+import package_contract as contract
+path, os_name, arch, url, archive_sha, engine_sha, rules_sha, policy_sha, catalog_sha = sys.argv[2:]
+manifest = contract.package_manifest(
+    os_name=os_name, architecture=arch, policy_name="approved-dlp-rules", policy_version="1.0.0",
+    policy_source_sha256=policy_sha, fingerprint_catalog_sha256=catalog_sha, source_url=url,
+    source_archive_sha256=archive_sha, engine_binary_sha256=engine_sha, rules_sha256=rules_sha)
 with open(path, "w", encoding="utf-8") as stream:
-    json.dump({"product":"RabbitDLP", "engine":"YARA-X CLI", "engineVersion":version,
-               "platform":target, "architecture":arch, "policyName":"approved-dlp-rules",
-               "policyVersion":"1.0.0", "rulesSha256":rules_sha, "sourceUrl":url,
-               "sourceArchiveSha256":archive_sha, "engineBinarySha256":engine_sha,
-               "licenseNotice":"THIRD-PARTY-NOTICES.txt",
-               "installMode":"detection, exact-fingerprint quarantine and optional Defender device control; monitored roots are operator supplied"}, stream, indent=2)
+    json.dump(manifest, stream, indent=2)
     stream.write("\n")
 PY
+# El paquete debe superar el mismo control que aplicará el instalador.
+python3 -I "$STAGE/package_contract.py" check "$STAGE" "$PACKAGE_OS" "$ARCH"
 OUT="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$OUT")"
 [ ! -e "$OUT" ] || { echo "El destino ya existe: $OUT" >&2; exit 1; }
 mkdir -p "$(dirname "$OUT")"

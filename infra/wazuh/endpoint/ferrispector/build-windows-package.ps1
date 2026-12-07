@@ -9,6 +9,9 @@ param(
   [ValidatePattern('^\d+\.\d+\.\d+$')]
   [string] $PolicyVersion = '1.0.0',
 
+  [ValidatePattern('^\d+\.\d+\.\d+$')]
+  [string] $ProductVersion = '1.1.0',
+
   [Parameter(Mandatory = $true)]
   [string] $OutputPath
 )
@@ -123,6 +126,10 @@ try {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-device-control.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-quarantine.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'restore-quarantined-file.ps1') -Destination $stagePath
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-package-contract.ps1') -Destination $stagePath
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'remove-windows-endpoint.ps1') -Destination $stagePath
+  $diagnoseScript = Join-Path $PSScriptRoot 'diagnose-windows-endpoint.ps1'
+  if (Test-Path -LiteralPath $diagnoseScript -PathType Leaf) { Copy-Item -LiteralPath $diagnoseScript -Destination $stagePath }
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $stagePath
 
   # Windows PowerShell 5.1 reads a .ps1 without BOM as the ANSI code page: Spanish messages come
@@ -141,11 +148,16 @@ try {
   }
 
   $manifest = [ordered]@{
+    # Schema b89.rabbitdlp.package-manifest/1 (package_contract.py): same fields as the central builder.
+    manifestSchema = 'b89.rabbitdlp.package-manifest/1'
     product = 'RabbitDLP'
-    agent = 'Ferrispector'
+    productVersion = $ProductVersion
+    platform = "windows-$Architecture"
+    os = 'windows'
+    architecture = $Architecture
+    minimumOs = 'Windows 10 22H2 / Windows Server 2019 o posterior, PowerShell 5.1'
     engine = 'YARA-X CLI'
     engineVersion = $Version
-    architecture = $Architecture
     policyName = [IO.Path]::GetFileNameWithoutExtension($RulesPath)
     policyVersion = $PolicyVersion
     policySourceSha256 = $policySourceSha256

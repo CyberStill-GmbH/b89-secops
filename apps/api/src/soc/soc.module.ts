@@ -24,10 +24,14 @@ import { RiskController } from './risk.controller.js';
 import { LocalAuthController } from './local-auth.controller.js';
 import { NotificationChannelsController } from './notification-channels.controller.js';
 import { DlpPolicyController } from './dlp-policy.controller.js';
+import { DlpPackagesController } from './dlp-packages.controller.js';
 import { AllowlistController } from './allowlist.controller.js';
 import { CloudflareIpReviewController } from './cloudflare-ip-review.controller.js';
 import { CloudflareBlocksController } from './cloudflare-blocks.controller.js';
-import { CloudflareNightContainmentController, CLOUDFLARE_NIGHT_CONTAINMENT } from './cloudflare-night-containment.controller.js';
+import {
+  CloudflareNightContainmentController,
+  CLOUDFLARE_NIGHT_CONTAINMENT,
+} from './cloudflare-night-containment.controller.js';
 import { CloudflareNightContainmentViewController } from './cloudflare-night-containment-view.controller.js';
 import { OperationsController } from './operations.controller.js';
 import { SocController } from './soc.controller.js';
@@ -47,6 +51,7 @@ export class SocModule {
         // Antes que OperationsController: `notifications/channels` no debe caer en `notifications/:id`.
         NotificationChannelsController,
         DlpPolicyController,
+        DlpPackagesController,
         AllowlistController,
         CloudflareIpReviewController,
         CloudflareBlocksController,
@@ -74,7 +79,12 @@ export class SocModule {
       providers: [
         { provide: SECOPS_RUNTIME, useValue: runtime },
         ...(runtime.cloudflareNightContainment
-          ? [{ provide: CLOUDFLARE_NIGHT_CONTAINMENT, useValue: runtime.cloudflareNightContainment }]
+          ? [
+              {
+                provide: CLOUDFLARE_NIGHT_CONTAINMENT,
+                useValue: runtime.cloudflareNightContainment,
+              },
+            ]
           : []),
       ],
     };

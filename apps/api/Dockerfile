@@ -37,10 +37,13 @@ RUN pnpm --filter '@b89/api...' run build \
     && node scripts/docker/prune-deploy.mjs /runtime
 
 # The dashboard can download verified, platform-specific Ferrispector packages from the
-# capability-checked DLP API. Every upstream YARA-X archive is pinned by SHA-256.
+# capability-checked DLP API. Every upstream YARA-X archive is pinned by SHA-256. The builder
+# checks each ZIP with the installer contract and writes release-manifest.json plus a CycloneDX
+# SBOM; B89_BUILD_COMMIT ties that manifest to the source commit (.git is not in the context).
+ARG B89_BUILD_COMMIT=unknown
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates python3 \
-    && python3 infra/wazuh/endpoint/ferrispector/build-release-packages.py /tmp/ferrispector-packages \
+    && B89_BUILD_COMMIT="$B89_BUILD_COMMIT" python3 infra/wazuh/endpoint/ferrispector/build-release-packages.py /tmp/ferrispector-packages \
     && apt-get purge -y python3 \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*

@@ -1,23 +1,55 @@
 #!/usr/bin/env python3
-"""Build reproducible, integrity-checked RabbitDLP endpoint ZIPs for supported platforms."""
+"""Build reproducible, integrity-checked RabbitDLP endpoint ZIPs for supported platforms.
+
+Every package carries a ``manifest.json`` in the shared schema of ``package_contract.py``
+and is checked with the installer's own contract before it is published. The output
+directory then holds, per platform:
+
+* ``RabbitDLP-<version>-<os>-<arch>-<sha12>.zip`` (+ ``.sha256``): immutable name bound to
+  the package digest;
+* ``RabbitDLP-<os>-<arch>.zip`` (+ ``.sha256``): stable alias kept for the existing API
+  download route, only for packages that passed the contract;
+
+and, for the whole release, ``release-manifest.json`` (commit, builder, versions, minimum
+OS, per-component hashes, contract result and signing state) and ``rabbitdlp-sbom.cdx.json``
+(CycloneDX 1.5).
+
+Signing: when ``RABBITDLP_SIGNING_HOOK`` names an executable (``.py`` runs with this Python),
+it is called as ``HOOK authenticode FILE`` for each B89 Windows script (sign in place) and
+``HOOK detached FILE`` for the release manifest (write ``FILE.sig``). The hook reads its own
+certificate configuration (for example ``RABBITDLP_SIGNING_CERT``) from the environment.
+Without a hook the release manifest records ``"signed": false``; a failing hook fails the build.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import os
 import pathlib
+import platform as host_platform
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import urllib.request
+import uuid
 import zipfile
+from typing import Any, Mapping
 
-
-VERSION = "1.24.0"
 ROOT = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import package_contract as contract  # noqa: E402
+
+VERSION = contract.ENGINE_VERSION
+RELEASE_MANIFEST_SCHEMA = "b89.rabbitdlp.release-manifest/1"
+RELEASE_MANIFEST = "release-manifest.json"
+SBOM_FILE = "rabbitdlp-sbom.cdx.json"
+POLICY_NAME = "approved-dlp-rules"
+POLICY_VERSION = "1.0.0"
+ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ASSETS = {
     "windows-x64": ("yara-x-v1.24.0-x86_64-pc-windows-msvc.zip", "8b68b49e051b2d2787a74df5588fcf65d41bd21b27689061fd16a80516cb9336", "windows"),
     "windows-arm64": ("yara-x-v1.24.0-aarch64-pc-windows-msvc.zip", "aa1a8986ac7b06f33a8f0941ca1482acf31eb1b158c7f9a517ec940fffa84311", "windows"),
@@ -26,6 +58,20 @@ ASSETS = {
     "linux-x64": ("yara-x-v1.24.0-x86_64-unknown-linux-gnu.tar.gz", "b98628160a5dcbb6afcbba6886b0f4a275df930923ae3bb3553d83115744fb29", "unix"),
     "linux-arm64": ("yara-x-v1.24.0-aarch64-unknown-linux-gnu.tar.gz", "65ec287b7acb8fd815fe2ff4097f35937abeefe93427f49f68686e1394acecd8", "unix"),
 }
+# B89-authored Windows scripts shipped in the ZIP; these are what the signing hook signs.
+WINDOWS_SCRIPTS = (
+    "ferrispector.ps1",
+    "install-windows-endpoint.ps1",
+    "rabbitdlp-device-control.ps1",
+    "rabbitdlp-quarantine.ps1",
+    "restore-quarantined-file.ps1",
+    "rabbitdlp-package-contract.ps1",
+    "remove-windows-endpoint.ps1",
+)
+# Shipped (and signed) when present in the checkout: added by the agent-health work.
+OPTIONAL_WINDOWS_SCRIPTS = ("diagnose-windows-endpoint.ps1",)
+UNIX_FILES = ("README.md", "policy/README.md", "ferrispector.py", "install-unix-endpoint.sh", "package_contract.py")
+EXECUTABLE_ENTRIES = {"bin/yr", "install-unix-endpoint.sh"}
 
 
 def sha256(data: bytes) -> str:
@@ -69,9 +115,13 @@ def compile_policy(source: pathlib.Path, compiler: pathlib.Path, output: pathlib
     subprocess.run([str(compiler), "compile", str(source), "--output", str(output)], check=True)
 
 
-def build_package(platform: str, expected: str, kind: str,
-                  binary: pathlib.Path, compiled_policy: pathlib.Path,
-                  policy_sha: str, catalog_sha: str, output: pathlib.Path) -> None:
+def windows_scripts() -> tuple[str, ...]:
+    return WINDOWS_SCRIPTS + tuple(name for name in OPTIONAL_WINDOWS_SCRIPTS if (ROOT / name).is_file())
+
+
+def package_files(kind: str, binary: pathlib.Path, compiled_policy: pathlib.Path,
+                  sources: Mapping[str, pathlib.Path] | None = None) -> dict[str, pathlib.Path]:
+    """Archive path -> source file. ``sources`` replaces repository files (e.g. signed scripts)."""
     is_windows = kind == "windows"
     files: dict[str, pathlib.Path] = {
         "bin/yr.exe" if is_windows else "bin/yr": binary,
@@ -79,44 +129,275 @@ def build_package(platform: str, expected: str, kind: str,
         "policy/fingerprints.sha256": ROOT / "policy" / "fingerprints.sha256",
         "THIRD-PARTY-NOTICES.txt": ROOT / "THIRD-PARTY-NOTICES.txt",
     }
-    if is_windows:
-        files["ferrispector.ps1"] = ROOT / "ferrispector.ps1"
-        files["install-windows-endpoint.ps1"] = ROOT / "install-windows-endpoint.ps1"
-        files["rabbitdlp-device-control.ps1"] = ROOT / "rabbitdlp-device-control.ps1"
-        files["rabbitdlp-quarantine.ps1"] = ROOT / "rabbitdlp-quarantine.ps1"
-        files["restore-quarantined-file.ps1"] = ROOT / "restore-quarantined-file.ps1"
-    else:
-        files["README.md"] = ROOT / "README.md"
-        files["policy/README.md"] = ROOT / "policy" / "README.md"
-        files["ferrispector.py"] = ROOT / "ferrispector.py"
-        files["install-unix-endpoint.sh"] = ROOT / "install-unix-endpoint.sh"
+    for name in windows_scripts() if is_windows else UNIX_FILES:
+        files[name] = ROOT / name
+    for name, path in (sources or {}).items():
+        if name in files:
+            files[name] = path
+    return files
 
-    manifest = {
-        "product": "RabbitDLP",
-        "engine": "YARA-X CLI",
-        "engineVersion": VERSION,
-        "platform": platform.split("-", 1)[0],
-        "architecture": platform.split("-", 1)[1],
-        "policyName": "approved-dlp-rules",
-        "policyVersion": "1.0.0",
-        "policySourceSha256": policy_sha,
-        "fingerprintCatalogSha256": catalog_sha,
-        "sourceUrl": f"https://github.com/VirusTotal/yara-x/releases/download/v{VERSION}/{ASSETS[platform][0]}",
-        "sourceArchiveSha256": expected,
-        "engineBinarySha256": sha256(binary.read_bytes()),
-        "rulesSha256": sha256(compiled_policy.read_bytes()),
-        "licenseNotice": "THIRD-PARTY-NOTICES.txt",
-        "installMode": "detection, exact-fingerprint quarantine and optional Defender device control; monitored roots are operator supplied",
-    }
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for archive_name, path in files.items():
-            if not path.is_file():
-                raise RuntimeError(f"Missing package input: {path}")
-            archive.write(path, archive_name)
-        archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
-    output.with_suffix(output.suffix + ".sha256").write_text(
-        f"{sha256(output.read_bytes())}  {output.name}\n", encoding="ascii"
+
+def build_package(platform: str, expected: str, kind: str,
+                  binary: pathlib.Path, compiled_policy: pathlib.Path,
+                  policy_sha: str, catalog_sha: str, output: pathlib.Path, *,
+                  product_version: str = contract.PRODUCT_VERSION,
+                  sources: Mapping[str, pathlib.Path] | None = None) -> dict[str, Any]:
+    """Write one deterministic ZIP (fixed timestamps and modes) and return its manifest."""
+    os_name, architecture = contract.split_platform(platform)
+    files = package_files(kind, binary, compiled_policy, sources)
+    manifest = contract.package_manifest(
+        os_name=os_name,
+        architecture=architecture,
+        policy_name=POLICY_NAME,
+        policy_version=POLICY_VERSION,
+        policy_source_sha256=policy_sha,
+        fingerprint_catalog_sha256=catalog_sha,
+        source_url=f"https://github.com/VirusTotal/yara-x/releases/download/v{VERSION}/{ASSETS[platform][0]}",
+        source_archive_sha256=expected,
+        engine_binary_sha256=sha256(binary.read_bytes()),
+        rules_sha256=sha256(compiled_policy.read_bytes()),
+        product_version=product_version,
     )
+    entries: list[tuple[str, bytes]] = []
+    for archive_name, path in sorted(files.items()):
+        if not path.is_file():
+            raise RuntimeError(f"Missing package input: {path}")
+        entries.append((archive_name, path.read_bytes()))
+    entries.append(("manifest.json", (json.dumps(manifest, indent=2) + "\n").encode("utf-8")))
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for archive_name, data in entries:
+            info = zipfile.ZipInfo(archive_name, ZIP_TIMESTAMP)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3  # Unix, so unzip honours the mode bits below.
+            mode = 0o755 if archive_name in EXECUTABLE_ENTRIES else 0o644
+            info.external_attr = (0o100000 | mode) << 16
+            archive.writestr(info, data)
+    write_checksum(output)
+    return manifest
+
+
+def write_checksum(path: pathlib.Path) -> str:
+    digest = sha256(path.read_bytes())
+    path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii")
+    return digest
+
+
+def verify_package(path: pathlib.Path, platform: str) -> tuple[list[str], dict[str, str]]:
+    """Apply the installer's contract to the built ZIP; return (errors, component hashes)."""
+    os_name, architecture = contract.split_platform(platform)
+    components: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="b89-rabbitdlp-verify-") as temporary:
+        directory = pathlib.Path(temporary)
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                components[item.filename] = sha256(archive.read(item))
+            archive.extractall(directory)
+        try:
+            contract.check_extracted_package(directory, os_name, architecture)
+        except contract.ContractError as error:
+            return [str(error)], components
+    return [], components
+
+
+def source_commit() -> str:
+    explicit = os.environ.get("B89_BUILD_COMMIT", "").strip()
+    if explicit:
+        return explicit
+    try:
+        result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                capture_output=True, text=True, check=True, timeout=10)
+        return result.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def run_signing_hook(hook: str, mode: str, path: pathlib.Path) -> None:
+    command = [sys.executable, hook] if hook.endswith(".py") else [hook]
+    subprocess.run([*command, mode, str(path)], check=True, timeout=300)
+
+
+def sign_windows_scripts(hook: str | None, directory: pathlib.Path) -> dict[str, pathlib.Path]:
+    """Copy and Authenticode-sign the Windows scripts through the hook; {} when unsigned."""
+    if not hook:
+        return {}
+    directory.mkdir(parents=True, exist_ok=True)
+    signed: dict[str, pathlib.Path] = {}
+    for name in windows_scripts():
+        target = directory / name
+        shutil.copyfile(ROOT / name, target)
+        run_signing_hook(hook, "authenticode", target)
+        if b"# SIG # Begin signature block" not in target.read_bytes():
+            raise RuntimeError(f"The signing hook did not add an Authenticode block to {name}.")
+        signed[name] = target
+    return signed
+
+
+def build_sbom(product_version: str, release_digest: str, packages: list[dict[str, Any]]) -> dict[str, Any]:
+    components: list[dict[str, Any]] = []
+    for package in packages:
+        name, archive_sha, _ = ASSETS[package["platform"]]
+        components.append({
+            "type": "application",
+            "bom-ref": f"yara-x-cli@{VERSION}:{package['platform']}",
+            "name": "yara-x-cli",
+            "version": VERSION,
+            "supplier": {"name": "The YARA-X Authors (VirusTotal)"},
+            "licenses": [{"license": {"id": "BSD-3-Clause"}}],
+            "purl": f"pkg:github/VirusTotal/yara-x@v{VERSION}",
+            "hashes": [{"alg": "SHA-256", "content": archive_sha}],
+            "externalReferences": [{"type": "distribution", "url": f"https://github.com/VirusTotal/yara-x/releases/download/v{VERSION}/{name}"}],
+            "properties": [
+                {"name": "b89:platform", "value": package["platform"]},
+                {"name": "b89:engineBinarySha256", "value": package["manifest"]["engineBinarySha256"]},
+            ],
+        })
+    own: dict[str, str] = {}
+    for package in packages:
+        for archive_name, digest in package["components"].items():
+            if archive_name.startswith("bin/") or archive_name == "manifest.json":
+                continue
+            own.setdefault(archive_name, digest)
+    for archive_name, digest in sorted(own.items()):
+        entry: dict[str, Any] = {
+            "type": "file",
+            "bom-ref": f"rabbitdlp:{archive_name}",
+            "name": archive_name,
+            "supplier": {"name": "B89"},
+            "hashes": [{"alg": "SHA-256", "content": digest}],
+        }
+        if archive_name.endswith((".ps1", ".py", ".sh", ".md")):
+            entry["licenses"] = [{"license": {"id": "MIT"}}]
+        components.append(entry)
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, 'b89-rabbitdlp:' + release_digest)}",
+        "version": 1,
+        "metadata": {
+            "component": {
+                "type": "application",
+                "bom-ref": "rabbitdlp",
+                "name": "RabbitDLP",
+                "version": product_version,
+                "supplier": {"name": "B89"},
+            },
+            "tools": {"components": [{
+                "type": "application",
+                "name": "build-release-packages.py",
+                "hashes": [{"alg": "SHA-256", "content": sha256(pathlib.Path(__file__).read_bytes())}],
+            }]},
+        },
+        "components": components,
+    }
+
+
+def link_or_copy(source: pathlib.Path, target: pathlib.Path) -> None:
+    if target.exists():
+        target.unlink()
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
+def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], compiled_policy: pathlib.Path,
+                  policy_sha: str, catalog_sha: str, *, product_version: str = contract.PRODUCT_VERSION,
+                  signing_hook: str | None = None) -> dict[str, Any]:
+    """Build every platform in ``engines`` and write the release manifest and SBOM."""
+    output.mkdir(parents=True, exist_ok=True)
+    packages: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="b89-rabbitdlp-release-") as temporary:
+        scratch = pathlib.Path(temporary)
+        signed_scripts = sign_windows_scripts(signing_hook, scratch / "signed")
+        for platform, (_, expected, kind) in ASSETS.items():
+            if platform not in engines:
+                continue
+            staging = scratch / f"RabbitDLP-{platform}.zip"
+            manifest = build_package(platform, expected, kind, engines[platform], compiled_policy,
+                                     policy_sha, catalog_sha, staging, product_version=product_version,
+                                     sources=signed_scripts if kind == "windows" else None)
+            digest = sha256(staging.read_bytes())
+            versioned = output / f"RabbitDLP-{product_version}-{platform}-{digest[:12]}.zip"
+            shutil.copyfile(staging, versioned)
+            write_checksum(versioned)
+            errors, components = verify_package(versioned, platform)
+            alias = output / f"RabbitDLP-{platform}.zip"
+            if errors:
+                # Never leave a stale alias that the download route would keep serving.
+                for stale in (alias, alias.with_name(alias.name + ".sha256")):
+                    if stale.exists():
+                        stale.unlink()
+            else:
+                link_or_copy(versioned, alias)
+                write_checksum(alias)
+            packages.append({
+                "platform": platform,
+                "os": manifest["os"],
+                "architecture": manifest["architecture"],
+                "file": versioned.name,
+                "alias": None if errors else alias.name,
+                "sha256": digest,
+                "size": versioned.stat().st_size,
+                "buildId": digest[:12],
+                "minimumOs": {"description": manifest["minimumOs"], "verified": False},
+                "accepted": not errors,
+                "contractErrors": errors,
+                "manifestSha256": components["manifest.json"],
+                "windowsScriptsSigned": bool(signed_scripts) if kind == "windows" else None,
+                "components": components,
+                "manifest": manifest,
+            })
+            print(f"Built {versioned.name} sha256={digest} accepted={not errors}")
+
+    release_digest = sha256("".join(f"{item['platform']} {item['sha256']}\n" for item in packages).encode("ascii"))
+    sbom_path = output / SBOM_FILE
+    sbom_path.write_text(json.dumps(build_sbom(product_version, release_digest, packages), indent=2) + "\n", encoding="utf-8")
+    commit = source_commit()
+    release = {
+        "releaseManifestSchema": RELEASE_MANIFEST_SCHEMA,
+        "packageManifestSchema": contract.MANIFEST_SCHEMA,
+        "product": contract.PRODUCT,
+        "productVersion": product_version,
+        "releaseId": f"{product_version}+{commit[:12] if commit != 'unknown' else 'nocommit'}.{release_digest[:12]}",
+        "releaseDigest": release_digest,
+        "source": {"repository": "b89-secops", "commit": commit},
+        "builder": {
+            "name": "infra/wazuh/endpoint/ferrispector/build-release-packages.py",
+            "sha256": sha256(pathlib.Path(__file__).read_bytes()),
+            "contractSha256": sha256((ROOT / "package_contract.py").read_bytes()),
+            "python": host_platform.python_version(),
+            "host": f"{host_platform.system()}-{host_platform.machine()}",
+        },
+        "engine": {"name": contract.ENGINE, "version": VERSION},
+        "policy": {
+            "name": POLICY_NAME,
+            "version": POLICY_VERSION,
+            "sourceSha256": policy_sha,
+            "fingerprintCatalogSha256": catalog_sha,
+            "rulesSha256": sha256(compiled_policy.read_bytes()),
+        },
+        "sbom": {"file": SBOM_FILE, "format": "CycloneDX 1.5", "sha256": sha256(sbom_path.read_bytes())},
+        "packages": [{key: value for key, value in item.items() if key != "manifest"} for item in packages],
+        "signing": {
+            "signed": bool(signing_hook),
+            "method": "hook" if signing_hook else None,
+            "windowsScripts": sorted(signed_scripts) if signing_hook else [],
+            "releaseManifestSignature": f"{RELEASE_MANIFEST}.sig" if signing_hook else None,
+            "reason": None if signing_hook else
+            "No signing identity configured (RABBITDLP_SIGNING_HOOK unset); scripts and manifest are unsigned.",
+        },
+    }
+    release_path = output / RELEASE_MANIFEST
+    release_path.write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8")
+    write_checksum(release_path)
+    if signing_hook:
+        signature = release_path.with_name(release_path.name + ".sig")
+        if signature.exists():
+            signature.unlink()
+        run_signing_hook(signing_hook, "detached", release_path)
+        if not signature.is_file() or signature.stat().st_size == 0:
+            raise RuntimeError("The signing hook did not produce release-manifest.json.sig.")
+    return release
 
 
 def main() -> None:
@@ -128,6 +409,8 @@ def main() -> None:
     fingerprints = ROOT / "policy" / "fingerprints.sha256"
     policy_sha = sha256(source_policy.read_bytes())
     catalog_sha = sha256(fingerprints.read_bytes())
+    product_version = os.environ.get("RABBITDLP_VERSION", "").strip() or contract.PRODUCT_VERSION
+    signing_hook = os.environ.get("RABBITDLP_SIGNING_HOOK", "").strip() or None
     with tempfile.TemporaryDirectory(prefix="b89-ferrispector-") as temporary:
         work = pathlib.Path(temporary)
         downloaded: dict[str, bytes] = {}
@@ -139,14 +422,20 @@ def main() -> None:
         compiled_policy = work / "dlp-rules.yarc"
         compile_policy(source_policy, compiler, compiled_policy)
 
-        for platform, (name, expected, kind) in ASSETS.items():
+        engines: dict[str, pathlib.Path] = {}
+        for platform, (name, _, kind) in ASSETS.items():
             suffix = ".exe" if kind == "windows" else ""
             binary = work / f"{platform}-yr{suffix}"
             binary_from_archive(name, downloaded[platform], kind, binary)
-            package = output / f"RabbitDLP-{platform}.zip"
-            build_package(platform, expected, kind, binary,
-                          compiled_policy, policy_sha, catalog_sha, package)
-            print(f"Built {package.name} sha256={sha256(package.read_bytes())}")
+            engines[platform] = binary
+        release = build_release(output, engines, compiled_policy, policy_sha, catalog_sha,
+                                product_version=product_version, signing_hook=signing_hook)
+    accepted = [item["platform"] for item in release["packages"] if item["accepted"]]
+    rejected = [item["platform"] for item in release["packages"] if not item["accepted"]]
+    print(f"Release {release['releaseId']}: accepted={','.join(accepted) or '-'} "
+          f"rejected={','.join(rejected) or '-'} signed={release['signing']['signed']}")
+    if not accepted:
+        raise SystemExit("No RabbitDLP package satisfied the manifest contract.")
 
 
 if __name__ == "__main__":
