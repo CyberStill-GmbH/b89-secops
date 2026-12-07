@@ -20,8 +20,8 @@ rules:
 mitre:
   - technique: T1595.003
     tactic: reconnaissance
-  - technique: T1190
-    tactic: initial-access
+  - technique: T1499
+    tactic: impact
   - technique: T1595
     tactic: reconnaissance
 severity:

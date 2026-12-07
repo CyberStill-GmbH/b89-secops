@@ -855,6 +855,36 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ]
   },
   {
+   "id": "B89-DET-CF-003",
+   "title": "Escaneo de rutas sensibles e intentos de ataque en WAF",
+   "source": "cloudflare",
+   "useCase": "night-scan-containment",
+   "status": "testing",
+   "ruleIds": [
+    "101515",
+    "101516",
+    "101517",
+    "101518",
+    "101519",
+    "101520",
+    "101521"
+   ],
+   "mitre": [
+    "T1595.003",
+    "T1499",
+    "T1595"
+   ],
+   "priorityHint": "P2; el lease nocturno lo decide B89 Respond con su propia política",
+   "falsePositives": [
+    "Pentest/escáner con autorización vigente; mantener su IP en b89-authorized-scanners.",
+    "IPs de clientes, pagos, proveedores o administración; mantenerlas en b89-cloudflare-no-auto-block.",
+    "Etiqueta de regla WAF no concluyente; revisar evidencia y afinar el catálogo de firmas."
+   ],
+   "dataSources": [
+    "Cloudflare firewall events (acción, IP, host, ruta y descripción de regla)"
+   ]
+  },
+  {
    "id": "B89-TUNE-CF-001",
    "title": "Escáneres autorizados, automatización DNS y corroboración por zona crítica",
    "source": "cloudflare",
@@ -1027,6 +1057,27 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "dataSources": [
     "Ferrispector (latidos de control plane, policy_sync_error, scan_error y watch_root_unavailable) vía agente Wazuh"
+   ]
+  },
+  {
+   "id": "B89-DET-DLP-004",
+   "title": "DLP de endpoints · cobertura de escaneo y almacenamiento local de Ferrispector",
+   "source": "dlp",
+   "useCase": "dlp-agent-telemetry",
+   "status": "experimental",
+   "ruleIds": [
+    "101123",
+    "101124",
+    "101125"
+   ],
+   "mitre": [],
+   "priorityHint": "P4",
+   "falsePositives": [
+    "Un disco externo o una carpeta de red aprobada que se desconecta a propósito (portátil fuera de la oficina).",
+    "Archivos bloqueados por otro programa durante el ciclo; se revisan en el siguiente."
+   ],
+   "dataSources": [
+    "Ferrispector (eventos scan_summary y storage_health, solo contadores) vía agente Wazuh"
    ]
   },
   {
@@ -2762,6 +2813,51 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "dlp-endpoint"
    ]
   },
+  "101123": {
+   "id": "101123",
+   "level": 0,
+   "description": "B89 DLP: Ferrispector completó un ciclo de revisión en $(endpoint): $(files_examined) archivos revisados, $(files_failed) fallidos, $(roots_inaccessible) de $(roots_configured) carpetas inaccesibles.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health",
+    "b89_dlp_telemetry"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-004"
+   ]
+  },
+  "101124": {
+   "id": "101124",
+   "level": 6,
+   "description": "B89 DLP: cobertura incompleta en $(endpoint) ($(coverage_reason)): parte de las carpetas aprobadas quedó sin revisar en el último ciclo.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health",
+    "b89_dlp_telemetry"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-004"
+   ]
+  },
+  "101125": {
+   "id": "101125",
+   "level": 7,
+   "description": "B89 DLP: almacenamiento local degradado en $(endpoint) ($(storage_code)); la cuarentena o el registro de eventos pueden no completarse.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health",
+    "b89_dlp_telemetry"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-004"
+   ]
+  },
   "101200": {
    "id": "101200",
    "level": 0,
@@ -3804,7 +3900,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "groups": [
     "b89_http"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101516": {
    "id": "101516",
@@ -3817,7 +3916,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_http",
     "b89_web_probe"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101517": {
    "id": "101517",
@@ -3831,7 +3933,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_web_probe",
     "b89_attack"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101518": {
    "id": "101518",
@@ -3841,7 +3946,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "groups": [
     "b89_http"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101519": {
    "id": "101519",
@@ -3854,7 +3962,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_http",
     "b89_attack"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101520": {
    "id": "101520",
@@ -3864,7 +3975,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "groups": [
     "b89_http"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101521": {
    "id": "101521",
@@ -3877,7 +3991,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_http",
     "b89_availability"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ]
   },
   "101522": {
    "id": "101522",
