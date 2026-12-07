@@ -11,6 +11,8 @@ automatizadas), **sin verificar** (existe en el repositorio, no probado contra e
 
 ## Empezar aquí
 
+- [RabbitDLP en B89](rabbit-dlp/README.md) reúne la revisión de consola, detecciones y paquetes de endpoint, con criterios para decidir el paso de piloto a producción.
+
 | Si eres… | Lee |
 | --- | --- |
 | Analista, líder SOC o auditor | [20 · Guía de usuario](20-guia-de-usuario.md) → [17 · Ingeniería de detección](17-ingenieria-de-deteccion.md) → [runbooks](detection-engineering/runbooks/README.md) |
