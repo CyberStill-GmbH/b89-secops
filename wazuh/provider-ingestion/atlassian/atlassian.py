@@ -346,12 +346,31 @@ def jira_event(record: dict, site: str, now: str) -> dict:
     })
 
 
+CLOUD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def jira_api_base(base: str, config: dict, opener=None) -> str:
+    """REST base for the site. Scoped API tokens only authenticate through the platform gateway
+    (api.atlassian.com/ex/jira/<cloudId>), which classic tokens also accept; the site URL stays as
+    the fallback when the cloud id cannot be resolved."""
+    cloud_id = str(config.get("cloud_id") or "").strip().lower()
+    if not CLOUD_ID.fullmatch(cloud_id):
+        try:
+            status, payload = http_json("GET", base + "/_edge/tenant_info", {}, opener=opener)
+        except Exception:  # noqa: BLE001 - discovery is best effort
+            status, payload = 0, None
+        cloud_id = str((payload or {}).get("cloudId") or "").lower() if status == 200 and isinstance(payload, dict) else ""
+    if CLOUD_ID.fullmatch(cloud_id):
+        return f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/api/3"
+    return base + "/rest/api/3"
+
+
 def collect_jira(config: dict, state: dict, client: Atlassian | None = None) -> tuple[list[dict], dict]:
     base = str(config.get("base_url") or "").rstrip("/")
     if not JIRA_HOST.fullmatch(base):
         raise ProviderError("Jira URL must be https://<site>.atlassian.net", code="config_invalid")
     if client is None:
-        client = Atlassian(base + "/rest/api/3", read_secret(pathlib.Path(config["email_file"])),
+        client = Atlassian(jira_api_base(base, config), read_secret(pathlib.Path(config["email_file"])),
                            read_secret(pathlib.Path(config["token_file"])), "Jira")
     site = urllib.parse.urlparse(base).hostname or ""
     now_dt = utc_now()
@@ -390,9 +409,10 @@ def probe_jira(config: dict, opener=None) -> None:
     base = str(config.get("base_url") or "").rstrip("/")
     if not JIRA_HOST.fullmatch(base):
         raise ProviderError("Jira URL must be https://<site>.atlassian.net", code="config_invalid")
-    client = Atlassian(base + "/rest/api/3", read_secret(pathlib.Path(config["email_file"])),
+    client = Atlassian(jira_api_base(base, config, opener), read_secret(pathlib.Path(config["email_file"])),
                        read_secret(pathlib.Path(config["token_file"])), "Jira", opener=opener)
-    client.get("/myself")
+    # The audit log is what the collector reads (Jira admin); /myself needs a scope it never uses.
+    client.get("/auditing/record?limit=1")
 
 
 def scalar_cursor(state: dict) -> str | None:
