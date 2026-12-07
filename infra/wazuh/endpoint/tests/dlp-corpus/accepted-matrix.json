@@ -1,0 +1,689 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-07T16:38:02Z",
+  "corpus_version": "2026.12.07-1",
+  "corpus_sha256": "32fb504a526a25ea428badd2e664e6c60e46155f471cb60a0a39a229571b79db",
+  "rules_sha256": "b8a0cc86bbc2bf767874573dbc9cb9d442dd160805f1f3d75596f293b0ee2ed4",
+  "engine": {
+    "name": "yara-x-python",
+    "version": "1.25.0"
+  },
+  "platform": {
+    "system": "Windows",
+    "machine": "AMD64",
+    "python": "3.14.7"
+  },
+  "policy_defaults": {
+    "sources": {
+      "api": [
+        "B89_CRED_AZURE_STORAGE_KEY",
+        "B89_CRED_GITHUB_TOKEN",
+        "B89_CRED_GOOGLE_API_KEY",
+        "B89_CRED_OPENAI_API_KEY",
+        "B89_CRED_PRIVATE_KEY_PEM",
+        "B89_CRED_SLACK_TOKEN"
+      ],
+      "agent_python": [
+        "B89_CRED_AZURE_STORAGE_KEY",
+        "B89_CRED_GITHUB_TOKEN",
+        "B89_CRED_GOOGLE_API_KEY",
+        "B89_CRED_OPENAI_API_KEY",
+        "B89_CRED_PRIVATE_KEY_PEM",
+        "B89_CRED_SLACK_TOKEN"
+      ],
+      "agent_windows": [
+        "B89_CRED_AZURE_STORAGE_KEY",
+        "B89_CRED_GITHUB_TOKEN",
+        "B89_CRED_GOOGLE_API_KEY",
+        "B89_CRED_OPENAI_API_KEY",
+        "B89_CRED_PRIVATE_KEY_PEM",
+        "B89_CRED_SLACK_TOKEN"
+      ]
+    },
+    "pii_disabled": true,
+    "problems": []
+  },
+  "literal_guard": [],
+  "summary": {
+    "cases": 50,
+    "pass": 43,
+    "fail": 7,
+    "known_gaps": 7,
+    "unexpected": []
+  },
+  "rules": {
+    "B89_CRED_PRIVATE_KEY_PEM": {
+      "default_enabled": true,
+      "cases": 6,
+      "tp": 3,
+      "fn": 0,
+      "fp": 0,
+      "tn": 3,
+      "failing": [],
+      "known_gaps": []
+    },
+    "B89_CRED_GITHUB_TOKEN": {
+      "default_enabled": true,
+      "cases": 5,
+      "tp": 2,
+      "fn": 1,
+      "fp": 0,
+      "tn": 2,
+      "failing": [],
+      "known_gaps": [
+        "github-utf16-gap"
+      ]
+    },
+    "B89_CRED_SLACK_TOKEN": {
+      "default_enabled": true,
+      "cases": 3,
+      "tp": 1,
+      "fn": 0,
+      "fp": 0,
+      "tn": 2,
+      "failing": [],
+      "known_gaps": []
+    },
+    "B89_CRED_GOOGLE_API_KEY": {
+      "default_enabled": true,
+      "cases": 2,
+      "tp": 1,
+      "fn": 0,
+      "fp": 0,
+      "tn": 1,
+      "failing": [],
+      "known_gaps": []
+    },
+    "B89_CRED_AZURE_STORAGE_KEY": {
+      "default_enabled": true,
+      "cases": 3,
+      "tp": 1,
+      "fn": 0,
+      "fp": 0,
+      "tn": 2,
+      "failing": [],
+      "known_gaps": []
+    },
+    "B89_CRED_OPENAI_API_KEY": {
+      "default_enabled": true,
+      "cases": 4,
+      "tp": 2,
+      "fn": 0,
+      "fp": 1,
+      "tn": 1,
+      "failing": [],
+      "known_gaps": [
+        "openai-task-id-gap"
+      ]
+    },
+    "B89_CRED_AWS_ACCESS_KEY_PAIR": {
+      "default_enabled": false,
+      "cases": 3,
+      "tp": 1,
+      "fn": 0,
+      "fp": 0,
+      "tn": 2,
+      "failing": [],
+      "known_gaps": []
+    },
+    "B89_SECRET_DATABASE_CONNECTION": {
+      "default_enabled": false,
+      "cases": 5,
+      "tp": 2,
+      "fn": 0,
+      "fp": 1,
+      "tn": 2,
+      "failing": [],
+      "known_gaps": [
+        "db-template-gap"
+      ]
+    },
+    "B89_SECRET_CREDENTIAL_ASSIGNMENT": {
+      "default_enabled": false,
+      "cases": 3,
+      "tp": 1,
+      "fn": 0,
+      "fp": 1,
+      "tn": 1,
+      "failing": [],
+      "known_gaps": [
+        "assignment-distant-gap"
+      ]
+    },
+    "B89_PII_PERU_DNI_CONTEXTUAL": {
+      "default_enabled": false,
+      "cases": 6,
+      "tp": 3,
+      "fn": 0,
+      "fp": 1,
+      "tn": 2,
+      "failing": [],
+      "known_gaps": [
+        "dni-distant-label-gap"
+      ]
+    },
+    "B89_PII_PERU_RUC_CONTEXTUAL": {
+      "default_enabled": false,
+      "cases": 5,
+      "tp": 2,
+      "fn": 0,
+      "fp": 2,
+      "tn": 1,
+      "failing": [],
+      "known_gaps": [
+        "ruc-inside-word-gap",
+        "ruc-bad-check-digit-gap"
+      ]
+    },
+    "B89_DLP_EXACT_FILE_FINGERPRINT": {
+      "default_enabled": true,
+      "cases": 3,
+      "tp": 2,
+      "fn": 0,
+      "fp": 0,
+      "tn": 1,
+      "failing": [],
+      "known_gaps": []
+    }
+  },
+  "cases": {
+    "pem-rsa-pos": {
+      "rule": "B89_CRED_PRIVATE_KEY_PEM",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_PRIVATE_KEY_PEM"
+      ],
+      "observed": [
+        "B89_CRED_PRIVATE_KEY_PEM"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "pem-openssh-pos": {
+      "rule": "B89_CRED_PRIVATE_KEY_PEM",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_PRIVATE_KEY_PEM"
+      ],
+      "observed": [
+        "B89_CRED_PRIVATE_KEY_PEM"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "pem-training-allowed": {
+      "rule": "B89_CRED_PRIVATE_KEY_PEM",
+      "kind": "allowed",
+      "expected": [
+        "B89_CRED_PRIVATE_KEY_PEM"
+      ],
+      "observed": [
+        "B89_CRED_PRIVATE_KEY_PEM"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "pem-public-neg": {
+      "rule": "B89_CRED_PRIVATE_KEY_PEM",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "pem-certificate-neg": {
+      "rule": "B89_CRED_PRIVATE_KEY_PEM",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "pem-encrypted-boundary": {
+      "rule": "B89_CRED_PRIVATE_KEY_PEM",
+      "kind": "boundary",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "github-classic-pos": {
+      "rule": "B89_CRED_GITHUB_TOKEN",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_GITHUB_TOKEN"
+      ],
+      "observed": [
+        "B89_CRED_GITHUB_TOKEN"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "github-fine-grained-pos": {
+      "rule": "B89_CRED_GITHUB_TOKEN",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_GITHUB_TOKEN"
+      ],
+      "observed": [
+        "B89_CRED_GITHUB_TOKEN"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "github-placeholder-neg": {
+      "rule": "B89_CRED_GITHUB_TOKEN",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "github-docs-neg": {
+      "rule": "B89_CRED_GITHUB_TOKEN",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "github-utf16-gap": {
+      "rule": "B89_CRED_GITHUB_TOKEN",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_GITHUB_TOKEN"
+      ],
+      "observed": [],
+      "status": "fail",
+      "known_gap": "Las cadenas usan el modificador ascii: un archivo de texto UTF-16 no se detecta."
+    },
+    "slack-bot-pos": {
+      "rule": "B89_CRED_SLACK_TOKEN",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_SLACK_TOKEN"
+      ],
+      "observed": [
+        "B89_CRED_SLACK_TOKEN"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "slack-short-neg": {
+      "rule": "B89_CRED_SLACK_TOKEN",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "slack-docs-neg": {
+      "rule": "B89_CRED_SLACK_TOKEN",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "google-api-key-pos": {
+      "rule": "B89_CRED_GOOGLE_API_KEY",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_GOOGLE_API_KEY"
+      ],
+      "observed": [
+        "B89_CRED_GOOGLE_API_KEY"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "google-truncated-neg": {
+      "rule": "B89_CRED_GOOGLE_API_KEY",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "azure-storage-pos": {
+      "rule": "B89_CRED_AZURE_STORAGE_KEY",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_AZURE_STORAGE_KEY"
+      ],
+      "observed": [
+        "B89_CRED_AZURE_STORAGE_KEY"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "azure-placeholder-neg": {
+      "rule": "B89_CRED_AZURE_STORAGE_KEY",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "azure-sas-neg": {
+      "rule": "B89_CRED_AZURE_STORAGE_KEY",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "openai-project-pos": {
+      "rule": "B89_CRED_OPENAI_API_KEY",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_OPENAI_API_KEY"
+      ],
+      "observed": [
+        "B89_CRED_OPENAI_API_KEY"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "openai-legacy-pos": {
+      "rule": "B89_CRED_OPENAI_API_KEY",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_OPENAI_API_KEY"
+      ],
+      "observed": [
+        "B89_CRED_OPENAI_API_KEY"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "openai-short-neg": {
+      "rule": "B89_CRED_OPENAI_API_KEY",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "openai-task-id-gap": {
+      "rule": "B89_CRED_OPENAI_API_KEY",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [
+        "B89_CRED_OPENAI_API_KEY"
+      ],
+      "status": "fail",
+      "known_gap": "sk- sin límite de palabra: un identificador como task-<32 hex> coincide."
+    },
+    "aws-pair-pos": {
+      "rule": "B89_CRED_AWS_ACCESS_KEY_PAIR",
+      "kind": "positive",
+      "expected": [
+        "B89_CRED_AWS_ACCESS_KEY_PAIR"
+      ],
+      "observed": [
+        "B89_CRED_AWS_ACCESS_KEY_PAIR"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "aws-id-only-neg": {
+      "rule": "B89_CRED_AWS_ACCESS_KEY_PAIR",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "aws-secret-only-neg": {
+      "rule": "B89_CRED_AWS_ACCESS_KEY_PAIR",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "db-postgres-pos": {
+      "rule": "B89_SECRET_DATABASE_CONNECTION",
+      "kind": "positive",
+      "expected": [
+        "B89_SECRET_DATABASE_CONNECTION"
+      ],
+      "observed": [
+        "B89_SECRET_DATABASE_CONNECTION"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "db-mongodb-pos": {
+      "rule": "B89_SECRET_DATABASE_CONNECTION",
+      "kind": "positive",
+      "expected": [
+        "B89_SECRET_DATABASE_CONNECTION"
+      ],
+      "observed": [
+        "B89_SECRET_DATABASE_CONNECTION"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "db-no-password-neg": {
+      "rule": "B89_SECRET_DATABASE_CONNECTION",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "db-short-password-neg": {
+      "rule": "B89_SECRET_DATABASE_CONNECTION",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "db-template-gap": {
+      "rule": "B89_SECRET_DATABASE_CONNECTION",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [
+        "B89_SECRET_DATABASE_CONNECTION"
+      ],
+      "status": "fail",
+      "known_gap": "Una plantilla ${VARIABLE} se toma como contraseña."
+    },
+    "assignment-pos": {
+      "rule": "B89_SECRET_CREDENTIAL_ASSIGNMENT",
+      "kind": "positive",
+      "expected": [
+        "B89_SECRET_CREDENTIAL_ASSIGNMENT"
+      ],
+      "observed": [
+        "B89_SECRET_CREDENTIAL_ASSIGNMENT"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "assignment-masked-neg": {
+      "rule": "B89_SECRET_CREDENTIAL_ASSIGNMENT",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "assignment-distant-gap": {
+      "rule": "B89_SECRET_CREDENTIAL_ASSIGNMENT",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [
+        "B89_SECRET_CREDENTIAL_ASSIGNMENT"
+      ],
+      "status": "fail",
+      "known_gap": "Etiqueta y valor pueden estar en cualquier punto del archivo."
+    },
+    "dni-form-pos": {
+      "rule": "B89_PII_PERU_DNI_CONTEXTUAL",
+      "kind": "positive",
+      "expected": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "observed": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "dni-long-label-pos": {
+      "rule": "B89_PII_PERU_DNI_CONTEXTUAL",
+      "kind": "positive",
+      "expected": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "observed": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "dni-allowed-template": {
+      "rule": "B89_PII_PERU_DNI_CONTEXTUAL",
+      "kind": "allowed",
+      "expected": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "observed": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "dni-isolated-neg": {
+      "rule": "B89_PII_PERU_DNI_CONTEXTUAL",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "dni-nine-digits-neg": {
+      "rule": "B89_PII_PERU_DNI_CONTEXTUAL",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "dni-distant-label-gap": {
+      "rule": "B89_PII_PERU_DNI_CONTEXTUAL",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [
+        "B89_PII_PERU_DNI_CONTEXTUAL"
+      ],
+      "status": "fail",
+      "known_gap": "La etiqueta y el número no tienen que estar cerca: una etiqueta al inicio y un número de 8 dígitos al final coinciden."
+    },
+    "ruc-natural-pos": {
+      "rule": "B89_PII_PERU_RUC_CONTEXTUAL",
+      "kind": "positive",
+      "expected": [
+        "B89_PII_PERU_RUC_CONTEXTUAL"
+      ],
+      "observed": [
+        "B89_PII_PERU_RUC_CONTEXTUAL"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "ruc-company-pos": {
+      "rule": "B89_PII_PERU_RUC_CONTEXTUAL",
+      "kind": "positive",
+      "expected": [
+        "B89_PII_PERU_RUC_CONTEXTUAL"
+      ],
+      "observed": [
+        "B89_PII_PERU_RUC_CONTEXTUAL"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "ruc-isolated-neg": {
+      "rule": "B89_PII_PERU_RUC_CONTEXTUAL",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "ruc-inside-word-gap": {
+      "rule": "B89_PII_PERU_RUC_CONTEXTUAL",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [
+        "B89_PII_PERU_RUC_CONTEXTUAL"
+      ],
+      "status": "fail",
+      "known_gap": "La etiqueta RUC coincide dentro de palabras (estructura); un teléfono con código de país tiene 11 dígitos."
+    },
+    "ruc-bad-check-digit-gap": {
+      "rule": "B89_PII_PERU_RUC_CONTEXTUAL",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [
+        "B89_PII_PERU_RUC_CONTEXTUAL"
+      ],
+      "status": "fail",
+      "known_gap": "La regla no valida el dígito verificador del RUC."
+    },
+    "fingerprint-original": {
+      "rule": "B89_DLP_EXACT_FILE_FINGERPRINT",
+      "kind": "positive",
+      "expected": [
+        "B89_DLP_EXACT_FILE_FINGERPRINT"
+      ],
+      "observed": [
+        "B89_DLP_EXACT_FILE_FINGERPRINT"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "fingerprint-copy": {
+      "rule": "B89_DLP_EXACT_FILE_FINGERPRINT",
+      "kind": "positive",
+      "expected": [
+        "B89_DLP_EXACT_FILE_FINGERPRINT"
+      ],
+      "observed": [
+        "B89_DLP_EXACT_FILE_FINGERPRINT"
+      ],
+      "status": "pass",
+      "known_gap": null
+    },
+    "fingerprint-one-byte-neg": {
+      "rule": "B89_DLP_EXACT_FILE_FINGERPRINT",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "benign-notes": {
+      "rule": "none",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    },
+    "benign-amounts-csv": {
+      "rule": "none",
+      "kind": "hard_negative",
+      "expected": [],
+      "observed": [],
+      "status": "pass",
+      "known_gap": null
+    }
+  }
+}
