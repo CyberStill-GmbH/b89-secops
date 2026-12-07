@@ -117,6 +117,12 @@ export const NAV_PLACEMENT: Readonly<Record<string, NavPlacement>> = {
     title: 'Contención nocturna (SOAR)',
     tooltip: 'IPs que B89 bloquea de noche en Cloudflare, por qué y cuándo se liberan',
   },
+  'b89-atlassian': {
+    category: 'investigation',
+    order: 19.5,
+    title: 'Bitbucket y Jira',
+    tooltip: 'Postura del código (repos públicos, ramas sin protección, admins) y auditoría de Jira',
+  },
   'threat-hunting': { category: 'investigation', order: 20, title: 'Búsqueda de amenazas' },
   // OSD 2.19 registra `data-explorer` oculto y `discover` visible (redirige al primero): solo se
   // ve una entrada. Ambas llevan el mismo título por si un despliegue muestra la otra.

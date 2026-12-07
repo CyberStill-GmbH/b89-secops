@@ -1,0 +1,131 @@
+// «Bitbucket y Jira»: reutiliza la cadena, la gráfica y las listas de night_containment.scss;
+// aquí solo la disposición propia (filas, barra de protección, desglose y tablas).
+
+.b89AtlKpi--danger .b89Kpi__value {
+  color: $ouiColorDangerText;
+}
+
+.b89AtlKpi--ok .b89Kpi__value {
+  color: $ouiColorSuccessText;
+}
+
+.b89AtlRow {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: $ouiSize;
+
+  @media (max-width: 1000px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.b89AtlTriple {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: $ouiSize;
+
+  @media (max-width: 1200px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 700px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.b89AtlProtection__head {
+  display: flex;
+  align-items: baseline;
+  gap: $ouiSizeS;
+  margin-bottom: $ouiSizeS;
+  font-size: 13px;
+
+  strong {
+    font-size: 28px;
+    line-height: 1;
+  }
+}
+
+.b89AtlProtection__bar {
+  display: flex;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: $ouiColorLightestShade;
+
+  span {
+    flex-basis: 0;
+    min-width: 2px;
+  }
+}
+
+.b89AtlProtection__ok {
+  background: $ouiColorSuccess;
+}
+
+.b89AtlProtection__bad {
+  background: $ouiColorDanger;
+}
+
+.b89AtlChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $ouiSizeXS;
+}
+
+.b89AtlRules {
+  display: grid;
+  gap: $ouiSizeXS;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: grid;
+    grid-template-columns: auto 72px minmax(0, 1fr) 90px auto;
+    align-items: center;
+    gap: $ouiSizeS;
+    font-size: 13px;
+  }
+}
+
+.b89AtlRules__source {
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+}
+
+.b89AtlRules__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.b89AtlTable {
+  overflow-x: auto;
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  th {
+    padding: $ouiSizeS;
+    border-bottom: 1px solid $ouiBorderColor;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  td {
+    padding: $ouiSizeS;
+    border-bottom: 1px solid $ouiColorLightestShade;
+    vertical-align: top;
+  }
+
+  tbody tr:hover {
+    background: $ouiColorLightestShade;
+  }
+}

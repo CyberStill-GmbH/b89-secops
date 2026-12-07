@@ -70,7 +70,16 @@ export interface SourceDefinition {
   readonly id: string;
   readonly label: string;
   /** Proveedor del catálogo de servicios (tarjetas del Resumen) y de `providerOf` del analista. */
-  readonly provider: 'm365' | 'sharepoint' | 'bitdefender' | 'snyk' | 'cloudflare' | 'aws' | 'wazuh';
+  readonly provider:
+    | 'm365'
+    | 'sharepoint'
+    | 'bitdefender'
+    | 'snyk'
+    | 'cloudflare'
+    | 'aws'
+    | 'bitbucket'
+    | 'jira'
+    | 'wazuh';
   readonly heartbeatIds: readonly string[];
   /** Cadencia esperada del latido (timer del collector o intervalo del receptor). */
   readonly scheduleMs: number;
@@ -190,6 +199,28 @@ export const SOURCE_HEALTH_MODEL = Object.freeze({
       data: { kind: 'rule_group', value: 'snyk' },
       canaryRuleIds: ['102131'],
       // Un evento por cambio de issue: días sin cambios son normales.
+      quietAfterMs: 7 * DAY,
+    },
+    {
+      id: 'bitbucket',
+      label: 'Bitbucket · postura',
+      provider: 'bitbucket',
+      heartbeatIds: ['bitbucket'],
+      scheduleMs: 60 * MIN,
+      data: { kind: 'rule_group', value: 'bitbucket' },
+      canaryRuleIds: [],
+      // Cada corrida emite el resumen de postura (102031): sin eventos en 3 h algo falla.
+      quietAfterMs: 3 * HOUR,
+    },
+    {
+      id: 'jira',
+      label: 'Jira · auditoría',
+      provider: 'jira',
+      heartbeatIds: ['jira'],
+      scheduleMs: 10 * MIN,
+      data: { kind: 'rule_group', value: 'jira' },
+      canaryRuleIds: [],
+      // Un evento por registro de auditoría: días sin cambios administrativos son normales.
       quietAfterMs: 7 * DAY,
     },
     {

@@ -53,6 +53,8 @@
     "T1087.004": {"name": "Account Discovery: Cloud Account", "tactics": ["discovery"]},
     "T1090.003": {"name": "Proxy: Multi-hop Proxy", "tactics": ["command-and-control"]},
     "T1098": {"name": "Account Manipulation", "tactics": ["persistence", "privilege-escalation"]},
+    "T1176": {"name": "Software Extensions", "tactics": ["persistence"]},
+    "T1195.002": {"name": "Supply Chain Compromise: Compromise Software Supply Chain", "tactics": ["initial-access"]},
     "T1098.001": {"name": "Account Manipulation: Additional Cloud Credentials", "tactics": ["persistence", "privilege-escalation"]},
     "T1098.002": {"name": "Account Manipulation: Additional Email Delegate Permissions", "tactics": ["persistence", "privilege-escalation"]},
     "T1098.003": {"name": "Account Manipulation: Additional Cloud Roles", "tactics": ["persistence", "privilege-escalation"]},

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # B89 SOC — instala en el host Docker (AWS PowerUser o local con systemd) los collectors de
-# Bitdefender GravityZone, Snyk y Cloudflare y el servicio de correo de alertas críticas/altas.
+# Bitdefender GravityZone, Snyk, Cloudflare, Bitbucket y Jira y el servicio de correo de alertas críticas/altas.
 #
 #   sudo bash wazuh/provider-ingestion/install-b89-collectors.sh
 #
@@ -18,7 +18,7 @@
 #   6. El timer de correo solo se activa si el token de la app tiene Mail.Send (--check).
 #
 # Variables: B89_WAZUH_CONTAINER (b89-wazuh.manager-1), B89_SECRETS (/opt/b89/secrets),
-#   B89_ENABLE_{BITDEFENDER,SNYK,CLOUDFLARE,ALERT_MAIL}=true|false (por defecto: según secretos).
+#   B89_ENABLE_{BITDEFENDER,SNYK,CLOUDFLARE,BITBUCKET,JIRA,ALERT_MAIL}=true|false (por defecto: según secretos).
 set -Eeuo pipefail
 umask 077
 
@@ -49,6 +49,18 @@ mapping = {
     "BITDEFENDER_API_KEY": "bitdefender-api-key", "BITDEFENDER_REGION": "bitdefender-region",
     "SNYK_TOKEN": "snyk-token", "SNYK_ORG_ID": "snyk-org-id", "SNYK_API_URL": "snyk-api-url",
     "CLOUDFLARE_API_TOKEN": "cloudflare-api-token",
+    # Atlassian (solo lectura). Bitbucket: usuario/correo + API token o app password; Jira: correo + API token.
+    "BITBUCKET_WORKSPACE": "bitbucket-workspace", "BITBUCKET_USERNAME": "bitbucket-username",
+    "BITBUCKET_EMAIL": "bitbucket-username", "BITBUCKET_USER": "bitbucket-username",
+    "BITBUCKET_API_TOKEN": "bitbucket-token", "BITBUCKET_APP_PASSWORD": "bitbucket-token",
+    "BITBUCKET_TOKEN": "bitbucket-token",
+    "BITBUCKET_API_KEY": "bitbucket-token",
+    "JIRA_BASE_URL": "jira-base-url", "JIRA_URL": "jira-base-url", "JIRA_SITE": "jira-base-url",
+    "JIRA_EMAIL": "jira-email", "JIRA_USER": "jira-email", "JIRA_USERNAME": "jira-email",
+    "JIRA_API_TOKEN": "jira-api-token", "JIRA_TOKEN": "jira-api-token",
+    "JIRA_API_KEY": "jira-api-token",
+    # Una sola cuenta Atlassian para ambos productos.
+    "ATLASSIAN_EMAIL": "atlassian-email", "ATLASSIAN_API_TOKEN": "atlassian-api-token",
     "TENANT_ID": "entra-tenant-id", "CLIENT_ID": "entra-client-id", "CLIENT_SECRET": "entra-client-secret",
     "ID_APP": "entra-client-id", "ID_OBJETO": "entra-app-object-id",
     "ALERT_EMAIL_TO": "alert-email-to", "ALERT_EMAIL_FROM": "alert-email-from",
@@ -90,12 +102,18 @@ PY
 fi
 has() { [[ -s ${CS}/$1 ]]; }
 want() { local v="${!1:-}"; if [[ -n $v ]]; then [[ $v == true ]]; else shift; for f in "$@"; do has "$f" || return 1; done; fi; }
-BD=false; SN=false; CF=false; AM=false
+BD=false; SN=false; CF=false; AM=false; BB=false; JR=false
+# Credencial Atlassian compartida: si faltan las específicas, se usan para Bitbucket y Jira.
+for pair in bitbucket-username:atlassian-email bitbucket-token:atlassian-api-token jira-email:atlassian-email jira-api-token:atlassian-api-token; do
+  if ! has "${pair%%:*}" && has "${pair#*:}"; then install -m 0600 "${CS}/${pair#*:}" "${CS}/${pair%%:*}"; fi
+done
 want B89_ENABLE_BITDEFENDER bitdefender-api-key && BD=true
 want B89_ENABLE_SNYK snyk-token && SN=true
 want B89_ENABLE_CLOUDFLARE cloudflare-api-token && CF=true
+want B89_ENABLE_BITBUCKET bitbucket-workspace bitbucket-username bitbucket-token && BB=true
+want B89_ENABLE_JIRA jira-base-url jira-email jira-api-token && JR=true
 want B89_ENABLE_ALERT_MAIL entra-tenant-id entra-client-id entra-client-secret alert-email-to alert-email-from && AM=true
-log "habilitados: bitdefender=$BD snyk=$SN cloudflare=$CF alert-mail=$AM"
+log "habilitados: bitdefender=$BD snyk=$SN cloudflare=$CF bitbucket=$BB jira=$JR alert-mail=$AM"
 SP=false
 # Sin B89_ENABLE_SHAREPOINT explícito se conserva el estado vigente: re-ejecutar el instalador por
 # otro proveedor no debe apagar SharePoint (incidente 2026-11-16 21:22, auditoría sin recolectar).
@@ -115,7 +133,7 @@ LOGVOL="$(docker inspect "$M" --format '{{range .Mounts}}{{if eq .Destination "/
 OUT="${LOGVOL}/b89-collectors"
 install -d -m 0750 "$ROOT" "$ROOT/provider-ingestion" "$ROOT/alert-mail" "$STATE" "$OUT"
 install -d -m 0700 "$ETC"
-for d in common bitdefender snyk cloudflare sharepoint; do
+for d in common bitdefender snyk cloudflare sharepoint atlassian; do
   install -d -m 0750 "$ROOT/provider-ingestion/$d"
   install -m 0640 "${HERE}/$d"/*.py "$ROOT/provider-ingestion/$d/"
 done
@@ -125,14 +143,14 @@ find "$ROOT" -name '*.py' -exec sed -i 's/\r$//' {} +
 read_file() { if [[ -s ${CS}/$1 ]]; then tr -d '\r\n' <"${CS}/$1"; fi; }
 # Crear los JSONL antes de reiniciar el manager: si no existen al arrancar, logcollector los abre
 # más tarde desde el final y se pierde el primer lote.
-for f in bitdefender-gz snyk-issues cloudflare-security cloudflare-logpush cloudflare-traffic cloudflare-backfill sharepoint-audit sharepoint-posture; do
+for f in bitdefender-gz snyk-issues cloudflare-security cloudflare-logpush cloudflare-traffic cloudflare-backfill sharepoint-audit sharepoint-posture bitbucket-posture jira-audit; do
   [[ -e $OUT/$f.jsonl ]] || install -m 0640 /dev/null "$OUT/$f.jsonl"
 done
 
 python3 - "$ETC" "$CS" "$STATE" "$OUT" "$LOGVOL" "$(read_file bitdefender-region)" "$(read_file snyk-org-id)" \
-  "$(read_file snyk-api-url)" "$(read_file alert-email-to)" "$(read_file alert-email-from)" <<'PY'
+  "$(read_file snyk-api-url)" "$(read_file alert-email-to)" "$(read_file alert-email-from)"   "$(read_file bitbucket-workspace)" "$(read_file jira-base-url)" <<'PY'
 import json, os, sys
-etc, cs, state, out, logvol, region, org, snyk_api, to, sender = sys.argv[1:11]
+etc, cs, state, out, logvol, region, org, snyk_api, to, sender, bb_workspace, jira_url = sys.argv[1:13]
 def write(name, data):
     path = os.path.join(etc, name)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -147,6 +165,13 @@ snyk = {"api_url": snyk_api or "https://api.snyk.io", "token_file": f"{cs}/snyk-
 if org:
     snyk["org_id"] = org
 write("snyk.json", snyk)
+# Atlassian: postura de Bitbucket cada hora (cambios contra la lectura anterior) y auditoría de Jira.
+write("bitbucket.json", {"workspace": bb_workspace.strip(), "username_file": f"{cs}/bitbucket-username",
+    "token_file": f"{cs}/bitbucket-token", "state_file": f"{state}/bitbucket.json",
+    "output_file": f"{out}/bitbucket-posture.jsonl"})
+write("jira.json", {"base_url": jira_url.strip().rstrip("/"), "email_file": f"{cs}/jira-email",
+    "token_file": f"{cs}/jira-api-token", "state_file": f"{state}/jira.json",
+    "output_file": f"{out}/jira-audit.jsonl", "initial_lookback_hours": 168})
 write("cloudflare.json", {"token_file": f"{cs}/cloudflare-api-token", "state_file": f"{state}/cloudflare.json",
     "output_file": f"{out}/cloudflare-security.jsonl", "initial_lookback_hours": 1,
     "catchup_cursor_field": "firewall_cursors", "catchup_max_batches": 4, "catchup_delay_seconds": 120,
@@ -194,13 +219,14 @@ cp "${HERE}"/rules/*.xml "$stage/"
 sed -i 's/\r$//' "$stage"/*.xml
 docker cp "$M:/var/ossec/etc/ossec.conf" "$stage/ossec.conf"
 cp "$stage/ossec.conf" "$stage/ossec.conf.orig"
-python3 - "$stage/ossec.conf" "$BEGIN" "$END" "$BD" "$SN" "$CF" "$SP" <<'PY'
+python3 - "$stage/ossec.conf" "$BEGIN" "$END" "$BD" "$SN" "$CF" "$SP" "$BB" "$JR" <<'PY'
 import re, sys
-path, begin, end, bd, sn, cf, sp = sys.argv[1:8]
+path, begin, end, bd, sn, cf, sp, bb, jr = sys.argv[1:10]
 files = [("bitdefender-gz", "bitdefender", bd), ("snyk-issues", "snyk", sn), ("cloudflare-security", "cloudflare", cf),
          ("cloudflare-logpush", "cloudflare", cf), ("cloudflare-traffic", "cloudflare", cf),
          ("cloudflare-backfill", "cloudflare", cf),
-         ("sharepoint-audit", "sharepoint", sp), ("sharepoint-posture", "sharepoint", sp)]
+         ("sharepoint-audit", "sharepoint", sp), ("sharepoint-posture", "sharepoint", sp),
+         ("bitbucket-posture", "bitbucket", bb), ("jira-audit", "jira", jr)]
 blocks = [
     "<ossec_config>\n  <localfile>\n"
     f"    <location>/var/ossec/logs/b89-collectors/{name}.jsonl</location>\n"
@@ -220,7 +246,7 @@ docker exec -u 0 "$M" bash -euo pipefail -c '
   O=/var/ossec; S=/tmp/b89-collectors
   bak=$O/etc/b89-backup-collectors-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$bak"
   cp -a $O/etc/ossec.conf "$bak/"; cp -a $O/etc/rules "$bak/rules"
-  install -o wazuh -g wazuh -m 0660 $S/b89_bitdefender_rules.xml $S/b89_snyk_rules.xml $S/b89_cloudflare_rules.xml $O/etc/rules/
+  install -o wazuh -g wazuh -m 0660 $S/b89_bitdefender_rules.xml $S/b89_snyk_rules.xml $S/b89_cloudflare_rules.xml $S/b89_atlassian_rules.xml $O/etc/rules/
   install -o root -g wazuh -m 0660 $S/ossec.conf $O/etc/ossec.conf
   if ! $O/bin/wazuh-analysisd -t >/tmp/b89-collectors-analysisd.log 2>&1; then
     tail -20 /tmp/b89-collectors-analysisd.log >&2
@@ -230,7 +256,7 @@ docker exec -u 0 "$M" bash -euo pipefail -c '
   rm -rf $S
   $O/bin/wazuh-control restart >/dev/null 2>&1
 '
-log 'reglas 101400-101549 instaladas; wazuh-analysisd -t OK; manager reiniciado'
+log 'reglas 101400-101549 y 102030-102069 instaladas; wazuh-analysisd -t OK; manager reiniciado'
 # Persistir: el contenedor copia /wazuh-config-mount/etc/ossec.conf sobre ossec.conf en cada arranque.
 HOSTCONF="$(docker inspect "$M" --format '{{range .Mounts}}{{if eq .Destination "/wazuh-config-mount/etc/ossec.conf"}}{{.Source}}{{end}}{{end}}')"
 if [[ -n $HOSTCONF && -f $HOSTCONF ]]; then
@@ -285,6 +311,8 @@ WAZUH_ETC_HOST="$(docker inspect "$M" --format '{{range .Mounts}}{{if eq .Destin
 [[ -n $WAZUH_ETC_HOST && -d $WAZUH_ETC_HOST/lists ]] || fail 'no se encontró el volumen persistente de listas CDB del manager'
 unit b89-collector-bitdefender 'B89 Bitdefender GravityZone collector' "/usr/bin/python3 -I $PI/bitdefender/gravityzone.py --config $ETC/bitdefender.json" 10min
 unit b89-collector-snyk 'B89 Snyk issues collector' "/usr/bin/python3 -I $PI/snyk/issues.py --config $ETC/snyk.json" 15min
+unit b89-collector-bitbucket 'B89 Bitbucket posture collector' "/usr/bin/python3 -I $PI/atlassian/atlassian.py bitbucket --config $ETC/bitbucket.json" 60min
+unit b89-collector-jira 'B89 Jira audit collector' "/usr/bin/python3 -I $PI/atlassian/atlassian.py jira --config $ETC/jira.json" 10min
 unit b89-collector-cloudflare 'B89 Cloudflare security collector' "/usr/bin/python3 -I $PI/cloudflare/security.py --config $ETC/cloudflare.json" 5min
 unit b89-collector-cloudflare-traffic 'B89 Cloudflare traffic collector (GraphQL)' "/usr/bin/python3 -I $PI/cloudflare/traffic.py --config $ETC/cloudflare-traffic.json" 6min 30s 6min
 unit b89-collector-cloudflare-index 'B89 Cloudflare traffic indexer' "/usr/bin/python3 -I $PI/cloudflare/traffic_index.py --config $ETC/cloudflare-index.json" 1min
@@ -318,14 +346,14 @@ PY
   then SP_OK=true; else SP=false; fi
 fi
 
-for p in bitdefender snyk cloudflare; do
-  case $p in bitdefender) on=$BD ;; snyk) on=$SN ;; cloudflare) on=$CF ;; esac
+for p in bitdefender snyk cloudflare bitbucket jira; do
+  case $p in bitdefender) on=$BD ;; snyk) on=$SN ;; cloudflare) on=$CF ;; bitbucket) on=$BB ;; jira) on=$JR ;; esac
   if [[ $on == true ]]; then
     systemctl start "b89-collector-$p.service" || true
     systemctl enable --now "b89-collector-$p.timer" >/dev/null
     rc="$(systemctl show -p ExecMainStatus --value "b89-collector-$p.service")"
     msg="$(journalctl -u "b89-collector-$p.service" --no-pager -o cat 2>/dev/null | grep -E "^b89-$p:" | tail -1)"
-    log "$p: exit=$rc · $msg · líneas JSONL=$(wc -l <"$OUT/$(case $p in bitdefender) echo bitdefender-gz ;; snyk) echo snyk-issues ;; cloudflare) echo cloudflare-security ;; esac).jsonl" 2>/dev/null || echo 0)"
+    log "$p: exit=$rc · $msg · líneas JSONL=$(wc -l <"$OUT/$(case $p in bitdefender) echo bitdefender-gz ;; snyk) echo snyk-issues ;; cloudflare) echo cloudflare-security ;; bitbucket) echo bitbucket-posture ;; jira) echo jira-audit ;; esac).jsonl" 2>/dev/null || echo 0)"
   else
     systemctl disable --now "b89-collector-$p.timer" >/dev/null 2>&1 || true
   fi

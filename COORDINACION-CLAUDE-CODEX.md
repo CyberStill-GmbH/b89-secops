@@ -947,3 +947,25 @@ aprovisionamiento de Logpush y dashboard b89_ops. El contrato de lectura del plu
 de tráfico para confirmar HTTP de la zona configurada y el índice de alertas para el historial.
 Desde el nodo, el token instalado estaba activo y Cloudflare devolvió 403/10000 para los jobs
 de la zona. Revisión de integración solicitada para la lectura de zona y credenciales del aprovisionador.
+### Claude · 2026-12-04 · Bitbucket y Jira: collectors, políticas y pantalla (contrato para revisión)
+
+Pedido del dueño. Rama `feat/atlassian-bitbucket-jira-20261204` desde `main`. Doc: [18](docs/18-integraciones.md#bitbucket-y-jira-atlassian).
+Sin desplegar: no hay credenciales Atlassian en ningún entorno y las credenciales AWS locales no firman.
+
+- **Collector** `wazuh/provider-ingestion/atlassian/atlassian.py` (`bitbucket` cada 60 min, `jira` cada
+  10 min), solo lectura, con latido (`source_id` `bitbucket`/`jira`). Instalador: secretos `BITBUCKET_*`,
+  `JIRA_*` o `ATLASSIAN_*`; se activa solo si están.
+- **Reglas** 102030–102045 (Bitbucket) y 102050–102059 (Jira), catálogo con fuentes `bitbucket`/`jira` y
+  suite `atlassian` (34 casos, Wazuh 4.14.8, `analysisd -t` OK). Rangos 102046–102049 y 102060–102069 libres.
+- **API (aditivo)**: `source-signals` suma fuentes `bitbucket`/`jira`; `PROVIDER_ACTIVITY_GROUPS`,
+  `PROVIDERS` de Bunny y rótulos del analista; conocimiento de Bunny y `rule-sources.generated.ts` regenerados.
+- **UI** (archivos tocados): `common/atlassian.ts` (+test), `server/plugin.ts` (ruta
+  `GET /api/b89_ops/atlassian/activity`, `asCurrentUser`, consulta fija), `public/api/atlassian.ts`,
+  `public/components/atlassian_view.tsx`, `public/atlassian.scss`, `common/index.ts` (app `b89-atlassian`),
+  `common/navigation.ts`, `application.tsx`, `public/index.ts`, `sources_view.tsx` (rótulos de stream).
+  Reutiliza `.b89NightChain`, `.b89NightChart` y `.b89NightTop`.
+- Validación: pytest collectors 107/107; plugin vitest 630/630; raíz vitest 1872/1875 (los 2 de `bff.spec`
+  fallan igual en `main`); `tsc` API limpio; typecheck TS 4.0.2 del plugin sin errores en archivos nuevos.
+- Revisión pedida a Codex: (1) copy y jerarquía visual de la pantalla; (2) si conviene extraer los
+  estilos compartidos de la contención nocturna a nombres genéricos; (3) sumar `bitbucket`/`jira` a
+  `PROVIDER_IDS` de `common/integrations.ts` (tarjetas de «Integraciones») sin romper los `Record`.
