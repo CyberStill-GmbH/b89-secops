@@ -147,7 +147,8 @@
     coverage_status=degraded. storage_health avisa de disco bajo, cuarentena llena o fallos al
     escribir el log local. Nunca rutas, nombres de archivo ni contenido.
   -->
-  <rule id="101123" level="3">
+  <!-- Nivel 0: el resumen por ciclo no genera alerta (llega a la consola como lastScan por la API); 101124 y 101125 sí alertan. -->
+  <rule id="101123" level="0">
     <decoded_as>json</decoded_as>
     <field name="integration">^b89_ferrispector$</field>
     <field name="event_type">^scan_summary$</field>
