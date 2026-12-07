@@ -480,7 +480,7 @@ export function buildSocTools(
       name: 'dlp_endpoints',
       label: 'Revisando los equipos protegidos por DLP',
       description:
-        'Equipos con Ferrispector (DLP de endpoints): nombre, estado (`current` protegido y al día, `updating` aplicando la política, `offline` sin contacto en 2 min, `re-enrollment-required` hay que reinstalar, `revoked`), último contacto y revisión de política aplicada frente a `policyRevision`. Úsala para «¿qué equipos están protegidos?» o «¿cuál necesita atención?». Los hallazgos de archivos están en el SIEM: búscalos con search_events y el grupo de reglas b89_dlp (reglas 101110-101112; salud del agente 101113-101116).',
+        'Equipos con Ferrispector (DLP de endpoints): nombre, estado de la política (`current` política al día, `updating` aplicando la política, `offline` sin contacto en 2 min, `re-enrollment-required` hay que reinstalar, `revoked`), último contacto y revisión de política aplicada frente a `policyRevision`. `lastScan` es aparte: último ciclo de escaneo informado por el agente (hora, cobertura `complete`/`partial`/`none`, carpetas inaccesibles, archivos revisados/omitidos/fallidos, estado del disco); `null` si aún no hay resumen. Política al día no implica escaneo completo. Úsala para «¿qué equipos están protegidos?» o «¿cuál necesita atención?». Los hallazgos de archivos están en el SIEM: búscalos con search_events y el grupo de reglas b89_dlp (reglas 101110-101112; salud del agente 101113-101119).',
       anyOf: ['dlp.read'],
       properties: {},
       build: () => '/api/dlp/endpoints',

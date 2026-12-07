@@ -20,8 +20,55 @@ export interface DlpEndpointRecord {
   readonly usbControlStatus: string | null;
   readonly usbControlCode: string | null;
   readonly usbControlCheckedAt: Date | null;
+  /**
+   * Último resumen de escaneo que envió el agente, ya normalizado por la API (solo contadores y
+   * horas). Opcional para stores anteriores; la API lo revalida antes de exponerlo.
+   */
+  readonly lastScan?: unknown;
+  /** Hora del servidor en que el agente informó `lastScan`. */
+  readonly lastScanReportedAt?: Date | null;
   readonly enrollmentExpiresAt: Date;
 }
+
+/**
+ * Resumen agregado de un ciclo de escaneo del endpoint. Contrato del acuse (`POST
+ * /api/dlp/agent/ack`, campo opcional `scanSummary`). Nunca lleva rutas, nombres ni contenido.
+ */
+export interface DlpScanSummary {
+  readonly trigger: 'startup' | 'periodic' | 'policy-change' | 'watcher-resync';
+  readonly startedAt: string;
+  readonly completedAt: string;
+  readonly durationMs: number;
+  readonly rootsConfigured: number;
+  readonly rootsInaccessible: number;
+  readonly directoriesInaccessible: number;
+  readonly filesExamined: number;
+  readonly filesSkipped: number;
+  readonly filesFailed: number;
+  readonly cacheHits: number;
+  readonly skippedByReason: Readonly<Record<DlpScanSkipReason, number>>;
+  readonly policyRevision: number;
+  readonly storageStatus: 'ok' | 'degraded' | 'unknown';
+  readonly storageCode: DlpStorageCode | null;
+}
+
+export const DLP_SCAN_SKIP_REASONS = Object.freeze([
+  'symlink',
+  'reparsePoint',
+  'notRegular',
+  'policyNotReady',
+  'vanished',
+] as const);
+export type DlpScanSkipReason = (typeof DLP_SCAN_SKIP_REASONS)[number];
+
+export const DLP_STORAGE_CODES = Object.freeze([
+  'LOW_DISK_SPACE',
+  'QUARANTINE_LIMIT_REACHED',
+  'EVENTS_ROTATION_FAILED',
+  'EVENTS_WRITE_FAILED',
+  'STATE_WRITE_FAILED',
+] as const);
+export type DlpStorageCode = (typeof DLP_STORAGE_CODES)[number];
 
 export interface DlpPolicyStore {
   policy(tenantId: string): Promise<DlpPolicyRecord | undefined>;
@@ -63,6 +110,8 @@ export interface DlpPolicyStore {
     policyVersion: string;
     usbControlStatus: string;
     usbControlCode: string | null;
+    /** Resumen validado del último escaneo; `undefined` conserva el anterior. */
+    scanSummary?: DlpScanSummary;
     at: Date;
   }): Promise<boolean>;
   endpoints(tenantId: string): Promise<readonly DlpEndpointRecord[]>;

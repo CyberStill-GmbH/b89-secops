@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   Header,
+  HttpException,
   Inject,
   Param,
   Post,
@@ -16,11 +17,19 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { recordAudit } from '@b89/audit';
+import { API_ERROR_CATALOG, apiError } from '@b89/contracts';
 import type { IncomingRequest, OutgoingReply } from '../http/http-contracts.js';
 import { ApiError } from '../http/api-error.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
 import { correlationIdOf } from '../http/request-context.js';
+import {
+  endpointImpact,
+  policyDiff,
+  recoveryPlan,
+  type DlpPolicyDocument,
+} from './dlp-policy-preview.js';
+import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
@@ -64,22 +73,6 @@ const INSTALLER_PLATFORMS = new Set([
   'linux-arm64',
 ]);
 const INSTALLER_DIR = '/app/ferrispector-packages';
-
-interface DlpPolicyDocument {
-  readonly policyVersion: string;
-  readonly enabledRuleIds: readonly string[];
-  readonly fingerprintsSha256: readonly string[];
-  readonly quarantineExactFingerprints: boolean;
-  readonly usbControl: {
-    readonly enabled: boolean;
-    readonly supportedPlanConfirmed: boolean;
-    readonly allowedGroups: readonly {
-      readonly id: string;
-      readonly name: string;
-      readonly identities: readonly string[];
-    }[];
-  };
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -232,6 +225,36 @@ function parsePolicyUpdate(
     true,
   );
   return { expectedRevision, document: parsed };
+}
+
+/** Borrador para la vista previa: mismo contrato que `PUT`, con `expectedRevision` opcional. */
+function parsePolicyDraft(
+  body: unknown,
+  correlationId: string,
+): { readonly basedOnRevision: number | null; readonly document: DlpPolicyDocument } {
+  if (!isRecord(body)) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+  const basedOnRevision =
+    body['expectedRevision'] === undefined ? null : expectedRevisionOf(body, correlationId);
+  return {
+    basedOnRevision,
+    document: parsePolicyUpdate({ ...body, expectedRevision: 0 }, correlationId).document,
+  };
+}
+
+/**
+ * 409 de `PUT /dlp/policy` con la revisión publicada vigente. Quien edita conserva su borrador,
+ * lo compara con lo publicado y vuelve a guardar con `expectedRevision = publishedRevision`.
+ * Solo se envía a quien ya tiene `dlp.configure` (puede leer esa política igualmente).
+ */
+function policyConflict(correlationId: string, published: ReturnType<typeof currentPolicy>) {
+  return new HttpException(
+    {
+      ...apiError('STATE_CONFLICT', correlationId),
+      publishedRevision: published.revision,
+      published,
+    },
+    API_ERROR_CATALOG.STATE_CONFLICT.httpStatus,
+  );
 }
 
 function defaultPolicy(): DlpPolicyDocument {
@@ -395,7 +418,12 @@ export class DlpPolicyController {
       actor.subjectId,
       this.runtime.now(),
     );
-    if (!saved) throw new ApiError('STATE_CONFLICT', correlationId);
+    if (!saved) {
+      throw policyConflict(
+        correlationId,
+        currentPolicy(await store.policy(actor.tenantId), correlationId),
+      );
+    }
     const row = await store.policy(actor.tenantId);
     const policy = currentPolicy(row, correlationId);
     await this.audit(
@@ -415,6 +443,49 @@ export class DlpPolicyController {
       },
     );
     return { correlationId, ...policy, propagationIntervalSeconds: 30 };
+  }
+
+  /**
+   * Revisión de impacto de un borrador, sin efectos: no guarda, no audita y no cambia la revisión.
+   * Compara con la publicada, cuenta los equipos que la recibirían y su última revisión confirmada,
+   * y describe cómo recuperar la configuración anterior.
+   */
+  @Post('policy/preview')
+  @Header('Cache-Control', 'no-store')
+  public async previewPolicy(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    const store = this.store(correlationId);
+    let draft: ReturnType<typeof parsePolicyDraft>;
+    try {
+      draft = parsePolicyDraft(body, correlationId);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
+    }
+    const [row, endpoints] = await Promise.all([
+      store.policy(actor.tenantId),
+      store.endpoints(actor.tenantId),
+    ]);
+    const published = currentPolicy(row, correlationId);
+    const changes = policyDiff(published, draft.document);
+    return {
+      correlationId,
+      published: {
+        revision: published.revision,
+        policyVersion: published.policyVersion,
+        updatedAt: published.updatedAt,
+      },
+      basedOnRevision: draft.basedOnRevision,
+      stale: draft.basedOnRevision !== null && draft.basedOnRevision !== published.revision,
+      ...changes,
+      impact: endpointImpact(
+        endpoints,
+        published.revision,
+        this.runtime.now(),
+        DLP_ONLINE_WINDOW_MS,
+      ),
+      recovery: recoveryPlan(published.revision, changes.operations),
+    };
   }
 
   @Get('endpoints')
@@ -447,6 +518,9 @@ export class DlpPolicyController {
           usbControlCode: view.usbControlCode,
           usbControlCheckedAt: view.usbControlCheckedAt,
           revokedAt: view.revokedAt,
+          // Cobertura del último ciclo de escaneo, con fuente y hora propias (null si el agente
+          // aún no envió resumen). No interviene en `status`, que solo describe política y contacto.
+          lastScan: lastScanView(endpoint),
         };
       }),
     };
@@ -707,6 +781,15 @@ export class DlpPolicyController {
         'usbControl',
       ]);
     }
+    // Resumen de escaneo opcional (agentes anteriores no lo envían). Si no cumple el contrato se
+    // descarta y el acuse sigue: rechazarlo dejaría al equipo sin confirmar la política.
+    const rawScan = body['scanSummary'];
+    const scanSummary =
+      rawScan === undefined || rawScan === null
+        ? undefined
+        : scanSummaryOf(rawScan, this.runtime.now());
+    const scanSummaryResult =
+      rawScan === undefined || rawScan === null ? 'absent' : scanSummary ? 'accepted' : 'rejected';
     const policy = currentPolicy(
       await this.store(correlationId).policy(this.runtime.tenantId),
       correlationId,
@@ -721,6 +804,7 @@ export class DlpPolicyController {
       policyVersion: policy.policyVersion,
       usbControlStatus: usb['status'] as (typeof allowedUsbStatuses)[number],
       usbControlCode: usb['code'] as string | null,
+      ...(scanSummary ? { scanSummary } : {}),
       at: this.runtime.now(),
     });
     if (!saved) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
@@ -729,6 +813,7 @@ export class DlpPolicyController {
       appliedRevision: policy.revision,
       policyVersion: policy.policyVersion,
       usbControlStatus: usb['status'],
+      scanSummary: scanSummaryResult,
     };
   }
 }
