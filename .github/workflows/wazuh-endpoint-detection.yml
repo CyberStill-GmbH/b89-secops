@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'infra/wazuh/endpoint/**'
+      - 'apps/api/src/soc/dlp-policy.controller.ts'
       - '.github/workflows/wazuh-endpoint-detection.yml'
   push:
     branches: [main]
     paths:
       - 'infra/wazuh/endpoint/**'
+      - 'apps/api/src/soc/dlp-policy.controller.ts'
       - '.github/workflows/wazuh-endpoint-detection.yml'
   workflow_dispatch:
 
@@ -27,6 +29,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install PyYAML for the logtest checker
+        run: python3 -m pip install --user 'pyyaml==6.0.2'
       - name: Start isolated Wazuh Manager 4.14.8
         run: >-
           docker run --detach --rm --name b89-wazuh-endpoint-test
@@ -49,3 +53,26 @@ jobs:
           test "$ready" = true
           docker exec b89-wazuh-endpoint-test /var/ossec/bin/wazuh-analysisd -t
           python infra/wazuh/endpoint/tests/validate-fixtures.py
+          python infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
+      - name: RabbitDLP frequency rules in wazuh-logtest (101114 and 101116 with same agent.id)
+        run: |
+          tr -d '\r' < infra/wazuh/endpoint/tests/dlp-logtest-cases.jsonl \
+            | docker exec -i b89-wazuh-endpoint-test /var/ossec/bin/wazuh-logtest > "$RUNNER_TEMP/dlp-logtest.txt" 2>&1 || true
+          python3 detections/tools/b89_detections.py check-logtest "$RUNNER_TEMP/dlp-logtest.txt" \
+            infra/wazuh/endpoint/tests/dlp-logtest-expected.txt
+
+  dlp-corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the YARA-X engine (Python binding)
+        run: python3 -m pip install --user 'yara-x==1.25.0'
+      - name: RabbitDLP corpus matrix and promotion gate
+        run: |
+          python3 infra/wazuh/endpoint/tests/run-dlp-corpus.py --require-engine --out "$RUNNER_TEMP/dlp-corpus"
+          python3 infra/wazuh/endpoint/tests/dlp-promotion-gate.py --require-engine \
+            --matrix "$RUNNER_TEMP/dlp-corpus/matrix.json"
+          cat "$RUNNER_TEMP/dlp-corpus/matrix.md" >> "$GITHUB_STEP_SUMMARY"

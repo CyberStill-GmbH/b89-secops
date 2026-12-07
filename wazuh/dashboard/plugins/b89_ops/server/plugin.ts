@@ -37,10 +37,10 @@ import {
   DLP_FINDINGS_ROUTE,
   dlpFindingsQuery,
   dlpWindow,
-  emptyDlpFindings,
   normalizeDlpScope,
   parseDlpFindings,
 } from '../common/dlp_findings';
+import { readDlpFindings } from './dlp_findings';
 import {
   NIGHT_ACTIVITY_ROUTE,
   emptyNightActivity,
@@ -341,16 +341,12 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
         const query = request.query as { window?: string; hosts?: string; agents?: string };
         const window = dlpWindow(query.window);
         const scope = normalizeDlpScope(query.hosts?.split(',') ?? [], query.agents?.split(',') ?? []);
-        try {
-          const result = await currentUser(context).search({
-            index: 'wazuh-alerts-*',
-            body: dlpFindingsQuery(window, scope.hosts, scope.agentIds),
-          });
-          return response.ok({ body: parseDlpFindings(window, result.body, scope.hosts, scope.agentIds), headers: json });
-        } catch (error) {
-          const readable = readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error';
-          return response.ok({ body: emptyDlpFindings(window, readable), headers: json });
-        }
+        // Contrato v2 (common/dlp_findings_contract.ts): outcome, top N con límite, fallas por equipo.
+        const findings = await readDlpFindings(currentUser(context), window, new Date(), {
+          query: () => dlpFindingsQuery(window, scope.hosts, scope.agentIds),
+          parse: (body) => parseDlpFindings(window, body, scope.hosts, scope.agentIds),
+        });
+        return response.ok({ body: findings, headers: json });
       },
     );
 
