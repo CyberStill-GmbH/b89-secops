@@ -929,3 +929,11 @@ worktree; no se hizo commit ni despliegue.
   `high-impact-rules.generated`, 6 del plugin (análisis/tráfico/IA/DLP) y 2 de `test_cloudflare_traffic.py`.
 - **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
   de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).
+
+### 2026-12-02 · Codex · Contención nocturna de b89.io
+
+Despliegue solicitado por el dueño sobre la versión 8f12cc81 del nodo SOC. Componentes afectados:
+aprovisionamiento de Logpush y dashboard b89_ops. El contrato de lectura del plugin usa el índice
+de tráfico para confirmar HTTP de la zona configurada y el índice de alertas para el historial.
+Desde el nodo, el token instalado estaba activo y Cloudflare devolvió 403/10000 para los jobs
+de la zona. Revisión de integración solicitada para la lectura de zona y credenciales del aprovisionador.

@@ -32,9 +32,12 @@ class FakeIndexer:
         lines = payload.decode().splitlines()
         items = []
         for meta, doc in zip(lines[::2], lines[1::2]):
-            m = json.loads(meta)["index"]
-            self.docs[(m["_index"], m["_id"])] = json.loads(doc)
-            items.append({"index": {"status": 201}})
+            action, metadata = next(iter(json.loads(meta).items()))
+            key = (metadata["_index"], metadata["_id"])
+            exists = action == "create" and key in self.docs
+            if not exists:
+                self.docs[key] = json.loads(doc)
+            items.append({action: {"status": 409 if exists else 201}})
         return {"items": items}
 
 
@@ -53,6 +56,14 @@ class IndexTests(unittest.TestCase):
         a = TI.to_document(http_event("graphql-live"))
         b = TI.to_document(http_event("logpush"))
         self.assertEqual(a[1], b[1])
+
+    def test_sampled_request_cannot_replace_logpush_in_either_order(self):
+        for pair in [("logpush", "graphql-live"), ("graphql-history", "logpush")]:
+            indexer = FakeIndexer()
+            result = TI.send(indexer, [TI.to_document(http_event(source)) for source in pair])
+            self.assertEqual(result, (2, 0))
+            self.assertEqual(len(indexer.docs), 1)
+            self.assertEqual(next(iter(indexer.docs.values()))["event"]["source"], "logpush")
 
     def test_logpush_epoch_timestamp_and_backfill_audit_and_heartbeat(self):
         event = http_event("logpush", when="1763400125000000000")

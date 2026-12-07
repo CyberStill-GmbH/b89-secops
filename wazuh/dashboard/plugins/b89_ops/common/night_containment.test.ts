@@ -7,6 +7,8 @@ import {
   emptyNightActivity,
   isNightHour,
   nightActivityQuery,
+  nightLogpushQuery,
+  parseNightLogpush,
   parseNightActivity,
 } from './night_containment';
 
@@ -19,7 +21,7 @@ describe('ventana nocturna', () => {
 
 describe('nightActivityQuery', () => {
   it('es una sola búsqueda acotada a 7 días de Cloudflare, por hora de Lima', () => {
-    const query = nightActivityQuery() as {
+    const query = nightActivityQuery('zona-b89') as {
       size: number;
       query: { bool: { filter: unknown[] } };
       aggs: { hours: { date_histogram: { time_zone: string; fixed_interval: string } } };
@@ -55,7 +57,6 @@ describe('parseNightActivity', () => {
           { key: 'x' },
         ],
       },
-      logpush: { doc_count: 12, last: { value: at } },
       scanners_night: { ips: { buckets: [{ key: '1.2.3.4', doc_count: 5 }] } },
       enforced_night: {
         ip0: { buckets: [{ key: '5.6.7.8', doc_count: 1 }] },
@@ -83,8 +84,6 @@ describe('parseNightActivity', () => {
         enforced: 2,
       },
     ]);
-    expect(result.logpushEvents24h).toBe(12);
-    expect(result.lastLogpushAt).toBe('2026-12-01T03:00:00.000Z');
     expect(result.topScannersAtNight).toEqual([{ ip: '1.2.3.4', count: 5 }]);
     expect(result.topEnforcedAtNight).toEqual([
       { ip: '5.6.7.8', count: 3 },
@@ -93,7 +92,35 @@ describe('parseNightActivity', () => {
   });
 
   it('tolera respuestas vacías o malformadas sin inventar datos', () => {
-    expect(parseNightActivity({})).toEqual({ ...emptyNightActivity('ok') });
+    expect(parseNightActivity({})).toEqual({ ...emptyNightActivity('error') });
     expect(parseNightActivity(null).hours).toEqual([]);
+  });
+});
+
+describe('entrega HTTP de Logpush', () => {
+  const now = Date.parse('2026-12-02T16:00:00Z');
+  const result = (n: number, last: number | null) => ({
+    _shards: { failed: 0 },
+    hits: { total: { value: n, relation: 'eq' } },
+    aggregations: { last: { value: last } },
+  });
+  it('mide solo HTTP de Logpush en la zona del WAF', () => {
+    const query = JSON.stringify(nightLogpushQuery('zona-b89'));
+    for (const filter of [
+      { 'event.dataset': 'http' },
+      { 'event.source': 'logpush' },
+      { 'zone.id': 'zona-b89' },
+    ])
+      expect(query).toContain(JSON.stringify(filter));
+  });
+  it('distingue entrega reciente, antigua, vacía e incompleta', () => {
+    expect(parseNightLogpush(result(12, now - 900_000), now).status).toBe('recent');
+    expect(parseNightLogpush(result(12, now - 900_001), now).status).toBe('stale');
+    expect(parseNightLogpush(result(0, null), now).status).toBe('empty');
+    expect(parseNightLogpush({}, now).status).toBe('error');
+    expect(parseNightLogpush({ ...result(12, now), timed_out: true }, now).status).toBe('error');
+    expect(parseNightLogpush({ ...result(12, now), _shards: { failed: 1 } }, now).status).toBe(
+      'error',
+    );
   });
 });
