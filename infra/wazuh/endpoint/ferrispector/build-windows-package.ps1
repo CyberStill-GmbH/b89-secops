@@ -125,6 +125,21 @@ try {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'restore-quarantined-file.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $stagePath
 
+  # Windows PowerShell 5.1 reads a .ps1 without BOM as the ANSI code page: Spanish messages come
+  # out garbled and some characters (Ñ, Ó, en/em dashes) decode to typographic quotes that end
+  # strings. Ship every script as UTF-8 with BOM, whatever the checkout's encoding.
+  foreach ($script in Get-ChildItem -LiteralPath $stagePath -Filter '*.ps1' -File) {
+    $bytes = [IO.File]::ReadAllBytes($script.FullName)
+    $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    if (-not $hasBom) {
+      $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+      [IO.File]::WriteAllText($script.FullName, $text, [Text.UTF8Encoding]::new($true))
+    }
+    $parseErrors = $null
+    [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) { throw "$($script.Name) does not parse: $($parseErrors[0].Message)" }
+  }
+
   $manifest = [ordered]@{
     product = 'RabbitDLP'
     agent = 'Ferrispector'
@@ -140,7 +155,7 @@ try {
     engineBinarySha256 = (Get-FileHash -LiteralPath (Join-Path $binPath 'yr.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     rulesSha256 = (Get-FileHash -LiteralPath $compiledPolicyPath -Algorithm SHA256).Hash.ToLowerInvariant()
     licenseNotice = 'THIRD-PARTY-NOTICES.txt'
-    installMode = 'detection, exact-fingerprint quarantine and optional Defender device control; monitored roots are operator supplied'
+    installMode = 'detection, exact-fingerprint quarantine and optional removable-storage control (local Windows policy or Defender); monitored roots are operator supplied'
   }
   $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stagePath 'manifest.json') -Encoding utf8
 

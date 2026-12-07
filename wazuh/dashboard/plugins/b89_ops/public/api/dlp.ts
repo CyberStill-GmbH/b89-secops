@@ -3,7 +3,7 @@
  */
 
 import type { B89ApiClient } from './client';
-import { DLP_FINDINGS_ROUTE, emptyDlpFindings } from '../../common/dlp_findings';
+import { DLP_FINDINGS_ROUTE, emptyDlpFindings, normalizeDlpScope } from '../../common/dlp_findings';
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 
 export interface DlpPolicy {
@@ -23,8 +23,20 @@ export interface DlpUsbControlGroup {
   readonly identities: readonly string[];
 }
 
+/**
+ * `windows-local`: directiva local «Acceso a almacenamiento extraíble» de Windows; no necesita
+ * Active Directory, SIDs ni licencia de Defender y aplica a todas las cuentas del equipo.
+ * `defender`: Device Control de Microsoft Defender por SID (modo heredado; requiere MDE P1/P2).
+ */
+export type DlpUsbEngine = 'windows-local' | 'defender';
+export type DlpUsbAccess = 'read-only' | 'block';
+
 export interface DlpUsbControlPolicy {
   readonly enabled: boolean;
+  /** Servidores anteriores no lo envían: equivale a `defender`. */
+  readonly engine?: DlpUsbEngine;
+  /** Solo `windows-local`. Servidores anteriores no lo envían: equivale a `block`. */
+  readonly access?: DlpUsbAccess;
   readonly supportedPlanConfirmed: boolean;
   readonly allowedGroups: readonly DlpUsbControlGroup[];
 }
@@ -120,9 +132,18 @@ export async function getDlpFindings(
   basePath: string,
   window: DlpWindow,
   fetchImpl: typeof fetch = (...args) => window_fetch(...args),
+  enrolledEndpoints: readonly DlpEndpoint[] = [],
 ): Promise<DlpFindings> {
   try {
-    const response = await fetchImpl(`${basePath}${DLP_FINDINGS_ROUTE}?window=${encodeURIComponent(window)}`, {
+    const params = new URLSearchParams({ window });
+    // Preserve FIM history for revoked enrollments during the selected lookback window.
+    const scope = normalizeDlpScope(
+      enrolledEndpoints.filter((endpoint) => !endpoint.agentId).map((endpoint) => endpoint.hostname),
+      enrolledEndpoints.map((endpoint) => endpoint.agentId).filter(Boolean),
+    );
+    if (scope.hosts.length) params.set('hosts', scope.hosts.join(','));
+    if (scope.agentIds.length) params.set('agents', scope.agentIds.join(','));
+    const response = await fetchImpl(`${basePath}${DLP_FINDINGS_ROUTE}?${params.toString()}`, {
       credentials: 'same-origin',
       headers: { accept: 'application/json' },
       cache: 'no-store',

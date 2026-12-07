@@ -15,6 +15,7 @@ import {
   RulesPanel,
   SaveBar,
   StepUpNotice,
+  UsbControlPanel,
 } from './dlp_view';
 
 const noop = () => undefined;
@@ -297,5 +298,62 @@ describe('DLP · reautenticación', () => {
     const markup = renderToStaticMarkup(<StepUpNotice action="revocar un equipo" logoutHref="/b89/logout" onDismiss={noop} />);
     expect(markup).toContain('Para revocar un equipo, vuelve a iniciar sesión');
     expect(markup).toContain('Ahora no');
+  });
+});
+
+describe('DLP · USB sin Active Directory', () => {
+  it('ofrece tres modos locales y no pide SIDs ni licencia de Defender', () => {
+    const markup = renderToStaticMarkup(
+      <UsbControlPanel
+        policy={{ enabled: true, engine: 'windows-local', access: 'read-only', supportedPlanConfirmed: false, allowedGroups: [] }}
+        canConfigure
+        validationError={null}
+        onChange={noop}
+      />,
+    );
+    expect(markup).toContain('Sin restricción');
+    expect(markup).toContain('Solo lectura');
+    expect(markup).toContain('Bloquear');
+    expect(markup).toMatch(/value="read-only"[^>]*checked=""|checked=""[^>]*value="read-only"/u);
+    expect(markup).not.toContain('SID autorizado');
+    expect(markup).not.toContain('Confirmo que los equipos tienen Defender');
+  });
+
+  it('marca la política heredada por SID para poder salir de ella', () => {
+    const markup = renderToStaticMarkup(
+      <UsbControlPanel
+        policy={{ enabled: true, supportedPlanConfirmed: true, allowedGroups: [] }}
+        canConfigure
+        validationError={null}
+        onChange={noop}
+      />,
+    );
+    expect(markup).toContain('modo heredado por identidad');
+  });
+
+  it('un equipo sin conexión trae los pasos para resolverlo y el estado USB', () => {
+    const markup = renderToStaticMarkup(
+      <EndpointList
+        endpoints={[
+          endpoint({
+            id: 'ADRIAN',
+            status: 'offline',
+            lastSeenAt: '2026-11-20T15:00:00.000Z',
+            usbControlStatus: 'conflict',
+            usbControlCode: 'LOCAL_POLICY_CONFLICT',
+          }),
+        ]}
+        policyRevision={7}
+        usbMode="read-only"
+        canConfigure
+        now={Date.parse('2026-11-30T15:00:00.000Z')}
+        onRevoke={noop}
+      />,
+    );
+    expect(markup).toContain('Cómo resolverlo');
+    expect(markup).toContain('Diagnosticar RabbitDLP');
+    expect(markup).toContain('reinstala el paquete actual');
+    expect(markup).toContain('otra directiva local o GPO');
+    expect(markup).toContain('Por atender (1)');
   });
 });

@@ -1,4 +1,4 @@
-RabbitDLP para Windows
+﻿RabbitDLP para Windows
 ======================
 
 RabbitDLP está activo en este equipo. La tarea RabbitDLP inicia el detector local de forma automática con Windows y analiza solamente las carpetas aprobadas en el asistente.

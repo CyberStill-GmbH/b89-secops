@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -257,9 +258,38 @@ def sync_policy(config, state):
                      body={"revision": revision, "policyVersion": version,
                            "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"}})
         return state
+    except urllib.error.HTTPError as error:
+        # Revoked/unknown credentials are expected after an operator revokes an endpoint;
+        # RESOURCE_UNAVAILABLE is intentionally returned as 404 to avoid an existence oracle.
+        if error.code != 404:
+            emit(config, {"event_type": "policy_sync_error", "error_code": "DLP_POLICY_UNAVAILABLE"})
+        error.close()
+        return state
     except Exception:
         emit(config, {"event_type": "policy_sync_error", "error_code": "DLP_POLICY_UNAVAILABLE"})
         return state
+
+
+def heartbeat_loop(config, stop):
+    """Keep server-side liveness fresh independently of slow file scans."""
+    url = config.get("control_plane_url")
+    token = config.get("agent_credential")
+    if not url or not token:
+        return
+    next_at = time.monotonic()
+    while not stop.is_set():
+        try:
+            request_json(url.rstrip("/") + "/api/dlp/agent/heartbeat", method="POST",
+                         token=token, body={})
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                emit(config, {"event_type": "heartbeat_error", "error_code": "DLP_HEARTBEAT_UNAVAILABLE"})
+            error.close()
+        except Exception:
+            emit(config, {"event_type": "heartbeat_error", "error_code": "DLP_HEARTBEAT_UNAVAILABLE"})
+        next_at += 30
+        if stop.wait(max(0, next_at - time.monotonic())):
+            break
 
 
 def process_file(config, path, state):
@@ -286,8 +316,10 @@ def process_file(config, path, state):
                                  "yara_rule_id": "B89_DLP_EXACT_FILE_FINGERPRINT", "file_sha256": file_hash,
                                  "file_extension": extension, "file_size_bytes": info.st_size,
                                  "policy_sha256": state["policy_sha256"]}
-        result = subprocess.run([config["yara_path"], "scan", "--compiled-rules", config["rules_path"],
-                                 "--output-format=ndjson", "-m", "-g", str(path)],
+        # yr 1.x: --compiled-rules is a flag and RULES_PATH is variadic, so every option must come
+        # before the two positionals; the old order made each scan fail with "unexpected argument".
+        result = subprocess.run([config["yara_path"], "scan", "--compiled-rules",
+                                 "--output-format=ndjson", "-m", "-g", config["rules_path"], str(path)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, check=False)
         if result.returncode:
@@ -358,17 +390,32 @@ def run(config_path):
     last_sync = [0.0]
 
     def tick():
-        # The policy poll is also the heartbeat: keep it every 30 s even during a long walk,
-        # otherwise the console shows the endpoint offline after 2 minutes of scanning.
+        # Refresh policy as work allows. A separate heartbeat thread keeps liveness fresh while
+        # a large file keeps this scanner loop busy.
         if config.get("control_plane_url") and time.monotonic() - last_sync[0] >= 30:
             sync_policy(config, state)
             last_sync[0] = time.monotonic()
 
-    while True:
-        tick()
-        walk(config, state, tick)
-        atomic_json(state_path, state)
-        time.sleep(30)
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = None
+    if config.get("control_plane_url") and config.get("agent_credential"):
+        heartbeat_thread = threading.Thread(
+            target=heartbeat_loop, args=(config, heartbeat_stop),
+            name="ferrispector-heartbeat", daemon=True,
+        )
+        heartbeat_thread.start()
+    try:
+        while True:
+            tick()
+            walk(config, state, tick)
+            atomic_json(state_path, state)
+            time.sleep(30)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=21)
 
 
 def enroll(config_path, url):

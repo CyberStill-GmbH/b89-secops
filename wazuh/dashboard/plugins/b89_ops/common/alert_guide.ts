@@ -199,7 +199,7 @@ const DNS_RECON: AlertGuide = {
   whatToDo: ['No requiere acción. Revisa que la transferencia de zona esté deshabilitada.'],
 };
 
-// DLP de endpoints (Ferrispector): reglas 101110-101116 (docs/detection-engineering/runbooks/dlp-endpoint.md).
+// DLP de endpoints (Ferrispector): reglas 101110-101122 (docs/detection-engineering/runbooks/dlp-endpoint.md).
 const DLP_SENSITIVE: AlertGuide = {
   urgency: 'review',
   headline: 'Hay datos personales o contraseñas escritas en un archivo de un equipo.',
@@ -259,8 +259,59 @@ const DLP_AGENT_HEALTH: AlertGuide = {
   ],
   whatToDo: [
     'Comprueba que el equipo tenga red y que la consola responda.',
-    'Si sigue fallando, reinstala Ferrispector con una clave nueva desde «Conectar un equipo».',
+    'En el equipo, ejecuta «Diagnosticar RabbitDLP» como administrador: dice si la tarea está detenida, si el agente es antiguo o si no llega al servidor.',
+    'Si sigue fallando, reinstala el paquete actual encima; solo si la credencial fue rechazada hace falta una clave nueva.',
     'Clasifica la alerta como benigna con la causa cuando se recupere.',
+  ],
+};
+
+const DLP_USB_CONNECTED: AlertGuide = {
+  urgency: 'info',
+  headline: 'Se conectó una memoria o disco USB en un equipo con DLP.',
+  whatHappened:
+    'Ferrispector registró la llegada de un almacenamiento extraíble con su modelo, serie y tamaño, y la política USB vigente (sin restricción, solo lectura o bloqueo). No envía nombres de archivo.',
+  isItReal: ['Es contexto: sirve para investigar otra alerta del mismo equipo o persona.'],
+  whatToDo: ['No requiere acción por sí sola.'],
+};
+
+const DLP_USB_MANY: AlertGuide = {
+  urgency: 'review',
+  headline: 'En una hora se conectaron tres o más USB distintos en el mismo equipo.',
+  whatHappened:
+    'Varios dispositivos de almacenamiento con series diferentes pasaron por el equipo en poco tiempo. Puede ser soporte técnico, pero también la preparación de una copia masiva de datos (MITRE T1052.001).',
+  isItReal: [
+    'Pregunta al responsable del equipo si fue una tarea de soporte o una entrega de archivos autorizada.',
+    'Revisa si hay hallazgos DLP (101110-101112) o cambios FIM del mismo equipo en la misma ventana.',
+  ],
+  whatToDo: [
+    'Si no hay justificación, pasa la política USB a «Solo lectura» o «Bloquear» en DLP de endpoints.',
+    'Clasifica la alerta y anota los modelos y series de los dispositivos.',
+  ],
+};
+
+const DLP_USB_POLICY_ERROR: AlertGuide = {
+  urgency: 'review',
+  headline: 'Un equipo no pudo aplicar la restricción de USB pedida por el SOC.',
+  whatHappened:
+    'El agente intentó aplicar la directiva local de almacenamiento extraíble y Windows la rechazó, o ya había otra política (GPO, Intune u otra herramienta) controlando el USB. Mientras dure, el USB puede quedar sin restricción.',
+  isItReal: [
+    'El código LOCAL_POLICY_CONFLICT indica otra política previa; LOCAL_APPLY_FAILED, un error al escribir la directiva.',
+  ],
+  whatToDo: [
+    'En el equipo, ejecuta «Diagnosticar RabbitDLP» como administrador y revisa la sección USB.',
+    'Si hay otra política, decide cuál debe mandar y quita la otra; RabbitDLP no la sobrescribe.',
+  ],
+};
+
+const DLP_WATCH_ROOT: AlertGuide = {
+  urgency: 'review',
+  headline: 'Una carpeta vigilada por DLP no está disponible en un equipo.',
+  whatHappened:
+    'La carpeta aprobada no existe o no se pudo vigilar (por ejemplo, una unidad de red desconectada o una carpeta borrada). El agente sigue en línea, pero esa carpeta queda sin revisar hasta que vuelva.',
+  isItReal: ['Confirma con el usuario si la carpeta se movió o si la unidad está desconectada.'],
+  whatToDo: [
+    'Restaura la carpeta o reinstala RabbitDLP indicando la carpeta correcta.',
+    'El agente reintenta cada minuto: la alerta deja de repetirse cuando la carpeta vuelve.',
   ],
 };
 
@@ -322,6 +373,17 @@ const RULE_GUIDES: Readonly<Record<string, AlertGuide>> = {
   '101114': DLP_AGENT_HEALTH,
   '101115': { ...DLP_AGENT_HEALTH, urgency: 'info' },
   '101116': DLP_AGENT_HEALTH,
+  '101117': { ...DLP_AGENT_HEALTH, urgency: 'info' },
+  '101118': {
+    ...DLP_AGENT_HEALTH,
+    headline: 'El equipo lleva varios minutos sin confirmar la conexión del agente DLP.',
+    whatHappened:
+      'Diez latidos fallidos en diez minutos indican una interrupción sostenida entre Ferrispector y la consola. El agente puede seguir revisando archivos, pero su estado remoto no se confirma.',
+  },
+  '101119': DLP_USB_CONNECTED,
+  '101120': DLP_USB_MANY,
+  '101121': DLP_USB_POLICY_ERROR,
+  '101122': DLP_WATCH_ROOT,
   // Backoffice de pagos
   '101531': STOLEN_CREDENTIAL,
   '101545': {

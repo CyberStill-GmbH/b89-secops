@@ -930,6 +930,16 @@ worktree; no se hizo commit ni despliegue.
 - **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
   de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).
 
+### 2026-12-04 · Codex · Monitoreo SOC de DLP, FIM y latidos
+
+- La ruta `/api/b89_ops/dlp/findings` conserva `asCurrentUser` sobre `wazuh-alerts-*`; acepta solo periodo,
+  IDs de agente y nombres de host acotados. La consulta se construye en servidor con reglas fijas DLP/FIM,
+  y FIM se correlaciona con hasta 200 agentes enrolados.
+- La tarjeta SOC separa hallazgos DLP (101110–101112), diagnósticos (101113/115/117), alertas sostenidas
+  de salud (101114/116/118) y cambios FIM (550/553/554); mantiene enlaces a Discover y al monitor FIM nativo.
+- El API de Ferrispector añade `POST /api/dlp/agent/heartbeat`; los agentes envían latidos cada 30 s. La regla
+  base 101117 es diagnóstico y 101118 alerta tras diez fallos en diez minutos del mismo agente.
+- No se amplían permisos del SIEM ni se devuelven eventos o DSL arbitrarios al navegador.
 ### 2026-12-02 · Codex · Contención nocturna de b89.io
 
 Despliegue solicitado por el dueño sobre la versión 8f12cc81 del nodo SOC. Componentes afectados:

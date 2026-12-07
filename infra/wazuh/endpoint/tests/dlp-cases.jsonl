@@ -5,3 +5,7 @@
 {"integration":"b89_ferrispector","event_type":"scan_error","error_code":"FILE_SCAN_FAILED"}
 {"integration":"b89_ferrispector","event_type":"watcher_resync","error_code":"WATCHER_BUFFER_OVERFLOW"}
 {"integration":"otra_integracion","event_type":"match","yara_rule_id":"B89_CRED_GITHUB_TOKEN"}
+{"integration":"b89_ferrispector","event_type":"heartbeat_error","error_code":"DLP_CREDENTIAL_REJECTED"}
+{"integration":"b89_ferrispector","event_type":"usb_storage_connected","endpoint":"ADRIAN","device_model":"Kingston DataTraveler 3.0","device_serial":"E0D55EA573F4F6A0","device_bus":"USB","device_size_bytes":30943995904,"usb_policy":"read-only","usb_policy_status":"active"}
+{"integration":"b89_ferrispector","event_type":"usb_policy_error","endpoint":"ADRIAN","usb_status":"conflict","error_code":"LOCAL_POLICY_CONFLICT"}
+{"integration":"b89_ferrispector","event_type":"watch_root_unavailable","endpoint":"ADRIAN","error_code":"WATCH_ROOT_MISSING"}

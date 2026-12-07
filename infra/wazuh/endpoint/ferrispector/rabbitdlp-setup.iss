@@ -66,10 +66,12 @@ Source: "install-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "remove-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "diagnose-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README-Windows.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Abrir DLP de endpoints"; Filename: "{code:GetDlpControlPlaneUrl}"; IconFilename: "{app}\rabbitdlp.ico"
+Name: "{group}\Diagnosticar RabbitDLP"; Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\diagnose-windows-endpoint.ps1"""; IconFilename: "{app}\rabbitdlp.ico"
 Name: "{group}\Desinstalar RabbitDLP"; Filename: "{uninstallexe}"; IconFilename: "{app}\rabbitdlp.ico"
 
 [UninstallRun]
@@ -131,6 +133,8 @@ var
   SetupProcessRunning: Boolean;
   WazuhAlreadyInstalled: Boolean;
   WazuhAlreadyEnrolled: Boolean;
+  ExistingDlpEnrollment: Boolean;
+  ExistingDlpUrl: String;
   SetupSettingsPath: String;
   SetupProgressPath: String;
   SetupErrorPath: String;
@@ -205,6 +209,32 @@ begin
   EndPosition := Pos('</address>', Copy(Configuration, StartPosition, Length(Configuration)));
   if EndPosition = 0 then Exit;
   Result := Trim(Copy(Configuration, StartPosition, EndPosition - 1));
+end;
+
+{ Upgrade/repair: an enrolled endpoint keeps its credential when the key is left empty. The
+  installer only reuses it for the same console URL, so a typo cannot silently re-point it. }
+function ReadExistingDlpUrl: String;
+var
+  Contents: AnsiString;
+  Text: String;
+  Marker: String;
+  StartAt: Integer;
+  Rest: String;
+  EndAt: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(ExpandConstant('{commonappdata}\B89\Ferrispector\config.json'), Contents) then Exit;
+  Text := String(Contents);
+  Marker := '"control_plane_url"';
+  StartAt := Pos(Marker, Text);
+  if StartAt = 0 then Exit;
+  Rest := Copy(Text, StartAt + Length(Marker), 600);
+  StartAt := Pos('"', Rest);
+  if StartAt = 0 then Exit;
+  Rest := Copy(Rest, StartAt + 1, 600);
+  EndAt := Pos('"', Rest);
+  if EndAt = 0 then Exit;
+  Result := Copy(Rest, 1, EndAt - 1);
 end;
 
 procedure AddWatchRootClick(Sender: TObject);
@@ -298,11 +328,19 @@ begin
   RemoveWatchRootButton.OnClick := @RemoveWatchRootClick;
   RemoveWatchRootButton.TabOrder := 2;
 
-  DlpPage := CreateInputQueryPage(WatchPage.ID,
-    'Conectar con B89', 'Usa la clave de un solo uso creada en DLP de endpoints.',
-    'Escribe la URL base HTTPS de B89 (por ejemplo, https://servidor), sin una pantalla ni la ruta /api. La clave se consume al inscribir este equipo y no se guarda en RabbitDLP.');
+  ExistingDlpUrl := ReadExistingDlpUrl;
+  ExistingDlpEnrollment := ExistingDlpUrl <> '';
+  if ExistingDlpEnrollment then
+    DlpPage := CreateInputQueryPage(WatchPage.ID,
+      'Conectar con B89', 'Este equipo ya está inscrito en DLP de endpoints.',
+      'Para actualizar o reparar RabbitDLP deja la clave vacía: se conserva la conexión actual con la misma consola. Pega una clave nueva solo si quieres inscribirlo de nuevo.')
+  else
+    DlpPage := CreateInputQueryPage(WatchPage.ID,
+      'Conectar con B89', 'Usa la clave de un solo uso creada en DLP de endpoints.',
+      'Escribe la URL base HTTPS de B89 (por ejemplo, https://servidor), sin una pantalla ni la ruta /api. La clave se consume al inscribir este equipo y no se guarda en RabbitDLP.');
   DlpPage.Add('URL HTTPS de la consola B89', False);
   DlpPage.Add('Clave de inscripción de DLP', True);
+  if ExistingDlpEnrollment then DlpPage.Values[0] := ExistingDlpUrl;
 
   QueuePage := CreateOutputProgressPage('Instalando RabbitDLP', 'Preparando la instalación...');
   QueuePage.SetProgress(0, 100);
@@ -378,7 +416,8 @@ begin
       Result := False;
       Exit;
     end;
-    if Trim(DlpPage.Values[1]) = '' then begin
+    if (Trim(DlpPage.Values[1]) = '') and
+       not (ExistingDlpEnrollment and (Lowercase(Url) = Lowercase(ExistingDlpUrl))) then begin
       MsgBox('Pega la clave de inscripción de un solo uso.', mbError, MB_OK);
       Result := False;
       Exit;
@@ -504,7 +543,9 @@ begin
     Exit;
   end;
 
-  PowerShellPath := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  (* Setup is a 32-bit process and ShellExecuteEx does not disable WOW64 redirection, so the
+     sys constant opened SysWOW64 PowerShell. sysnative is the native host on x64 and ARM64. *)
+  PowerShellPath := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe');
   Parameters := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
     '"' + ExpandConstant('{app}\install-windows-endpoint.ps1') + '"' +
     ' -SetupConfigPath "' + SetupSettingsPath + '"' +

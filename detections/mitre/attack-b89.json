@@ -31,6 +31,7 @@
     "T1046": {"name": "Network Service Discovery", "tactics": ["discovery"]},
     "T1047": {"name": "Windows Management Instrumentation", "tactics": ["execution"]},
     "T1048": {"name": "Exfiltration Over Alternative Protocol", "tactics": ["exfiltration"]},
+    "T1052.001": {"name": "Exfiltration Over Physical Medium: Exfiltration over USB", "tactics": ["exfiltration"]},
     "T1053.003": {"name": "Scheduled Task/Job: Cron", "tactics": ["execution", "persistence", "privilege-escalation"]},
     "T1053.005": {"name": "Scheduled Task/Job: Scheduled Task", "tactics": ["execution", "persistence", "privilege-escalation"]},
     "T1053.006": {"name": "Scheduled Task/Job: Systemd Timers", "tactics": ["execution", "persistence", "privilege-escalation"]},

@@ -1,4 +1,4 @@
-function Set-RabbitDlpPrivateDirectory {
+﻿function Set-RabbitDlpPrivateDirectory {
   param([Parameter(Mandatory = $true)][string] $Path)
   New-Item -ItemType Directory -Path $Path -Force | Out-Null
   & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null

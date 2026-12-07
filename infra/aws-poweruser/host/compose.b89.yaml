@@ -161,8 +161,9 @@ services:
       - /opt/b89/pki/gateway/key.pem:/etc/b89-gateway/tls/key.pem:ro
       - /opt/b89/pki/gateway/indexer-ca.pem:/etc/b89-gateway/indexer-ca.pem:ro
     networks:
-      - default
-      - correlator-internal
+      default:
+        ipv4_address: 172.30.89.248
+      correlator-internal: {}
     depends_on:
       - wazuh.indexer
     restart: unless-stopped
