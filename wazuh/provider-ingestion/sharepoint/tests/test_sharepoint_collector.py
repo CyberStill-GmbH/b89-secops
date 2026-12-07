@@ -45,8 +45,7 @@ class FakeTokens:
 
     def get(self, scope):
         return token(self.map[scope])
-
-
+    
 class FakeGraph(MG.Graph):
     """Rutea por (método, fragmento de URL) y registra las llamadas."""
 

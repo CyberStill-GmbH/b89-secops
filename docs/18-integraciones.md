@@ -16,7 +16,7 @@
 | Microsoft 365 · SharePoint/OneDrive | Módulo `office365` (Audit.SharePoint) o collector Purview `sharepoint.py audit` + postura `sharepoint.py posture` | 5 min · 60 min | 101900–101979 (+ 100515) | **Activo** (auditoría por el módulo office365); postura **bloqueada**: faltan `SharePointTenantSettings.Read.All` y `Sites.Read.All` |
 | Bitdefender GravityZone | Collector `gravityzone.py` (systemd) | 10 min | 101400–101411 (+ 101720–101729) | Activo |
 | Snyk | Collector `issues.py` (systemd) | 15 min | 101450–101458 (+ 101730–101739) | Activo |
-| Cloudflare | Collector `security.py` (systemd) | 5 min | 101500–101513 (+ 101740–101749) | Activo |
+| Cloudflare | Collector `security.py` (systemd) | 5 min | 101500–101521 (+ 101740–101749) | Activo |
 | Bitbucket Cloud | Collector `atlassian.py bitbucket` (postura, diferencias) | 60 min | 102030–102045 | **Instalado sin activar**: faltan `BITBUCKET_*` en `services.env` ([abajo](#bitbucket-y-jira-atlassian)) |
 | Jira Cloud | Collector `atlassian.py jira` (auditoría) | 10 min | 102050–102059 | **Instalado sin activar**: faltan `JIRA_*` en `services.env` |
 | AWS (cuenta B89) | EventBridge → SNS → webhook → receptor `aws-events` | Push, casi tiempo real | 101600–101699 (+ 101710–101719) | Activo (17 suscripciones) |
@@ -226,8 +226,10 @@ latido.
 
 - **Recoge:** audit logs de la cuenta (DNS, reglas de seguridad, tokens, miembros) y
   `firewallEventsAdaptive` (GraphQL) por zona.
-- **Reglas:** 101500–101513. Zona eliminada 12; control de seguridad eliminado o cambio de
-  tokens/miembros 10; 20 bloqueos de una IP en 5 min 10.
+- **Reglas:** 101500–101521. Zona eliminada 12; control de seguridad eliminado o cambio de
+  tokens/miembros 10; 20 bloqueos de una IP en 5 min 10. 101515–101521 son los candidatos y disparadores
+  de la contención nocturna ([14](detection-engineering/14-cloudflare-night-containment.md)); los
+  disparadores (nivel 7) solo actúan a través de B89 Respond cuando se cumplan sus gates.
 - **Permisos:** API token con `Account Audit Logs:Read` y `Zone Analytics:Read`. Secreto:
   `CLOUDFLARE_API_TOKEN`.
 - **Nota:** los bloqueos del WAF dependen del tráfico real; 0 eventos puede ser normal.

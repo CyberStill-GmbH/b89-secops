@@ -1,0 +1,47 @@
+# B89 SOC · metadatos de detección; la respuesta está gobernada por B89 Respond.
+id: B89-DET-CF-003
+title: Escaneo de rutas sensibles e intentos de ataque en WAF
+source: cloudflare
+use_case: night-scan-containment
+status: testing
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+  - b89.soc.lead
+created: '2026-11-29'
+updated: '2026-11-30'
+hypothesis: 'Tres o más eventos WAF muestreados desde una IP contra rutas sensibles o con firmas de inyección/explotación indican reconocimiento automatizado o actividad de ataque que requiere investigación.'
+data_sources:
+  - Cloudflare firewall events (acción, IP, host, ruta y descripción de regla)
+rules:
+  file: wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml
+  ids: [101515, 101516, 101517, 101518, 101519, 101520, 101521]
+  installed_as: etc/rules/b89_cloudflare_rules.xml
+mitre:
+  - technique: T1595.003
+    tactic: reconnaissance
+  - technique: T1190
+    tactic: initial-access
+  - technique: T1595
+    tactic: reconnaissance
+severity:
+  levels: '4 candidato bloqueado (101518/101519) · 6 candidato no bloqueado (101515/101516) · 7 disparador SOAR (101517/101520/101521)'
+  priority_hint: P2; el lease nocturno lo decide B89 Respond con su propia política
+  rationale: 'Los disparadores quedan por debajo de 101740 (8) y 101513 (10) para no anular sus conteos (Wazuh marca los eventos de una correlación disparada). B89 Respond los recibe por el grupo b89_cf_night_containment, no por nivel.'
+false_positives:
+  - Pentest/escáner con autorización vigente; mantener su IP en b89-authorized-scanners.
+  - IPs de clientes, pagos, proveedores o administración; mantenerlas en b89-cloudflare-no-auto-block.
+  - Etiqueta de regla WAF no concluyente; revisar evidencia y afinar el catálogo de firmas.
+tuning:
+  - 'El umbral es 3 eventos muestreados de la misma IP en 900 s; el estimado de 30+ solicitudes depende del muestreo del proveedor.'
+  - 'Sin ignore: en Wazuh silenciaría la regla para todas las IPs. El disparador se repite cada 3 candidatos de la IP y B89 Respond deduplica y renueva el lease.'
+  - 'Escáneres autorizados se excluyen en los candidatos; no-auto-block y admin-ips en los disparadores (Wazuh 4.14 ignora una de tres <list> en una regla).'
+  - 'Si falta la lista de exclusión o no puede consultarse, el SOAR no bloquea.'
+tests:
+  runner: logtest
+  fixtures: detections/cloudflare/night-scan-containment/fixtures.jsonl
+  expected: detections/cloudflare/night-scan-containment/expected.txt
+runbook: docs/detection-engineering/14-cloudflare-night-containment.md
+depends_on:
+- wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml (101510; grupo b89_cf_enforced compartido con 101513 y 101740)
+- detections/lists/b89-authorized-scanners, detections/lists/b89-admin-ips, etc/lists/b89-cloudflare-no-auto-block
