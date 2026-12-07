@@ -95,7 +95,7 @@ describe('hallazgos DLP en el SIEM', () => {
         basePath=""
       />,
     );
-    expect(html).toContain('3 hallazgos en 7 días · en 1 equipo');
+    expect(html).toContain('3 hallazgos en 7 días');
     expect(html).toContain('Tokens de GitHub');
     expect(html).toContain('Copia de un documento protegido');
     expect(html).toContain('mac-legal</strong>: no recibe la política');

@@ -1375,6 +1375,11 @@ export interface AiSettingsDraft {
   readonly instructions: string;
 }
 
+export function effectiveDeploymentCeiling(limit?: number | null): number {
+  if (limit === undefined) return AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax;
+  return Math.min(AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax, limit ?? 0);
+}
+
 export function draftFromSettings(
   settings: AnalystSettingsInput,
   deploymentCeilingMicroUsd?: number | null,
@@ -1383,9 +1388,7 @@ export function draftFromSettings(
   const inferenceDisabledByDeployment =
     deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
   const maximum =
-    deploymentCeilingMicroUsd === undefined
-      ? AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax
-      : Math.min(AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax, deploymentCeilingMicroUsd);
+    effectiveDeploymentCeiling(deploymentCeilingMicroUsd);
   const ceiling = inferenceDisabledByDeployment
     ? null
     : storedCeiling === null || storedCeiling <= 0
@@ -1470,7 +1473,7 @@ export function settingsFromDraft(
     errors['budget.dailyCeilingMicroUsd'] = 'El máximo permitido por el sistema es US$1.000 al día.';
   } else if (
     ceiling !== null &&
-    deploymentCeilingMicroUsd !== undefined &&
+    typeof deploymentCeilingMicroUsd === 'number' &&
     ceiling > deploymentCeilingMicroUsd
   ) {
     errors['budget.dailyCeilingMicroUsd'] =

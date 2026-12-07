@@ -208,8 +208,11 @@ export function CloudflareBlocksPanel() {
       } else {
         const expiry = result.exclusionExpiresAt
           ? new Date(result.exclusionExpiresAt).toLocaleString('es-PE', {
-              dateStyle: 'medium',
-              timeStyle: 'short',
+              year: 'numeric',
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
               timeZone: 'America/Lima',
             })
           : null;

@@ -44,6 +44,7 @@ import {
   AnalystSettings,
   CAPABILITIES,
   draftFromSettings,
+  effectiveDeploymentCeiling,
   draftsEqual,
   microUsdAmount,
   PRIORITIES,
@@ -278,9 +279,7 @@ export function AiSettingsForm({
   const inferenceDisabledByDeployment =
     deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
   const applicableCeiling =
-    deploymentCeilingMicroUsd === undefined
-      ? AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax
-      : Math.min(AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax, deploymentCeilingMicroUsd);
+    effectiveDeploymentCeiling(deploymentCeilingMicroUsd);
   const storedCeiling = saved.budget.dailyCeilingMicroUsd;
   const storedCeilingWillBeLowered =
     storedCeiling !== null && storedCeiling > applicableCeiling;
@@ -548,7 +547,7 @@ export function AiSettingsForm({
         <EuiSwitch
           label="Usar IA (con techo diario)"
           checked={draft.inferenceOn}
-          disabled={locked || inferenceDisabledByDeployment || deploymentCeilingMicroUsd === 0}
+          disabled={locked || inferenceDisabledByDeployment}
           onChange={(event) => onChange({ inferenceOn: event.target.checked })}
         />
         <div className="b89AiSetGroup__fields">
@@ -563,7 +562,7 @@ export function AiSettingsForm({
               inputMode="decimal"
               placeholder="2,50"
               value={draft.dailyCeilingUsd}
-              disabled={inferenceFieldsOff || inferenceDisabledByDeployment || deploymentCeilingMicroUsd === 0}
+              disabled={inferenceFieldsOff || inferenceDisabledByDeployment}
               isInvalid={Boolean(errors['budget.dailyCeilingMicroUsd'])}
               onChange={(event) => onChange({ dailyCeilingUsd: event.target.value })}
             />

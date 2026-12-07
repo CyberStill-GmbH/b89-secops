@@ -55,7 +55,7 @@ describe('DLP · estado de los equipos primero', () => {
       <FleetStatus summary={summarizeFleet(fleet)} policy={POLICY} endpointsError={null} stale={false} onRetry={noop} />,
     );
     expect(markup).toContain('1 de 2 equipos necesita atención');
-    expect(markup).toContain('1 protegido');
+    expect(markup).toContain('1 con política al día');
     expect(markup).toContain('1 sin conexión');
     expect(markup).toContain('Política revisión 7');
     expect(markup).not.toContain('Versión 1.6.0');
@@ -75,7 +75,7 @@ describe('DLP · estado de los equipos primero', () => {
     const markup = renderToStaticMarkup(
       <FleetStatus summary={summarizeFleet([endpoint({ id: 'A' })])} policy={POLICY} endpointsError={new Error('x')} stale onRetry={noop} />,
     );
-    expect(markup).toContain('El equipo está protegido y al día');
+    expect(markup).toContain('El equipo tiene la política al día');
     expect(markup).toContain('se muestran los últimos datos recibidos');
   });
 

@@ -338,8 +338,8 @@ export function summarizeFleet(endpoints: readonly DlpEndpoint[]): FleetSummary 
     attention,
     headline:
       total === 1
-        ? 'El equipo está protegido y al día'
-        : `Los ${total} equipos están protegidos y al día`,
+        ? 'El equipo tiene la política al día'
+        : `Los ${total} equipos tienen la política al día`,
     tone: 'success',
   };
 }

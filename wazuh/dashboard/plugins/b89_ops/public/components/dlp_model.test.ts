@@ -112,8 +112,8 @@ describe('estado de los equipos', () => {
   });
 
   it('todo al día', () => {
-    expect(summarizeFleet([endpoint({ id: 'a' }), endpoint({ id: 'b' })]).headline).toBe('Los 2 equipos están protegidos y al día');
-    expect(summarizeFleet([endpoint({ id: 'a' })]).headline).toBe('El equipo está protegido y al día');
+    expect(summarizeFleet([endpoint({ id: 'a' }), endpoint({ id: 'b' })]).headline).toBe('Los 2 equipos tienen la política al día');
+    expect(summarizeFleet([endpoint({ id: 'a' })]).headline).toBe('El equipo tiene la política al día');
   });
 
   it('lo que necesita atención va primero y concuerda en número', () => {
