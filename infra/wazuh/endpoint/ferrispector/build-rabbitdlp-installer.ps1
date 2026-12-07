@@ -47,7 +47,7 @@ $compiledSetupPath = Join-Path $compileOutputDirectory $setupName
 
 try {
   New-Item -ItemType Directory -Path $temporaryRoot, $compileOutputDirectory -Force | Out-Null
-  & $packageBuilder -Architecture $Architecture -OutputPath $payloadPath
+  & $packageBuilder -Architecture $Architecture -ProductVersion $AppVersion -OutputPath $payloadPath
   $payloadSha256 = (Get-FileHash -LiteralPath $payloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
   $payloadShaPath = $payloadPath + '.sha256'
   if (Test-Path -LiteralPath $payloadShaPath) { Remove-Item -LiteralPath $payloadShaPath -Force }

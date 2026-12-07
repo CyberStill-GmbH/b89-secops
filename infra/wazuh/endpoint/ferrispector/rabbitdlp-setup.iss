@@ -63,6 +63,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Files]
 Source: "{#PayloadPath}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
 Source: "install-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "rabbitdlp-package-contract.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "remove-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion

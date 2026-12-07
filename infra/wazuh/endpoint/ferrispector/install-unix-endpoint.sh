@@ -93,13 +93,10 @@ fi
 [ -x "$SCRIPT_DIR/bin/yr" ] || { echo "Falta el motor YARA-X del paquete. Ejecuta el instalador desde el paquete extraído." >&2; exit 1; }
 [ -f "$SCRIPT_DIR/policy/dlp-rules.yarc" ] || { echo "Faltan las reglas compiladas del paquete." >&2; exit 1; }
 [ -f "$SCRIPT_DIR/manifest.json" ] || { echo "Falta manifest.json; verifica que el paquete sea oficial para esta plataforma." >&2; exit 1; }
-"$PYTHON" - "$SCRIPT_DIR/manifest.json" "$OS" "$ARCH" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as stream: manifest=json.load(stream)
-platform = "apple-darwin" if sys.argv[2] == "macos" else "unknown-linux-gnu"
-if manifest.get("platform") != platform or manifest.get("architecture") != sys.argv[3]:
-    raise SystemExit("El paquete no corresponde a esta plataforma y arquitectura.")
-PY
+[ -f "$SCRIPT_DIR/package_contract.py" ] || { echo "Falta package_contract.py; el paquete no es un candidato vigente." >&2; exit 1; }
+# Contrato compartido con los constructores (esquema b89.rabbitdlp.package-manifest/1):
+# plataforma, arquitectura y hashes del motor, reglas y huellas, antes de tocar el equipo.
+"$PYTHON" -I "$SCRIPT_DIR/package_contract.py" check "$SCRIPT_DIR" "$OS" "$ARCH"
 [ -f "$(wazuh_config)" ] || { echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1; }
 command -v "$PYTHON" >/dev/null
 [ -f "$SCRIPT_DIR/ferrispector.py" ] || { echo "Falta ferrispector.py." >&2; exit 1; }

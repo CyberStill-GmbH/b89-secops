@@ -453,13 +453,11 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   $manifestPath = Join-Path $temporaryRoot 'manifest.json'
   if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Ferrispector package is missing manifest.json.' }
   $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
-  if ($manifest.product -notin @('RabbitDLP', 'B89 Ferrispector') -or $manifest.engine -ne 'YARA-X CLI' -or
-      $manifest.engineVersion -ne '1.24.0' -or $manifest.architecture -ne $architecture) {
-    throw 'Ferrispector package identity, pinned YARA-X version, or architecture does not match this endpoint.'
-  }
-  if ($manifest.installMode -ne 'detection, exact-fingerprint quarantine and optional Defender device control; monitored roots are operator supplied') {
-    throw 'RabbitDLP package install mode is not recognized.'
-  }
+  # Shared manifest contract (b89.rabbitdlp.package-manifest/1); same rules as package_contract.py.
+  $contractPath = Join-Path $PSScriptRoot 'rabbitdlp-package-contract.ps1'
+  if (-not (Test-Path -LiteralPath $contractPath -PathType Leaf)) { throw 'RabbitDLP installer is missing rabbitdlp-package-contract.ps1.' }
+  . $contractPath
+  Assert-RabbitDlpPackageManifest -Manifest $manifest -Architecture $architecture
   $sourceEngine = Join-Path $temporaryRoot 'bin\yr.exe'
   $sourceRules = Join-Path $temporaryRoot 'policy\dlp-rules.yarc'
   $sourceFingerprints = Join-Path $temporaryRoot 'policy\fingerprints.sha256'
@@ -515,6 +513,8 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-device-control.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-quarantine.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'restore-quarantined-file.ps1') -Destination $stagePath
+    $packagedRemover = Join-Path $temporaryRoot 'remove-windows-endpoint.ps1'
+    if (Test-Path -LiteralPath $packagedRemover -PathType Leaf) { Copy-Item -LiteralPath $packagedRemover -Destination $stagePath }
     Copy-Item -LiteralPath $notices -Destination $stagePath
     Copy-Item -LiteralPath $manifestPath -Destination $stagePath
     Move-Item -LiteralPath $stagePath -Destination $releasePath
@@ -646,7 +646,10 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   $restoreToolsRoot = Join-Path $env:ProgramData 'B89\RabbitDLP'
   New-Item -ItemType Directory -Path $restoreToolsRoot -Force | Out-Null
   Set-PrivateAcl -Path $restoreToolsRoot
-  foreach ($utilityName in @('rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'restore-quarantined-file.ps1')) {
+  $localUtilities = @('rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'restore-quarantined-file.ps1')
+  # ZIP channel: keep a local removal path next to the restore tools (the EXE also has its uninstaller).
+  if (Test-Path -LiteralPath (Join-Path $releasePath 'remove-windows-endpoint.ps1') -PathType Leaf) { $localUtilities += 'remove-windows-endpoint.ps1' }
+  foreach ($utilityName in $localUtilities) {
     $utilityDestination = Join-Path $restoreToolsRoot $utilityName
     if (Test-Path -LiteralPath $utilityDestination -PathType Leaf) {
       $utilityBackup = Join-Path $temporaryRoot ($utilityName + '.backup')

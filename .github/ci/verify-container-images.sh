@@ -4,7 +4,7 @@ set -euo pipefail
 bash .github/ci/install-scanner.sh trivy
 export PATH="$RUNNER_TEMP/scanners:$PATH"
 
-docker build --file apps/api/Dockerfile --tag b89-ci:api .
+docker build --file apps/api/Dockerfile --build-arg B89_BUILD_COMMIT="${GITHUB_SHA:-unknown}" --tag b89-ci:api .
 test "$(docker run --rm b89-ci:api --version)" = v24.21.0
 
 docker run --detach --name b89-ci-api \
