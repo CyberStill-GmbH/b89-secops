@@ -866,13 +866,21 @@ describe('C-18/C-27 · denegación y no enumeración', () => {
   });
 });
 
+/** Ventana de auditoría relativa al reloj real: los eventos de `signIn` llevan la hora actual. */
+function auditWindow(): string {
+  const now = Date.now();
+  const from = new Date(now - 30 * 86_400_000).toISOString();
+  const to = new Date(now + 86_400_000).toISOString();
+  return `from=${from}&to=${to}`;
+}
+
 describe('C-19/C-20 · auditoría y notificación sobre HTTP', () => {
   it('entrega auditoría redactada al rol sin capability sensible', async () => {
     await signIn('analista@b89.example');
     const lead = await signIn('lider@b89.example');
     const response = await server().inject({
       method: 'GET',
-      url: '/api/audit/events?from=2026-10-01T00:00:00.000Z&to=2026-12-01T00:00:00.000Z',
+      url: `/api/audit/events?${auditWindow()}`,
       headers: { cookie: lead.cookie },
       remoteAddress: OFFICE_IP,
     });
@@ -889,7 +897,7 @@ describe('C-19/C-20 · auditoría y notificación sobre HTTP', () => {
     const auditor = await signIn('auditor@b89.example');
     const events = await server().inject({
       method: 'GET',
-      url: '/api/audit/events?from=2026-10-01T00:00:00.000Z&to=2026-12-01T00:00:00.000Z',
+      url: `/api/audit/events?${auditWindow()}`,
       headers: { cookie: auditor.cookie },
       remoteAddress: OFFICE_IP,
     });
@@ -908,7 +916,7 @@ describe('C-19/C-20 · auditoría y notificación sobre HTTP', () => {
     const analyst = await signIn('analista@b89.example');
     const response = await server().inject({
       method: 'GET',
-      url: '/api/audit/events?from=2026-10-01T00:00:00.000Z&to=2026-12-01T00:00:00.000Z',
+      url: `/api/audit/events?${auditWindow()}`,
       headers: { cookie: analyst.cookie },
       remoteAddress: OFFICE_IP,
     });
