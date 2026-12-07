@@ -132,8 +132,8 @@ try {
   if (Test-Path -LiteralPath $diagnoseScript -PathType Leaf) { Copy-Item -LiteralPath $diagnoseScript -Destination $stagePath }
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $stagePath
 
-  # Schema b89.rabbitdlp.package-manifest/1 (package_contract.py): same fields as the central builder.
   $manifest = [ordered]@{
+    # Schema b89.rabbitdlp.package-manifest/1 (package_contract.py): same fields as the central builder.
     manifestSchema = 'b89.rabbitdlp.package-manifest/1'
     product = 'RabbitDLP'
     productVersion = $ProductVersion
