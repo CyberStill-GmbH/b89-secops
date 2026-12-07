@@ -71,6 +71,15 @@ BEGIN
       REVOKE TRUNCATE ON public.assistant_conversations FROM b89_soc_runtime;
     END IF;
     -- Archivos de Bunny (informes): efimeros; el API purga los vencidos. DELETE si; TRUNCATE no.
+    -- Las reservas de notificación son arrendamientos: el runtime libera y vence filas con DELETE.
+    IF to_regclass('public.notification_p2_rate_reservations') IS NOT NULL THEN
+      GRANT DELETE ON public.notification_p2_rate_reservations TO b89_soc_runtime;
+      REVOKE TRUNCATE ON public.notification_p2_rate_reservations FROM b89_soc_runtime;
+    END IF;
+    IF to_regclass('public.notification_group_dispatch_reservations') IS NOT NULL THEN
+      GRANT DELETE ON public.notification_group_dispatch_reservations TO b89_soc_runtime;
+      REVOKE TRUNCATE ON public.notification_group_dispatch_reservations FROM b89_soc_runtime;
+    END IF;
     IF to_regclass('public.assistant_artifacts') IS NOT NULL THEN
       GRANT DELETE ON public.assistant_artifacts TO b89_soc_runtime;
       REVOKE TRUNCATE ON public.assistant_artifacts FROM b89_soc_runtime;
