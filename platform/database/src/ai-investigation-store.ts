@@ -488,12 +488,12 @@ export class PrismaAiInvestigationStore {
                "lease_until" = NULL,
                "attempt" = CASE WHEN ${refund}::boolean THEN GREATEST(j."attempt" - 1, 0)
                                 ELSE j."attempt" END,
-               "available_at" = CASE WHEN decided.next = 'queued' THEN ${input.availableAt}
+               "available_at" = CASE WHEN decided.next = 'queued' THEN ${input.availableAt}::timestamptz
                                      ELSE j."available_at" END,
                "planned_status" = CASE WHEN decided.next = 'queued' THEN j."planned_status"
                                        ELSE NULL END,
                "last_error_code" = ${input.errorCode}::text,
-               "finished_at" = CASE WHEN decided.next = 'queued' THEN NULL ELSE ${input.at} END,
+               "finished_at" = CASE WHEN decided.next = 'queued' THEN NULL ELSE ${input.at}::timestamptz END,
                "updated_at" = ${input.at},
                "revision" = j."revision" + 1
           FROM decided
