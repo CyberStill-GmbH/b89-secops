@@ -229,7 +229,7 @@ function InstallerDownloads({
               <span className="b89Muted">Elegir arquitectura</span>
             </summary>
             <div className="b89Dlp__downloadChoices">
-              {group.options.map((option) => {
+              {([...group.options]).map((option) => {
                 const target = `${group.platform}-${option.arch}`;
                 return (
                   <EuiButton
@@ -284,7 +284,7 @@ export function FleetStatus({
       parts.push({
         key: 'ok',
         tone: 'success',
-        text: `${counts.ok} ${counts.ok === 1 ? 'protegido' : 'protegidos'}`,
+        text: `${counts.ok} con política al día`,
       });
     if (counts.updating)
       parts.push({
@@ -958,7 +958,7 @@ export function UsbControlPanel({
                   ...policy,
                   allowedGroups: [
                     ...policy.allowedGroups,
-                    { id: crypto.randomUUID(), name: '', identities: [] },
+                    { id: (crypto as Crypto & { randomUUID(): string }).randomUUID(), name: '', identities: [] },
                   ],
                 })
               }
@@ -1188,15 +1188,12 @@ export function FindingsPanel({
             {findings.total === 0
               ? `Sin hallazgos en ${WINDOW_LABEL[range]}.`
               : `${findings.total} ${findings.total === 1 ? 'hallazgo' : 'hallazgos'} en ${WINDOW_LABEL[range]}`}
-            {findings.byHost.length > 0
-              ? ` · en ${findings.byHost.length} ${findings.byHost.length === 1 ? 'equipo' : 'equipos'}`
-              : ''}
           </p>
           {findings.agentIssues.length > 0 && (
             <EuiCallOut
               size="s"
               color="warning"
-              title={`${findings.agentIssues.length} ${findings.agentIssues.length === 1 ? 'equipo tiene' : 'equipos tienen'} fallas del agente`}
+              title="Fallas del agente observadas en el periodo"
             >
               <ul className="b89Dlp__issues">
                 {findings.agentIssues.map((issue) => (
@@ -1330,6 +1327,7 @@ export function DlpView() {
   const canConfigure = can('dlp.configure');
   const logoutHref = `${basePath}${LOGOUT_PATH}`;
 
+  const [section, setSection] = useState<'Hallazgos' | 'Equipos' | 'Política' | 'Instalación'>('Hallazgos');
   const [policy, setPolicy] = useState<DlpPolicy | null>(null);
   const [policyError, setPolicyError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -1616,7 +1614,10 @@ export function DlpView() {
     );
   }
 
-  const openWizard = () => dispatch({ type: 'open' });
+  const openWizard = () => {
+    setSection('Instalación');
+    if (wizard.step === 'closed') dispatch({ type: 'open' });
+  };
 
   return (
     <B89Page
@@ -1624,9 +1625,9 @@ export function DlpView() {
       icon={<FerrispectorMark size={30} basePath={basePath} />}
       actions={
         canConfigure ? (
-          wizard.step === 'closed' && (
+          (wizard.step === 'closed' || section !== 'Instalación') && (
             <EuiButton fill iconType="plusInCircle" onClick={openWizard}>
-              Conectar un equipo
+              {wizard.step === 'closed' ? 'Conectar un equipo' : 'Volver al asistente'}
             </EuiButton>
           )
         ) : (
@@ -1646,7 +1647,25 @@ export function DlpView() {
         )}
         {Boolean(actionError) && <ErrorCallout error={actionError} />}
 
-        <div className="b89Dlp__overview">
+        <nav className="b89Dlp__navigation" aria-label="Secciones de RabbitDLP">
+          {(['Hallazgos', 'Equipos', 'Política', 'Instalación'] as const).filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
+            <button type="button" key={name} aria-current={section === name ? 'page' : undefined}
+              onClick={() => setSection(name)}>
+              {name}
+              {name === 'Política' && hasChanges(diff) && <small>Sin guardar</small>}
+            </button>
+          ))}
+        </nav>
+        <header className="b89Dlp__sectionHeading">
+          <h2>{section === 'Instalación' ? 'Instalar y conectar' : section}</h2>
+          <p>{{
+            Hallazgos: 'Investiga las coincidencias detectadas en las carpetas supervisadas.',
+            Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
+            Política: 'Revisa las reglas, las huellas de documentos y el control USB antes de distribuir cambios.',
+            Instalación: 'Descarga el paquete de tu plataforma y conecta el equipo con una clave de un solo uso.',
+          }[section]}</p>
+        </header>
+        <div hidden={section !== 'Equipos' && section !== 'Hallazgos'}>
           {endpoints === null && !endpointsError ? (
             <EuiLoadingContent lines={2} />
           ) : (
@@ -1658,6 +1677,8 @@ export function DlpView() {
               onRetry={() => void loadEndpoints()}
             />
           )}
+        </div>
+        <div hidden={section !== 'Instalación'}>
           {canConfigure && (
             <InstallerDownloads
               api={api}
@@ -1669,7 +1690,10 @@ export function DlpView() {
           )}
         </div>
 
-        <FindingsLoader basePath={basePath} />
+        <div hidden={section !== 'Hallazgos'}>
+          <FindingsLoader basePath={basePath} />
+          <EuiButtonEmpty onClick={() => setSection('Equipos')}>Revisar equipos</EuiButtonEmpty>
+        </div>
 
         {rollout && policy && progress && rollout.revision === policy.revision && (
           <RolloutNotice
@@ -1681,7 +1705,7 @@ export function DlpView() {
           />
         )}
 
-        {canConfigure && (
+        {canConfigure && section === 'Instalación' && (
           <ConnectWizard
             state={wizard}
             install={install}
@@ -1702,7 +1726,7 @@ export function DlpView() {
           />
         )}
 
-        {endpoints !== null && (
+        {section === 'Equipos' && endpoints !== null && (
           <EndpointList
             endpoints={endpoints}
             policyRevision={policy?.revision ?? null}
@@ -1712,10 +1736,11 @@ export function DlpView() {
               setRevokeStepUp(false);
               setRevokeTarget(endpoint);
             }}
-            onConnect={wizard.step === 'closed' ? openWizard : undefined}
+            onConnect={openWizard}
           />
         )}
 
+        <div className="b89Dlp__policyWorkspace" hidden={section !== 'Política'}>
         {loading && !policy ? (
           <EuiLoadingContent lines={4} />
         ) : (
@@ -1766,6 +1791,7 @@ export function DlpView() {
             </>
           )
         )}
+        </div>
       </div>
 
       {revokeTarget && (
