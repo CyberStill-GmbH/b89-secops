@@ -32,7 +32,9 @@ for rule_root in rule_roots:
         continue
     for path in rule_root.rglob("*.xml"):
         try:
-            ET.parse(path)
+            # Wazuh rule files may hold several top-level <group>/<var> elements: wrap before parsing.
+            text = re.sub(r"^﻿?\s*<\?xml[^>]*\?>", "", path.read_text(encoding="utf-8"))
+            ET.fromstring("<b89-ruleset>" + text + "</b89-ruleset>")
         except ET.ParseError as exc:
             errors.append(f"XML inválido en {path.relative_to(root)}: {exc}")
             continue

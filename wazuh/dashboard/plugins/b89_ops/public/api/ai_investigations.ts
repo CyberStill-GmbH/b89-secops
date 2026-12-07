@@ -104,16 +104,9 @@ export async function getAiRun(api: B89ApiClient, id: string): Promise<AiRunDeta
   return detailFrom(await api.get<unknown>(runPath(id)));
 }
 
-export async function startAiRun(
-  api: B89ApiClient,
-  alertId: string,
-  allowBudgetOverrun = false,
-): Promise<AiRunStartResult> {
+export async function startAiRun(api: B89ApiClient, alertId: string, allowBudgetOverrun = false): Promise<AiRunStartResult> {
   if (!isValidAlertId(alertId)) throw new Error('Identificador de alerta no válido');
-  const body = await api.post<unknown>(BASE, {
-    alertId,
-    ...(allowBudgetOverrun ? { allowBudgetOverrun: true } : {}),
-  });
+  const body = await api.post<unknown>(BASE, { alertId, ...(allowBudgetOverrun ? { allowBudgetOverrun: true } : {}) });
   const created = (body as { created?: unknown } | null)?.created;
   return { run: detailFrom(body), created: typeof created === 'boolean' ? created : null };
 }
@@ -168,6 +161,9 @@ export async function saveAiSettings(
   const view = normalizeSettingsView({
     settings: (body as { settings?: unknown } | null)?.settings,
     canConfigure: true,
+    deploymentEnabled: (body as { deploymentEnabled?: unknown } | null)?.deploymentEnabled,
+    deploymentCeilingMicroUsd: (body as { deploymentCeilingMicroUsd?: unknown } | null)
+      ?.deploymentCeilingMicroUsd,
   });
   if (!view) throw new B89ApiError('DEPENDENCY_DEGRADED', 200, correlationOf(body));
   return view;

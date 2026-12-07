@@ -645,19 +645,12 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Despliegue: `deploy-host.sh` copia `ABUSEIPDB_API_KEY` de `services.env`. Detalle en
   [18](18-integraciones.md#abuseipdb--reputación-de-ip).
 
-## 2026-11-18 · Salud real por fuente: latido, sonda de auth y veredicto multiseñal (local, sin deploy)
 
-- Collectors: latido `source_heartbeat` por corrida en el mismo JSONL (`b89_collector.run_collector`) y
-  sonda de auth de solo lectura (Bitdefender, Snyk, Cloudflare, SharePoint). M365/Entra: el timer
-  `b89-provider-m365-health` lista suscripciones y blobs y emite el latido en `health.jsonl`. Receptor AWS:
-  latido periódico con firmas verificadas y fallidas. Reglas: las existentes 101980/101981
-  (`detections/platform/collector-heartbeat`).
-- API: `SourceSignalsService` (`runtime/source-signals.ts`, modelo `b89-source-health-2026-11-18.1`) con
-  una búsqueda acotada (`readSourceSignals` del conector Wazuh). Aditivo en `/api/sources/health`
-  (`verdicts`, `healthModel`), sección `sources` de `/api/operations/health` (`SOURCE_*`) y evidencia del
-  Analista IA (veredicto por fuente involucrada; `quiet` no es un vacío).
-- Consola: tarjetas de «Salud de fuentes», píldora del Resumen/Integraciones, sección de Operaciones y
-  cobertura del expediente con el mismo veredicto. Detalle en [20 §4](20-monitoreo-de-plataforma-y-priorizacion.md).
-- Redesplegar: `install-b89-collectors.sh` (collectors), `deploy-provider-monitoring.sh` (M365 health),
-  imagen `aws-events`, reglas 101980/101981 (`deploy-detections`), API y dashboard.
 
+## 2026-11-26 - Inventario de IPs de pagos Cloudflare y estado SOC
+
+- Bunny: consulta por IP/host/ruta, informe Cloudflare, filtros para movimientos de dinero y trafico sin coincidencia con la allowlist, con hora de evento/ingesta y advertencia de muestreo.
+- API/DB: registro versionado por tenant para clasificar IP como legitima, en investigacion o sospechosa; motivo requerido, expiracion max. 90 dias, CAS y auditoria. No altera allowlist ni alertas.
+- Plugin: Admin y Analista SOC ven titular coincidente, actividad, estado revisable, busqueda y CSV; agregacion de IPs ampliada a 1.000 con aviso si se trunca.
+- Instantanea real de solo lectura: 88.416 registros observados y 173 IPs unicas en 31 dias; 31 coincidencias con allowlist de produccion, 142 sin coincidencia exacta/CIDR. Ultima ingesta 2026-11-26T15:55:20Z, 8 minutos antes de la captura. 90.116 registros marcados como muestreados, por lo que el total no equivale a transacciones. Archivos en output/cloudflare-payment-ip-inventory-20261126.csv y output/cloudflare-payment-ip-inventory-20261126-summary.json.
+- Verificacion local: typecheck API y assistant aprobados; falta ejecutar el typecheck/build de b89_ops dentro del entorno OSD 2.19.6. Sin cambios de estado en IPs ni alertas durante la consulta.

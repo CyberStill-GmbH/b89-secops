@@ -157,7 +157,6 @@ function extractJson(text: string): unknown {
  * - Un hecho sin cita válida deja `verified: false`.
  * - Textos y listas se recortan a los topes (`TRUNCATED_FIELD`).
  */
-
 export function parseAnalystOutput(
   text: string,
   citableIds: ReadonlySet<string>,

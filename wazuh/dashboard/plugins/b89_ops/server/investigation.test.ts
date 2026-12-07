@@ -185,7 +185,8 @@ describe('eventos relacionados', () => {
       gte: '2026-11-08T11:00:00.000Z',
       lte: '2026-11-08T13:00:00.000Z',
     });
-    expect(body.query.bool.should).toHaveLength(2);
+    // zone_name, audit.zone_name and http.host
+    expect(body.query.bool.should).toHaveLength(3);
     expect(body.query.bool.must_not).toEqual([{ ids: { values: ['src'] } }]);
     expect(Object.keys(body.aggs.perEntity.filters.filters)).toEqual(['zone:b89.io']);
     expect(body._source.excludes).toEqual([

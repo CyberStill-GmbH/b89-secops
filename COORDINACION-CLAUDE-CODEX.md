@@ -381,6 +381,31 @@ Añadidos al pedido: `host.settingsEnabled`, `host.scope: 'process'`, `today.day
 migración). UI: pestaña «Actividad» por defecto (`public/components/ai_analyst_activity.tsx`),
 reservado `activity` en `isValidAiRunId`. Revisión pedida a Codex: copy de las frases del feed y de
 la cabecera, y comportamiento del flyout `?id=` también desde «Actividad».
+
+### Claude · 2026-11-15 · Analista IA: evidencia completa (continuación del trabajo de Codex)
+
+Integrado en `main` y desplegado. Sustituye los cortes fijos (50/20/2–3 páginas/8 eventos) por:
+- `EventFilters.entities` (usuario/IP, literal) compilado en `wazuh-event-filters.ts` (`term` por campo
+  + `match_phrase` en `full_log`); el lector pagina hasta agotar (tope de seguridad 250 páginas).
+- `SocReadModel.alertStats` (Prisma `count` + incidentes distintos): historial 30 d y actividad 7 d exactos.
+- `EvidenceBundle.eventSummary`: agregados de TODO lo leído; el paquete al modelo siempre los lleva.
+- Runner: el recorte del paquete para el modelo ya no marca `partial` (razón `EVIDENCE_SAMPLED_FOR_MODEL`);
+  `partial` queda solo para evidencia realmente faltante. Límites: 24k tokens de entrada, plazo 180 s.
+Revisión pedida: copy de los vacíos nuevos («sin agotar … tope de seguridad»).
+
+### Claude · 2026-11-16 · Integración del snapshot Codex 9 (Cloudflare + reuso parcial)
+
+Integrado en `main` con dos ajustes:
+- `cloudflare/security.py`: `cloudflare.raw` (objeto anidado) pasa a `cloudflare.raw_json` (string JSON
+  compacto, máx. 8000 caracteres) + `raw_truncated`. Motivo: `wazuh-alerts-*` mapea `data.*` de forma
+  dinámica como `keyword` sin `ignore_above`; `newValueJson`/`metadata` del audit cambian de forma por
+  tipo de recurso (string vs objeto) → conflicto de mapping y la alerta entera se rechaza; un término
+  >32 KiB también. `logpush.py` (no cableado en producción) conserva `raw` anidado: revisar antes de usarlo.
+- `runner.ts` (reuso de inferencia previa): se quitó `pack.truncated` de la condición `partial`; el
+  recorte del paquete para el modelo no es evidencia faltante (`EVIDENCE_SAMPLED_FOR_MODEL`, 2026-11-15).
+  Tu prueba nueva pasa sin cambios.
+Ojo: `ship.sh` no instala collectors ni reglas de proveedor; las reglas 1015xx y el collector nuevo
+solo quedan activos tras `sudo bash wazuh/provider-ingestion/install-b89-collectors.sh` (reinicia el manager).
 ### Codex · 2026-11-16 · Recuperación automática de fuentes
 
 Por instrucción explícita del dueño: runtime común de colectores con drenaje acotado por watermarks,
@@ -462,62 +487,445 @@ Lo pidió el dueño. Local, sin commit ni despliegue. Doc: [18](docs/18-integrac
   mostrar la reputación también en el detalle de alerta (hoy solo aparece en el expediente);
   (3) correr el typecheck TS 4.0.2 del plugin.
 
-### Claude · 2026-11-18 · Salud real por fuente (contrato para revisión)
 
-Pedido del dueño. Local, sin commit ni despliegue. Doc: [20 §4](docs/20-monitoreo-de-plataforma-y-priorizacion.md).
+### Claude · 2026-11-22 · Cloudflare: precisión en credenciales robadas, OWASP sobre log HTTP y UI en lenguaje llano
 
-- **Latido** (`b89_collector.heartbeat_event`, esquema 1): lo consumen las reglas 101980/101981 que agregó
-  el correlador; no se crearon reglas nuevas. `run_collector` acepta `source_id/vendor/source/probe/watermark`.
-  No escribe sobre un lote pendiente del checkpoint.
-- **Contrato API (aditivo)**: `GET /api/sources/health` → `verdicts[]`
-  `{ id, label, provider, verdict: healthy|quiet|degraded|failing|unknown, reasons[], lastHeartbeatAt,
-  lastSuccessfulRunAt, lastAuthOkAt, lastEventAt, canaryAt, heartbeat, providerLagSeconds, ingestLag,
-  volume, expectedHeartbeatMs, measuredAt }`, `healthModel`, y `sources[0].verdict`.
-  `/api/operations/health` → `sections.sources` (solo si se mide). Port nuevo opcional
-  `SecurityEventProvider.readSourceSignals`.
-- **Analista IA**: `EvidenceSourceHealth` suma `verdict/provider/reasons/lastHeartbeatAt/lastEventAt`;
-  `InvestigationEvidenceSummary.sources` se persiste (jsonb, sin migración) y el DTO deja de devolver `sources: []`.
-- **UI**: `common/source_health.ts` (rótulos), `sources_view.tsx`, `service_status.ts` (el veredicto manda
-  salvo `SIGNALS_NOT_CONFIGURED`), `service_cards.tsx`, `overview_parts.tsx` (`verdicts`), `operations_view.tsx`,
-  `ai_analyst_case_file.tsx`, `ai_investigations.ts`. Sin CSS nuevo.
-- Revisión pedida a Codex: copy de los motivos, que la píldora «Desconocida» antes del redespliegue de los
-  collectors sea aceptable (es honesta), y la regla de descartar `unknown` hermanas en la evidencia.
+Lo pidió el dueño. Local, sin commit ni despliegue. Doc: `docs/detection-engineering/16-cloudflare-precision-owasp.md`.
 
-### Claude · 2026-11-30 · Revisión del SOAR de contención Cloudflare (reglas, playbook y API de bloqueos)
+- **Reglas**: 101530 ya no incluye `apipayments.b89.io` (API de comercios). 101531 pasa de nivel 13 por petición a
+  nivel 12 solo en login/refresh-token desde hosting; nuevas 101534 (preflight), 101536 (stg/uat), 101537 (escritura
+  desde hosting, 13), 101538 (señal) y 101545 (sesión sostenida, 5 en 30 min). Var `B89_CF_HOSTING_ASN` sin
+  Akamai/Google LLC (relés de privacidad). Tuning 101745 + lista `b89-backoffice-trusted-egress` (hoy solo sintética:
+  **el dueño debe cargar IPs de oficina/VPN**). Paquete nuevo `detections/cloudflare/web-attacks-owasp` 102000–102019.
+- **Collector**: `logpush.py` añade `query`, puntuaciones WAF SQLi/XSS/RCE, `security_rule_*`, `verified_bot_category`
+  y `request_target` (ruta+consulta decodificada, minúsculas, ≤2048).
+- **Suite collectors**: caso 69 esperaba 101523 (eliminada el 18/11) → 101516; +14 casos de backoffice.
+- **UI (archivos tocados)**: `common/alert_guide.ts` (guía por regla), `public/components/alert_guide_panel.tsx`
+  (Qué pasó / ¿Es real? / Qué hacer, detalle técnico plegado) en `alerts_view.tsx` e `investigation_view.tsx`
+  (sustituye la tarjeta lateral «Por qué tiene esta prioridad»; actividad agrupada plegada);
+  `cloudflare_analysis_view.tsx` (hallazgos primero con «Qué hacer», resto plegado);
+  `cloudflare_traffic_view.tsx` (gráfico y rankings plegados); estilos `.b89Guide__*`, `.b89Finding__next`.
+- Validación: pytest Cloudflare 18/18; plugin 473/474 (falla previa `investigation_report.test.ts`, archivo no tocado);
+  typecheck TS 4.0.2 OK tras corregir `dlp_view.tsx` (`import { type X }` de f4701df) y `overview_view.tsx:235` (`overview?.alertsAccess` sobre `never`, de 15f7981); ambos **rompían el
+  build de OSD**); lint de detecciones 0 errores. **No corrido**: `test-in-container.sh` (Docker no arrancó en esta
+  máquina) — pendiente antes de desplegar.
+- Revisión pedida a Codex: (1) copy de las guías; (2) `HOSTING_PROVIDERS` de `cloudflare_analysis.ts` aún cuenta
+  Akamai/GOOGLE como hosting (alinear o justificar).
 
-Local, sin commit ni despliegue. Detalle: `docs/detection-engineering/14-cloudflare-night-containment.md`
-§ «Diseño de reglas en Wazuh» y `docs/30-cloudflare-soar-blocks.md` § «Conciliación con Cloudflare».
+### Claude · 2026-11-22 · DLP de endpoints: rediseño de pantalla y flujo de conexión de Ferrispector
 
-- **Defecto corregido (reglas)**: 101515/101516 colgaban de 101512, al que nunca llega un evento
-  `block`/`challenge` (termina en 101510). La contención no habría disparado con ningún ataque bloqueado.
-  Además, `ignore="900"` silenciaba 101517 para todas las IPs y, con tres `<list>`, Wazuh 4.14 ignoraba
-  `b89-cloudflare-no-auto-block` (una IP excluida disparaba).
-- **Contrato nuevo de reglas**: candidatos 101518/101519 (bloqueados, nivel 4) y 101515/101516 (no
-  bloqueados, nivel 6); disparadores 101517/101520/101521, **nivel 7**, grupo `b89_cf_night_containment`.
-  101513 y 101740 cuentan el grupo `b89_cf_enforced` en lugar de `if_matched_sid 101510`. El SOAR debe
-  enrutar **por grupo, no por nivel**: el webhook Shuffle (nivel ≥ 12) no lo transporta ni lleva IP.
-- **Pruebas**: `B89_DETECTIONS_TRACKED_ONLY=0 bash detections/tools/test-in-container.sh` (Wazuh 4.14.8,
-  sin red): todas las suites pasan; caso de uso nuevo con 27 fixtures. `collectors`, `noise-tuning` y
-  `waf-attack-surge` cambian 101510→101519/101520 en bloqueos SQLi; 101513/101741/101742/101740 disparan en
-  las mismas posiciones. Lint 0 errores. ID duplicado `B89-DET-CF-002` → la contención pasa a `B89-DET-CF-003`.
-- **API**: el adaptador usaba `page`/`per_page=1000` (Cloudflare pagina por cursor, máx. 500) y borraba con
-  un array desnudo (debe ser `{"items":[{"id"}]}`). Corregido; `reconcileUnblock` evita un `unblocking`
-  eterno cuando no hubo `operation_id` y audita el resultado (`cloudflare.block.unblock_confirmed|failed`).
-  Pruebas nuevas `apps/api/test/cloudflare-blocks.spec.ts`; API 533/533, `tsc` limpio. Sin cambios de contrato HTTP.
-- **Otros**: `validate_catalog.py` acepta un playbook con efectos solo como excepción gobernada (status
-  gated, decisión en docs/10, gates, reversible, fallo cerrado); el timer de `b89-cf-waf-attackers` cuenta
-  también 101517–101520; conocimiento de Bunny regenerado.
-- **Previo y ajeno**: `validate_catalog.py` sigue fallando por XML con varias raíces en
-  `wazuh/platform-monitoring/rules/` (sin tocar).
-- Revisión pedida a Codex: (1) rótulo `ruleRange: '101500–101513'` en `common/integrations.ts` →
-  `101500–101521`, y regenerar `b89-provider-dashboards.ndjson`; (2) consultas o vistas del plugin que
-  filtren bloqueos por `rule.id:101510` deben usar `rule.groups:b89_cf_enforced`; (3) confirmar que el
-  panel de bloqueos muestra `failed` como reintentable (ya lo permite `canUnblock`).
+Lo pidió el dueño: **frontend hecho por Claude** (normalmente de Codex). Local, sin commit ni despliegue.
 
-### Claude · 2026-11-30 · Corrección: la revisión anterior se hizo sobre una rama desactualizada
+- **UI** (`public/components/dlp_view.tsx`, lógica pura en `dlp_model.ts`, estilos `.b89Dlp*` en `overview.scss`):
+  primero el estado de los equipos (titular + conteos + revisión vigente); asistente «Conectar un equipo» de 3 pasos
+  (crear clave → comando listo con la URL de la consola, la clave aparte porque el instalador la pide oculta → detección
+  automática cada 5 s, con cuenta regresiva y «Cancelar y anular la clave»); reglas como interruptores con nombres en
+  español, ID técnico solo en tooltip; avanzadas y huellas plegadas (`.b89Guide__details`); barra de guardado solo con
+  cambios y que dice qué cambia; tras guardar, «N de M equipos aplicaron la revisión» con sondeo de 10 s. Step-up solo
+  junto a la acción que lo pidió. Revocar también equipos sin conexión (antes no se podía). `lang="es-PE" translate="no"`:
+  «Accede a una holgura» era el traductor del navegador sobre «Accesos a Slack».
+- **Contrato API nuevo** (`apps/api/src/soc/dlp-policy.controller.ts`): `POST /api/dlp/enrollment-tokens` devuelve `id`;
+  `GET /api/dlp/enrollment-tokens/:id` → `{ state: waiting|connected|expired|revoked, expiresAt, endpoint }`
+  (`dlp.configure`); `POST /api/dlp/enrollment-tokens/:id/cancel` (CSRF, **sin step-up**: solo reduce acceso);
+  `GET /api/dlp/endpoints` agrega `enrolledAt` y `onlineWindowSeconds`. Store: `enrollment()` y `cancelEnrollment()`
+  (sin migración).
+- **Agente**: Windows (`ferrispector.ps1`) rechazaba las 5 reglas avanzadas → nunca acusaba y quedaba «Aplicando» para
+  siempre; ahora acepta las 11. Windows y Unix limpiaban la caché de escaneo después del acuse: si el acuse fallaba, la
+  política nueva no se reaplicaba a archivos ya vistos; ahora se limpia antes. Unix: el latido se mantiene durante
+  recorridos largos (antes aparecía «Sin conexión» tras 2 min de escaneo), hostname saneado al patrón del servidor,
+  textos con mojibake corregidos.
+- Validación: API 571/571 (nuevo `apps/api/test/dlp-enrollment.spec.ts`: uso único, vencimiento, rotación, latido, acuse,
+  revocación, cancelación, solo lectura); plugin 513/514 (falla previa `investigation_report.test.ts`); typecheck TS 4.0.2
+  OK. **No verificado** en un OSD real ni con un agente real.
+- Riesgos abiertos: (1) el comando usa `window.location.origin` como control plane: falla si los equipos no alcanzan ese
+  host o si `apiPrefix` ≠ `/api`; (2) step-up: por decisión del dueño (22/11), DLP usa `needsRecentAuth`
+  como canales: `b89.platform.admin` configura con su sesión vigente; otros roles con `dlp.configure` siguen necesitando
+  sesión < 30 min; (3) una credencial revocada sigue escaneando con la última política y solo
+  emite `policy_sync_error` (no distingue «revocado»); (4) reinstalar crea una fila nueva por equipo: el viejo queda
+  «Sin conexión» hasta revocarlo.
+- Revisión pedida a Codex: copy y estilo de la pantalla y del asistente.
 
-La rama `codex/bunny-cancel-oidc-diag-20261113` (este árbol) va 104 commits detrás de `main`. Sus
-reglas 101515–101521 chocan con los IDs que `main` ya usa: **no desplegar desde aquí**. La contención real
-está en `codex/cloudflare-night-containment` (worktree `b89-secops-release-20261130`); ver la nota de
-esa rama. Del trabajo de este árbol siguen valiendo la corrección de la API de Cloudflare (ya portada) y
-el análisis del comportamiento de `analysisd` del doc 14.
+### Claude · 2026-11-23 · Rediseño UX de toda la consola b89_ops (frontend hecho por Claude)
+
+Lo pidió el dueño («usable, muy accesible, flujos claros, investigaciones fáciles de leer, palabras que
+aporten», inspirado en Sentinel/Splunk ES, con la marca actual). Local, sin commit ni despliegue. Hubo
+4 auditorías (≈200 hallazgos) y 4 implementadores por grupos de archivos sin solaparse; glosario común:
+Prioridad P1–P4 (alertas) · Severidad (incidentes) · Nivel N (SIEM) · Responsable · Clasificar/Conclusión ·
+SIEM (nunca Indexer ni `wazuh-alerts-*`) · equipo · Analista IA · Bunny · tú.
+
+- **«Por qué saltó» en todas las alertas** (pedido explícito del dueño): `common/alert_why.ts`
+  (`explainAlert`) arma, para cualquier regla, qué pasó + involucrados + agravantes del motor en palabras
+  («se repitió 5 veces», «con una cuenta con privilegios») + quién lo detectó, «Es P2 porque…», «Tiene
+  menos prioridad porque…» y «Qué hacer» (guía → correlador → runbook → 3 pasos genéricos). Se ve en la
+  fila de la cola, en el inicio y arriba del detalle/investigación (`alert_guide_panel.tsx`); códigos,
+  regla, puntuación y MITRE quedan en «Detalle técnico».
+- **Bug encontrado:** la API quita «(wazuh N)» del título y la consola buscaba la guía y el evento de
+  origen por ese número: las guías de Cloudflare y el evento de origen por regla nunca funcionaban.
+  **Contrato nuevo:** `Alert.ruleId` en todas las alertas y `GET /api/alerts/:id` → `alert.explanation`
+  (`apps/api/src/soc/alert-explanation.ts`, desde `SocKnowledge`: caso de uso, falsos positivos, cuándo
+  escalar, MITRE, primer paso del runbook; cubre >50 % de las 350 reglas del catálogo). `GET /api/incidents*`
+  agrega `closureReason`.
+- **Cola y detalle de alertas** (`alerts_view.tsx`, `alert_actions.ts`): título limpio como botón
+  (teclado), una acción principal por estado (Tomar alerta → Clasificar → Escalar al líder SOC), conclusión
+  sin preselección, formulario arriba con foco, pista junto al botón desactivado, avisos tras cada acción,
+  `Person` («Tú / Analista IA / Otro analista») en vez de ids cortados. Estados: «En revisión», «Clasificada».
+- **Incidentes** (`incidents_view.tsx`, `incident_flow.ts`): ciclo de vida con «Siguiente: …», «Para cerrar»
+  siempre visible, cierre con «Conclusión» (se antepone al motivo: el backend tiene un solo campo),
+  cancelar tareas obligatorias con motivo (antes era un callejón sin salida), pie en todas las pestañas,
+  filas abribles con teclado, actividad sin códigos crudos.
+- **Investigación**, **inicio del SOC**, **operación/admin/navegación**: ver changelogs de cada grupo en la
+  carpeta de notas de la sesión (resumen: respuesta primero, menús reales, línea de tiempo legible con hora
+  absoluta y orden, «Salud de fuentes» con un solo vocabulario, navegación en español sin duplicados,
+  errores del catálogo en tú y con siguiente paso, contraste del tema claro).
+- **Analista IA y Bunny:** conclusión primero (veredicto, confianza, «Qué recomienda», vacíos), revisión
+  justo después y sin sesgo hacia cerrar (se resalta la acción que coincide con la IA), detalle técnico en un
+  pliegue; Bunny sin región viva sobre el texto que llega por streaming (anuncia inicio/fin una vez), sin
+  caracteres rotos, «Bunny no está activado», la pregunta vuelve al cuadro si falla, sin descargas automáticas
+  (textos en `public/bunny/bunny_text.ts`).
+- **Transversal:** `B89Page` marca `lang="es-PE" translate="no"` y agrega «Saltar al contenido»; `useAsync`
+  conserva los datos si falla una recarga; `Timestamp focusable={false}` en filas; estilos nuevos en
+  `public/alerts.scss`.
+- Validación: plugin 578/579 (falla previa `investigation_report.test.ts`), typecheck TS 4.0.2 OK, API
+  577/577 (4 e2e se agotan por tiempo solo bajo carga paralela; pasan solas). **No verificado en un OSD real.**
+- Pendientes backend: nombres de personas para analistas (hoy «Otro analista»), filtro «sin responsable»
+  en `/alerts`, `attention.why` en palabras desde la API, nombres en solicitudes de rol, retorno tras
+  `/b89/logout`. IDs de regla 1018xx repetidos entre fuentes (afecta a `notification-enricher`).
+- Revisión pedida a Codex: copy y estilos de todo lo anterior, y pruebas visuales en el dashboard.
+
+### Claude · 2026-11-23 · DLP integrado al SOC: hallazgos, salud del agente, resumen, Bunny y marca Ferrispector
+
+Lo pidió el dueño. Local, sin commit al escribir esta nota.
+
+- **Reglas** (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`): prefijo «B89 DLP:» (antes «B89 Windows:»,
+  aunque Ferrispector corre en macOS y Linux), descripciones con el equipo; 101112 nueva para la copia
+  exacta de un documento protegido (nivel 10); salud del agente 101113/101115 (nivel 3) y frecuencias
+  101114 (sin política > 5 min, 7) y 101116 (muchos archivos sin revisar, 6). Fuente `dlp` y rango
+  101110–101139 en `catalog.yaml`; casos de uso `detections/dlp/ferrispector-{findings,health}`; runbook
+  `docs/detection-engineering/runbooks/dlp-endpoint.md`; validador `validate-dlp-fixtures.py` (7/7).
+  Las frecuencias requieren `wazuh-logtest` en contenedor (no corrido).
+- **Consola:** pantalla DLP con el cangrejo de Ferrispector (SVG original, guiño a Ferris de Rust, sin
+  copiar su dibujo) y sección «Qué encontró» (24 h/7 d/30 d: por tipo, por equipo, últimos, fallas del
+  agente) desde la ruta nueva del plugin `GET /api/b89_ops/dlp/findings` (`asCurrentUser`, sin permiso →
+  aviso). «Resumen del SOC»: línea DLP (equipos protegidos, hallazgos 24 h, fallas) para `dlp.read`. Guías
+  en lenguaje llano para 101110–101116 y fuente «Ferrispector (DLP de endpoints)».
+- **Bunny:** herramientas de solo lectura `dlp_endpoints` y `dlp_policy` (`dlp.read`); conocimiento
+  regenerado (`soc-knowledge.generated.ts`, incluye también los casos de Cloudflare ya integrados).
+- Validación: plugin 587/588 (falla previa), typecheck OK, suite raíz 1534/1536 (`provider-coupling` falla
+  desde e6d0a3c, OpenSearch en `promotion.ts`), lint 0 errores. **No verificado en un OSD real.**
+
+### Claude · 2026-11-23 · Lista blanca de la API de pagos (Cloudflare): consola, API, colector y reglas
+
+Lo pidió el dueño con el Excel «Whitelist_IPs_Clientes_B89». Regla: sobre `apipayments.b89.io`, cliente o
+proveedor **con IPs** que llama desde otra IP = alerta crítica (sobre todo login, pagos, payins y payouts);
+cliente **sin IPs** = sin alerta.
+
+- **API:** `GET/PUT /api/cloudflare/allowlist` (permisos nuevos `allowlist.read` para analista, líder y
+  admin; `allowlist.manage` solo admin de plataforma, sesión reciente como canales/DLP), revisión CAS,
+  auditoría `cloudflare.allowlist.updated`; `GET /api/cloudflare/allowlist/feed` con
+  `B89_ALLOWLIST_FEED_TOKEN` para el colector. Tabla `cloudflare_allowlists` (migración
+  `20261123120000`). Lista inicial importada del Excel (`allowlist.seed.ts`): 50 entradas; IPs sin puntos
+  quedan como «por reconfirmar» en la nota. Edge: prefijo `/api/cloudflare` agregado a los tres edges.
+- **Colector:** `cloudflare/allowlist.py` marca `cloudflare.http.allowlist_*` (allowed, client_without_ip,
+  outside, unknown); `sync_allowlist.py` descarga la lista (timer en el host, pendiente de instalar).
+- **Reglas:** 101546–101549 (`b89_cloudflare_rules.xml`), caso de uso
+  `detections/cloudflare/payments-api-allowlist`, guías en lenguaje llano. Pendiente `wazuh-logtest`.
+- **Consola:** Tráfico de Cloudflare → pestaña «Lista blanca» (`cloudflare_allowlist_view.tsx`): respuesta
+  primero, «¿Esta IP es de alguien?», filtros, edición en panel lateral con pegado desde Excel, barra de
+  cambios, conflicto/sesión reciente/validación.
+- Validación: plugin 621/622 (falla previa), typecheck OK, suite raíz 1540/1542 (`provider-coupling`
+  previa), API 6/6 nuevas, pytest colector 80/82 (2 de aprovisionamiento Logpush fallan igual en `main`).
+
+### Claude · 2026-11-24 · Aprendizaje SOC · etapa A: cierre estructurado de alertas (contrato para la consola)
+
+Lo pidió el dueño (diseño aprobado en `docs/soc-learning/01-diseno.md`). Local, sin commit al escribir.
+Backend de Claude; **la consola es de Codex** y no se tocó.
+
+- **Contrato nuevo** `POST /api/alerts/:id/commands` con `name: 'close'` acepta `closure`:
+  `{ reason, justification: { evidenceType, statement (20–2000), legitimacyField?, legitimacyValue? },
+  evidenceRefs: [{ kind, ref }] (1–10) }`. Catálogos en `modules/soc/src/closure.ts`:
+  motivos `FP_ACTIVIDAD_LEGITIMA_CONOCIDA | FP_REGLA_MAL_AFINADA | FP_DATOS_ERRONEOS |
+  TP_BENIGNO_PRUEBA_O_PENTEST | TP_RIESGO_ACEPTADO | DUPLICADA | TP_REAL`, con veredicto compatible
+  (`CLOSURE_REASON_VERDICTS`); `evidenceType` y `kind` cerrados. Sin triaje solo se cierra `DUPLICADA`.
+  Errores: `VALIDATION_FAILED` con `fields: ['closure', <CLOSURE_REASON_REQUIRED | CLOSURE_INVALID |
+  CLOSURE_VERDICT_MISMATCH | CLOSURE_REQUIRES_TRIAGE>]`.
+- **Lectura:** `alert` agrega `closureReason`, `closureOrigin` (`human | ai_analyst | bulk_script |
+  learning_engine | service_other | legacy_unknown`, lo fija el backend por el actor), `closedBy`, `closedAt`.
+- **Bandera** `B89_SOC_CLOSURE_REASON_REQUIRED` (por defecto `false`: el cierre sin `closure` sigue
+  funcionando y queda sin motivo). Se pasa a `true` cuando la consola envíe `closure`.
+- **Persistencia:** migración `20261124120000_soc_learning_closure` (columnas nulas en `soc_alerts` y
+  `soc_alert_closures` append-only con triggers). Script de etiquetado retroactivo
+  `scripts/soc-learning/backfill-closure-origin.sql` (simulación por defecto).
+- **Cambio de comportamiento:** el historial de FP del Analista IA (`alertStats`) y el feedback del
+  correlador cuentan **solo cierres humanos**. Hasta correr el etiquetado retroactivo, el historial previo
+  cuenta 0 y el Analista IA no propone `KNOWN_BENIGN_PATTERN` (falla cerrado).
+- Validación: suite raíz 1567/1569 (`provider-coupling` previa), typecheck OK en soc/database/configuration/api,
+  Go `feedback` y `engine` OK salvo 6 tests con `fsync` de directorio que fallan en Windows. **Migración,
+  script SQL e integración Postgres no corridos** (sin Docker en esta máquina).
+- **Pedido a Codex:** en «Cerrar» de `alerts_view.tsx`/`alert_actions.ts`, selector de motivo según el
+  veredicto, justificación, dato de legitimidad y evidencia (ticket/URL/alerta), y mostrar
+  `closureReason`/`closureOrigin` en el detalle. Revisión del contrato antes de activar la bandera.
+
+### Claude · 2026-11-24 · Aprendizaje SOC · etapa B: huella de alerta y extensión `b89.observables`
+
+Lo pidió el dueño. Commits locales en `feat/soc-learning-stage-a` (sin push). Solo backend.
+
+- **Contrato:** extensión `extensions['b89.observables']` v1 (`packages/contracts/src/observables`),
+  aditiva dentro de SecurityEvent 1.0.0. Proceso, padre, línea de comando **normalizada y redactada**,
+  hashes, destino y MITRE. El contrato no usa Node: el SHA-256 lo inyecta quien normaliza.
+- **Mapping Wazuh 1.4.0** (`wazuh-observables.ts`, declarado en el inventario C-23 como sub-mapping).
+- **Huella v1** en `modules/detection/src/fingerprint.ts` y clave `fuente:rule_id` en `rule-key.ts`
+  (rangos de `detections/catalog.yaml`; una spec falla si se desalinean: **quien edite `id_ranges` debe
+  actualizar `RULE_SOURCE_RANGES`**). Se calcula al promover y se guarda en `soc_alert_fingerprints`
+  (migración `20261124130000`, append-only).
+- **Desvíos del diseño** (no edité `01-diseno.md`: tiene cambios de otra sesión sin commit):
+  el código vive en `@b89/contracts` + `@b89/detection` y no en un paquete `@b89/soc-learning` nuevo
+  (sin pnpm en esta máquina para enlazar un workspace); `cmdlineHmac` aplazado (la línea original ya no
+  se persiste en B89; queda en el crudo del Indexer bajo su retención); `rule_key` vive en
+  `soc_alert_fingerprints`, no como columna de `soc_alerts`; MITRE se guarda como listas
+  `techniques`/`tactics` (Wazuh no las empareja).
+- Validación: suite 1609/1611 (`provider-coupling` previa, `promotion.ts`), typecheck OK. Migraciones e
+  integración Postgres **no corridas** (sin Docker).
+- Para Codex: nada que cambiar en la consola todavía; la huella se expondrá con el motor (etapa E).
+
+### Claude · 2026-11-24 · Aprendizaje SOC · etapa C: agrupación por huella (contrato para la consola)
+
+Lo pidió el dueño. Commits locales en `feat/soc-learning-stage-a` (sin push).
+
+- **Comportamiento:** alertas con la misma huella dentro de la ventana (24 h, tramo máx. 7 d,
+  `B89_SOC_GROUPING_*`) se suman a un grupo abierto. **Agrupar no cambia estado, prioridad ni revisión**
+  de ninguna alerta. Tablas `soc_alert_groups` y `soc_alert_group_members` (migración `20261124140000`).
+- **Contrato:** `GET /api/alerts` → cada item agrega `group: { id, alertCount } | null`;
+  `GET /api/alerts/:id` → `alert.group: { id, status, level, ruleKey, alertCount, firstSeenAt, lastSeenAt,
+  highestPriority, primaryAlertId } | null`; nuevo `GET /api/alerts/:id/group` → `{ group, alertIds (≤100) }`
+  (ruta KrakenD declarada; el edge ya cubre `/api/alerts`).
+- **Pedido a Codex:** en la cola, agrupar visualmente filas con el mismo `group.id` («N alertas iguales,
+  primera/última vez»), **sin colapsar nunca P1/P2**, y en el detalle mostrar el grupo con enlace a sus
+  alertas. El proxy del plugin necesita la ruta `/alerts/:id/group` si no reenvía todo `/alerts/*`.
+  El cierre en bloque de un grupo queda para cuando exista la UI (backend ya soporta `decisionGroupId`).
+- Validación: suite 1627/1630 (`provider-coupling` previa; `demo-admin-login` y `bff` pasan solas, fallan
+  por tiempo bajo carga), gateway 14/14. Integración Postgres (concurrencia del grupo) **no corrida** (sin Docker).
+
+### Claude · 2026-11-24 · Aprendizaje SOC · cierre de pendientes B–C, registro de desvíos y traspaso a Codex
+
+Lo pidió el dueño. Commits locales en `feat/soc-learning-stage-a` (sin push). No se tocaron `01-diseno.md`,
+`05`–`07`, `10`–`13`, `adr/` ni `services/b89-reports/app/server.py` (otras sesiones).
+
+**Registro de desvíos respecto de `01-diseno.md`** (parche propuesto, sin aplicar:
+`docs/soc-learning/propuestas/01-diseno-desvios-etapas-a-c.patch`, aplica sobre la versión actual con
+`git apply`):
+
+| # | Diseño | Implementado | Motivo |
+|---|---|---|---|
+| D1 | Paquete nuevo `@b89/soc-learning` | Huella en `@b89/detection`, observables en `@b89/contracts`, cierre y grupos en `modules/soc` | Sin pnpm en la máquina para enlazar un workspace nuevo; el motor (D–F) sí irá en `modules/soc-learning` |
+| D2 | `cmdlineHmac` del original | Pospuesto | La línea original no se persiste en B89; el HMAC no minimiza nada hoy |
+| D3 | SHA-256 dentro de la normalización | Inyectado por quien llama (`Sha256Hex`) | El contrato no depende de Node; un hash no criptográfico permitiría fabricar colisiones |
+| D4 | `soc_alerts.rule_key` y `group_id` | `rule_key` en `soc_alert_fingerprints`/grupo; pertenencia en `soc_alert_group_members` | Agrupar no cambia la revisión de la alerta |
+| D5 | MITRE `[{technique,tactic}]` | `{techniques[], tactics[]}` | Wazuh no las empareja |
+| D6 | Agrupación en el paso 3 de `decide` | Al ingerir, misma transacción, fila del grupo con `FOR UPDATE` | Concurrencia correcta e independiente del modo del motor |
+| D7 | Sin tope de grupo | `B89_SOC_GROUPING_MAX_ALERTS` (500), `coarse`, `collapsible` | Grupos gruesos demasiado amplios |
+| D8 | `LEGACY_SIN_MOTIVO` | `closure_reason` NULL | No ampliar el catálogo con un valor que nadie elige |
+
+**Contradicciones con la versión de `01-diseno.md` editada por otra sesión** (afectan D–E, no A–C):
+D7 de ese texto («guarda → persona, sin bajar prioridad») anula `DEMOTE` como salida de una guarda; «dos
+aprobadores siempre» sustituye la regla A/A+B; la vigencia se comprueba con reloj del servidor en la decisión
+y en la escritura del efecto. Lo implementado en A–C no contradice nada de eso.
+
+**Traspaso a Codex (consola).** Contratos y criterios verificables. Las rutas backend las implementa Claude
+cuando Codex confirme el diseño de pantalla (son `/api/alerts/...` para no tocar los edges).
+
+1. **Filas agrupadas en la cola** (Codex). Fuente: `GET /api/alerts` ya devuelve por item
+   `"group": { "id": "0199…", "alertCount": 37, "coarse": true, "collapsible": true } | null`.
+   Criterios: (a) filas con el mismo `group.id` y `collapsible: true` se muestran como una fila «37 alertas
+   iguales · primera/última vez» desplegable; (b) toda fila con `collapsible: false` (P1/P2) se muestra
+   siempre suelta, aunque comparta grupo; (c) `coarse: true` muestra «agrupadas solo por regla y sujeto»;
+   (d) el total de la cola no cambia al agrupar; (e) prueba de componente con un P1 y tres P4 del mismo grupo.
+2. **Detalle y miembros** (Codex + proxy). `GET /api/alerts/:id/group` →
+   `{ "correlationId": "…", "group": { "id": "…", "status": "open", "level": "coarse", "coarse": true,
+   "ruleKey": "network:101830", "alertCount": 37, "firstSeenAt": "2026-11-24T08:00:00.000Z",
+   "lastSeenAt": "2026-11-24T11:42:10.000Z", "highestPriority": "P3", "primaryAlertId": "…" },
+   "alertIds": ["…"] }` (≤ 100). Criterio: el proxy del plugin (`wazuh/dashboard/plugins/b89_ops/server`)
+   reenvía `GET /alerts/:id/group` con la sesión del usuario; 404/`group: null` muestran «sin grupo».
+3. **Listado de grupos** (backend Claude, consola Codex). Propuesta: `GET /api/alerts/groups?status=open&limit=50`
+   → `{ "items": [<group>], "totalCount": 12 }`, orden `lastSeenAt` desc. Requiere declarar la ruta en
+   KrakenD **antes** de `/api/alerts/{id}` y probar que no choca (contrato del gateway). Criterio: misma
+   capacidad `alerts.read`, sin datos de entidad en la URL.
+4. **Cierre en bloque como una sola decisión** (backend Claude, consola Codex). Propuesta:
+   `POST /api/alerts/:id/group/close` con `{ "expectedAlertCount": 37, "verdict": "false_positive",
+   "closure": { "reason": "FP_ACTIVIDAD_LEGITIMA_CONOCIDA", "justification": {…}, "evidenceRefs": [ … ] } }`
+   → `{ "decisionGroupId": "…", "closed": 35, "skipped": [{ "alertId": "…", "reason": "PRIORITY_P1" }] }`.
+   Reglas: nunca cierra P1/P2 (van en `skipped`), ni alertas vinculadas a incidente, ni si `alertCount`
+   cambió (`409` con el conteo nuevo); cada alerta pasa por los comandos normales; todas comparten
+   `decisionGroupId` y cuentan **como una** confirmación. Criterio: prueba backend con 1 P1 + 3 P4 → 3
+   cerradas, 1 omitida, 3 filas en `soc_alert_closures` con el mismo `decisionGroupId`.
+
+**Verificación:** ver la tabla final del reporte al dueño. Lo de PostgreSQL real (migraciones, concurrencia de
+50 ingestas, rollback) queda **NO VERIFICADO** hasta que corra el job `soc-learning-postgres` en CI; en local
+se verificó parcialmente con PGlite (PG 17 WASM): 38 migraciones, 12/12 comprobaciones.
+
+## Etapa D — patrones de FP (Claude, 2026-11-24)
+
+Commits `fb759e0` `2d5ef89` `c45d44d` `7352cdc`. Regla de aprobación: **A / A+B del diseño original**
+(elegida por el dueño; contradice el «dos aprobadores siempre» del 01-diseno editado por otra sesión).
+
+- **La etapa D no activa patrones por sí misma.** Un patrón `approved` pasa a `active` solo si las
+  compuertas de preparación no bloquean; un `active` se pausa si alguna retrocede (fail-closed).
+  Compuertas = precondiciones comprobables en ejecución: `CLOSURE_REASON_NOT_REQUIRED` (3),
+  `APPROVERS_NOT_CONFIGURED` (7, <2 personas en `B89_SOC_LEARNING_APPROVERS`), `BACKFILL_PENDING` (2),
+  `SOURCE_COVERAGE_UNMEASURED/BELOW_THRESHOLD` (4, <100 huellas o <50 % finas por fuente),
+  `RULE_ID_COLLISION` (8, lista única `COLLIDING_RULE_IDS` en `@b89/detection`), `NORMALIZER_OUTDATED`.
+- **Fuera de las compuertas (checklist de despliegue, no de código):** 1 CI verde (rama sin push),
+  5 mejoras del extractor, 6 diseño commiteado.
+- Un patrón `active` **no tiene efecto** hasta el motor (etapa E). Aún no hay endpoints ni tarea que
+  llame a `refreshLearningPatterns`: pendiente de diseño de pantalla (Codex) y de decidir el disparador.
+- Sin reanudación automática: un patrón `paused` solo sale por revocación (y luego vuelve a proponerse).
+  Renovación (90 días) definida en el dominio, sin flujo todavía.
+- **Verificación:** unitarias en memoria (`modules/soc/test/learning-patterns.spec.ts`); migración y
+  consulta de evidencia con PGlite (PG 17 WASM): 39 migraciones, 11/11. Las rutas Prisma del store
+  (`createMany` con arreglos, CAS con `updateMany`) y la concurrencia: **NO VERIFICADO** sin PostgreSQL real.
+
+## Etapas D (resto) y E — motor de decisión (Claude, 2026-11-24)
+
+Commits `8321dcd` `4a07555` `dd3b574` `f1070e7` `5eb844c` `112d6f8`.
+
+- **Todo apagado por defecto.** `B89_LEARNING_ENABLED=false`; con `true`, techo `B89_LEARNING_MAX_MODE`
+  (por defecto `shadow`) y por encima de sombra solo las reglas de `B89_LEARNING_ACTIVE_RULES`. En
+  producción `dry_run`/`active` exigen `B89_LEARNING_PROMOTION_REF` y `B89_LEARNING_SAMPLING_KEY`.
+- **D:** reanudar (`paused → approved`, conserva el vencimiento) y renovar (`expired →` ciclo A o A+B,
+  90 días). Refresco periódico en el runtime (`B89_LEARNING_REFRESH_MINUTES`, 15).
+- **E:** el motor evalúa cada alerta nueva **después** del commit de la ingesta, en su propia
+  transacción (un fallo deja la alerta abierta y nunca bloquea la ingesta). Guardas del §7.1, todas
+  fail-closed; sin listas de activos/identidades, sin calendario de cambios confirmado
+  (`B89_LEARNING_CHANGE_CALENDAR_ACK_UNTIL`) o sin salud de fuente medida, escala. Topes: por hora
+  (pausa el patrón), diario, revisión forzada tras N; muestreo HMAC con clave.
+- **Consola (Codex):** `GET /api/learning/{readiness,patterns,patterns/:id,decisions,reviews}`;
+  `POST /api/learning/patterns/:id/{approve,reject,revoke,resume,renew}` `{expectedRevision, comment}`;
+  `POST /api/learning/decisions/:id/revert` `{reason}`; `POST /api/learning/reviews/:id/resolve`
+  `{expectedRevision, outcome: agree|disagree, truePositive, comment}`. Rutas declaradas en KrakenD.
+  Un rechazo por separación de funciones vuelve como 422 con `["learning", "<motivo>"]`.
+- **Pendiente:** `DEMOTE` sin efecto (falta `effective_priority`); `ESCALATE` no sube la alerta en
+  `attention-ranking.ts` (archivo de otra sesión); aviso inmediato por SOAR al pausar; ajustes por
+  tenant en base (`soc_learning_settings`) y entradas de contexto (`soc_context_entries`).
+- **F3a (laboratorio, sintético):** con orden de llegada aleatorio, el tope diario reduce poco la
+  supresión del atacante y casi nada si el atacante elige el orden. Los topes son defensa secundaria.
+- **Verificación:** 38 casos del contrato (doc 16) contra el motor en memoria; PGlite (PG 17) 40
+  migraciones, 17/17 comprobaciones D+E; contrato del gateway 14/14. **NO VERIFICADO** en PostgreSQL
+  real (stores Prisma, concurrencia) ni en sombra.
+
+## Verificación del motor (fase 1) — contrato de archivos compartidos (Claude, 2026-11-24)
+
+Rama `feat/soc-learning-verify` (worktree `C:\projects\b89-wt-verify`). Detalle: `docs/soc-learning/22-verificacion-motor.md`.
+
+**Archivos que tocamos las dos sesiones.** Mis líneas están commiteadas; las de la otra sesión no:
+`apps/api/src/bootstrap.ts`, `apps/api/src/runtime/secops-runtime.ts`, `apps/api/src/soc/soc.module.ts`,
+`platform/database/bootstrap/post-migrate.sql`. Simulado con `git merge-file`: combinan sin conflictos.
+
+**Orden de merge propuesto (sin pérdidas):**
+
+1. La otra sesión commitea su trabajo en su rama (incluidos esos cuatro archivos).
+2. Se integra `feat/soc-learning-verify` encima (`git merge --no-ff`); si un `post-migrate.sql` o un
+   `roles.sql` choca, se conservan **ambos** bloques de REVOKE.
+3. Se corre `bash scripts/soc-learning/verify-engine.sh` sobre el resultado (suites ×3 «integradas»).
+
+**Pedidos a la otra sesión:**
+
+- `listClosureMemory` (memoria de cierres del Analista IA) debe contar solo `closure_origin = 'human'`,
+  igual que `DEFAULT_FALSE_POSITIVE_ORIGINS`: un cierre del motor nunca es evidencia.
+- Cualquier tabla nueva append-only debe revocar UPDATE/DELETE/TRUNCATE al runtime en `post-migrate.sql`
+  **y** en `roles.sql`.
+- `attention-ranking.ts` es suyo: la fase 3 (`AttentionPort`) necesita un contrato antes de tocarlo.
+
+## Fase 2 · sombra preparada, no lanzada (Claude, 2026-11-24)
+
+Detalle y veredicto: `docs/soc-learning/24-despliegue-sombra.md`; runbooks: `25-runbooks-motor.md`.
+
+- La ingesta ya no evalúa: escribe un trabajo en `soc_learning_jobs` (misma transacción) y un worker lo
+  consume. `apps/api/src/runtime/secops-runtime.ts` y `apps/api/src/bootstrap.ts` cambian **solo** en
+  líneas de aprendizaje (rama `feat/soc-learning-verify`); el merge sigue el orden de arriba.
+- **Consola (Codex), contratos nuevos** (lectura; sin mutaciones nuevas):
+  - `GET /api/learning/health` (`observability.read_soc`) → `{ status: OK|DEGRADED|CRITICAL|OFF,
+    alerts: [{ id, severity, summary, runbook }], metrics: {...} }`. Panel de salud del motor.
+  - `GET /api/learning/shadow-report?period=daily|weekly` (`learning.read`) → `{ report: { totals,
+    byRule[], byPattern[], unsafePatterns[], goldSet: "NOT_AVAILABLE", threshold } }`. Panel de sombra.
+- **Monitor de plataforma (dueño del monitor):** nuevo chequeo `learning` (lee la base); al reinstalar,
+  `b89_monitor` recibe SELECT en las tablas de aprendizaje si existen. Sin IDs de regla nuevos (usa la
+  genérica 102129, antes 101829); IDs propios con más nivel los asigna el dueño.
+
+## Fase 3 · bloqueantes de dry_run resueltos en código (Claude, 2026-11-24)
+
+Detalle: `docs/soc-learning/24-despliegue-sombra.md` §7.
+
+- **Cola de atención (`apps/api/src/soc/attention-ranking.ts`, otra sesión):** ordenar por
+  `effectivePriority ?? priority` y mostrar `priority` (la original). Una alerta con
+  `effectivePriority = P4` y `priority = P3` fue bajada por el motor (`demotedBy` = decisión).
+- **Avisos del motor:** usan `soc.alert.review_requested` (ruta a analista y líder ya existente) con
+  `reasonCodes = LEARNING_<MOTIVO>`, `urgency` immediate (HOT) o digest (WARM) y `groupKey`
+  `learning:<motivo>:<regla>:<hora>`. No hay tipo de evento nuevo ni cambio en SOAR.
+- **Consola (Codex), contratos nuevos:**
+  - `GET/POST /api/learning/enablements`, `POST …/:id/approve|revoke` `{expectedRevision}`:
+    habilitación por regla (dos personas, vencimiento ≤ 90 días).
+  - `GET/POST /api/learning/context`, `POST …/:id/revoke`: contexto (solo `learning.patterns.approve`
+    ve los valores).
+  - `POST /api/learning/engine/resume` `{comment}`: reanudar tras auto-pausa.
+  - La vista de alerta añade `effectivePriority` y `demotedBy`.
+### Claude · 2026-11-30 · Revisión de `codex/cloudflare-night-containment` (sin commit ni despliegue)
+
+Pedido del dueño: revisar el SOAR de contención y prepararlo para desplegar. Cambios locales en este
+worktree; no se hizo commit ni despliegue.
+
+- **P0 · `b89_cloudflare_rules.xml` no carga en Wazuh (también en `main`).** Al tener `<var>`, Wazuh
+  sustituye variables en todo el archivo y lee `$)`/`$|` como variable: `analysisd -t` falla con
+  `Unknown variable: ')'`. Producción sigue viva porque tiene un archivo anterior (35 reglas, release
+  20261126). Cualquier despliegue de reglas desde `main` habría fallado. Corregido: 5 anclas `$` → `\z`
+  (líneas 68, 171 y 267) y comentario en el XML.
+- **Disparador 101517 verificado con `wazuh-logtest` 4.14.8**: 15 sondeos Logpush de una IP disparan en el
+  15.º y reinician el conteo; 14+1 de IPs distintas no disparan. Con fuente `graphql-*` no dispara (por
+  diseño, exige `b89.source=logpush`).
+- **API**: `cloudflare-blocks.ts` y `cloudflare-night-containment.ts` paginaban con `page`/`per_page=1000`
+  (Cloudflare usa cursor `result_info.cursors.after`, máx. 500) y borraban con `[{id}]` (debe ser
+  `{"items":[{id}]}`). Corregido; conciliación `reconcileUnblock` con auditoría del resultado. El módulo de
+  523 líneas que escribe en Cloudflare no tenía pruebas: nuevas `cloudflare-night-containment.spec.ts` y
+  `cloudflare-blocks.spec.ts`. API 619/619, `tsc` limpio; conocimiento de Bunny regenerado (fallaba antes
+  por `dlp-endpoint` y `oleada-waf`).
+- **Pendientes (previos, en `main`), que la carga del XML deja visibles**: `test-in-container.sh` falla en
+  `collectors` (27), `noise-tuning` (65), `waf-attack-surge` (56) y `web-attacks-owasp` (7). Causas:
+  101539/101540 (nivel 8/12, hijos de 101510/101511) ganan a 101510/101511 porque Wazuh prueba hermanos por
+  nivel. Así 101513, 101740 y 101741/101742 dejan de contar bloqueos con firma, y los bloqueos de escáneres
+  autorizados (101743, nivel 2) suben a 101539 (nivel 8). Además 102000 (fuente `graphql-*`, 4xx) gana a
+  101516. Detalle del mecanismo: `docs/detection-engineering/14-cloudflare-night-containment.md` § «Diseño
+  de reglas en Wazuh», en el árbol `b89-secops`. Requiere decisión del dueño de las reglas.
+- **Pregunta de diseño**: el ejecutor marca sus elementos con `b89-night-soar:v1:`, pero la consola de
+  bloqueos (doc 30) solo muestra y retira `b89-soar:v1:`. Si `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID` y
+  `B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` apuntan a la misma lista, los bloqueos nocturnos no aparecerían en
+  la consola. Decidir: un solo marcador, o documentar que son listas distintas.
+- Revisión pedida a Codex: las cuatro suites anteriores antes de cualquier despliegue de reglas.
+### Claude · 2026-11-30 · Seguimiento: correcciones integradas en main y desplegadas (pedido del dueño)
+
+- **Suites**: corregidas con el árbol de reglas. `b89_cf_enforced` para 101513/101740; escáneres fuera de
+  101539/101541; stg/uat fuera de 101531/101532/101537; 102000 sin rutas sensibles ni backoffice; fuentes
+  contadas de nivel 0 → 1 (101518, 101520, 101527, 102000: antes 101519/101521/101528/102014 no podían
+  disparar). Esperados actualizados (101510→101539 en bloqueos con firma, 101540, retiro de 101508/101509,
+  refinamiento del caso 71) y 75 casos nuevos para 101517 y 101519. Única falla conocida: `web-attacks-owasp`
+  17/19/20 (102011 cuenta doble a los detectores con seis padres; necesita rediseño). Detalle: doc 16.
+- **Diseño de listas**: consola, contención nocturna y exclusiones deben ser listas distintas; el API no arranca
+  si coinciden (`overlappingCloudflareLists`). La consola nunca borra elementos con lease nocturno.
+- `validate_catalog.py`: excepción gobernada para playbooks con efectos y lectura de XML con varias raíces.
+  Prueba de `provision_logpush.py` alineada con `firewall_events` (a1c6ebc3).
+- Previos y ajenos en main (sin tocar): 6 pruebas en `modules/connectors` y `tests/architecture`.
+- Se integra `3b3de2cd` (propagar decisiones a grupos idénticos), que estaba en producción y no en main.
+### Claude · 2026-11-30 · Producción desalineada de main: consolidado en main 293263c6, despliegue pendiente
+
+- **Hallazgo**: producción (release 20261126T213102) se desplegó desde el worktree `.deploy-main-9717109`
+  (`codex/deploy-main-20261125` + 97 cambios sin commitear, incl. la migración aplicada
+  `20261125120000_cloudflare_ip_reviews`). Desplegar `main` tal cual habría borrado funciones en vivo.
+  Además, el manager seguía con `b89_cloudflare_rules.xml` del 22-nov: las versiones posteriores nunca
+  cargaron (error de `<var>`), así que ninguna regla Cloudflare nueva estaba activa.
+- **Consolidado**: `release/live-snapshot-20261126` (`bf78d2da`, estado en vivo verificado archivo por
+  archivo contra `/opt/b89/src`, sin claves ni temporales) + merge de main → `main` = `293263c6`. Conflictos
+  resueltos: bootstrap/soc.module (revisiones de IP + bloqueos + contención), runner (sobrepresupuesto +
+  anulación manual), docs/10 (B14/B15/B16), instalador Windows (RabbitDLP de main).
+- **Verificación**: typecheck del monorepo limpio; logtest igual que main (solo `web-attacks-owasp`
+  17/19/20); migraciones nuevas solo aditivas (`20261126130000`, `20261130120000`, `20261130140000`);
+  plugins construidos. Fallas previas que ya están en producción y no se tocaron: `cloudflare-traffic-tool`,
+  `high-impact-rules.generated`, 6 del plugin (análisis/tráfico/IA/DLP) y 2 de `test_cloudflare_traffic.py`.
+- **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
+  de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).

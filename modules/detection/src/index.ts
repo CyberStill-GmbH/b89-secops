@@ -2,9 +2,11 @@ export {
   PRIORITIES,
   PRIORITIZATION_RULESET_ID,
   PRIORITIZATION_RULESET_VERSION,
+  isPromotable,
   PRIORITY_THRESHOLDS,
   prioritize,
   priorityForScore,
+  PROMOTION_CONTEXT_REASONS,
   PROMOTION_THRESHOLD,
   REASON_CODES,
   type PrioritizationContext,
@@ -16,10 +18,13 @@ export {
 export {
   candidateId,
   decidePromotion,
+  guardSignalsOf,
   PROMOTION_OUTCOMES,
   promotionKey,
   type DetectionCandidate,
+  type GuardSignals,
   type PromotionDecision,
+  type PromotionOptions,
   type PromotionOutcomeCode,
 } from './promotion.js';
 export type { DetectionCandidateStore } from './ports.js';
@@ -41,3 +46,25 @@ export {
   type SignalCatalog,
   type SignalClass,
 } from './correlation.js';
+export {
+  canonicalJson,
+  computeFingerprint,
+  differingComponents,
+  FINGERPRINT_BEHAVIOR_COMPONENTS,
+  FINGERPRINT_COMPONENTS,
+  FINGERPRINT_LEVELS,
+  FINGERPRINT_SUBJECT_COMPONENTS,
+  FINGERPRINT_VERSION,
+  type AlertFingerprint,
+  type FingerprintComponent,
+  type FingerprintComponents,
+  type FingerprintLevel,
+} from './fingerprint.js';
+export {
+  COLLIDING_RULE_IDS,
+  collidingRuleKeys,
+  isHighImpactRuleKey,
+  RULE_SOURCE_RANGES,
+  ruleKeyOf,
+  type RuleSourceRange,
+} from './rule-key.js';

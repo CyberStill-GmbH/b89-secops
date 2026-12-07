@@ -1,0 +1,14 @@
+<!--
+  B89 night containment: install only through activate-wazuh-night-containment.sh.
+  This file is a template, not an enabled Wazuh configuration.
+  The sole dispatch source is exact rule 101517 (15 sensitive-path probes / 120 s).
+-->
+<ossec_config>
+  <integration>
+    <name>custom-b89-night-containment</name>
+    <hook_url>https://${SOC_HOSTNAME}/api/soar/cloudflare/night-containment/dispatch</hook_url>
+    <api_key>B89_NIGHT_CONTAINMENT_V1</api_key>
+    <rule_id>101517</rule_id>
+    <alert_format>json</alert_format>
+  </integration>
+</ossec_config>

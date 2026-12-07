@@ -12,6 +12,8 @@ import type { AssistantTool, Citation, ToolInput, ToolOutcome } from '@b89/assis
 import { INCIDENT_STATUSES } from '@b89/soc';
 
 import { AbuseIpdbError, publicIp, type IpReputationLookup } from '../runtime/abuseipdb.js';
+import type { CloudflareTrafficSearch } from '../runtime/cloudflare-traffic.js';
+import { cloudflareTrafficTool } from './cloudflare-traffic-tool.js';
 import { buildInvestigationTools, limaLabel } from './investigation-tools.js';
 import { buildKnowledgeTools } from './knowledge-tools.js';
 
@@ -205,6 +207,8 @@ export interface SocToolActions {
   readonly startInvestigation?: (alertId: string) => Promise<ToolOutcome>;
   /** Reputación de IP pública (AbuseIPDB); ausente si el despliegue no tiene clave. */
   readonly ipReputation?: IpReputationLookup;
+  /** Tráfico de Cloudflare (índice b89-cloudflare-traffic-*); ausente sin gateway. */
+  readonly cloudflareTraffic?: CloudflareTrafficSearch;
 }
 
 const IP_REPUTATION_ERROR: Readonly<Record<string, string>> = {
@@ -271,7 +275,9 @@ function ipReputationTool(lookup: IpReputationLookup): AssistantTool {
           ok: true,
           data: {
             available: false,
-            note: IP_REPUTATION_ERROR[code] ?? 'AbuseIPDB no respondió: no hay reputación ahora. No la estimes.',
+            note:
+              IP_REPUTATION_ERROR[code] ??
+              'AbuseIPDB no respondió: no hay reputación ahora. No la estimes.',
           },
         };
       }
@@ -471,6 +477,24 @@ export function buildSocTools(
       build: () => '/api/operations/health',
     },
     {
+      name: 'dlp_endpoints',
+      label: 'Revisando los equipos protegidos por DLP',
+      description:
+        'Equipos con Ferrispector (DLP de endpoints): nombre, estado (`current` protegido y al día, `updating` aplicando la política, `offline` sin contacto en 2 min, `re-enrollment-required` hay que reinstalar, `revoked`), último contacto y revisión de política aplicada frente a `policyRevision`. Úsala para «¿qué equipos están protegidos?» o «¿cuál necesita atención?». Los hallazgos de archivos están en el SIEM: búscalos con search_events y el grupo de reglas b89_dlp (reglas 101110-101112; salud del agente 101113-101116).',
+      anyOf: ['dlp.read'],
+      properties: {},
+      build: () => '/api/dlp/endpoints',
+    },
+    {
+      name: 'dlp_policy',
+      label: 'Revisando la política DLP',
+      description:
+        'Política DLP vigente: revisión, reglas activas (IDs B89_CRED_*, B89_SECRET_*, B89_PII_*) y cantidad de huellas SHA-256 de documentos protegidos. La huella exacta de documento (B89_DLP_EXACT_FILE_FINGERPRINT) siempre está activa. No incluye el contenido de ningún archivo.',
+      anyOf: ['dlp.read'],
+      properties: {},
+      build: () => '/api/dlp/policy',
+    },
+    {
       name: 'list_notifications',
       label: 'Revisando las notificaciones',
       description: 'Avisos enviados y su acuse (pendientes, entregados, fallidos).',
@@ -547,6 +571,22 @@ export function buildSocTools(
   const tools = [
     ...buildInvestigationTools(get, allowed),
     ...(canReputation && actions.ipReputation ? [ipReputationTool(actions.ipReputation)] : []),
+    ...(actions.cloudflareTraffic && (allowed.has('alerts.read') || allowed.has('events.read'))
+      ? [cloudflareTrafficTool(actions.cloudflareTraffic, Date.now, {
+          ...(allowed.has('allowlist.read')
+            ? {
+                loadAllowlist: async () => {
+                  const response = await get('/api/cloudflare/allowlist');
+                  if (response.status !== 200) throw new Error('allowlist unavailable');
+                  return response.body;
+                },
+              }
+            : {}),
+          // La IP es necesaria para investigar actividad Cloudflare por origen. Esto no concede
+          // acceso al documento raw ni a otros campos protegidos por events.read_raw.
+          exposeFullIp: allowed.has('events.read'),
+        })]
+      : []),
     ...buildKnowledgeTools(),
     ...specs
       .filter((spec) => spec.anyOf.some((capability) => allowed.has(capability)))

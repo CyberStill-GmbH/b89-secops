@@ -1,13 +1,12 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import {
+  type IpActivityFacet,
+  type IpActivityQuery,
+  type IpActivityReport,
   SecurityEventProviderError,
   type ActivityQuery,
   type StreamActivity,
-  type IpActivityQuery,
-  type IpActivityReport,
-  type IpActivityBucket,
-  type IpActivityFacet,
   type EventFilters,
   type EventPage,
   type EventQuery,
@@ -237,10 +236,25 @@ function canonicalFilters(filters: EventFilters | undefined): EventFilters | und
   if (!filters) return undefined;
   const severity = [...new Set(filters.severity ?? [])].sort();
   const category = [...new Set(filters.category ?? [])].sort();
-  const result: { severity?: string[]; category?: string[]; outcome?: string } = {};
+  const entities = [
+    ...new Map(
+      (filters.entities ?? []).map((entity) => [`${entity.kind}:${entity.value}`, entity]),
+    ).values(),
+  ]
+    .map((entity) => ({ kind: entity.kind, value: entity.value }))
+    .sort((left, right) =>
+      `${left.kind}:${left.value}`.localeCompare(`${right.kind}:${right.value}`),
+    );
+  const result: {
+    severity?: string[];
+    category?: string[];
+    outcome?: string;
+    entities?: { kind: 'user' | 'ip'; value: string }[];
+  } = {};
   if (severity.length > 0) result.severity = severity;
   if (category.length > 0) result.category = category;
   if (filters.outcome) result.outcome = filters.outcome;
+  if (entities.length > 0) result.entities = entities;
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
@@ -781,8 +795,12 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
   }
 
   /**
-   * Busca una IP en campos conocidos y agrega en OpenSearch. Devuelve conteos/top buckets, nunca
-   * documentos crudos; el modelo no necesita descargar ni recorrer millones de registros.
+   * Señales de salud por fuente (ver `wazuh-source-signals.ts`): una búsqueda `size: 0` con
+   * agregaciones de tamaño fijo y la misma ventana máxima que `readPage`.
+   */
+  /**
+   * Busca una IP en los campos de IP conocidos y agrega en OpenSearch. Devuelve conteos y los
+   * principales valores, nunca documentos crudos.
    */
   public async readIpActivity(query: IpActivityQuery): Promise<IpActivityReport> {
     const from = Date.parse(query.from);
@@ -790,7 +808,8 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
     if (
       query.sourceId !== this.options.sourceId ||
       !this.options.allowedDatasets.includes(query.dataset) ||
-      !isPublicOrPrivateIp(query.ip) ||
+      query.ip.length > 45 ||
+      isIP(query.ip) === 0 ||
       !Number.isFinite(from) ||
       !Number.isFinite(to) ||
       from > to ||
@@ -798,10 +817,12 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
     )
       throw new SecurityEventProviderError('PROVIDER_QUERY_REJECTED', 'readPage', false);
 
+    // wazuh-alerts-* maps data.* strings as keyword (no .keyword sub-field).
     const ipFields = [
       'data.srcip',
       'data.dstip',
-      'data.cloudflare.firewall.client_ip.keyword',
+      'data.cloudflare.firewall.client_ip',
+      'data.cloudflare.http.client_ip',
     ] as const;
     const body = {
       size: 0,
@@ -818,10 +839,10 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
         last_seen: { max: { field: 'timestamp' } },
         rules: { terms: { field: 'rule.id', size: 20 } },
         categories: { terms: { field: 'rule.groups', size: 20 } },
-        hosts: { terms: { field: 'data.cloudflare.firewall.host.keyword', size: 20 } },
-        actions: { terms: { field: 'data.cloudflare.firewall.action.keyword', size: 20 } },
-        countries: { terms: { field: 'data.cloudflare.firewall.country.keyword', size: 20 } },
-        paths: { terms: { field: 'data.cloudflare.firewall.path.keyword', size: 20 } },
+        hosts: { terms: { field: 'data.cloudflare.firewall.host', size: 20 } },
+        actions: { terms: { field: 'data.cloudflare.firewall.action', size: 20 } },
+        countries: { terms: { field: 'data.cloudflare.firewall.country', size: 20 } },
+        paths: { terms: { field: 'data.cloudflare.firewall.path', size: 20 } },
       },
     };
     let response: WazuhSearchResponse;
@@ -839,13 +860,13 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
             typeof (total as { value?: unknown }).value === 'number'
           ? (total as { value: number }).value
           : undefined;
-    if (!Number.isSafeInteger(totalValue) || totalValue! < 0)
+    if (totalValue === undefined || !Number.isSafeInteger(totalValue) || totalValue < 0)
       throw new SecurityEventProviderError('PROVIDER_RESPONSE_INVALID', 'readPage', false);
     const aggs = response.aggregations as Record<string, unknown> | undefined;
     return {
       from: query.from,
       to: query.to,
-      total: totalValue!,
+      total: totalValue,
       totalIsExact: true,
       firstSeenAt: aggregationTime(aggs?.['first_seen']),
       lastSeenAt: aggregationTime(aggs?.['last_seen']),
@@ -858,10 +879,6 @@ export class WazuhSecurityEventProvider implements SecurityEventProvider {
     };
   }
 
-  /**
-   * Señales de salud por fuente (ver `wazuh-source-signals.ts`): una búsqueda `size: 0` con
-   * agregaciones de tamaño fijo y la misma ventana máxima que `readPage`.
-   */
   public async readSourceSignals(query: SourceSignalsQuery): Promise<SourceSignalsReport> {
     if (
       query.sourceId !== this.options.sourceId ||
@@ -898,10 +915,6 @@ function streamActivityOf(bucket: unknown, prefix: string): StreamActivity {
   return { stream: `${prefix}${item.key}`, count: item.doc_count as number, lastEventAt: last };
 }
 
-function isPublicOrPrivateIp(value: string): boolean {
-  return value.length <= 45 && isIP(value) !== 0;
-}
-
 function aggregationTime(value: unknown): string | null {
   const number = (value as { value?: unknown } | undefined)?.value;
   return typeof number === 'number' && Number.isFinite(number)
@@ -930,10 +943,7 @@ function aggregationBuckets(value: unknown): IpActivityFacet {
         (bucket.doc_count as number) < 0
       )
         throw new SecurityEventProviderError('PROVIDER_RESPONSE_INVALID', 'readPage', false);
-      return {
-        key: String(bucket.key).slice(0, 256),
-        count: bucket.doc_count as number,
-      };
+      return { key: String(bucket.key).slice(0, 256), count: bucket.doc_count as number };
     }),
   };
 }

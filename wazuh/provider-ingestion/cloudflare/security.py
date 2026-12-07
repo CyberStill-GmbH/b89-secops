@@ -11,14 +11,16 @@ audit logs readable; GraphQL ``firewallEventsAdaptive`` readable for every zone.
   key is a hash of the record. Saturated windows are subdivided before advancing; saturation
   at one second fails visibly. The cursor advances only to the end of an unsaturated window.
   This adaptive API is not an exhaustive archive of all datasets. Normalized fields are bounded
-  for detection; ``cloudflare.raw`` retains every field returned by the provider. The shared
-  durable writer rejects oversized batches without advancing their checkpoint.
+  for detection; ``cloudflare.raw_json`` keeps the provider record as one bounded JSON string
+  (never as nested fields: audit ``newValueJson``/``metadata`` vary per resource type and, as
+  dynamic Indexer fields, would cause mapping conflicts that reject the whole alert, or keyword
+  terms over 32 KiB). The shared durable writer rejects oversized batches without advancing
+  their checkpoint.
 """
 
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import pathlib
@@ -55,6 +57,15 @@ INGEST_DELAY = timedelta(minutes=2)
 MAX_WINDOWS_PER_RUN = 24
 MAX_AUDIT_PAGES = 50
 MAX_DISCOVERY_PAGES = 1000
+# Below the Indexer keyword term limit (32766 bytes) and well inside Wazuh's 64 KiB event line.
+RAW_JSON_MAX_CHARS = 8000
+
+
+def raw_evidence(record: dict) -> dict:
+    """Provider record as a bounded, compact JSON string plus an explicit truncation flag."""
+    text = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    truncated = len(text) > RAW_JSON_MAX_CHARS
+    return {"raw_json": text[:RAW_JSON_MAX_CHARS], "raw_truncated": "true" if truncated else "false"}
 
 
 def discover(client, resource: str) -> list[dict]:
@@ -110,7 +121,7 @@ def audit_event(record: dict, account_id: str, now: str) -> dict:
         "b89": {"vendor": "cloudflare", "source": "audit_logs", "event_type": "audit", "collected_at": now},
         "cloudflare": {
             "account_id": account_id,
-            "raw": copy.deepcopy(record),
+            **raw_evidence(record),
             "audit": {
                 "id": str(record.get("id") or ""),
                 "when": str(record.get("when") or ""),
@@ -135,7 +146,7 @@ def firewall_event(record: dict, zone: dict, now: str) -> dict:
         "cloudflare": {
             "zone_id": zone["id"],
             "zone_name": zone["name"],
-            "raw": copy.deepcopy(record),
+            **raw_evidence(record),
             "firewall": {
                 "datetime": str(record.get("datetime") or ""),
                 "action": str(record.get("action") or "")[:32],
@@ -235,6 +246,8 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
 
     audit_cursors = dict(state.get("audit_cursors") or {})
     audit_seen = list(state.get("audit_seen") or [])
+    accounts: list[str] = []
+    zones: list[dict] = []
     if config.get("audit", True):
         accounts = config.get("account_ids") or [str(a["id"]) for a in discover(client, "accounts")]
         for account_id in accounts:
@@ -246,7 +259,19 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
 
     fw_cursors = dict(state.get("firewall_cursors") or {})
     fw_seen = list(state.get("firewall_seen") or [])
-    if config.get("firewall", True):
+    firewall_logpush_active = False
+    activation_file = config.get("firewall_logpush_active_file")
+    if activation_file:
+        marker = pathlib.Path(activation_file)
+        if marker.exists():
+            try:
+                parse_iso(marker.read_text(encoding="ascii").strip())
+            except (OSError, UnicodeError, ValueError) as error:
+                raise ProviderError("Cloudflare Logpush activation marker is invalid") from error
+            firewall_logpush_active = True
+    firewall_configured = bool(config.get("firewall", True))
+    firewall_enabled = firewall_configured and not firewall_logpush_active
+    if firewall_configured:
         zones = [
             {"id": str(z.get("id")), "name": str(z.get("name") or "")}
             for z in discover(client, "zones")
@@ -256,6 +281,7 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
             zones = [z for z in zones if z["id"] in set(config["zone_ids"])]
             if {z["id"] for z in zones} != set(config["zone_ids"]):
                 raise ProviderError("Cloudflare configured zones are missing or inaccessible")
+    if firewall_enabled:
         until = now - INGEST_DELAY
         seen_set = set(fw_seen)
         for zone in zones:
@@ -268,8 +294,20 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
             fw_cursors[zone["id"]] = iso(cursor)
 
     return events, {
-        "coverage": {"mode": "audit_and_adaptive_firewall", "exhaustive": False,
-                     "reason": "GraphQL adaptive firewall is not an all-dataset log archive"},
+        # Alcance vigilado en ESTA pasada (descubierto en la API, no fijo): lo publica el monitor de
+        # plataforma para que la consola muestre las zonas reales, también las que no tienen eventos.
+        "scope": {
+            "accounts": len(accounts),
+            "zones": [{"id": z["id"], "name": z["name"][:255]} for z in zones][:500],
+            "firewall": firewall_enabled,
+            "firewall_logpush_active": firewall_logpush_active,
+            "audit": bool(config.get("audit", True)),
+            "at": now_text,
+        },
+        "coverage": {"mode": "audit_and_logpush_firewall" if firewall_logpush_active else "audit_and_adaptive_firewall",
+                     "exhaustive": False,
+                     "reason": "firewall_events Logpush active; account audit remains on API" if firewall_logpush_active
+                     else "GraphQL adaptive firewall is a sampled fallback, not an all-dataset log archive"},
         "audit_cursors": audit_cursors,
         "audit_seen": bounded_ids(audit_seen, 20000),
         "firewall_cursors": fw_cursors,

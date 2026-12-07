@@ -9,6 +9,7 @@
  * entregan por páginas con cursor (B-02).
  */
 
+import { randomUUID } from 'node:crypto';
 import { Body, Controller, Get, Inject, Param, Post, Query, Req } from '@nestjs/common';
 import type { IncomingRequest } from '../http/http-contracts.js';
 
@@ -23,6 +24,9 @@ import {
   type AlertStatus,
   type Incident,
   type IncidentStatus,
+  isCollapsible,
+  type AlertGroup,
+  type ClosureInput,
   type TriageVerdict,
 } from '@b89/soc';
 
@@ -32,18 +36,52 @@ import { paginate, type PageQuery } from '../http/pagination.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
+import { SOC_KNOWLEDGE } from '../assistant/soc-knowledge.generated.js';
+import { explainAlertFromKnowledge } from './alert-explanation.js';
 
-function alertView(alert: Alert, capabilities: ReadonlySet<string>) {
+/** Aprendizaje SOC · etapa C: resumen del grupo por huella. */
+export function alertGroupView(group: AlertGroup) {
+  return {
+    id: group.id,
+    status: group.status,
+    level: group.level,
+    ruleKey: group.ruleKey,
+    // Huella gruesa: el grupo junta alertas que solo comparten regla y sujeto (sin proceso,
+    // hash ni destino). La consola debe avisarlo; nunca es base para cerrar en bloque a ciegas.
+    coarse: group.level === 'coarse',
+    alertCount: group.alertCount,
+    firstSeenAt: group.firstSeenAt.toISOString(),
+    lastSeenAt: group.lastSeenAt.toISOString(),
+    highestPriority: group.highestPriority,
+    primaryAlertId: group.primaryAlertId,
+  };
+}
+
+/** Máximo de alertas de un grupo que devuelve `GET /api/alerts/:id/group`. */
+const GROUP_MEMBERS_LIMIT = 100;
+const GROUP_PROPAGATION_LIMIT = 2_000;
+
+export function alertView(alert: Alert, capabilities: ReadonlySet<string>) {
   return projectFields(
     {
       id: alert.id,
-      // Compatibilidad visual con alertas guardadas antes de retirar proveedor e ID del título.
+      // Conserva títulos nuevos y limpia proveedor/ID de registros anteriores.
       title: alert.title.replace(/\s+\([a-z0-9._-]+\s+\d+\)$/iu, '').trim(),
+      // El título ya no lleva «(wazuh N)»: la regla viaja aparte para la guía y el detalle técnico.
+      ruleId: alert.ruleId,
       priority: alert.priority,
+      // Aprendizaje SOC · fase 3: la cola ordena por la efectiva y muestra la original.
+      effectivePriority: alert.effectivePriority ?? alert.priority,
+      demotedBy: alert.demotedBy ?? null,
       score: alert.score,
       status: alert.status,
       assigneeId: alert.assigneeId,
       verdict: alert.verdict,
+      // Aprendizaje SOC · etapa A: último cierre vigente (null mientras está abierta).
+      closureReason: alert.closureReason,
+      closureOrigin: alert.closureOrigin,
+      closedBy: alert.closedBy,
+      closedAt: alert.closedAt?.toISOString() ?? null,
       incidentId: alert.incidentId,
       occurredAt: alert.occurredAt.toISOString(),
       revision: alert.revision,
@@ -78,6 +116,8 @@ function incidentView(incident: Incident) {
     summary: incident.summary,
     openedAt: incident.openedAt.toISOString(),
     closedAt: incident.closedAt?.toISOString() ?? null,
+    // La conclusión del cierre: la consola la muestra en el resumen del incidente cerrado.
+    closureReason: incident.closureReason,
     revision: incident.revision,
   };
 }
@@ -94,6 +134,138 @@ const ACTIVE_INCIDENT_STATUSES: readonly IncidentStatus[] = INCIDENT_STATUSES.fi
 @Controller('api')
 export class SocController {
   public constructor(@Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime) {}
+
+  private async propagateFineFingerprintCommand(input: {
+    actor: Awaited<ReturnType<typeof mutatingActor>>['actor'];
+    correlationId: string;
+    decisionGroupId: string;
+    primary: Alert;
+    memberIds: readonly string[];
+    command: 'acknowledge' | 'assign' | 'triage' | 'escalate' | 'close' | 'reopen';
+    assigneeId?: string;
+    note?: string;
+    closure?: ClosureInput;
+  }) {
+    const result = { updated: 0, skipped: 0, failed: 0 };
+    for (const alertId of input.memberIds) {
+      if (alertId === input.primary.id) continue;
+      let changed = false;
+      try {
+        let current = await this.runtime.soc.alertById(input.actor.tenantId, alertId);
+        if (!current || current.status === 'closed' && input.command !== 'reopen') {
+          result.skipped += 1;
+          continue;
+        }
+        const run = async (
+          name: 'acknowledge' | 'assign' | 'triage' | 'escalate' | 'close' | 'reopen',
+          extra: { verdict?: TriageVerdict; note?: string; assigneeId?: string; closure?: ClosureInput } = {},
+        ) => {
+          const outcome = await executeAlertCommand(this.runtime.socDependencies(), {
+            actor: input.actor,
+            alertId,
+            correlationId: input.correlationId,
+            decisionGroupId: input.decisionGroupId,
+            command: { name, expectedRevision: current!.revision, ...extra },
+          });
+          if (!outcome.ok) throw new Error(outcome.reason);
+          current = outcome.value;
+          changed = true;
+        };
+        const assignToActor = async () => {
+          if (!input.actor.capabilities.has('alerts.assign')) throw new Error('ASSIGN_CAPABILITY_REQUIRED');
+          await run('assign', { assigneeId: input.actor.subjectId });
+        };
+        const triageToPrimary = async () => {
+          if (input.primary.verdict === null) throw new Error('PRIMARY_VERDICT_MISSING');
+          if (current!.status === 'new') await assignToActor();
+          if (current!.status === 'acknowledged') {
+            if (current!.assigneeId !== input.actor.subjectId) await assignToActor();
+            if (current!.verdict !== null && current!.verdict !== input.primary.verdict) {
+              throw new Error('EXISTING_VERDICT_DIFFERS');
+            }
+            if (current!.verdict === null) {
+              await run('triage', {
+                verdict: input.primary.verdict,
+                note: input.primary.triageNote ?? input.note ?? 'Misma huella fina que la alerta principal del grupo.',
+              });
+            }
+          } else if ((current!.status === 'triaged' || current!.status === 'escalated') &&
+            current!.verdict !== input.primary.verdict) {
+            throw new Error('EXISTING_VERDICT_DIFFERS');
+          }
+        };
+
+        switch (input.command) {
+          case 'acknowledge':
+            if (current.status === 'new') await run('acknowledge');
+            break;
+          case 'assign':
+            if (!input.assigneeId) throw new Error('ASSIGNEE_REQUIRED');
+            if (current.status !== 'closed' && current.assigneeId !== input.assigneeId) {
+              await run('assign', { assigneeId: input.assigneeId });
+            }
+            break;
+          case 'triage':
+            await triageToPrimary();
+            break;
+          case 'escalate':
+            await triageToPrimary();
+            if (current.status === 'triaged') await run('escalate');
+            break;
+          case 'close':
+            await triageToPrimary();
+            if (current.status !== 'triaged' && current.status !== 'escalated') {
+              throw new Error('STATUS_NOT_CLOSABLE');
+            }
+            if (current.verdict !== input.primary.verdict) throw new Error('EXISTING_VERDICT_DIFFERS');
+            if (input.closure) {
+              const primaryEvidence = [...input.closure.evidenceRefs];
+              const groupEvidence = { kind: 'alert' as const, ref: input.primary.id };
+              const requiredEvidence = primaryEvidence.filter((ref) =>
+                input.closure!.reason === 'TP_RIESGO_ACEPTADO' ||
+                input.closure!.reason === 'TP_BENIGNO_PRUEBA_O_PENTEST'
+                  ? ref.kind === 'ticket' || ref.kind === 'url'
+                  : input.closure!.reason === 'DUPLICADA'
+                    ? ref.kind === 'alert'
+                    : false,
+              );
+              const evidenceRefs = [
+                groupEvidence,
+                ...requiredEvidence,
+                ...primaryEvidence.filter((ref) => !requiredEvidence.includes(ref) &&
+                  !(ref.kind === 'alert' && ref.ref === input.primary.id)),
+              ].filter((ref, index, values) =>
+                values.findIndex((item) => item.kind === ref.kind && item.ref === ref.ref) === index,
+              ).slice(0, 10);
+              const statement = `${input.closure.justification.statement} Alerta idéntica de la misma huella fina que ${input.primary.id}.`;
+              const closure: ClosureInput = {
+                ...input.closure,
+                justification: { ...input.closure.justification, statement: statement.slice(0, 2_000) },
+                evidenceRefs,
+              };
+              await run(
+                'close',
+                input.note === undefined ? { closure } : { note: input.note, closure },
+              );
+            } else {
+              await run('close', input.note === undefined ? {} : { note: input.note });
+            }
+            break;
+          case 'reopen':
+            if (current.status === 'closed') {
+              await run('reopen', input.note === undefined ? {} : { note: input.note });
+            }
+            break;
+        }
+        if (changed) result.updated += 1;
+        else result.skipped += 1;
+      } catch {
+        if (changed) result.updated += 1;
+        result.failed += 1;
+      }
+    }
+    return result;
+  }
 
   @Get('alerts')
   public async alerts(
@@ -131,12 +303,32 @@ export class SocController {
       result.items,
       (alert) => ({ sort: alert.priority, at: alert.occurredAt.getTime(), id: alert.id }),
       query,
-      `alerts:order=priority-occurred:status=${query.status ?? ''}:q=${search}:priority=${query.priority ?? ''}:entity=${entity ?? ''}`,
+      `alerts:status=${query.status ?? ''}:q=${search}:priority=${query.priority ?? ''}:entity=${entity ?? ''}`,
       correlationId,
     );
+    const groups =
+      (await this.runtime.soc.alertGroupsOf?.(
+        actor.tenantId,
+        page.items.map((alert) => alert.id),
+      )) ?? new Map<string, AlertGroup>();
     return {
       correlationId,
-      items: page.items.map((alert) => alertView(alert, actor.capabilities)),
+      items: page.items.map((alert) => {
+        const group = groups.get(alert.id);
+        return {
+          ...alertView(alert, actor.capabilities),
+          // Etapa C: la consola agrupa filas con el mismo `group.id`; P1/P2 nunca se colapsan.
+          // `collapsible: false` (P1/P2): la consola la muestra como fila propia siempre.
+          group: group
+            ? {
+                id: group.id,
+                alertCount: group.alertCount,
+                coarse: group.level === 'coarse',
+                collapsible: isCollapsible(alert.priority),
+              }
+            : null,
+        };
+      }),
       nextCursor: page.nextCursor,
       totalCount: result.total,
     };
@@ -150,7 +342,32 @@ export class SocController {
       // Mismo error para inexistente y no autorizado: la API no enumera.
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     }
-    return { correlationId, alert: alertView(alert, actor.capabilities) };
+    const group = await this.runtime.soc.alertGroupOf?.(actor.tenantId, alert.id);
+    return {
+      correlationId,
+      alert: {
+        ...alertView(alert, actor.capabilities),
+        // Solo en el detalle: por qué salta esta regla, cuándo es falso positivo y qué hacer.
+        explanation: explainAlertFromKnowledge(alert, SOC_KNOWLEDGE),
+        group: group ? alertGroupView(group) : null,
+      },
+    };
+  }
+
+  /** Aprendizaje SOC · etapa C: grupo de la alerta y sus alertas (las más recientes primero). */
+  @Get('alerts/:id/group')
+  public async alertGroup(@Req() request: IncomingRequest, @Param('id') id: string) {
+    const { actor, correlationId } = await readingActor(this.runtime, request);
+    const alert = await this.runtime.soc.alertById(actor.tenantId, id);
+    if (!alert || !actor.capabilities.has('alerts.read')) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    const group = await this.runtime.soc.alertGroupOf?.(actor.tenantId, alert.id);
+    if (!group) return { correlationId, group: null, alertIds: [] };
+    const alertIds =
+      (await this.runtime.soc.alertGroupMembers?.(actor.tenantId, group.id, GROUP_MEMBERS_LIMIT)) ??
+      [];
+    return { correlationId, group: alertGroupView(group), alertIds };
   }
 
   @Post('alerts/:id/commands')
@@ -164,6 +381,8 @@ export class SocController {
       verdict?: TriageVerdict;
       note?: string;
       assigneeId?: string;
+      /** Cierre estructurado `{ reason, justification, evidenceRefs }`; lo valida el dominio. */
+      closure?: unknown;
     },
   ) {
     const { actor, correlationId } = await mutatingActor(this.runtime, request);
@@ -171,21 +390,62 @@ export class SocController {
     if (!name || typeof body.expectedRevision !== 'number') {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['name', 'expectedRevision']);
     }
+    const primaryBefore = await this.runtime.soc.alertById(actor.tenantId, id);
+    const group = primaryBefore ? await this.runtime.soc.alertGroupOf?.(actor.tenantId, id) : undefined;
+    const propagate = group?.level === 'fine' && group.alertCount > 1;
+    const decisionGroupId = propagate ? randomUUID() : undefined;
+    const memberIds = propagate
+      ? (await this.runtime.soc.alertGroupMembers?.(
+          actor.tenantId,
+          group.id,
+          GROUP_PROPAGATION_LIMIT,
+        )) ?? []
+      : [];
     const result = await executeAlertCommand(this.runtime.socDependencies(), {
       actor,
       alertId: id,
       correlationId,
+      ...(decisionGroupId ? { decisionGroupId } : {}),
       command: {
         name,
         expectedRevision: body.expectedRevision,
         ...(body.verdict === undefined ? {} : { verdict: body.verdict }),
         ...(body.note === undefined ? {} : { note: body.note }),
         ...(body.assigneeId === undefined ? {} : { assigneeId: body.assigneeId }),
+        // La forma se valida en el dominio (`validateClosure`): aquí solo se reenvía.
+        ...(body.closure === undefined ? {} : { closure: body.closure as ClosureInput }),
       },
     });
+    if (!result.ok && result.reason.startsWith('CLOSURE_')) {
+      // La consola necesita saber que falló el cierre y por qué (motivo, veredicto o triaje).
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['closure', result.reason]);
+    }
     if (!result.ok) throw fromSocFailure(result.code, correlationId);
+    const groupPropagation = propagate
+      ? {
+          level: 'fine' as const,
+          groupId: group!.id,
+          matched: memberIds.filter((memberId) => memberId !== id).length,
+          truncated: memberIds.length < group!.alertCount,
+          ...(await this.propagateFineFingerprintCommand({
+            actor,
+            correlationId,
+            decisionGroupId: decisionGroupId!,
+            primary: result.value,
+            memberIds,
+            command: name,
+            ...(body.assigneeId === undefined ? {} : { assigneeId: body.assigneeId }),
+            ...(body.note === undefined ? {} : { note: body.note }),
+            ...(body.closure === undefined ? {} : { closure: body.closure as ClosureInput }),
+          })),
+        }
+      : undefined;
     this.runtime.dispatcher.kick();
-    return { correlationId, alert: alertView(result.value, actor.capabilities) };
+    return {
+      correlationId,
+      alert: alertView(result.value, actor.capabilities),
+      ...(groupPropagation ? { groupPropagation } : {}),
+    };
   }
 
   @Post('incidents')
@@ -269,7 +529,7 @@ export class SocController {
     const declared = new Set(incident.alertIds).size;
     const page = paginate(
       linked.items,
-      (alert) => ({ at: alert.occurredAt.getTime(), id: alert.id }),
+      (alert) => ({ sort: alert.priority, at: alert.occurredAt.getTime(), id: alert.id }),
       query,
       `incident-alerts:${incident.id}`,
       correlationId,

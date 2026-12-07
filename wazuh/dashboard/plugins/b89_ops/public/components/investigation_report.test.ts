@@ -200,7 +200,7 @@ describe('reportes de investigación', () => {
     });
     expect(attempts).toBe(2);
     expect(report.events.map((item) => item.id)).toEqual(['recovered']);
-    expect(messages).toContain('El Indexer no respondió; reintentando la página (1/2)');
+    expect(messages).toContain('El SIEM no respondió; reintentando (1/2)');
   });
 
   it('tras agotar los reintentos rechaza la exportación sin devolver un resultado parcial', async () => {
@@ -477,9 +477,10 @@ describe('reportes de investigación', () => {
       assistantAnalysis: 'Análisis de Bunny con evidencia citada.',
       assistantCitations: [{ kind: 'event', id: 'preview-source', label: 'Evento fuente' }],
     };
-    const sections = Array.from({ length: 3 }, () => ({
+    const sections = ['activity', 'email', 'events'].map((name) => ({
       textContent: 'placeholder',
       chunks: [] as string[],
+      getAttribute: (attribute: string) => (attribute === 'data-b89-rows' ? name : null),
       insertAdjacentHTML(_position: string, chunk: string) {
         this.chunks.push(chunk);
       },
@@ -493,7 +494,10 @@ describe('reportes de investigación', () => {
           shell = content;
         },
         close() {},
-        querySelectorAll() {
+        querySelectorAll(selector: string) {
+          // Only the three streamed tables are addressed, by name.
+          expect(selector).toBe('tbody[data-b89-rows]');
+          expect(shell.match(/<tbody data-b89-rows="(activity|email|events)">/gu)).toHaveLength(3);
           return sections;
         },
       },
@@ -563,7 +567,7 @@ describe('reportes de investigación', () => {
     await writeInvestigationPrintWindowWithProgress(target, input, new AbortController().signal);
 
     expect(shell).toContain('Resumen basado únicamente en la respuesta.');
-    expect(shell.match(/<tbody>/gu)).toBeNull();
+    expect(shell.match(/<tbody[\s>]/gu)).toBeNull();
     expect(printed).toBe(true);
   });
 
@@ -577,8 +581,9 @@ describe('reportes de investigación', () => {
       generatedAt: new Date('2026-11-11T13:00:00Z'),
       truncated: false,
     };
-    const sections = Array.from({ length: 3 }, () => ({
+    const sections = ['activity', 'email', 'events'].map((name) => ({
       textContent: 'placeholder',
+      getAttribute: (attribute: string) => (attribute === 'data-b89-rows' ? name : null),
       insertAdjacentHTML() {},
     }));
     const target = {

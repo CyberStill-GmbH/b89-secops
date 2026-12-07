@@ -2,14 +2,13 @@
  * Copyright B89. SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EuiBadge,
   EuiBasicTable,
   EuiBasicTableColumn,
   EuiButton,
   EuiButtonEmpty,
-  EuiDescriptionList,
   EuiFieldSearch,
   EuiFieldText,
   EuiFlexGroup,
@@ -26,6 +25,7 @@ import {
   EuiText,
   EuiTextArea,
   EuiTitle,
+  EuiToolTip,
 } from '@elastic/eui';
 import {
   Alert,
@@ -45,6 +45,9 @@ import {
   VERDICT_LABEL,
   vendorOfTitle,
 } from '../../common';
+import { cleanAlertTitle, explainAlert } from '../../common/alert_why';
+import { PRIORITY_NAME, priorityFromParam } from './alerts_filters';
+import { openIncidentForAlert } from '../api/alert_review';
 import { B89ApiError } from '../api/client';
 import { alertInvestigationHref } from './investigation_links';
 import { VendorLogo } from './vendor_logo';
@@ -54,12 +57,15 @@ import {
   EmptyLine,
   ErrorCallout,
   Mono,
+  Person,
   PriorityMark,
   Timestamp,
   useAsync,
   useIsMobile,
 } from './primitives';
-import { AlertReasonsList } from './alert_reasons_list';
+import { AlertGuidePanel } from './alert_guide_panel';
+import { ALERT_ACTION_DONE, alertActionPlan } from './alert_actions';
+import type { AlertActionId } from './alert_actions';
 
 type StatusFilter = 'open' | AlertStatus;
 
@@ -81,8 +87,95 @@ const ENTITY_KIND_LABEL: Record<string, string> = {
 const NOTE_MIN = 10;
 const NOTE_MAX = 2000;
 
-function isPriority(value: string | null): value is Priority {
-  return value !== null && (PRIORITIES as readonly string[]).includes(value);
+/** Selector de prioridad de la cola («P1 · Crítica»…). */
+export function PriorityFilter({
+  priority,
+  onChange,
+}: {
+  priority: Priority | '';
+  onChange: (priority: Priority | '') => void;
+}) {
+  return (
+    <EuiSelect
+      compressed
+      fullWidth
+      aria-label="Filtrar por prioridad"
+      value={priority}
+      onChange={(event) => onChange(priorityFromParam(event.target.value))}
+      options={[
+        { value: '', text: 'Todas las prioridades' },
+        ...PRIORITIES.map((value) => ({ value, text: `${value} · ${PRIORITY_NAME[value]}` })),
+      ]}
+    />
+  );
+}
+
+/**
+ * Aviso del filtro activo con «Quitar filtro»: quien llega desde «P1 Crítica» del resumen ve qué
+ * se está filtrando y cómo deshacerlo.
+ */
+export function PriorityFilterNotice({
+  priority,
+  onChange,
+  total,
+}: {
+  priority: Priority | '';
+  onChange: (priority: Priority | '') => void;
+  total?: number;
+}) {
+  if (!priority) return null;
+  return (
+    <p className="b89FilterNotice" role="status" data-priority={priority}>
+      <span>
+        Mostrando solo <PriorityMark priority={priority} /> {PRIORITY_NAME[priority]}
+        {total !== undefined ? ` · ${total} alerta${total === 1 ? '' : 's'}` : ''}
+      </span>
+      <button type="button" className="b89FilterNotice__clear" onClick={() => onChange('')}>
+        Quitar filtro
+      </button>
+    </p>
+  );
+}
+
+/**
+ * Celda principal de la cola: título limpio (botón: se abre con teclado) y, debajo, por qué saltó
+ * en una línea. El ID técnico de la regla nunca va en el título.
+ */
+export function AlertQueueTitle({
+  alert,
+  basePath,
+  onOpen,
+}: {
+  alert: Pick<Alert, 'id' | 'title' | 'priority' | 'reasons' | 'entities' | 'ruleId'>;
+  basePath: string;
+  onOpen: (id: string) => void;
+}) {
+  const why = explainAlert(alert);
+  const meta = why.detailLine;
+  return (
+    <span className="b89CellTitle">
+      <span className="b89CellTitle__main">
+        <VendorLogo id={vendorOfTitle(alert.title)} basePath={basePath} size="s" />
+        <button
+          type="button"
+          className="b89LinkButton"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen(alert.id);
+          }}
+          data-b89-no-translate=""
+        >
+          {why.title}
+        </button>
+      </span>
+      {meta && (
+        <span className="b89CellMeta b89AlertWhy" title={meta} data-b89-no-translate="">
+          <span className="b89VisuallyHidden">Por qué saltó: </span>
+          {meta}
+        </span>
+      )}
+    </span>
+  );
 }
 
 export function AlertsView({
@@ -91,24 +184,36 @@ export function AlertsView({
   basePath,
   initialPriority = null,
   initialQuery = null,
+  onPriorityChange,
 }: {
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   basePath: string;
+  /** `?priority=` de la URL; se vuelve a leer cada vez que cambia (también con la vista montada). */
   initialPriority?: string | null;
+  /** Escribe el filtro en la URL (`?priority=`): así el enlace se comparte y «Atrás» funciona. */
+  onPriorityChange?: (priority: Priority | '') => void;
   /** `?q=` (pivote desde una entidad de la investigación). */
   initialQuery?: string | null;
 }) {
-  const { api } = useConsole();
+  const { api, session } = useConsole();
   const [status, setStatus] = useState<StatusFilter>('open');
-  const [priority, setPriority] = useState<Priority | ''>(
-    isPriority(initialPriority) ? initialPriority : '',
-  );
+  const urlPriority = priorityFromParam(initialPriority);
+  const [localPriority, setLocalPriority] = useState<Priority | ''>(urlPriority);
+  // Con URL, la prioridad es la de la URL (fuente única): un enlace «P1 Crítica» pulsado con la
+  // cola ya abierta cambia el filtro sin remontar la vista.
+  const priority = onPriorityChange ? urlPriority : localPriority;
+  const setPriority = (next: Priority | '') => {
+    setLocalPriority(next);
+    onPriorityChange?.(next);
+  };
+  useEffect(() => setLocalPriority(urlPriority), [urlPriority]);
   const [search, setSearch] = useState((initialQuery ?? '').slice(0, 120));
   const [query, setQuery] = useState((initialQuery ?? '').trim().slice(0, 120));
   const [items, setItems] = useState<readonly Alert[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [extraPages, setExtraPages] = useState(0);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [moreError, setMoreError] = useState<unknown>(null);
 
   const page = useAsync(
     () =>
@@ -125,7 +230,7 @@ export function AlertsView({
     if (page.data) {
       setItems(page.data.items);
       setCursor(page.data.nextCursor);
-      setExtraPages(0);
+      setMoreError(null);
     }
   }, [page.data]);
 
@@ -133,17 +238,24 @@ export function AlertsView({
   useChanges(['alert'], () => page.reload());
 
   const loadMore = async () => {
-    if (!cursor) return;
-    const next = await api.get<Page<Alert>>('/alerts', {
-      status,
-      priority: priority || undefined,
-      q: query || undefined,
-      pageSize: 50,
-      cursor,
-    });
-    setItems((current) => [...current, ...next.items]);
-    setCursor(next.nextCursor);
-    setExtraPages((value) => value + 1);
+    if (!cursor || moreBusy) return;
+    setMoreBusy(true);
+    setMoreError(null);
+    try {
+      const next = await api.get<Page<Alert>>('/alerts', {
+        status,
+        priority: priority || undefined,
+        q: query || undefined,
+        pageSize: 50,
+        cursor,
+      });
+      setItems((current) => [...current, ...next.items]);
+      setCursor(next.nextCursor);
+    } catch (failure) {
+      setMoreError(failure);
+    } finally {
+      setMoreBusy(false);
+    }
   };
 
   const columns: Array<EuiBasicTableColumn<Alert>> = [
@@ -156,23 +268,10 @@ export function AlertsView({
     },
     {
       field: 'title',
-      name: 'Alerta',
+      name: 'Alerta y por qué saltó',
       truncateText: false,
-      render: (value: string, alert: Alert) => (
-        <span className="b89CellTitle">
-          <span className="b89CellTitle__main">
-            <VendorLogo id={vendorOfTitle(value)} basePath={basePath} size="s" />
-            <span>{value}</span>
-          </span>
-          {alert.entities.length > 0 && (
-            <span className="b89CellMeta">
-              {alert.entities
-                .slice(0, 2)
-                .map((entity) => entity.label)
-                .join(' · ')}
-            </span>
-          )}
-        </span>
+      render: (_value: string, alert: Alert) => (
+        <AlertQueueTitle alert={alert} basePath={basePath} onOpen={onSelect} />
       ),
       mobileOptions: { header: false },
     },
@@ -186,23 +285,22 @@ export function AlertsView({
     },
     {
       field: 'assigneeId',
-      name: 'Asignada a',
-      width: '160px',
-      render: (value: string | null) =>
-        value ? <Mono>{value.slice(0, 12)}</Mono> : <span className="b89Muted">Sin asignar</span>,
+      name: 'Responsable',
+      width: '140px',
+      render: (value: string | null) => <Person id={value} viewerId={session.subjectId} />,
     },
     {
       field: 'occurredAt',
       name: 'Ocurrió',
       width: '120px',
-      render: (value: string) => <Timestamp iso={value} />,
+      render: (value: string) => <Timestamp iso={value} focusable={false} />,
     },
   ];
 
   return (
     <B89Page
       title="Cola de alertas"
-      description="Cola priorizada por B89 (P1–P4) a partir de las detecciones del SIEM y de Microsoft 365."
+      description="Las más urgentes primero. Abre una para ver por qué saltó y qué hacer."
     >
       <EuiTabs size="s" className="b89Tabs">
         {STATUS_TABS.map((tab) => (
@@ -220,7 +318,7 @@ export function AlertsView({
           <EuiFieldSearch
             fullWidth
             compressed
-            placeholder="Buscar por título o entidad"
+            placeholder="Buscar por título, usuario o IP"
             value={search}
             onChange={(event) => setSearch(event.target.value.slice(0, 120))}
             onSearch={(value) => setQuery(value.trim().slice(0, 120))}
@@ -228,19 +326,14 @@ export function AlertsView({
           />
         </EuiFlexItem>
         <EuiFlexItem grow={1}>
-          <EuiSelect
-            compressed
-            fullWidth
-            aria-label="Filtrar por prioridad"
-            value={priority}
-            onChange={(event) => setPriority(event.target.value as Priority | '')}
-            options={[
-              { value: '', text: 'Todas las prioridades' },
-              ...PRIORITIES.map((value) => ({ value, text: value })),
-            ]}
-          />
+          <PriorityFilter priority={priority} onChange={setPriority} />
         </EuiFlexItem>
       </EuiFlexGroup>
+      <PriorityFilterNotice
+        priority={priority}
+        onChange={setPriority}
+        total={page.loading ? undefined : page.data?.totalCount}
+      />
       <EuiSpacer size="m" />
       {page.error ? (
         <ErrorCallout error={page.error} onRetry={page.reload} />
@@ -253,6 +346,7 @@ export function AlertsView({
             responsive
             tableLayout="auto"
             rowProps={(alert) => ({
+              // Ayuda para el ratón; con teclado se abre con el botón del título.
               onClick: () => onSelect(alert.id),
               className: `b89Row b89Row--p${alert.priority.slice(1)}${
                 alert.id === selectedId ? ' euiTableRow-isSelected' : ''
@@ -264,14 +358,17 @@ export function AlertsView({
                 ? 'Cargando alertas…'
                 : query || priority
                   ? 'Ninguna alerta coincide con los filtros. Quita un filtro para ampliar la búsqueda.'
-                  : 'No hay alertas en este estado.'
+                  : status === 'open'
+                    ? 'La cola está al día: no hay alertas abiertas.'
+                    : 'No hay alertas en este estado.'
             }
           />
+          {moreError != null && <ErrorCallout error={moreError} onRetry={() => void loadMore()} />}
           {cursor && (
             <>
               <EuiSpacer size="s" />
-              <EuiButtonEmpty size="s" onClick={loadMore}>
-                Cargar más{extraPages > 0 ? ` (${items.length} mostradas)` : ''}
+              <EuiButtonEmpty size="s" onClick={() => void loadMore()} isLoading={moreBusy}>
+                Ver más alertas ({items.length} mostradas)
               </EuiButtonEmpty>
             </>
           )}
@@ -293,16 +390,28 @@ export function AlertsView({
   );
 }
 
-function AlertFlyout({
+type FlyoutMode = 'idle' | 'classify' | 'close' | 'incident';
+
+const COMMAND_OF: Partial<Record<AlertActionId, AlertCommandName>> = {
+  take: 'acknowledge',
+  assign_me: 'assign',
+  escalate: 'escalate',
+  reopen: 'reopen',
+};
+
+export function AlertFlyout({
   alertId,
   basePath,
   onClose,
   onChanged,
+  inInvestigation = false,
 }: {
   alertId: string;
   basePath: string;
   onClose: () => void;
   onChanged: (alert: Alert) => void;
+  /** Abierto sobre la investigación: sin el botón «Investigar», que llevaría a la misma página. */
+  inInvestigation?: boolean;
 }) {
   const { api, session, can, notifications } = useConsole();
   const mobile = useIsMobile();
@@ -311,15 +420,23 @@ function AlertFlyout({
     [api, alertId],
   );
   const [alert, setAlert] = useState<Alert | null>(null);
-  const [mode, setMode] = useState<'idle' | 'triage' | 'close' | 'incident'>('idle');
-  const [verdict, setVerdict] = useState<AlertVerdict>('true_positive');
+  const [mode, setMode] = useState<FlyoutMode>('idle');
+  const [verdict, setVerdict] = useState<AlertVerdict | ''>('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const formRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (loaded.data) setAlert(loaded.data.alert);
   }, [loaded.data]);
+
+  // Al abrir un formulario, se lleva a la vista y el foco va a su primer campo.
+  useEffect(() => {
+    if (mode === 'idle' || !formRef.current) return;
+    formRef.current.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    formRef.current.querySelector<HTMLElement>('select, textarea, input')?.focus();
+  }, [mode]);
 
   // Si otra persona cambia esta alerta mientras está abierta, se recarga (no al editar).
   useChanges(['alert'], (changes, resync) => {
@@ -327,12 +444,25 @@ function AlertFlyout({
       loaded.reload();
   });
 
-  const command = async (name: AlertCommandName, extra: Record<string, unknown> = {}) => {
+  const command = async (
+    action: AlertActionId,
+    name: AlertCommandName,
+    extra: Record<string, unknown> = {},
+  ) => {
     if (!alert) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await api.post<{ alert: Alert }>(
+      const result = await api.post<{
+        alert: Alert;
+        groupPropagation?: {
+          matched: number;
+          updated: number;
+          skipped: number;
+          failed: number;
+          truncated: boolean;
+        };
+      }>(
         `/alerts/${encodeURIComponent(alert.id)}/commands`,
         { name, expectedRevision: alert.revision, ...extra },
       );
@@ -340,6 +470,19 @@ function AlertFlyout({
       onChanged(result.alert);
       setMode('idle');
       setNote('');
+      setVerdict('');
+      const propagation = result.groupPropagation;
+      notifications.toasts.addSuccess({
+        title: ALERT_ACTION_DONE[action],
+        ...(propagation
+          ? {
+              text:
+                `${propagation.updated} de ${propagation.matched} alertas con la misma huella fina ` +
+                `se actualizaron${propagation.failed ? `; ${propagation.failed} encontraron un conflicto` : ''}` +
+                `${propagation.truncated ? '. El grupo supera el límite de esta operación.' : '.'}`,
+            }
+          : {}),
+      });
     } catch (failure) {
       setError(failure);
       if (failure instanceof B89ApiError && failure.code === 'STATE_CONFLICT') loaded.reload();
@@ -348,9 +491,34 @@ function AlertFlyout({
     }
   };
 
-  const isAssignee = alert?.assigneeId === session.subjectId;
-  const canTriage = can(CAPABILITIES.alertsTriage);
-  const noteValid = note.trim().length >= NOTE_MIN && note.length <= NOTE_MAX;
+  const run = (action: AlertActionId) => {
+    if (action === 'classify') return setMode('classify');
+    if (action === 'close') return setMode('close');
+    if (action === 'open_incident') return setMode('incident');
+    const name = COMMAND_OF[action];
+    if (!name) return undefined;
+    return void command(action, name, action === 'assign_me' ? { assigneeId: session.subjectId } : {});
+  };
+
+  const plan = alert
+    ? alertActionPlan(alert, session.subjectId, {
+        canTriage: can(CAPABILITIES.alertsTriage),
+        canAssign: can(CAPABILITIES.alertsAssign),
+        canOpenIncident: can(CAPABILITIES.incidentsWrite),
+      })
+    : null;
+  const noteLength = note.trim().length;
+  const noteValid = noteLength >= NOTE_MIN && note.length <= NOTE_MAX;
+  const noteRequired = mode === 'classify' || (mode === 'close' && alert?.status !== 'triaged');
+  const submitBlocked =
+    mode === 'classify' ? !verdict || !noteValid : noteRequired ? !noteValid : false;
+  const blockedReason =
+    mode === 'classify' && !verdict
+      ? 'Elige la conclusión para guardar.'
+      : noteRequired && !noteValid
+        ? `Escribe al menos ${NOTE_MIN} caracteres en la nota para guardar.`
+        : null;
+  const title = alert ? cleanAlertTitle(alert.title) : 'Alerta';
 
   return (
     <EuiFlyout
@@ -361,250 +529,263 @@ function AlertFlyout({
       aria-labelledby="b89AlertTitle"
     >
       <EuiFlyoutHeader hasBorder>
-        {alert && <PriorityMark priority={alert.priority} />}
-        <EuiSpacer size="xs" />
-        <EuiTitle size="s">
-          <h2 id="b89AlertTitle" data-b89-no-translate="">
-            {alert?.title ?? 'Alerta'}
-          </h2>
-        </EuiTitle>
-        {alert && (
-          <EuiText size="xs" color="subdued">
-            <p>
-              {ALERT_STATUS_LABEL[alert.status]} · <Timestamp iso={alert.occurredAt} /> · puntuación{' '}
-              <span className="b89Tabular">{alert.score}</span>
-            </p>
-          </EuiText>
-        )}
-        {alert && (
-          <>
-            <EuiSpacer size="s" />
-            <EuiButton
-              size="s"
-              fill
-              iconType="inspect"
-              href={alertInvestigationHref(basePath, alert.id)}
-              data-test-subj="b89InvestigateAlert"
-            >
-              Investigar: línea de tiempo, entidades y evento
-            </EuiButton>
-            {can(CAPABILITIES.investigationsRun) && (
-              <EuiButtonEmpty
-                size="s"
-                href={`${basePath}/app/b89-ai-analyst?alertId=${encodeURIComponent(alert.id)}`}
-                data-test-subj="b89InvestigateWithAnalyst"
-              >
-                Investigar con Analista IA
-              </EuiButtonEmpty>
-            )}
-          </>
-        )}
+        <div lang="es-PE" translate="no">
+          {alert && (
+            <span className="b89AlertHead__source">
+              <PriorityMark priority={alert.priority} />
+              <VendorLogo id={vendorOfTitle(alert.title)} basePath={basePath} size="s" />
+            </span>
+          )}
+          <EuiSpacer size="xs" />
+          <EuiTitle size="s">
+            <h2 id="b89AlertTitle" data-b89-no-translate="">
+              {title}
+            </h2>
+          </EuiTitle>
+          {alert && (
+            <EuiText size="xs" color="subdued">
+              <p className="b89AlertHead__facts">
+                {ALERT_STATUS_LABEL[alert.status]} · Responsable:{' '}
+                <Person id={alert.assigneeId} viewerId={session.subjectId} /> ·{' '}
+                <Timestamp iso={alert.occurredAt} />
+              </p>
+            </EuiText>
+          )}
+          {alert && !inInvestigation && (
+            <>
+              <EuiSpacer size="s" />
+              <EuiFlexGroup gutterSize="s" responsive={false} wrap>
+                <EuiFlexItem grow={false}>
+                  <EuiButton
+                    size="s"
+                    iconType="inspect"
+                    href={alertInvestigationHref(basePath, alert.id)}
+                    data-test-subj="b89InvestigateAlert"
+                  >
+                    Investigar
+                  </EuiButton>
+                </EuiFlexItem>
+                {can(CAPABILITIES.investigationsRun) && (
+                  <EuiFlexItem grow={false}>
+                    <EuiButtonEmpty
+                      size="s"
+                      href={`${basePath}/app/b89-ai-analyst?alertId=${encodeURIComponent(alert.id)}`}
+                      data-test-subj="b89InvestigateWithAnalyst"
+                    >
+                      Pedir análisis al Analista IA
+                    </EuiButtonEmpty>
+                  </EuiFlexItem>
+                )}
+              </EuiFlexGroup>
+            </>
+          )}
+        </div>
       </EuiFlyoutHeader>
       <EuiFlyoutBody>
-        {loaded.error != null && <ErrorCallout error={loaded.error} onRetry={loaded.reload} />}
-        {error != null && (
-          <>
-            <ErrorCallout error={error} />
-            <EuiSpacer size="m" />
-          </>
-        )}
-        {alert && (
-          <>
-            <EuiDescriptionList
-              type="responsiveColumn"
-              compressed
-              className="b89Facts"
-              listItems={[
-                { title: 'Identificador', description: <Mono>{alert.id}</Mono> },
-                {
-                  title: 'Asignada a',
-                  description: alert.assigneeId ? (
-                    <Mono>{alert.assigneeId}</Mono>
-                  ) : (
-                    <span className="b89Muted">Sin asignar</span>
-                  ),
-                },
-                {
-                  title: 'Veredicto',
-                  description: alert.verdict ? VERDICT_LABEL[alert.verdict] : 'Sin veredicto',
-                },
-                {
-                  title: 'Incidente',
-                  description: alert.incidentId ? (
+        <div lang="es-PE" translate="no">
+          {loaded.error != null && <ErrorCallout error={loaded.error} onRetry={loaded.reload} />}
+          {!alert && loaded.loading && <EmptyLine>Cargando la alerta…</EmptyLine>}
+          {alert && mode !== 'idle' && (
+            <div ref={formRef} className="b89AlertForm">
+              {mode === 'classify' && (
+                <>
+                  <EuiTitle size="xxs">
+                    <h3>Clasificar la alerta</h3>
+                  </EuiTitle>
+                  <EuiSpacer size="s" />
+                  <EuiFormRow label="Conclusión" fullWidth>
+                    <EuiSelect
+                      fullWidth
+                      value={verdict}
+                      onChange={(event) => setVerdict(event.target.value as AlertVerdict)}
+                      options={[
+                        { value: '', text: 'Elige una conclusión…' },
+                        ...ALERT_VERDICTS.map((value) => ({ value, text: VERDICT_LABEL[value] })),
+                      ]}
+                    />
+                  </EuiFormRow>
+                  <NoteField note={note} onChange={setNote} required />
+                </>
+              )}
+              {mode === 'close' && (
+                <>
+                  <EuiTitle size="xxs">
+                    <h3>Cerrar la alerta</h3>
+                  </EuiTitle>
+                  <EuiSpacer size="s" />
+                  <NoteField
+                    note={note}
+                    onChange={setNote}
+                    required={alert.status !== 'triaged'}
+                    help={
+                      alert.status !== 'triaged'
+                        ? 'Aún no tiene conclusión: explica por qué se cierra.'
+                        : undefined
+                    }
+                  />
+                </>
+              )}
+              {mode === 'incident' && (
+                <OpenIncidentForm
+                  alert={alert}
+                  onCancel={() => setMode('idle')}
+                  onOpened={(incidentId) => {
+                    notifications.toasts.addSuccess({
+                      title: ALERT_ACTION_DONE.open_incident,
+                      text: `Puedes seguirlo en Incidentes (${incidentId}).`,
+                    });
+                    setMode('idle');
+                    loaded.reload();
+                  }}
+                />
+              )}
+              <EuiSpacer size="l" />
+            </div>
+          )}
+          {alert && (
+            <>
+              <AlertGuidePanel
+                title={alert.title}
+                reasons={alert.reasons}
+                priority={alert.priority}
+                entities={alert.entities}
+                score={alert.score}
+                ruleId={alert.ruleId}
+                explanation={alert.explanation}
+                framed={false}
+              />
+              <EuiSpacer size="l" />
+              <EuiTitle size="xxs">
+                <h3>Involucrados</h3>
+              </EuiTitle>
+              <EuiSpacer size="s" />
+              {alert.entities.length === 0 ? (
+                <EmptyLine>El evento no trae usuario, IP ni equipo.</EmptyLine>
+              ) : (
+                <ul className="b89List">
+                  {alert.entities.map((entity, index) => {
+                    const discover = discoverUrlForEntity(basePath, entity, alert.occurredAt);
+                    return (
+                      <li key={entity.ref ?? `${entity.kind}-${index}`}>
+                        <span className="b89Muted">
+                          {ENTITY_KIND_LABEL[entity.kind] ?? entity.kind}
+                        </span>{' '}
+                        <Mono>{entity.label}</Mono>
+                        {discover && (
+                          <>
+                            {' '}
+                            <a
+                              className="b89InlineLink"
+                              href={discover}
+                              aria-label={`Ver qué más pasó con ${entity.label}, una hora antes y después`}
+                            >
+                              Ver qué más pasó (±1 h)
+                            </a>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <EuiSpacer size="l" />
+              <dl className="b89KeyValues b89AlertFacts">
+                <dt>Conclusión</dt>
+                <dd>{alert.verdict ? VERDICT_LABEL[alert.verdict] : 'Sin clasificar'}</dd>
+                <dt>Incidente</dt>
+                <dd>
+                  {alert.incidentId ? (
                     <a
                       href={`${basePath}/app/b89-incidents?id=${encodeURIComponent(alert.incidentId)}`}
                     >
-                      <Mono>{alert.incidentId}</Mono>
+                      Ver incidente vinculado
                     </a>
                   ) : (
-                    'No vinculada'
-                  ),
-                },
-              ]}
-            />
-            <EuiSpacer size="l" />
-            <EuiTitle size="xxs">
-              <h3>Por qué tiene esta prioridad</h3>
-            </EuiTitle>
-            <EuiSpacer size="s" />
-            <AlertReasonsList reasons={alert.reasons} />
-            <EuiSpacer size="l" />
-            <EuiTitle size="xxs">
-              <h3>Entidades correlacionadas</h3>
-            </EuiTitle>
-            <EuiSpacer size="s" />
-            {alert.entities.length === 0 ? (
-              <EmptyLine>Sin entidades extraídas del evento.</EmptyLine>
-            ) : (
-              <ul className="b89List">
-                {alert.entities.map((entity, index) => {
-                  const discover = discoverUrlForEntity(basePath, entity, alert.occurredAt);
-                  return (
-                    <li key={entity.ref ?? `${entity.kind}-${index}`}>
-                      <span className="b89Muted">
-                        {ENTITY_KIND_LABEL[entity.kind] ?? entity.kind}
-                      </span>{' '}
-                      <Mono>{entity.label}</Mono>
-                      {discover && (
-                        <>
-                          {' '}
-                          <a className="b89InlineLink" href={discover}>
-                            Ver eventos en Discover (±1 h)
-                          </a>
-                        </>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-
-            {mode === 'triage' && (
-              <>
-                <EuiSpacer size="l" />
-                <EuiFormRow label="Veredicto" fullWidth>
-                  <EuiSelect
-                    fullWidth
-                    value={verdict}
-                    onChange={(event) => setVerdict(event.target.value as AlertVerdict)}
-                    options={ALERT_VERDICTS.map((value) => ({ value, text: VERDICT_LABEL[value] }))}
-                  />
-                </EuiFormRow>
-                <NoteField note={note} onChange={setNote} required />
-              </>
-            )}
-            {mode === 'close' && (
-              <>
-                <EuiSpacer size="l" />
-                <NoteField note={note} onChange={setNote} required={alert.status !== 'triaged'} />
-              </>
-            )}
-            {mode === 'incident' && (
-              <OpenIncidentForm
-                alert={alert}
-                onCancel={() => setMode('idle')}
-                onOpened={(incidentId) => {
-                  notifications.toasts.addSuccess({
-                    title: 'Incidente abierto',
-                    text: `La alerta quedó vinculada a ${incidentId}.`,
-                  });
-                  setMode('idle');
-                  loaded.reload();
-                }}
-              />
-            )}
-          </>
-        )}
+                    'Sin incidente'
+                  )}
+                </dd>
+              </dl>
+              <details className="b89Guide__details">
+                <summary>Identificador de la alerta</summary>
+                <Mono>{alert.id}</Mono>
+              </details>
+            </>
+          )}
+        </div>
       </EuiFlyoutBody>
-      {alert && canTriage && mode !== 'incident' && (
+      {alert && plan && mode !== 'incident' && (
         <EuiFlyoutFooter>
-          <EuiFlexGroup gutterSize="s" responsive={false} wrap justifyContent="flexEnd">
+          <div lang="es-PE" translate="no">
+            {error != null && (
+              <>
+                <ErrorCallout error={error} />
+                <EuiSpacer size="s" />
+              </>
+            )}
             {mode !== 'idle' ? (
               <>
-                <EuiFlexItem grow={false}>
-                  <EuiButtonEmpty onClick={() => setMode('idle')} disabled={busy}>
-                    Cancelar
-                  </EuiButtonEmpty>
-                </EuiFlexItem>
-                <EuiFlexItem grow={false}>
-                  <EuiButton
-                    fill
-                    isLoading={busy}
-                    isDisabled={
-                      mode === 'triage' || alert.status !== 'triaged' ? !noteValid : false
-                    }
-                    onClick={() =>
-                      mode === 'triage'
-                        ? command('triage', { verdict, note: note.trim() })
-                        : command('close', note.trim() ? { note: note.trim() } : {})
-                    }
-                  >
-                    {mode === 'triage' ? 'Registrar triaje' : 'Cerrar alerta'}
-                  </EuiButton>
-                </EuiFlexItem>
+                {blockedReason && (
+                  <EuiText size="xs" color="subdued" className="b89FooterHint">
+                    <p role="status">{blockedReason}</p>
+                  </EuiText>
+                )}
+                <EuiFlexGroup gutterSize="s" responsive={false} wrap justifyContent="flexEnd">
+                  <EuiFlexItem grow={false}>
+                    <EuiButtonEmpty onClick={() => setMode('idle')} disabled={busy}>
+                      Volver
+                    </EuiButtonEmpty>
+                  </EuiFlexItem>
+                  <EuiFlexItem grow={false}>
+                    <EuiButton
+                      fill
+                      isLoading={busy}
+                      isDisabled={submitBlocked}
+                      onClick={() =>
+                        mode === 'classify'
+                          ? void command('classify', 'triage', { verdict, note: note.trim() })
+                          : void command('close', 'close', note.trim() ? { note: note.trim() } : {})
+                      }
+                    >
+                      {mode === 'classify' ? 'Guardar conclusión' : 'Cerrar alerta'}
+                    </EuiButton>
+                  </EuiFlexItem>
+                </EuiFlexGroup>
               </>
             ) : (
               <>
-                {alert.status === 'new' && (
-                  <EuiFlexItem grow={false}>
-                    <EuiButton fill isLoading={busy} onClick={() => command('acknowledge')}>
-                      Reconocer
-                    </EuiButton>
-                  </EuiFlexItem>
+                {plan.hint && (
+                  <EuiText size="xs" color="subdued" className="b89FooterHint">
+                    <p>{plan.hint}</p>
+                  </EuiText>
                 )}
-                {can(CAPABILITIES.alertsAssign) &&
-                  !isAssignee &&
-                  (alert.status === 'acknowledged' || alert.status === 'triaged') && (
-                    <EuiFlexItem grow={false}>
-                      <EuiButton
-                        isLoading={busy}
-                        onClick={() => command('assign', { assigneeId: session.subjectId })}
-                      >
-                        Asignarme
-                      </EuiButton>
-                    </EuiFlexItem>
-                  )}
-                {alert.status === 'acknowledged' && isAssignee && (
-                  <EuiFlexItem grow={false}>
-                    <EuiButton fill onClick={() => setMode('triage')}>
-                      Triar
-                    </EuiButton>
-                  </EuiFlexItem>
-                )}
-                {alert.status === 'triaged' && alert.verdict === 'true_positive' && (
-                  <EuiFlexItem grow={false}>
-                    <EuiButton fill isLoading={busy} onClick={() => command('escalate')}>
-                      Escalar
-                    </EuiButton>
-                  </EuiFlexItem>
-                )}
-                {can(CAPABILITIES.incidentsWrite) &&
-                  !alert.incidentId &&
-                  alert.status !== 'closed' && (
-                    <EuiFlexItem grow={false}>
-                      <EuiButton onClick={() => setMode('incident')}>Abrir incidente</EuiButton>
-                    </EuiFlexItem>
-                  )}
-                {['acknowledged', 'triaged', 'escalated'].includes(alert.status) && (
-                  <EuiFlexItem grow={false}>
-                    <EuiButton onClick={() => setMode('close')}>Cerrar alerta</EuiButton>
-                  </EuiFlexItem>
-                )}
-                {alert.status === 'closed' && (
-                  <EuiFlexItem grow={false}>
-                    <EuiButton isLoading={busy} onClick={() => command('reopen')}>
-                      Reabrir
-                    </EuiButton>
-                  </EuiFlexItem>
+                {plan.actions.length > 0 && (
+                  <EuiFlexGroup gutterSize="s" responsive={false} wrap justifyContent="flexEnd">
+                    {plan.actions.map((action) => {
+                      const button = (
+                        <EuiButton
+                          fill={action.primary}
+                          isLoading={busy && action.primary}
+                          isDisabled={busy}
+                          onClick={() => run(action.id)}
+                        >
+                          {action.label}
+                        </EuiButton>
+                      );
+                      return (
+                        <EuiFlexItem grow={false} key={action.id}>
+                          {action.help ? (
+                            <EuiToolTip content={action.help}>{button}</EuiToolTip>
+                          ) : (
+                            button
+                          )}
+                        </EuiFlexItem>
+                      );
+                    })}
+                  </EuiFlexGroup>
                 )}
               </>
             )}
-          </EuiFlexGroup>
-          {alert.status === 'acknowledged' && !isAssignee && mode === 'idle' && (
-            <EuiText size="xs" color="subdued" className="b89FooterHint">
-              <p>Solo la persona asignada puede registrar el triaje.</p>
-            </EuiText>
-          )}
+          </div>
         </EuiFlyoutFooter>
       )}
     </EuiFlyout>
@@ -615,17 +796,19 @@ function NoteField({
   note,
   onChange,
   required,
+  help,
 }: {
   note: string;
   onChange: (value: string) => void;
   required: boolean;
+  help?: string;
 }) {
   const length = note.trim().length;
   const invalid = required && note.length > 0 && length < NOTE_MIN;
   return (
     <EuiFormRow
-      label={required ? 'Nota' : 'Nota (opcional)'}
-      helpText={`${length} de ${NOTE_MAX} caracteres${required ? ` · mínimo ${NOTE_MIN}` : ''}`}
+      label={required ? 'Nota (obligatoria)' : 'Nota (opcional)'}
+      helpText={`${help ? `${help} ` : ''}${length} de ${NOTE_MAX} caracteres${required ? ` · mínimo ${NOTE_MIN}` : ''}`}
       isInvalid={invalid}
       error={invalid ? `Escribe al menos ${NOTE_MIN} caracteres.` : undefined}
       fullWidth
@@ -636,6 +819,7 @@ function NoteField({
         value={note}
         maxLength={NOTE_MAX}
         isInvalid={invalid}
+        placeholder="Qué revisaste y por qué llegas a esta conclusión."
         onChange={(event) => onChange(event.target.value)}
       />
     </EuiFormRow>
@@ -646,34 +830,36 @@ export function OpenIncidentForm({
   alert,
   onCancel,
   onOpened,
+  initialSummary = '',
+  heading = 'Abrir incidente desde esta alerta',
 }: {
   alert: Alert;
   onCancel: () => void;
   onOpened: (incidentId: string) => void;
+  /** Resumen precargado y editable (p. ej. la conclusión del Analista IA). */
+  initialSummary?: string;
+  heading?: string;
 }) {
   const { api } = useConsole();
   const defaultSeverity = useMemo<IncidentSeverity>(
     () => (({ P1: 'critical', P2: 'high', P3: 'medium', P4: 'low' }) as const)[alert.priority],
     [alert.priority],
   );
-  const [title, setTitle] = useState(alert.title);
+  const [title, setTitle] = useState(() => cleanAlertTitle(alert.title));
   const [severity, setSeverity] = useState<IncidentSeverity>(defaultSeverity);
-  const [summary, setSummary] = useState('');
+  const [summary, setSummary] = useState(initialSummary);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const missing = [
+    title.trim().length === 0 ? 'el título' : null,
+    summary.trim().length === 0 ? 'el resumen' : null,
+  ].filter((part): part is string => Boolean(part));
 
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.post<{ incident: { id: string } }>('/incidents', {
-        alertId: alert.id,
-        title: title.trim(),
-        severity,
-        summary: summary.trim(),
-        expectedAlertRevision: alert.revision,
-      });
-      onOpened(result.incident.id);
+      onOpened(await openIncidentForAlert(api, alert, { title, severity, summary }));
     } catch (failure) {
       setError(failure);
     } finally {
@@ -683,13 +869,12 @@ export function OpenIncidentForm({
 
   return (
     <>
-      <EuiSpacer size="l" />
       <EuiTitle size="xxs">
-        <h3>Abrir incidente desde esta alerta</h3>
+        <h3>{heading}</h3>
       </EuiTitle>
       <EuiSpacer size="s" />
       {error != null && <ErrorCallout error={error} />}
-      <EuiFormRow label="Título" fullWidth>
+      <EuiFormRow label="Título (obligatorio)" fullWidth>
         <EuiFieldText
           fullWidth
           value={title}
@@ -697,7 +882,11 @@ export function OpenIncidentForm({
           onChange={(e) => setTitle(e.target.value)}
         />
       </EuiFormRow>
-      <EuiFormRow label="Severidad" fullWidth>
+      <EuiFormRow
+        label="Severidad"
+        fullWidth
+        helpText={`Sugerida según la prioridad ${alert.priority} de la alerta.`}
+      >
         <EuiSelect
           fullWidth
           value={severity}
@@ -705,7 +894,11 @@ export function OpenIncidentForm({
           options={INCIDENT_SEVERITIES.map((value) => ({ value, text: SEVERITY_LABEL[value] }))}
         />
       </EuiFormRow>
-      <EuiFormRow label="Resumen" fullWidth helpText="Qué se sabe y qué falta confirmar.">
+      <EuiFormRow
+        label="Resumen (obligatorio)"
+        fullWidth
+        helpText="Qué se sabe y qué falta confirmar, en 2 o 3 frases."
+      >
         <EuiTextArea
           fullWidth
           rows={4}
@@ -714,19 +907,19 @@ export function OpenIncidentForm({
         />
       </EuiFormRow>
       <EuiSpacer size="m" />
+      {missing.length > 0 && (
+        <EuiText size="xs" color="subdued" className="b89FooterHint">
+          <p>Falta {missing.join(' y ')} para abrir el incidente.</p>
+        </EuiText>
+      )}
       <EuiFlexGroup gutterSize="s" justifyContent="flexEnd" responsive={false} wrap>
         <EuiFlexItem grow={false}>
           <EuiButtonEmpty onClick={onCancel} disabled={busy}>
-            Cancelar
+            Volver
           </EuiButtonEmpty>
         </EuiFlexItem>
         <EuiFlexItem grow={false}>
-          <EuiButton
-            fill
-            isLoading={busy}
-            isDisabled={title.trim().length === 0 || summary.trim().length === 0}
-            onClick={submit}
-          >
+          <EuiButton fill isLoading={busy} isDisabled={missing.length > 0} onClick={submit}>
             Abrir incidente
           </EuiButton>
         </EuiFlexItem>

@@ -9,25 +9,18 @@ import {
   EuiCallOut,
   EuiConfirmModal,
   EuiFieldText,
-  EuiFlexGroup,
-  EuiFlexItem,
   EuiFormRow,
   EuiLoadingContent,
-  EuiSelect,
   EuiSpacer,
   EuiTab,
   EuiTabs,
-  EuiText,
-  EuiTitle,
 } from '@elastic/eui';
 import {
   AI_MODE_LABEL,
   AI_MODE_SUMMARY,
-  AI_RUN_STATUS_LABEL,
-  AI_RUN_STATUSES,
+  AI_TRIGGER_LABEL,
   AiBudget,
   AiRunDetail,
-  AiRunStatus,
   AiRunSummary,
   CAPABILITIES,
   formatMicroUsd,
@@ -50,14 +43,31 @@ import {
 import { B89ApiError } from '../api/client';
 import { askBunny } from '../bunny_bridge';
 import { AiActivityTab } from './ai_analyst_activity';
-import { AiBudgetPanel, AiModeLine } from './ai_analyst_budget';
-import { AiCaseFile, AiCaseFileActions, primaryAlertId, runQuestion } from './ai_analyst_case_file';
+import {
+  AiCaseFile,
+  AiCaseFileActions,
+  primaryAlertId,
+  runQuestion,
+  TECHNICAL_ID,
+} from './ai_analyst_case_file';
 import { openReportWindow, printAnalystReport } from './ai_analyst_download';
+import {
+  ANALYST_UNAVAILABLE_TEXT,
+  ANALYST_UNAVAILABLE_TITLE,
+  EMPTY_FILTERS,
+  filterRuns,
+  hasFilters,
+  isFailedRun,
+  isPendingReview,
+  RunFilters,
+  RunView,
+} from './ai_analyst_model';
+import { AiReviewInbox, AiReviewPanel, useReviewInbox } from './ai_analyst_review';
 import { AiReportsTab } from './ai_analyst_reports';
-import { AiRunsTable, RunStatusMark } from './ai_analyst_runs';
+import { AiRunFiltersBar, AiRunList, RunStatusMark, RunTime } from './ai_analyst_runs';
 import { AiSettingsTab } from './ai_analyst_settings';
 import { B89Page, useConsole } from './console_context';
-import { ErrorCallout, Mono, useAsync } from './primitives';
+import { ErrorCallout, Mono, PriorityMark, useAsync } from './primitives';
 
 /** Refresco en vivo: solo con investigaciones activas a la vista y la pestaña visible. */
 const POLL_MS = 5000;
@@ -65,13 +75,13 @@ const POLL_MS = 5000;
 const STALE_REFRESH_MAX = 10;
 
 const PAGE_DESCRIPTION =
-  'Investigaciones automáticas de alertas con su evidencia, citas, acciones, uso y costo estimado.';
+  'Investiga alertas automáticamente: qué concluyó, qué hizo, qué necesita a una persona y cuánto costó.';
 
-type AnalystTab = 'activity' | 'operation' | 'reports' | 'settings';
+type AnalystTab = 'activity' | 'runs' | 'reports' | 'settings';
 
 const TABS: ReadonlyArray<{ id: AnalystTab; label: string }> = [
-  { id: 'activity', label: 'Actividad' },
-  { id: 'operation', label: 'Operación' },
+  { id: 'activity', label: 'Resumen' },
+  { id: 'runs', label: 'Investigaciones' },
   { id: 'reports', label: 'Informes' },
   { id: 'settings', label: 'Configuración' },
 ];
@@ -99,15 +109,8 @@ function useTabVisible(): boolean {
 
 function UnavailableCallout({ onRetry }: { onRetry: () => void }) {
   return (
-    <EuiCallOut
-      color="warning"
-      iconType="offline"
-      title="El analista no está habilitado o publicado en este entorno"
-    >
-      <p>
-        El servicio respondió que el recurso no existe. No hay investigaciones que mostrar hasta que
-        el Analista IA se publique y se habilite aquí.
-      </p>
+    <EuiCallOut color="warning" iconType="offline" title={ANALYST_UNAVAILABLE_TITLE}>
+      <p>{ANALYST_UNAVAILABLE_TEXT} Mientras tanto no hay investigaciones que mostrar.</p>
       <EuiButtonEmpty size="xs" flush="left" onClick={onRetry}>
         Volver a comprobar
       </EuiButtonEmpty>
@@ -169,20 +172,25 @@ function AiAnalystConsole({
   const canRun = can(CAPABILITIES.investigationsRun);
   const canOverrideBudget = can(CAPABILITIES.investigationsConfigure);
   const visible = useTabVisible();
-  const [filter, setFilter] = useState<AiRunStatus | ''>('');
+  const [filters, setFilters] = useState<RunFilters>(EMPTY_FILTERS);
+  const status = filters.status;
   const [items, setItems] = useState<readonly AiRunSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
   const [liveBudget, setLiveBudget] = useState<AiBudget | null>(null);
-  const [tab, setTab] = useState<AnalystTab>('activity');
+  // `?alertId=` precarga «Investigar alerta», que vive en «Investigaciones»: se abre ahí.
+  const [tab, setTab] = useState<AnalystTab>(initialAlertId ? 'runs' : 'activity');
 
-  const page = useAsync(() => listAiRuns(api, { status: filter || null }), [api, filter]);
+  const page = useAsync(() => listAiRuns(api, { status: status || null }), [api, status]);
   const budget = useAsync(() => getAiBudget(api), [api]);
+  // La bandeja de revisión lee sus propias investigaciones: no depende de la primera página.
+  const inbox = useReviewInbox(visible);
+  const inboxUpsert = inbox.upsert;
 
   // Lo que el refresco silencioso necesita leer sin volver a crear el intervalo.
-  const filterRef = useRef(filter);
-  filterRef.current = filter;
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const refreshing = useRef(false);
@@ -202,10 +210,10 @@ function AiAnalystConsole({
   const refresh = useCallback(async () => {
     if (refreshing.current) return;
     refreshing.current = true;
-    const requested = filterRef.current;
+    const requested = statusRef.current;
     try {
       const first = await listAiRuns(api, { status: requested || null });
-      if (filterRef.current !== requested) return;
+      if (statusRef.current !== requested) return;
       // Una investigación activa que ya no está en la primera página (terminó y salió del filtro,
       // o quedó más abajo) se consulta por id: si no, seguiría «en curso» para siempre.
       const listed = new Set(first.items.map((run) => run.id));
@@ -215,7 +223,7 @@ function AiAnalystConsole({
       const details = await Promise.all(
         stale.map((run) => getAiRun(api, run.id).catch(() => null)),
       );
-      if (filterRef.current !== requested) return;
+      if (statusRef.current !== requested) return;
       const updates: AiRunSummary[] = [...first.items];
       for (const detail of details) if (detail) updates.push(detail);
       setItems((current) => mergeRuns(current, updates));
@@ -243,12 +251,12 @@ function AiAnalystConsole({
 
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
-    const requested = filter;
+    const requested = status;
     setLoadingMore(true);
     setMoreError(null);
     try {
       const next = await listAiRuns(api, { status: requested || null, cursor });
-      if (filterRef.current !== requested) return;
+      if (statusRef.current !== requested) return;
       setItems((current) => {
         const known = new Set(current.map((run) => run.id));
         return [...current, ...next.items.filter((run) => !known.has(run.id))];
@@ -261,20 +269,26 @@ function AiAnalystConsole({
     }
   };
 
-  const upsert = useCallback((run: AiRunSummary) => {
-    setItems((current) => mergeRuns(current, [run]));
+  const upsert = useCallback(
+    (run: AiRunSummary) => {
+      setItems((current) => mergeRuns(current, [run]));
+      inboxUpsert(run);
+    },
+    [inboxUpsert],
+  );
+
+  /** Desde «Resumen»: abre la lista con el filtro de la cifra que se pulsó. */
+  const openList = useCallback((patch: Partial<RunFilters>) => {
+    setFilters({ ...EMPTY_FILTERS, ...patch });
+    setTab('runs');
   }, []);
 
   const unavailable = page.error != null && isAnalystUnavailable(page.error);
-  const shownBudget = liveBudget;
-  const mode = shownBudget ? shownBudget.mode : null;
+  const mode = liveBudget ? liveBudget.mode : null;
 
   if (selectedId)
     return (
-      <B89Page
-        title="Expediente de investigaci?n"
-        description="Evidencia, an?lisis y decisiones del SOC en una vista completa."
-      >
+      <B89Page title="Expediente del Analista IA">
         <RunDocument
           key={selectedId}
           runId={selectedId}
@@ -288,133 +302,242 @@ function AiAnalystConsole({
       </B89Page>
     );
 
+  const reviewMode = filters.view === 'attention';
+  const shown = filterRuns(items, filters);
+  const inboxShown = filterRuns(inbox.pending, { ...filters, status: '' });
+  const pendingReviews = inbox.runs ? inbox.pending.length : items.filter(isPendingReview).length;
+  const counts: Record<RunView, number> = {
+    all: items.length,
+    attention: pendingReviews,
+    failed: items.filter(isFailedRun).length,
+    escalated: items.filter((run) => run.actionKinds.includes('escalate')).length,
+    active: items.filter((run) => isActive(run.status)).length,
+  };
+
   return (
     <B89Page title="Analista IA" description={PAGE_DESCRIPTION}>
-      {!unavailable && (
+      {unavailable ? (
+        <UnavailableCallout onRetry={page.reload} />
+      ) : (
         <>
-          <EuiTabs size="s" className="b89Tabs">
+          <EuiTabs size="s" className="b89Tabs" aria-label="Secciones del Analista IA">
             {TABS.map((item) => (
-              <EuiTab key={item.id} isSelected={tab === item.id} onClick={() => setTab(item.id)}>
+              <EuiTab
+                key={item.id}
+                id={`b89AiTab-${item.id}`}
+                aria-controls="b89AiTabPanel"
+                isSelected={tab === item.id}
+                onClick={() => setTab(item.id)}
+              >
                 {item.label}
+                {item.id === 'runs' && counts.attention + counts.failed > 0 && (
+                  <>
+                    <span
+                      className="b89AiTabBadge b89Tabular"
+                      aria-hidden="true"
+                      title={`Requieren atención: ${counts.attention} en revisión y ${counts.failed} fallidas`}
+                    >
+                      {counts.attention + counts.failed}
+                    </span>
+                    <span className="b89AiSrOnly">
+                      , {counts.attention + counts.failed} requieren atención
+                    </span>
+                  </>
+                )}
               </EuiTab>
             ))}
           </EuiTabs>
           <EuiSpacer size="m" />
-        </>
-      )}
-      {unavailable ? (
-        <UnavailableCallout onRetry={page.reload} />
-      ) : tab === 'activity' ? (
-        <AiActivityTab basePath={basePath} visible={visible} onSelect={onSelect} />
-      ) : tab === 'reports' ? (
-        <AiReportsTab />
-      ) : tab === 'settings' ? (
-        <AiSettingsTab onSaved={() => void refreshBudget()} />
-      ) : (
-        <>
-          {shownBudget ? (
-            <AiBudgetPanel budget={shownBudget} />
-          ) : budget.loading ? (
-            <EuiLoadingContent lines={2} />
-          ) : (
-            <section className="b89Ai__budget" aria-label="Presupuesto y uso del día">
-              <AiModeLine mode={null} />
-              {isAnalystUnavailable(budget.error) ? (
-                <p className="b89Ai__note">
-                  El presupuesto del día no está publicado en este entorno.
-                </p>
-              ) : (
-                <ErrorCallout error={budget.error} onRetry={budget.reload} />
-              )}
-            </section>
-          )}
-          <EuiSpacer size="m" />
-          <EuiFlexGroup
-            className="b89Filters"
-            gutterSize="m"
-            alignItems="flexEnd"
-            justifyContent="spaceBetween"
-            responsive
-            wrap
-          >
-            <EuiFlexItem grow={false}>
-              <EuiFormRow label="Estado" display="rowCompressed">
-                <EuiSelect
-                  compressed
-                  aria-label="Filtrar investigaciones por estado"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value as AiRunStatus | '')}
-                  options={[
-                    { value: '', text: 'Todos los estados' },
-                    ...AI_RUN_STATUSES.map((status) => ({
-                      value: status,
-                      text: AI_RUN_STATUS_LABEL[status],
-                    })),
-                  ]}
-                />
-              </EuiFormRow>
-            </EuiFlexItem>
-            {canRun && (
-              <EuiFlexItem grow={false}>
-                <StartControl
-                  initialAlertId={initialAlertId}
-                  mode={mode}
-                  budget={shownBudget}
-                  canOverrideBudget={canOverrideBudget}
-                  onStarted={(run) => {
-                    upsert(run);
-                    onSelect(run.id);
-                  }}
-                />
-              </EuiFlexItem>
-            )}
-          </EuiFlexGroup>
-          <EuiSpacer size="m" />
-          {page.error != null ? (
-            <ErrorCallout error={page.error} onRetry={page.reload} />
-          ) : (
-            <>
-              <AiRunsTable
-                items={items}
-                loading={page.loading}
-                selectedId={selectedId}
+          <div id="b89AiTabPanel" role="tabpanel" aria-labelledby={`b89AiTab-${tab}`}>
+            {tab === 'activity' ? (
+              <AiActivityTab
+                basePath={basePath}
+                visible={visible}
                 onSelect={onSelect}
-                emptyMessage={
-                  page.loading
-                    ? 'Cargando investigaciones…'
-                    : filter
-                      ? 'No hay investigaciones en este estado.'
-                      : 'Aún no hay investigaciones. El analista las crea después de las reglas y la correlación.'
-                }
+                budget={liveBudget}
+                recentRuns={items}
+                onFilter={openList}
               />
-              {hasActive && (
-                <EuiText size="xs" color="subdued">
-                  <p role="status">
-                    {visible
-                      ? 'Hay investigaciones en curso: la lista se actualiza cada 5 s.'
-                      : 'Actualización en pausa mientras la pestaña está oculta.'}
-                  </p>
-                </EuiText>
-              )}
-              {moreError != null && (
-                <>
-                  <EuiSpacer size="s" />
-                  <ErrorCallout error={moreError} onRetry={loadMore} />
-                </>
-              )}
-              {cursor && (
-                <>
-                  <EuiSpacer size="s" />
-                  <EuiButtonEmpty size="s" onClick={loadMore} isLoading={loadingMore}>
-                    Cargar más
-                  </EuiButtonEmpty>
-                </>
-              )}
-            </>
-          )}
+            ) : tab === 'reports' ? (
+              <AiReportsTab />
+            ) : tab === 'settings' ? (
+              <AiSettingsTab onSaved={() => void refreshBudget()} />
+            ) : (
+              <div className="b89AiRunsTab">
+                {canRun && (
+                  <StartControl
+                    initialAlertId={initialAlertId}
+                    mode={mode}
+                    budget={liveBudget}
+                    canOverrideBudget={canOverrideBudget}
+                    onStarted={(run) => {
+                      upsert(run);
+                      onSelect(run.id);
+                    }}
+                  />
+                )}
+                <section className="b89Panel" aria-labelledby="b89AiRunsTitle">
+                  <div className="b89Panel__header">
+                    <h2 id="b89AiRunsTitle">
+                      {reviewMode ? 'Bandeja de revisión' : 'Investigaciones'}
+                    </h2>
+                    <span className="b89Panel__meta">
+                      <span role="status">
+                        {reviewMode
+                          ? inbox.runs === null
+                            ? 'Cargando…'
+                            : `${inboxShown.length} pendientes · primero la mayor prioridad y la que más espera`
+                          : page.loading && items.length === 0
+                            ? 'Cargando…'
+                            : `${shown.length} de ${items.length} cargadas${cursor ? ' · hay más' : ''}`}
+                      </span>
+                      {/* Fuera de la región viva: el aviso de refresco no se anuncia cada vez. */}
+                      {!reviewMode &&
+                        hasActive &&
+                        (visible
+                          ? ' · se actualiza cada 5 s'
+                          : ' · actualización en pausa (pestaña oculta)')}
+                    </span>
+                  </div>
+                  <AiRunFiltersBar filters={filters} counts={counts} onChange={setFilters} />
+                  <EuiSpacer size="m" />
+                  {reviewMode ? (
+                    <AiReviewInbox
+                      items={inboxShown}
+                      loading={inbox.loading}
+                      error={inbox.error}
+                      capped={inbox.capped}
+                      basePath={basePath}
+                      onSelect={onSelect}
+                      onRetry={inbox.reload}
+                      onChanged={() => {
+                        inbox.reload();
+                        void refresh();
+                      }}
+                      empty={
+                        <ReviewInboxEmpty
+                          filtered={hasFilters({ ...filters, view: 'all', status: '' })}
+                          onClear={() => setFilters({ ...EMPTY_FILTERS, view: 'attention' })}
+                        />
+                      }
+                    />
+                  ) : page.error != null ? (
+                    <ErrorCallout error={page.error} onRetry={page.reload} />
+                  ) : (
+                    <>
+                      <AiRunList
+                        items={shown}
+                        loading={page.loading}
+                        basePath={basePath}
+                        selectedId={selectedId}
+                        onSelect={onSelect}
+                        empty={
+                          <RunsEmpty
+                            filtered={hasFilters(filters)}
+                            loaded={items.length}
+                            hasMore={cursor !== null}
+                            canRun={canRun}
+                            onClear={() => setFilters(EMPTY_FILTERS)}
+                          />
+                        }
+                      />
+                      {moreError != null && (
+                        <>
+                          <EuiSpacer size="s" />
+                          <ErrorCallout error={moreError} onRetry={loadMore} />
+                        </>
+                      )}
+                      {cursor && (
+                        <div className="b89AiRuns__more">
+                          <EuiButtonEmpty size="s" onClick={loadMore} isLoading={loadingMore}>
+                            Cargar más investigaciones
+                          </EuiButtonEmpty>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </section>
+              </div>
+            )}
+          </div>
         </>
       )}
     </B89Page>
+  );
+}
+
+/** Bandeja vacía: en positivo, o por qué con filtros. */
+function ReviewInboxEmpty({ filtered, onClear }: { filtered: boolean; onClear: () => void }) {
+  if (filtered) {
+    return (
+      <>
+        <p>
+          <strong>Ninguna revisión pendiente coincide con los filtros.</strong>
+        </p>
+        <EuiButtonEmpty size="s" flush="left" iconType="cross" onClick={onClear}>
+          Quitar filtros
+        </EuiButtonEmpty>
+      </>
+    );
+  }
+  return (
+    <>
+      <p>
+        <strong>
+          <span aria-hidden="true">✓</span> No hay revisiones pendientes.
+        </strong>
+      </p>
+      <p className="b89CellMeta">
+        Una revisión sale de la bandeja cuando su alerta se cierra o pasa a un incidente.
+      </p>
+    </>
+  );
+}
+
+/** Lista vacía: por qué y qué hacer, según haya filtros o no. */
+function RunsEmpty({
+  filtered,
+  loaded,
+  hasMore,
+  canRun,
+  onClear,
+}: {
+  filtered: boolean;
+  loaded: number;
+  hasMore: boolean;
+  canRun: boolean;
+  onClear: () => void;
+}) {
+  if (filtered) {
+    return (
+      <>
+        <p>
+          <strong>Ninguna investigación coincide con los filtros.</strong>
+        </p>
+        <p className="b89CellMeta">
+          {loaded > 0
+            ? `Se revisaron las ${loaded} investigaciones cargadas${
+                hasMore ? '; carga más para buscar entre las anteriores' : ''
+              }.`
+            : 'No hay investigaciones en este estado.'}
+        </p>
+        <EuiButtonEmpty size="s" flush="left" iconType="cross" onClick={onClear}>
+          Quitar filtros
+        </EuiButtonEmpty>
+      </>
+    );
+  }
+  return (
+    <>
+      <p>
+        <strong>Aún no hay investigaciones.</strong>
+      </p>
+      <p className="b89CellMeta">
+        El analista las crea solo, después de las reglas y la correlación, para las alertas dentro
+        del alcance configurado.
+        {canRun ? ' También puedes investigar una alerta concreta con su identificador.' : ''}
+      </p>
+    </>
   );
 }
 
@@ -456,81 +579,71 @@ function StartControl({
       setError(failure);
     } finally {
       setBusy(false);
-      setConfirming(false);
+          setConfirming(null);
     }
   };
 
   return (
-    <div className="b89Ai__start">
+    <section
+      className="b89Panel b89AiStart"
+      data-preloaded={initialAlertId ? 'true' : 'false'}
+      aria-labelledby="b89AiStartTitle"
+    >
+      <div className="b89AiStart__intro">
+        <h2 id="b89AiStartTitle">Investigar una alerta</h2>
+        <p className="b89CellMeta">
+          Pide al analista que investigue ahora una alerta concreta. Si ya existe una investigación
+          idéntica, se reutiliza sin costo.
+        </p>
+      </div>
       <form
+        className="b89AiStart__form"
         onSubmit={(event) => {
           event.preventDefault();
           if (valid && !busy && budget?.day.budgetOverrideRequired !== true) setConfirming('normal');
         }}
       >
-        <EuiFlexGroup gutterSize="s" alignItems="flexEnd" responsive={false} wrap>
-          <EuiFlexItem grow>
-            <EuiFormRow
-              label="Investigar alerta"
-              display="rowCompressed"
-              isInvalid={invalid}
-              error={invalid ? 'Usa el identificador de la alerta, sin espacios.' : undefined}
-            >
-              <EuiFieldText
-                compressed
-                value={alertId}
-                maxLength={128}
-                isInvalid={invalid}
-                placeholder="ID de la alerta"
-                aria-label="Identificador de la alerta a investigar"
-                data-b89-no-translate=""
-                onChange={(event) => setAlertId(event.target.value)}
-              />
-            </EuiFormRow>
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiButton
-              size="s"
-              type="submit"
-              isDisabled={!valid || budget?.day.budgetOverrideRequired === true}
-              isLoading={busy}
-            >
-              Investigar
-            </EuiButton>
-            {budget?.day.budgetOverrideRequired === true && canOverrideBudget && (
-              <EuiButton
-                size="s"
-                color="warning"
-                isDisabled={!valid}
-                isLoading={busy}
-                onClick={() => setConfirming('override')}
-              >
-                Investigar con IA superando el presupuesto
-              </EuiButton>
-            )}
-          </EuiFlexItem>
-        </EuiFlexGroup>
+        <EuiFormRow
+          label="Identificador de la alerta"
+          display="rowCompressed"
+          isInvalid={invalid}
+          error={invalid ? 'Usa el identificador de la alerta, sin espacios.' : undefined}
+          helpText="Cópialo del detalle de la alerta; por ejemplo, 7f3c2a9e-41b0-4c6d-9a51-0e2f8d1b6c44."
+          fullWidth
+        >
+          <EuiFieldText
+            compressed
+            fullWidth
+            value={alertId}
+            maxLength={128}
+            isInvalid={invalid}
+            data-b89-no-translate=""
+            onChange={(event) => setAlertId(event.target.value)}
+          />
+        </EuiFormRow>
+        <EuiButton size="s" fill type="submit" isDisabled={!valid || budget?.day.budgetOverrideRequired === true} isLoading={busy}>
+          Investigar
+        </EuiButton>
+        {budget?.day.budgetOverrideRequired === true && canOverrideBudget && (
+          <EuiButton size="s" color="warning" isDisabled={!valid} isLoading={busy} onClick={() => setConfirming('override')}>
+            Realizar investigación con IA
+          </EuiButton>
+        )}
       </form>
       {error != null && (
-        <>
-          <EuiSpacer size="s" />
+        <div className="b89AiStart__feedback">
           <ErrorCallout error={error} />
-        </>
+        </div>
       )}
       {budget?.day.budgetOverrideRequired === true && !canOverrideBudget && (
-        <>
-          <EuiSpacer size="s" />
+        <div className="b89AiStart__feedback">
           <EuiCallOut size="s" color="warning" iconType="help">
-            <p>
-              El costo estimado de esta investigación superaría el techo diario. Pide a un
-              administrador que autorice esta ejecución.
-            </p>
+            <p>El costo máximo estimado supera el techo diario. Solicita a un administrador que autorice esta investigación.</p>
           </EuiCallOut>
-        </>
+        </div>
       )}
       {outcome && (
-        <>
-          <EuiSpacer size="s" />
+        <div className="b89AiStart__feedback">
           <EuiCallOut
             size="s"
             color={outcome.created === false ? 'primary' : 'success'}
@@ -545,16 +658,16 @@ function StartControl({
           >
             <p role="status">
               {outcome.created === false
-                ? 'No se inició una corrida nueva ni se consumió presupuesto adicional. '
+                ? 'No se inició una investigación nueva ni se consumió presupuesto adicional. '
                 : ''}
               Expediente <Mono>{outcome.id}</Mono>.
             </p>
           </EuiCallOut>
-        </>
+        </div>
       )}
       {confirming && (
         <EuiConfirmModal
-          title={confirming === 'override' ? 'Autorizar una excepción de presupuesto' : 'Investigar esta alerta'}
+          title={confirming === 'override' ? 'Autorizar investigación con IA fuera del techo diario' : 'Investigar esta alerta'}
           aria-label="Confirmar la investigación de la alerta"
           onCancel={() => setConfirming(null)}
           onConfirm={() => start(confirming === 'override')}
@@ -564,33 +677,75 @@ function StartControl({
           defaultFocusedButton="confirm"
         >
           {confirming === 'override' && (
-            <>
+            <EuiCallOut size="s" color="warning" title="Esta investigación supera el techo diario">
               <p>
-                Esta ejecución puede superar el techo diario. Uso estimado:{' '}
-                <strong>{formatMicroUsd(budget?.day.usedMicroUsd ?? null)}</strong> de{' '}
+                Uso actual: <strong>{formatMicroUsd(budget?.day.usedMicroUsd ?? null)}</strong> de{' '}
                 <strong>{formatMicroUsd(budget?.day.limitMicroUsd ?? null)}</strong>; costo máximo estimado:{' '}
                 <strong>{formatMicroUsd(budget?.day.estimatedRunMicroUsd ?? null)}</strong>.
               </p>
-              <p>
-                La excepción solo se aplica a esta investigación. Se conservan los límites por ejecución,
-                la facturación no está conectada y se registrará la autorización en la auditoría. Se requiere sesión reciente.
-              </p>
-            </>
+              <p>La excepción aplica a esta ejecución, conserva los límites por ejecución y queda registrada en auditoría.</p>
+            </EuiCallOut>
           )}
           <p>
             Se investigará la alerta <Mono>{trimmed}</Mono>. {modeConsequence(mode)}
           </p>
           <p>
-            Puede consumir presupuesto de inferencia del día si las reglas deterministas no la
-            resuelven. Si ya existe una investigación idéntica, se reutiliza sin costo adicional.
+            Si las reglas automáticas no bastan, usará IA y consumirá parte del presupuesto diario.
+            Si ya existe una investigación idéntica, se reutiliza sin costo adicional.
           </p>
         </EuiConfirmModal>
       )}
-    </div>
+    </section>
   );
 }
 
 // ------------------------------------------------------------------ Expediente
+
+const REVIEW_HEADING = 'b89AiReviewTitle';
+
+/** Índice del expediente: salta a la sección y le pasa el foco (sin tocar la URL). */
+function CaseNav({ run }: { run: AiRunDetail }) {
+  const result = run.result;
+  const links: Array<{ id: string; label: string; count?: number }> = [
+    { id: 'b89AiConclusion', label: 'Conclusión' },
+    ...(run.status === 'requires_review' ? [{ id: REVIEW_HEADING, label: 'Tu revisión' }] : []),
+  ];
+  if (result) {
+    links.push(
+      { id: 'b89AiFacts', label: 'Evidencia', count: result.facts.length },
+      { id: 'b89AiGaps', label: 'Vacíos', count: result.gaps.length },
+    );
+  }
+  links.push(
+    { id: 'b89AiActions', label: 'Acciones', count: run.actions.length },
+    { id: TECHNICAL_ID, label: 'Detalles técnicos' },
+  );
+  return (
+    <nav className="b89AiDocument__navigation" aria-label="Secciones del expediente">
+      {links.map((link) => (
+        <a
+          key={link.id}
+          href={`#${link.id}`}
+          onClick={(event) => {
+            const target = document.getElementById(link.id);
+            if (!target) return;
+            event.preventDefault();
+            // «Detalles técnicos» es el resumen de un pliegue: se abre antes de saltar.
+            const fold = target.parentElement;
+            if (target.tagName === 'SUMMARY' && fold instanceof HTMLDetailsElement) fold.open = true;
+            target.scrollIntoView({ block: 'start' });
+            if (target.hasAttribute('tabindex') || target.tagName === 'SUMMARY') {
+              target.focus({ preventScroll: true });
+            }
+          }}
+        >
+          {link.label}
+          {link.count !== undefined && <span className="b89Tabular"> {link.count}</span>}
+        </a>
+      ))}
+    </nav>
+  );
+}
 
 function RunDocument({
   runId,
@@ -612,7 +767,8 @@ function RunDocument({
   const { api, notifications } = useConsole();
   const validId = isValidAiRunId(runId);
   useEffect(() => {
-    document.getElementById('b89AiRunTitle')?.focus();
+    const title = document.getElementById('b89AiRunTitle');
+    if (title) title.focus();
   }, [runId]);
   const loaded = useAsync(
     () => (validId ? getAiRun(api, runId) : Promise.resolve(null)),
@@ -675,6 +831,9 @@ function RunDocument({
           : await retryAiRun(api, run.id, run.revision);
       setRun(result.run);
       changed.current(result.run);
+      notifications.toasts.addSuccess({
+        title: kind === 'cancel' ? 'Detención solicitada' : 'Investigación reanudada',
+      });
     } catch (failure) {
       setError(failure);
       // Otra persona o el propio trabajador cambió la corrida: se recarga antes de reintentar.
@@ -695,12 +854,21 @@ function RunDocument({
       const report = await getAiRunReport(api, run.id);
       printAnalystReport(report.filename, report.markdown, basePath, reportWindow);
     } catch (failure) {
-      reportWindow?.close();
+      if (reportWindow) reportWindow.close();
       setError(failure);
     } finally {
       setDownloading(false);
     }
   };
+
+  // Un error de Detener, Reintentar o PDF se ve aunque la persona haya bajado: foco y desplazamiento.
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const node = errorRef.current;
+    if (error == null || !node) return;
+    node.scrollIntoView({ block: 'center' });
+    node.focus({ preventScroll: true });
+  }, [error]);
 
   const ask = () => {
     if (!run) return;
@@ -711,7 +879,8 @@ function RunDocument({
     });
     if (!opened) {
       notifications.toasts.addWarning({
-        title: 'Bunny no está disponible en esta página',
+        title: 'No se pudo abrir Bunny',
+        text: 'Ábrelo con el botón de Bunny de la barra superior (Alt+Shift+B).',
       });
     }
   };
@@ -719,41 +888,53 @@ function RunDocument({
   return (
     <article className="b89AiDocument" aria-labelledby="b89AiRunTitle">
       <div className="b89AiDocument__toolbar">
-        <EuiButtonEmpty onClick={onClose}>Volver al Analista IA</EuiButtonEmpty>
-        <EuiButtonEmpty onClick={loaded.reload} isLoading={loaded.loading}>
-          Actualizar expediente
+        <EuiButtonEmpty iconType="arrowLeft" flush="left" onClick={onClose}>
+          Volver al Analista IA
         </EuiButtonEmpty>
+        <div className="b89AiDocument__tools">
+          <EuiButtonEmpty
+            size="s"
+            iconType="refresh"
+            onClick={loaded.reload}
+            isLoading={loaded.loading}
+          >
+            Actualizar
+          </EuiButtonEmpty>
+          {run && (
+            <AiCaseFileActions
+              run={run}
+              basePath={basePath}
+              canRun={canRun}
+              busy={busy}
+              onCancel={() => setConfirm('cancel')}
+              onRetry={() => setConfirm('retry')}
+              onAskBunny={ask}
+              onDownloadReport={() => void downloadReport()}
+              downloading={downloading}
+            />
+          )}
+        </div>
       </div>
       <header className="b89AiDocument__header">
-        <p className="b89Eyebrow">Expediente · Analista IA</p>
-        <EuiTitle size="s">
-          <h2 id="b89AiRunTitle" tabIndex={-1} data-b89-no-translate="">
-            {run ? run.subject.title || run.id : 'Investigación'}
-          </h2>
-        </EuiTitle>
+        <h2 id="b89AiRunTitle" className="b89AiDocument__title" tabIndex={-1} data-b89-no-translate="">
+          {run ? run.subject.title || run.id : 'Investigación'}
+        </h2>
         {run && (
-          <>
-            <EuiSpacer size="xs" />
+          <p className="b89AiDocument__meta">
             <RunStatusMark status={run.status} />
-          </>
+            {run.priority && (
+              <span className="b89AiDocument__priority">
+                Prioridad de la alerta: <PriorityMark priority={run.priority} />
+              </span>
+            )}
+            <span>{AI_TRIGGER_LABEL[run.trigger]}</span>
+            <span>
+              Creada <RunTime iso={run.createdAt} />
+            </span>
+          </p>
         )}
       </header>
-      {run && (
-        <nav className="b89AiDocument__navigation" aria-label="Secciones del expediente">
-          <a href="#b89AiSummary">Resumen</a>
-          <a href="#b89AiEvidence">Cobertura</a>
-          <a href="#b89AiProgress">Cronolog?a</a>
-          {run.result && (
-            <>
-              <a href="#b89AiFacts">Hechos</a>
-              <a href="#b89AiInferences">Hip?tesis</a>
-              <a href="#b89AiGaps">Vac?os</a>
-              <a href="#b89AiNextSteps">Plan de investigaci?n</a>
-            </>
-          )}
-          <a href="#b89AiUsage">Uso y costo</a>
-        </nav>
-      )}
+      {run && <CaseNav run={run} />}
       <div className="b89AiDocument__body">
         {!validId && (
           <EuiCallOut
@@ -763,46 +944,41 @@ function RunDocument({
             title="El identificador de la investigación no es válido"
           >
             <p>Abre el expediente desde la lista de investigaciones.</p>
+            <EuiButtonEmpty size="xs" flush="left" onClick={onClose}>
+              Ir a la lista
+            </EuiButtonEmpty>
           </EuiCallOut>
         )}
-        {validId && loaded.loading && !run && <EuiLoadingContent lines={6} />}
+        {validId && loaded.loading && !run && <EuiLoadingContent lines={8} />}
         {validId && loaded.error != null && !run && (
           <ErrorCallout error={loaded.error} onRetry={loaded.reload} />
         )}
         {error != null && (
-          <>
+          <div ref={errorRef} tabIndex={-1} className="b89AiDocument__error">
             <ErrorCallout error={error} />
             <EuiSpacer size="m" />
-          </>
+          </div>
         )}
-        {run?.budgetOverride === true && (
-          <>
-            <EuiCallOut size="s" color="warning" iconType="alert" title="Ejecución autorizada sobre el techo diario">
-              <p>
-                Esta excepción fue aprobada por un administrador y corresponde solo a esta investigación.
-                El uso real aparece en «Uso y costo» y queda registrado en la auditoría.
-              </p>
-            </EuiCallOut>
-            <EuiSpacer size="m" />
-          </>
-        )}
-        {run && <AiCaseFile run={run} basePath={basePath} now={now} mode={mode} />}
-      </div>
-      {run && (
-        <footer className="b89AiDocument__actions">
-          <AiCaseFileActions
+        {run && (
+          <AiCaseFile
             run={run}
             basePath={basePath}
-            canRun={canRun}
-            busy={busy}
-            onCancel={() => setConfirm('cancel')}
-            onRetry={() => setConfirm('retry')}
-            onAskBunny={ask}
-            onDownloadReport={() => void downloadReport()}
-            downloading={downloading}
+            now={now}
+            mode={mode}
+            review={
+              run.status === 'requires_review' ? (
+                <AiReviewPanel
+                  run={run}
+                  basePath={basePath}
+                  headingId={REVIEW_HEADING}
+                  // Tras actuar se relee el expediente: trae el estado nuevo de la alerta.
+                  onChanged={() => loaded.reload()}
+                />
+              ) : null
+            }
           />
-        </footer>
-      )}
+        )}
+      </div>
       {confirm === 'cancel' && (
         <EuiConfirmModal
           title="Detener la investigación"
@@ -836,11 +1012,11 @@ function RunDocument({
           defaultFocusedButton="confirm"
         >
           <p>
-            El reintento es idempotente: retoma la misma investigación y no repite las fases que ya
-            quedaron confirmadas.
+            Retoma la misma investigación desde donde se quedó; lo ya hecho no se repite ni se cobra
+            otra vez.
           </p>
           <p>
-            Las fases pendientes pueden consumir presupuesto de inferencia del día.{' '}
+            Lo que falta puede usar IA y consumir parte del presupuesto diario.{' '}
             {modeConsequence(mode)}
           </p>
         </EuiConfirmModal>

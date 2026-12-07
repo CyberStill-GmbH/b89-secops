@@ -1,0 +1,188 @@
+// «Contención nocturna (SOAR)»: cadena, gráfica por hora con franja nocturna y orígenes.
+
+.b89NightChain {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: $ouiSizeS;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  @media (max-width: 900px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 480px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.b89NightChain__step {
+  display: flex;
+  flex-direction: column;
+  gap: $ouiSizeXS;
+  padding: $ouiSizeM;
+  border: 1px solid $ouiBorderColor;
+  border-left-width: 4px;
+  border-radius: 8px;
+  background: $ouiColorEmptyShade;
+
+  &--ok {
+    border-left-color: $ouiColorSuccess;
+  }
+
+  &--warn {
+    border-left-color: $ouiColorWarning;
+  }
+
+  &--fail {
+    border-left-color: $ouiColorDanger;
+  }
+
+  &--neutral,
+  &--info {
+    border-left-color: $ouiBorderColor;
+  }
+}
+
+.b89NightChain__title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.b89NightChain__detail {
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.b89NightChart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $ouiSizeS $ouiSizeL;
+  margin: 0 0 $ouiSizeM;
+  padding: 0;
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+  list-style: none;
+
+  li {
+    display: inline-flex;
+    align-items: center;
+    gap: $ouiSizeXS;
+  }
+
+  li > span {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+  }
+}
+
+.b89NightChart__nightSwatch {
+  background: rgba($ouiColorPrimary, 0.12);
+  border: 1px solid rgba($ouiColorPrimary, 0.35);
+}
+
+.b89NightChart__plot {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  height: 220px;
+  padding: 0 0 22px 36px;
+  border-bottom: 1px solid $ouiBorderColor;
+  background-image: linear-gradient($ouiBorderColor 1px, transparent 1px);
+  background-size: 100% 25%;
+  background-position: 0 -1px;
+
+  @media (max-width: 600px) {
+    height: 170px;
+    padding-left: 28px;
+  }
+}
+
+.b89NightChart__column {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+
+  &--night {
+    background: rgba($ouiColorPrimary, 0.08);
+  }
+
+  > .euiToolTipAnchor {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+}
+
+.b89NightChart__stack {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 2px 2px 0 0;
+
+  span {
+    flex-basis: 0;
+    min-height: 1px;
+  }
+
+  &:hover,
+  &:focus-visible {
+    filter: brightness(1.18);
+  }
+}
+
+.b89NightTopRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: $ouiSize;
+
+  @media (max-width: 900px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.b89NightTop__list {
+  display: grid;
+  gap: $ouiSizeXS;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: grid;
+    grid-template-columns: minmax(120px, auto) 1fr auto;
+    align-items: center;
+    gap: $ouiSizeS;
+    font-size: 13px;
+  }
+}
+
+.b89NightTop__bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: $ouiColorLightestShade;
+
+  span {
+    display: block;
+    height: 100%;
+    border-radius: 4px;
+    background: #e7664c;
+  }
+}
+
+.b89NightTop__empty {
+  margin: 0;
+  color: $ouiTextSubduedColor;
+  font-size: 13px;
+}

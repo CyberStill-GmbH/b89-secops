@@ -251,13 +251,25 @@ class CloudflareTests(unittest.TestCase):
             (firewall, CF.firewall_event(firewall, {"id": "z", "name": "z"}, "now"),
              "firewall", "path", 512),
         ]:
-            self.assertEqual(event["cloudflare"]["raw"], record)
+            self.assertEqual(json.loads(event["cloudflare"]["raw_json"]), record)
+            self.assertEqual(event["cloudflare"]["raw_truncated"], "false")
+            self.assertNotIn("raw", event["cloudflare"])
             self.assertEqual(len(event["cloudflare"][field][normalized]), bound)
-            self.assertIsNot(event["cloudflare"]["raw"], record)
         audit["metadata"]["additional"].append("later")
         event = CF.audit_event(audit, "a", "now")
         audit["metadata"]["additional"].append("mutated")
-        self.assertNotIn("mutated", event["cloudflare"]["raw"]["metadata"]["additional"])
+        self.assertNotIn("mutated", event["cloudflare"]["raw_json"])
+
+    def test_raw_evidence_is_a_bounded_string_not_dynamic_fields(self):
+        # Audit newValueJson changes shape per resource type (string vs object). As nested
+        # fields this would be a mapping conflict in wazuh-alerts-* and the alert would be lost.
+        for value in ["on", {"css": "on", "js": "off"}]:
+            event = CF.audit_event({"id": "x", "newValueJson": {"value": value}}, "a", "now")
+            self.assertIsInstance(event["cloudflare"]["raw_json"], str)
+        huge = CF.audit_event({"newValue": "y" * 50000}, "a", "now")
+        self.assertEqual(len(huge["cloudflare"]["raw_json"]), CF.RAW_JSON_MAX_CHARS)
+        self.assertEqual(huge["cloudflare"]["raw_truncated"], "true")
+        self.assertLess(len(json.dumps(huge).encode()), 60000)
 
     def test_raw_evidence_cannot_bypass_batch_size_guard(self):
         event = CF.audit_event({"extra": "x" * 512}, "a", "now")
@@ -360,6 +372,9 @@ class CloudflareTests(unittest.TestCase):
         self.assertEqual(kinds, ["audit", "firewall"])  # same record in 2 windows is deduped
         self.assertEqual(state["audit_cursors"]["acc1"], when)
         self.assertEqual(opener.requests[0].get_header("Authorization"), "Bearer tok")
+        # The scanned scope (discovered, not fixed) is recorded for the console, events or not.
+        self.assertEqual(state["scope"]["accounts"], 1)
+        self.assertEqual(state["scope"]["zones"], [{"id": "z1", "name": "example.test"}])
         events, _ = CF.collect({"initial_lookback_hours": 2}, state, client)
         self.assertEqual(events, [])
 

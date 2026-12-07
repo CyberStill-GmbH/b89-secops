@@ -7,8 +7,8 @@
 <group name="b89_provider,cloudflare,b89_waf,">
   <!-- Volume of requests already blocked/challenged is an investigation signal, not a critical incident. -->
   <rule id="101740" level="8" frequency="50" timeframe="600" ignore="600">
-    <!-- b89_cf_enforced = 101510 y sus candidatos 101518/101519: un bloqueo de SQLi sigue contando. -->
-    <if_sid>101510, 101518, 101519</if_sid>
+    <!-- b89_cf_enforced = 101510 y los bloqueos con firma 101539/101541. -->
+    <if_sid>101510, 101539, 101541</if_sid>
     <if_matched_group>b89_cf_enforced</if_matched_group>
     <same_field>cloudflare.firewall.host</same_field>
     <different_field>cloudflare.firewall.client_ip</different_field>

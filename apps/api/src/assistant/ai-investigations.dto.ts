@@ -26,8 +26,21 @@ import {
   type StoredAnalystSettings,
 } from '@b89/assistant';
 import { maskText } from '@b89/soar';
+import type { Alert } from '@b89/soc';
 
 import type { AnalystBacklog, AnalystHostStatus } from '../runtime/analyst-host.js';
+
+/**
+ * Texto para la consola del SOC: enmascara correos (personas) pero deja las IPs completas. El
+ * analista necesita la IP exacta para investigar y bloquear (decisión del dueño, 2026-11-18); los
+ * avisos a Teams y correo siguen enmascarando con `maskText`.
+ */
+const EMAIL_IN_TEXT = /([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/gu;
+export function consoleText(text: string): string {
+  return text.replace(EMAIL_IN_TEXT, (_all, local: string, domain: string) =>
+    `${local.length <= 2 ? `${local[0] ?? ''}***` : `${local.slice(0, 2)}***`}@${domain}`,
+  );
+}
 
 const UUID_LIKE = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/iu;
 
@@ -63,6 +76,51 @@ export function decodeCursor(raw: string): InvestigationCursor | undefined {
 export interface RunExtras {
   readonly invocations: readonly InvestigationInvocation[];
   readonly actions: readonly InvestigationAction[];
+  /**
+   * Estado ACTUAL de la alerta principal, leído del modelo de lectura del SOC por el controlador.
+   * `null`: sin `alerts.read`, sin una alerta única o la alerta no existe. Ausente: no se consultó.
+   */
+  readonly alert?: RunAlertView | null;
+}
+
+/** Estado actual de la alerta vinculada (para saber si la revisión sigue pendiente). */
+export interface RunAlertView {
+  readonly status: Alert['status'];
+  /** Enmascarado como el resto de identificadores de persona. */
+  readonly assigneeId: string | null;
+  /** La alerta está asignada a quien consulta (la consola no recibe el id sin máscara). */
+  readonly assignedToYou: boolean;
+  readonly verdict: Alert['verdict'];
+  readonly incidentId: string | null;
+  /** El incidente vinculado lo abrió o adjuntó el propio analista en ESTA investigación. */
+  readonly incidentByAnalyst: boolean;
+}
+
+/** Alerta única de la investigación (la que se revisa); `null` si no hay una sola. */
+export function primaryAlertIdOf(job: Pick<InvestigationJob, 'subject' | 'alertIds'>): string | null {
+  if (job.subject.kind === 'alert' && job.subject.id) return job.subject.id;
+  return job.alertIds.length === 1 ? job.alertIds[0]! : null;
+}
+
+export function runAlertView(
+  alert: Pick<Alert, 'status' | 'assigneeId' | 'verdict' | 'incidentId'>,
+  actions: readonly InvestigationAction[],
+  viewerId: string,
+): RunAlertView {
+  const byAnalyst = new Set(
+    actions
+      .filter((action) => action.kind === 'escalate' && action.state === 'executed')
+      .map((action) => (action.ref && action.ref.kind === 'incident' ? action.ref.id : null))
+      .filter((id): id is string => id !== null),
+  );
+  return {
+    status: alert.status,
+    assigneeId: maskActorRef(alert.assigneeId),
+    assignedToYou: alert.assigneeId !== null && alert.assigneeId === viewerId,
+    verdict: alert.verdict,
+    incidentId: alert.incidentId,
+    incidentByAnalyst: alert.incidentId !== null && byAnalyst.has(alert.incidentId),
+  };
 }
 
 function estimatedCost(invocations: readonly InvestigationInvocation[]): number {
@@ -81,8 +139,7 @@ export function runSummaryView(job: InvestigationJob, extras: RunExtras) {
     trigger: job.trigger,
     source: job.source,
     initiatedBy: maskActorRef(job.initiatedBy),
-    budgetOverride: job.trigger === 'user' && job.idempotencyKey.startsWith('manual:budget-override:'),
-    subject: { kind: job.subject.kind, id: job.subject.id, title: maskText(job.subject.title) },
+    subject: { kind: job.subject.kind, id: job.subject.id, title: consoleText(job.subject.title) },
     alertCount: job.alertIds.length,
     inference: job.inference,
     verdict: job.result?.verdict ?? null,
@@ -97,6 +154,7 @@ export function runSummaryView(job: InvestigationJob, extras: RunExtras) {
         extras.actions.filter((action) => action.state === 'executed').map((action) => action.kind),
       ),
     ],
+    ...(extras.alert === undefined ? {} : { alert: extras.alert }),
   };
 }
 
@@ -152,15 +210,8 @@ export function runDetailView(
           truncated: evidence.truncated || evidence.packTruncated,
           alertsScanned: evidence.alertCount + evidence.relatedAlertCount,
           eventsScanned: evidence.eventCount,
-          // Estado por fuente al leer; los expedientes anteriores no lo guardaron (lista vacía).
-          sources: (evidence.sources ?? []).map((source) => ({
-            id: source.id,
-            label: source.label,
-            state: source.state,
-            fresh: source.fresh,
-            verdict: source.verdict ?? null,
-            reasons: source.reasons ?? [],
-          })),
+          // La lista de fuentes no se persiste; el conteo de las no sanas va en los vacíos.
+          sources: [],
           gaps: [
             ...(evidence.unhealthySourceCount > 0
               ? [`${evidence.unhealthySourceCount} fuente(s) sin datos frescos o con falla al leer`]
@@ -201,7 +252,7 @@ export function runDetailView(
           citations: result.citations.map((citation) => ({
             kind: citation.kind,
             id: citation.id,
-            label: maskText(citation.label),
+            label: consoleText(citation.label),
           })),
           verified: result.verified,
           deterministic: { reasons: result.deterministic.reasons },
@@ -255,6 +306,7 @@ export function budgetView(input: {
     enabled: input.deploymentEnabled && settings.enabled,
     mode: settings.mode,
     inferenceEnabled: input.deploymentEnabled && input.limitMicroUsd !== null,
+    overBudgetEnabled: settings.budget.overBudgetEnabled,
     day: {
       date: snapshot.day,
       limitMicroUsd: input.limitMicroUsd,
@@ -361,7 +413,7 @@ export function activityFeed(input: Pick<ActivityInput, 'actions' | 'escalations
   const base = (job: InvestigationJob) => ({
     jobId: job.id,
     priority: job.priority,
-    subjectTitle: maskText(job.subject.title).slice(0, 300),
+    subjectTitle: consoleText(job.subject.title).slice(0, 300),
   });
   for (const job of input.jobs.values()) {
     if (job.startedAt && job.startedAt.getTime() >= since) {

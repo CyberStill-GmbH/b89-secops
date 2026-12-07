@@ -12,17 +12,18 @@ import { ViewErrorBoundary } from './render_failure';
 import { AccessView } from './components/access_view';
 import { AiAnalystView } from './components/ai_analyst_view';
 import { AlertsView } from './components/alerts_view';
+import { searchWithPriority } from './components/alerts_filters';
 import { AuditView } from './components/audit_view';
+import { CloudflareTrafficView } from './components/cloudflare_traffic_view';
 import { ConsoleProvider } from './components/console_context';
 import { IncidentsView } from './components/incidents_view';
 import { DlpView } from './components/dlp_view';
 import { IntegrationsView } from './components/integrations_view';
+import { NightContainmentView } from './components/night_containment_view';
 import { InvestigationView } from './components/investigation_view';
 import { OverviewView } from './components/overview_view';
-import { PlatformHealthSection } from './components/platform_health_view';
 import { PoliciesView } from './components/policies_view';
 import { NotificationsView } from './components/notifications_view';
-import { OperationsView } from './components/operations_view';
 import { SessionView } from './components/session_view';
 import { SourcesView } from './components/sources_view';
 
@@ -62,6 +63,20 @@ function Console({
       return <OverviewView basePath={basePath} />;
     case 'integrations':
       return <IntegrationsView basePath={basePath} />;
+    case 'cloudflare_traffic':
+      // Filtros en la query (`?from=…&ip=…`): el enlace se comparte tal cual.
+      return (
+        <CloudflareTrafficView
+          basePath={basePath}
+          navigator={{
+            search,
+            push: (next) =>
+              history.push({ pathname: history.location.pathname, search: next ? `?${next}` : '' }),
+          }}
+        />
+      );
+    case 'night_containment':
+      return <NightContainmentView basePath={basePath} />;
     case 'policies':
       return <PoliciesView basePath={basePath} />;
     case 'dlp':
@@ -76,7 +91,9 @@ function Console({
             entity={params.get('entity')}
             at={params.get('at')}
             basePath={basePath}
-            onOpenTriage={(id) => history.push({ pathname: '/', search: `?id=${encodeURIComponent(id)}` })}
+            onOpenTriage={(id) =>
+              history.push({ pathname: '/', search: `?id=${encodeURIComponent(id)}` })
+            }
           />
         );
       }
@@ -88,6 +105,12 @@ function Console({
           basePath={basePath}
           initialPriority={params.get('priority')}
           initialQuery={params.get('q')}
+          onPriorityChange={(priority) =>
+            history.push({
+              pathname: history.location.pathname,
+              search: searchWithPriority(history.location.search, priority),
+            })
+          }
         />
       );
     case 'incidents':
@@ -105,14 +128,9 @@ function Console({
     case 'notifications':
       return <NotificationsView />;
     case 'sources':
-      // «Salud de fuentes» incluye la salud operativa de la plataforma (una sola entrada de menú).
-      return (
-        <>
-          <SourcesView />
-          <PlatformHealthSection basePath={basePath} />
-          <OperationsView embedded />
-        </>
-      );
+      // «Salud de fuentes» incluye, plegada, la salud operativa de la plataforma (una sola
+      // entrada de menú, un solo botón «Actualizar»).
+      return <SourcesView basePath={basePath} />;
     case 'audit':
       return <AuditView />;
     case 'access':

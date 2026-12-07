@@ -97,6 +97,12 @@ want B89_ENABLE_CLOUDFLARE cloudflare-api-token && CF=true
 want B89_ENABLE_ALERT_MAIL entra-tenant-id entra-client-id entra-client-secret alert-email-to alert-email-from && AM=true
 log "habilitados: bitdefender=$BD snyk=$SN cloudflare=$CF alert-mail=$AM"
 SP=false
+# Sin B89_ENABLE_SHAREPOINT explícito se conserva el estado vigente: re-ejecutar el instalador por
+# otro proveedor no debe apagar SharePoint (incidente 2026-11-16 21:22, auditoría sin recolectar).
+if [[ -z ${B89_ENABLE_SHAREPOINT:-} ]] && systemctl is-enabled --quiet b89-collector-sharepoint-audit.timer 2>/dev/null; then
+  B89_ENABLE_SHAREPOINT=true
+  log 'SharePoint: ya estaba activo; se mantiene (B89_ENABLE_SHAREPOINT=false para apagarlo)'
+fi
 if [[ ${B89_ENABLE_SHAREPOINT:-false} == true ]]; then
   if has entra-tenant-id && has entra-client-id && has entra-client-secret; then SP=true
   else log 'SharePoint: solicitado pero apagado; faltan credenciales M365'; fi
@@ -113,12 +119,13 @@ for d in common bitdefender snyk cloudflare sharepoint; do
   install -d -m 0750 "$ROOT/provider-ingestion/$d"
   install -m 0640 "${HERE}/$d"/*.py "$ROOT/provider-ingestion/$d/"
 done
+install -m 0750 "${HERE}/cloudflare/provision-logpush.sh" "$ROOT/provider-ingestion/cloudflare/"
 install -m 0640 "${REPO_WAZUH}/alert-mail/b89_alert_mail.py" "$ROOT/alert-mail/"
 find "$ROOT" -name '*.py' -exec sed -i 's/\r$//' {} +
 read_file() { if [[ -s ${CS}/$1 ]]; then tr -d '\r\n' <"${CS}/$1"; fi; }
 # Crear los JSONL antes de reiniciar el manager: si no existen al arrancar, logcollector los abre
 # más tarde desde el final y se pierde el primer lote.
-for f in bitdefender-gz snyk-issues cloudflare-security sharepoint-audit sharepoint-posture; do
+for f in bitdefender-gz snyk-issues cloudflare-security cloudflare-logpush cloudflare-traffic cloudflare-backfill sharepoint-audit sharepoint-posture; do
   [[ -e $OUT/$f.jsonl ]] || install -m 0640 /dev/null "$OUT/$f.jsonl"
 done
 
@@ -142,7 +149,31 @@ if org:
 write("snyk.json", snyk)
 write("cloudflare.json", {"token_file": f"{cs}/cloudflare-api-token", "state_file": f"{state}/cloudflare.json",
     "output_file": f"{out}/cloudflare-security.jsonl", "initial_lookback_hours": 1,
-    "catchup_cursor_field": "firewall_cursors", "catchup_max_batches": 4, "catchup_delay_seconds": 120})
+    "catchup_cursor_field": "firewall_cursors", "catchup_max_batches": 4, "catchup_delay_seconds": 120,
+    "firewall_logpush_active_file": f"{state}/cloudflare-logpush-active-since"})
+# Tráfico HTTP/DNS por GraphQL: recupera 30 días (muestreado) y sigue en vivo hasta que Logpush
+# esté activo; entonces "until" (archivo cloudflare-logpush-active-since) cierra el tramo sin duplicar.
+traffic = {"token_file": f"{cs}/cloudflare-api-token", "state_file": f"{state}/cloudflare-traffic.json",
+    "output_file": f"{out}/cloudflare-traffic.jsonl", "history_days": 30, "lag_minutes": 5,
+    "window_minutes": 60, "max_rows_per_batch": 5000, "max_queries_per_batch": 10}
+since_file = os.path.join(state, "cloudflare-logpush-active-since")
+if os.path.exists(since_file):
+    traffic["until"] = open(since_file, encoding="utf-8").read().strip()
+try:  # tramos ya entregados a mano (carga urgente de un incidente): se conservan entre reinstalaciones
+    traffic["skip_windows"] = json.load(open(os.path.join(etc, "cloudflare-traffic.json"))).get("skip_windows", [])
+except (OSError, ValueError):
+    pass
+write("cloudflare-traffic.json", traffic)
+# Índice de tráfico (hora REAL del evento) para verlo todo en el SOC: lee todas las salidas Cloudflare.
+write("cloudflare-index.json", {"url": "https://127.0.0.1:9200", "server_hostname": "wazuh.indexer",
+    "ca_file": "/opt/b89/wazuh-docker/single-node/config/wazuh_indexer_ssl_certs/root-ca.pem",
+    "user": "b89_traffic_writer", "password_file": f"{cs}/indexer-traffic-writer-password",
+    "state_file": f"{state}/cloudflare-index.json",
+    "files": [f"{out}/cloudflare-traffic.jsonl", f"{out}/cloudflare-logpush.jsonl",
+              f"{out}/cloudflare-security.jsonl", f"{out}/cloudflare-backfill.jsonl"]})
+# Jobs Logpush (destino HTTP del edge); el receptor y el consumidor viven en cloudflare/.
+write("cloudflare-logpush.json", {"credentials_dir": cs,
+    "endpoint": "https://" + (os.environ.get("SOC_HOSTNAME") or "dev.security.b89.io") + "/hooks/cloudflare-logpush"})
 write("sharepoint-audit.json", {"credentials_dir": cs, "mode": "auto",
     "state_file": f"{state}/sharepoint-audit.json", "output_file": f"{out}/sharepoint-audit.jsonl",
     # Consulta más reciente; la superposición permite recuperar eventos que Microsoft publique tarde.
@@ -167,6 +198,8 @@ python3 - "$stage/ossec.conf" "$BEGIN" "$END" "$BD" "$SN" "$CF" "$SP" <<'PY'
 import re, sys
 path, begin, end, bd, sn, cf, sp = sys.argv[1:8]
 files = [("bitdefender-gz", "bitdefender", bd), ("snyk-issues", "snyk", sn), ("cloudflare-security", "cloudflare", cf),
+         ("cloudflare-logpush", "cloudflare", cf), ("cloudflare-traffic", "cloudflare", cf),
+         ("cloudflare-backfill", "cloudflare", cf),
          ("sharepoint-audit", "sharepoint", sp), ("sharepoint-posture", "sharepoint", sp)]
 blocks = [
     "<ossec_config>\n  <localfile>\n"
@@ -208,7 +241,8 @@ if [[ -n $HOSTCONF && -f $HOSTCONF ]]; then
 fi
 
 # ------------------------------------------------------------------ 4. systemd
-unit() { # nombre descripción comando intervalo
+unit() { # nombre descripción comando intervalo [retardo_aleatorio] [primer_arranque] [rutas_escribibles]
+  local random_delay="${5:-20s}" boot_delay="${6:-90s}" extra_write="${7:-}"
   cat >"/etc/systemd/system/$1.service" <<EOF
 [Unit]
 Description=$2
@@ -227,7 +261,7 @@ ProtectSystem=strict
 ProtectKernelTunables=true
 ProtectControlGroups=true
 ReadOnlyPaths=${CS} ${ETC} ${ROOT}
-ReadWritePaths=${STATE} ${OUT}
+ReadWritePaths=${STATE} ${OUT} -${ROOT}/spool ${extra_write}
 TimeoutStartSec=300
 EOF
   cat >"/etc/systemd/system/$1.timer" <<EOF
@@ -235,9 +269,9 @@ EOF
 Description=Programa $2
 
 [Timer]
-OnBootSec=90s
+OnBootSec=$boot_delay
 OnUnitInactiveSec=$4
-RandomizedDelaySec=20s
+RandomizedDelaySec=$random_delay
 Persistent=true
 Unit=$1.service
 
@@ -247,9 +281,18 @@ EOF
   chmod 0644 "/etc/systemd/system/$1.service" "/etc/systemd/system/$1.timer"
 }
 PI="$ROOT/provider-ingestion"
+WAZUH_ETC_HOST="$(docker inspect "$M" --format '{{range .Mounts}}{{if eq .Destination "/var/ossec/etc"}}{{.Source}}{{end}}{{end}}')"
+[[ -n $WAZUH_ETC_HOST && -d $WAZUH_ETC_HOST/lists ]] || fail 'no se encontró el volumen persistente de listas CDB del manager'
 unit b89-collector-bitdefender 'B89 Bitdefender GravityZone collector' "/usr/bin/python3 -I $PI/bitdefender/gravityzone.py --config $ETC/bitdefender.json" 10min
 unit b89-collector-snyk 'B89 Snyk issues collector' "/usr/bin/python3 -I $PI/snyk/issues.py --config $ETC/snyk.json" 15min
 unit b89-collector-cloudflare 'B89 Cloudflare security collector' "/usr/bin/python3 -I $PI/cloudflare/security.py --config $ETC/cloudflare.json" 5min
+unit b89-collector-cloudflare-traffic 'B89 Cloudflare traffic collector (GraphQL)' "/usr/bin/python3 -I $PI/cloudflare/traffic.py --config $ETC/cloudflare-traffic.json" 6min 30s 6min
+unit b89-collector-cloudflare-index 'B89 Cloudflare traffic indexer' "/usr/bin/python3 -I $PI/cloudflare/traffic_index.py --config $ETC/cloudflare-index.json" 1min
+unit b89-collector-cloudflare-logpush 'B89 Cloudflare Logpush spool consumer' "/usr/bin/python3 -I $PI/cloudflare/logpush_spool.py --spool $ROOT/spool/cloudflare-logpush --output $OUT/cloudflare-logpush.jsonl --ledger $STATE/cloudflare-logpush-ledger.json --heartbeat $STATE/cloudflare-logpush.json" 5s 0s 5s
+# Lista blanca de la API de pagos: la API la sirve con un token propio (deploy-host.sh lo genera en
+# api.env y en $CS/allowlist-feed-token). Se llega al API por el edge en la red de Docker, como el
+# manager de Wazuh (extra_hosts), validando el certificado del nombre público.
+unit b89-collector-cloudflare-allowlist 'B89 Cloudflare payments allowlist sync' "/usr/bin/python3 -I $PI/cloudflare/sync_allowlist.py --url https://${SOC_HOSTNAME:-dev.security.b89.io} --connect ${B89_EDGE_IP:-172.30.89.11} --token-file $CS/allowlist-feed-token --output $STATE/cloudflare-allowlist.json --cdb-output $WAZUH_ETC_HOST/lists/b89-cf-payment-approved-egress --manager-container $M" 30s 5s 20s "$WAZUH_ETC_HOST/lists /run/docker.sock"
 unit b89-collector-sharepoint-audit 'B89 SharePoint audit collector' "/usr/bin/python3 -I $PI/sharepoint/sharepoint.py audit --config $ETC/sharepoint-audit.json" 5min
 unit b89-collector-sharepoint-posture 'B89 SharePoint posture collector' "/usr/bin/python3 -I $PI/sharepoint/sharepoint.py posture --config $ETC/sharepoint-posture.json" 60min
 INTERVAL="$(read_file alert-interval-min)"; [[ $INTERVAL =~ ^[0-9]{1,3}$ ]] || INTERVAL=5
@@ -287,6 +330,64 @@ for p in bitdefender snyk cloudflare; do
     systemctl disable --now "b89-collector-$p.timer" >/dev/null 2>&1 || true
   fi
 done
+
+# Cloudflare Logpush: consumidor del spool (siempre con Cloudflare activo) y jobs en Cloudflare.
+if [[ $CF == true ]]; then
+  bash "${HERE}/cloudflare/prepare-logpush-receiver.sh"
+  systemctl enable --now b89-collector-cloudflare-logpush.timer >/dev/null
+  if [[ -s $CS/allowlist-feed-token ]]; then
+    systemctl enable --now b89-collector-cloudflare-allowlist.timer >/dev/null
+    log 'Cloudflare: lista blanca de la API de pagos sincronizada cada 2 min (alertas 101546-101549 y 102020-102025)'
+  else
+    systemctl disable --now b89-collector-cloudflare-allowlist.timer >/dev/null 2>&1 || true
+    log 'Cloudflare: falta allowlist-feed-token (deploy-host.sh lo genera); sin lista blanca no hay alertas 101546-101549 ni 102020-102025'
+  fi
+  systemctl enable --now b89-collector-cloudflare-traffic.timer >/dev/null
+  if bash "${HERE}/cloudflare/setup-traffic-index.sh"; then
+    systemctl enable --now b89-collector-cloudflare-index.timer >/dev/null
+  else
+    log 'Cloudflare: no se pudo preparar el índice de tráfico; el indexador queda apagado'
+  fi
+  # Jobs Logpush: ahora y cada 15 min (timer), para que arranquen solos cuando el token reciba
+  # «Zone · Logs · Edit». El script es idempotente y sale 0 mientras falte el permiso.
+  cat >/etc/systemd/system/b89-cloudflare-logpush-provision.service <<UNIT
+[Unit]
+Description=B89 Cloudflare Logpush jobs (provisión y conciliación)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0027
+ExecStart=/bin/bash $PI/cloudflare/provision-logpush.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=${CS} ${PI}
+ReadWritePaths=${STATE} ${ETC}
+TimeoutStartSec=300
+UNIT
+  cat >/etc/systemd/system/b89-cloudflare-logpush-provision.timer <<UNIT
+[Unit]
+Description=Programa B89 Cloudflare Logpush jobs
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60s
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  log "Cloudflare Logpush: $(bash "$PI/cloudflare/provision-logpush.sh" 2>&1 | tail -1 || true)"
+  systemctl enable --now b89-cloudflare-logpush-provision.timer >/dev/null
+else
+  systemctl disable --now b89-collector-cloudflare-logpush.timer b89-collector-cloudflare-traffic.timer \
+    b89-collector-cloudflare-index.timer >/dev/null 2>&1 || true
+fi
 
 if [[ $SP_OK == true ]]; then
   for p in sharepoint-audit sharepoint-posture; do

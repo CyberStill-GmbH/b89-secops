@@ -14,6 +14,11 @@
       "development": "./src/infrastructure/postgres-conversation-store.ts",
       "default": "./dist/infrastructure/postgres-conversation-store.js"
     },
+    "./postgres-artifacts": {
+      "types": "./src/infrastructure/postgres-artifact-store.ts",
+      "development": "./src/infrastructure/postgres-artifact-store.ts",
+      "default": "./dist/infrastructure/postgres-artifact-store.js"
+    },
     "./postgres-investigations": {
       "types": "./src/infrastructure/postgres-investigation-store.ts",
       "development": "./src/infrastructure/postgres-investigation-store.ts",
@@ -33,6 +38,6 @@
     "@types/pg": "8.23.1",
     "pg": "8.23.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.1"
+    "vitest": "5.1.0"
   }
 }

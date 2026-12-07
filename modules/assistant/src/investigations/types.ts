@@ -97,15 +97,6 @@ export interface InvestigationEvidenceSummary {
   readonly packTruncated: boolean;
   /** Reputación de IP consultada (se persiste para mostrarla en el expediente). Opcional. */
   readonly ipReputation?: readonly EvidenceIpReputation[];
-  /** Estado por fuente consultada al leer (ausente en expedientes anteriores). */
-  readonly sources?: readonly {
-    readonly id: string;
-    readonly label: string;
-    readonly state: string;
-    readonly fresh: boolean;
-    readonly verdict?: string;
-    readonly reasons?: readonly string[];
-  }[];
 }
 
 export interface InvestigationJob {
@@ -326,17 +317,6 @@ export interface EvidenceSourceHealth {
   /** `healthy` | `degraded` | `failed` | `disabled` | `unknown` (catálogo de `modules/soc`). */
   readonly state: string;
   readonly fresh: boolean;
-  /**
-   * Veredicto multiseñal (docs/20): `healthy | quiet | degraded | failing | unknown`. `quiet` es
-   * una fuente sana sin eventos nuevos (latido correcto): `state` queda `healthy` y `fresh: true`.
-   */
-  readonly verdict?: string;
-  /** Proveedor de la fuente en el vocabulario de `providerOf` (`m365`, `aws`, …). */
-  readonly provider?: string;
-  /** Códigos de motivo del veredicto (sin texto libre). */
-  readonly reasons?: readonly string[];
-  readonly lastHeartbeatAt?: string | null;
-  readonly lastEventAt?: string | null;
 }
 
 export interface EvidenceCompleteness {
@@ -360,6 +340,10 @@ export interface EvidenceRule {
   readonly runbooks: readonly string[];
   /** Falsos positivos conocidos documentados para el caso de uso. */
   readonly knownFalsePositives: readonly string[];
+  /** Criterios documentados para escalar (qué separa lo habitual de lo que no encaja). */
+  readonly escalateWhen?: readonly string[];
+  /** Prioridad típica del caso de uso (orientativa; la política B89 manda). */
+  readonly priorityHint?: string | null;
 }
 
 /** Incidente abierto que involucra a la entidad: conteos y título, nunca el texto de las notas. */
@@ -393,7 +377,7 @@ export interface EvidenceEntityRisk {
 export interface EvidenceIpReputation {
   /** Referencia opaca `ent_…` de la IP. */
   readonly entityRef: string;
-  readonly provider: 'abuseipdb';
+  readonly provider: 'abuseipdb' | 'virustotal';
   /** 0–100: confianza de abuso que publica AbuseIPDB. */
   readonly abuseConfidenceScore: number;
   readonly totalReports: number;
@@ -458,13 +442,68 @@ export interface EvidenceContext {
   readonly ipReputation?: readonly EvidenceIpReputation[];
 }
 
+/** Un conteo por valor (fuente, acción, resultado, categoría), de mayor a menor. */
+export interface EvidenceCount {
+  readonly value: string;
+  readonly count: number;
+}
+
+/**
+ * Resumen de TODOS los eventos de la entidad leídos (no de la muestra): el modelo siempre lo
+ * recibe completo aunque el paquete recorte ejemplares, así la muestra nunca oculta volumen.
+ */
+export interface EvidenceEventSummary {
+  /** Ventana ±N min alrededor de la alerta. */
+  readonly window: {
+    readonly from: string;
+    readonly to: string;
+    readonly scanned: number;
+    readonly matching: number;
+  };
+  /** Actividad de 24 h de la entidad (todas las coincidencias). */
+  readonly day: { readonly scanned: number; readonly matching: number } | null;
+  readonly bySource: readonly EvidenceCount[];
+  readonly byAction: readonly EvidenceCount[];
+  readonly byOutcome: readonly EvidenceCount[];
+  readonly byCategory: readonly EvidenceCount[];
+  readonly firstAt: string | null;
+  readonly lastAt: string | null;
+  /** Lectura dirigida por entidad (`true`) o barrido del tenant (`false`, sin entidad). */
+  readonly entityScoped: boolean;
+}
+
+/** Dominio de la alerta: define cómo se explica y qué señales aplican (assessment.ts). */
+export const EVIDENCE_DOMAINS = [
+  'vulnerability',
+  'platform',
+  'file_integrity',
+  'rootcheck',
+  'identity',
+  'generic',
+] as const;
+export type EvidenceDomain = (typeof EVIDENCE_DOMAINS)[number];
+
+/**
+ * Datos estructurados del evento de la propia alerta, por lista blanca de campos y por dominio
+ * (CVE/KEV/EPSS de una vulnerabilidad, chequeo y componente de la salud de plataforma, ruta de
+ * FIM…). Nunca el registro crudo completo; las cadenas llegan enmascaradas y recortadas.
+ */
+export interface EvidenceSubject {
+  readonly domain: EvidenceDomain;
+  readonly details: Readonly<Record<string, string | number | boolean>>;
+}
+
 export interface EvidenceBundle {
   readonly alerts: readonly EvidenceAlert[];
   readonly relatedAlerts: readonly EvidenceAlert[];
+  /** Detalles del evento de la alerta principal; opcional para adaptadores antiguos. */
+  readonly subject?: EvidenceSubject | null;
   readonly candidate?: EvidenceCandidate | null;
   readonly history: EvidenceHistory;
-  /** Muestra acotada por el lector. */
+  /** Eventos de la entidad conservados (hasta el tope de almacenamiento, no de modelo). */
   readonly events: readonly EvidenceEvent[];
+  /** Agregados de todos los eventos leídos; opcional para adaptadores antiguos. */
+  readonly eventSummary?: EvidenceEventSummary | null;
   readonly sourceHealth: readonly EvidenceSourceHealth[];
   /** Contexto ampliado (regla, incidentes, riesgo, actividad, avisos, auditoría). Opcional. */
   readonly context?: EvidenceContext | null;

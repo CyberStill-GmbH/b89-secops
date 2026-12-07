@@ -39,6 +39,11 @@
       "development": "./src/assistant-conversation-stores.ts",
       "default": "./dist/src/assistant-conversation-stores.js"
     },
+    "./assistant-artifact-stores": {
+      "types": "./src/assistant-artifact-stores.ts",
+      "development": "./src/assistant-artifact-stores.ts",
+      "default": "./dist/src/assistant-artifact-stores.js"
+    },
     "./ai-investigation-store": {
       "types": "./src/ai-investigation-store.ts",
       "development": "./src/ai-investigation-store.ts",
@@ -49,10 +54,15 @@
       "development": "./src/dlp-policy-store.ts",
       "default": "./dist/src/dlp-policy-store.js"
     },
-    "./cloudflare-block-store": {
-      "types": "./src/cloudflare-block-store.ts",
-      "development": "./src/cloudflare-block-store.ts",
-      "default": "./dist/src/cloudflare-block-store.js"
+    "./allowlist-store": {
+      "types": "./src/allowlist-store.ts",
+      "development": "./src/allowlist-store.ts",
+      "default": "./dist/src/allowlist-store.js"
+    },
+    "./cloudflare-night-containment-store": {
+      "types": "./src/cloudflare-night-containment-store.ts",
+      "development": "./src/cloudflare-night-containment-store.ts",
+      "default": "./dist/src/cloudflare-night-containment-store.js"
     }
   },
   "scripts": {
@@ -70,7 +80,7 @@
     "@b89/configuration": "workspace:*",
     "@prisma/adapter-pg": "7.10.0",
     "@prisma/client": "7.10.0",
-    "pg": "8.23.0"
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@aws-sdk/client-secrets-manager": "3.1138.0",
@@ -78,6 +88,6 @@
     "prisma": "7.10.0",
     "testcontainers": "12.1.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.1"
+    "vitest": "5.1.0"
   }
 }

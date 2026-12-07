@@ -21,7 +21,6 @@ import { correlatorGet } from '../runtime/correlator-link.js';
 import { AnalystHost, type AnalystLog } from '../runtime/analyst-host.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { evaluateMonitor } from '../runtime/source-health.js';
-import { ingestionVerdict, legacyState } from '../runtime/source-signals.js';
 import { RuntimeSocActions } from './analyst-actions.js';
 import { loadAnalystConfig } from './analyst-config.js';
 import { RuntimeEvidenceReader } from './analyst-evidence.js';
@@ -41,11 +40,7 @@ export interface AnalystComposition {
   close(): Promise<void>;
 }
 
-/**
- * Salud de las fuentes del tenant para la evidencia: la misma evaluación que
- * `/api/sources/health` (ingesta Wazuh → B89 y veredicto multiseñal por fuente, docs/20).
- * `quiet` (latido sano, sin eventos nuevos) es fresca; `unknown` nunca lo es.
- */
+/** Salud de las fuentes del tenant para la evidencia (misma evaluación que `/api/sources/health`). */
 export function runtimeSourceHealth(
   runtime: SecOpsRuntime,
 ): (() => Promise<readonly EvidenceSourceHealth[]>) | undefined {
@@ -53,34 +48,14 @@ export function runtimeSourceHealth(
   if (!monitor) return undefined;
   return async () => {
     if (monitor.key.tenantId !== runtime.tenantId) return [];
-    const now = runtime.now();
-    const [evaluation, signals] = await Promise.all([
-      evaluateMonitor(monitor, runtime.soc.ingestion, now),
-      runtime.sourceSignals?.snapshot(now),
-    ]);
-    const ingestion = ingestionVerdict(evaluation, monitor.displayName);
+    const evaluation = await evaluateMonitor(monitor, runtime.soc.ingestion, runtime.now());
     return [
       {
         id: monitor.key.sourceId,
         label: monitor.displayName,
         state: evaluation.state,
         fresh: evaluation.state === 'healthy',
-        verdict: ingestion.verdict,
-        reasons: ingestion.reasons,
-        lastEventAt: ingestion.lastEventAt,
       },
-      ...(signals?.verdicts ?? []).map((item) => ({
-        id: item.id,
-        label: item.label,
-        // `providerOf` del analista agrupa SharePoint bajo Microsoft 365.
-        provider: item.provider === 'sharepoint' ? 'm365' : item.provider,
-        state: legacyState(item.verdict),
-        fresh: item.verdict === 'healthy' || item.verdict === 'quiet',
-        verdict: item.verdict,
-        reasons: item.reasons,
-        lastHeartbeatAt: item.lastHeartbeatAt,
-        lastEventAt: item.lastEventAt,
-      })),
     ];
   };
 }

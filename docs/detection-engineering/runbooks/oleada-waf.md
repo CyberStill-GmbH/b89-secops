@@ -1,7 +1,6 @@
 # Runbook · Oleada de ataques en el WAF (Cloudflare)
 
-Alcance: `cloudflare/audit-and-waf` (101501–101514), `cloudflare/night-scan-containment` (101515–101521) y
-`cloudflare/waf-attack-surge` (101740).
+Alcance: `cloudflare/audit-and-waf` (101501–101513) y `cloudflare/waf-attack-surge` (101740).
 
 ## Triage en 10 minutos
 
@@ -9,8 +8,8 @@ Alcance: `cloudflare/audit-and-waf` (101501–101514), `cloudflare/night-scan-co
    10 min sobre un host) → P2/alta para investigar. El nivel 8 refleja volumen observado, no ataque exitoso: los eventos que la activan son bloqueos o desafíos.
 2. **¿Qué buscan?** Rutas (`data.cloudflare.firewall.path`) y regla del WAF (`rule_description`): SQLi, RCE,
    `/login` (credenciales), rutas de un CVE reciente.
-3. **¿Pasa algo?** Eventos `log` (101511) o candidatos no bloqueados (101515 ruta sensible, 101516 firma de ataque,
-   nivel 6) = la solicitud pudo llegar a la aplicación. Correlaciona con logs de aplicación, respuesta HTTP y vulnerabilidad expuesta antes de elevar a P1 (caza **H07**).
+3. **¿Pasa algo?** Eventos `log` (101511) con la misma firma = la regla está solo en modo registro y la solicitud pudo llegar
+   a la aplicación. Correlaciona con logs de aplicación, respuesta HTTP y vulnerabilidad expuesta antes de elevar a P1 (caza **H07**).
 4. **¿Alguien tocó los controles?** 101504/101505 (WAF/ruleset deshabilitado) en la misma ventana → P1.
 
 ## Contención (cambio aprobado)
@@ -21,18 +20,18 @@ Alcance: `cloudflare/audit-and-waf` (101501–101514), `cloudflare/night-scan-co
 
 ## Playbook: escaneo/ataque nocturno de rutas sensibles
 
-Los disparadores `101517`, `101520` y `101521` (grupo `b89_cf_night_containment`, nivel 7) se activan con
-**3+ eventos WAF muestreados en 15 min** desde la misma IP, clasificados como sondeo de rutas sensibles o
-firmas de inyección/exploit (candidatos 101515/101516 no bloqueados, 101518/101519 bloqueados). El SOAR solo
-puede poner la IP exacta en la lista temporal de Cloudflare entre **20:00 y 08:00, hora de Lima**. Nunca
-disparan para `b89-cloudflare-no-auto-block`, `b89-authorized-scanners` ni `b89-admin-ips`. El disparador se
-repite cada 3 candidatos de la IP: no es una alerta nueva, sino la misma campaña.
+La regla Wazuh `101517` se activa con **15 o más peticiones Logpush `http_requests` en 120 s** desde
+la misma IP que coinciden con `101516` (sondeos de rutas sensibles como `/.env`, `/.git` o `wp-login`).
+No clasifica inyecciones ni exploits. El SOAR solo puede poner la IP exacta en la lista temporal de
+Cloudflare entre **20:00 y 08:00, hora de Lima**; clientes, pagos, proveedores, administradores,
+escáneres autorizados y la allowlist vigente de pagos deben quedar excluidos.
 
 El playbook con validación, lease de 60 min (máximo 4 h), retiro automático, estados de error y permisos
-está descrito en [14 · Contención nocturna Cloudflare](../14-cloudflare-night-containment.md) y en el
+está descrito en [16 · Contrato runtime de contención nocturna Cloudflare](../16-cloudflare-night-containment-runtime.md) y en el
 manifiesto `infra/wazuh/launch-detections/b89-respond/playbooks.json` (`b89.cloudflare-night-scan-containment`).
-**Aún no ejecuta acciones en producción**: Wazuh→Respond no transmite estos campos, el SOAR actual no tiene
-ejecutor de acciones Cloudflare y falta el token de escritura/lista WAF. Hasta pasar sus gates, las alertas
+**No se ha activado ni desplegado**: el wrapper y la integración firmada están preparados; falta completar
+la conexión runtime y aceptar las gates de listas/exclusiones, configuración, token y prueba controlada.
+Hasta pasar sus gates, las alertas
 se investigan manualmente; no activar otro playbook ni una regla general de bloqueo.
 
 ## Investigación y cierre
@@ -45,7 +44,5 @@ exitosos en la misma ventana. Cerrar con la medida aplicada y su vencimiento.
 ```text
 rule.id:(101513 or 101740)
 rule.groups:b89_waf and data.cloudflare.firewall.host:"<host>"
-rule.groups:b89_cf_enforced and data.cloudflare.firewall.client_ip:"<ip>"
-rule.id:(101511 or 101515 or 101516)
-rule.groups:b89_cf_night_containment
+rule.id:101511
 ```

@@ -89,7 +89,12 @@ const SETTINGS: AnalystSettings = {
   escalation: { minConfidence: 'high', priorities: ['P1', 'P2'] },
   closeBenign: { maxPriority: 'P4', minHistory: 5 },
   review: { notifyPriorities: ['P1'], notifyOnStatuses: ['requires_review', 'failed'] },
-  budget: { dailyCeilingMicroUsd: 2500000, maxOutputTokens: 2000, advancedTierEnabled: false },
+  budget: {
+    dailyCeilingMicroUsd: 2500000,
+    overBudgetEnabled: false,
+    maxOutputTokens: 2000,
+    advancedTierEnabled: false,
+  },
   reports: { perRun: true, digest: 'daily', digestHourLima: 8 },
   instructions: 'Prioriza cuentas privilegiadas.',
 };
@@ -150,7 +155,13 @@ describe('normalizadores del Analista IA', () => {
       cancelRequested: false,
       alertIds: ['a-1', 7, ''],
       events: [
-        { sequence: 2, at: '2026-11-13T10:00:03.000Z', stage: 'triage', kind: 'completed', detail: {} },
+        {
+          sequence: 2,
+          at: '2026-11-13T10:00:03.000Z',
+          stage: 'triage',
+          kind: 'completed',
+          detail: {},
+        },
         {
           sequence: 1,
           at: '2026-11-13T10:00:01.000Z',
@@ -210,7 +221,11 @@ describe('normalizadores del Analista IA', () => {
     expect(detail.usage).toBeNull();
     expect(detail.invocations[0].estimatedMicroUsd).toBeNull();
     expect(detail.actions[0].kind).toBe('close_benign');
-    expect(detail.actions[1]).toMatchObject({ kind: 'unknown', rawKind: 'teleport', state: 'unknown' });
+    expect(detail.actions[1]).toMatchObject({
+      kind: 'unknown',
+      rawKind: 'teleport',
+      state: 'unknown',
+    });
     expect(changedAlert(detail.actions)).toBe(true);
     expect(changedAlert(detail.actions.slice(1))).toBe(false);
   });
@@ -253,10 +268,10 @@ describe('rótulos y reglas puras', () => {
   it('cada estado del contrato tiene rótulo en español', () => {
     for (const status of AI_RUN_STATUSES) expect(AI_RUN_STATUS_LABEL[status]).toBeTruthy();
     expect(inferenceLabel('none')).toBe('Sin IA');
-    expect(inferenceLabel('economy')).toBe('Económico');
-    expect(inferenceLabel('advanced')).toBe('Avanzado');
+    expect(inferenceLabel('economy')).toBe('IA estándar');
+    expect(inferenceLabel('advanced')).toBe('IA avanzada');
     expect(inferenceLabel(null)).toBe('Sin dato');
-    expect(verdictLabel(null)).toBe('Sin veredicto');
+    expect(verdictLabel(null)).toBe('Sin conclusión');
     expect(stageLabel('acting')).toBe('Acciones del analista');
     expect(stageLabel('warp')).toBeNull();
     expect(deterministicReasonLabel('NOT_ELIGIBLE')).toBeTruthy();
@@ -266,7 +281,7 @@ describe('rótulos y reglas puras', () => {
     expect(actionReasonLabel('SOMETHING_NEW')).toBeNull();
     expect(actionKindShort('escalate')).toBe('Escaló');
     expect(actionKindShort('teleport')).toBeNull();
-    expect(evidenceSourceStateLabel('healthy')).toBe('Operativa');
+    expect(evidenceSourceStateLabel('healthy')).toBe('Funciona');
     expect(evidenceSourceStateLabel('odd')).toBeNull();
   });
 
@@ -322,9 +337,25 @@ describe('rótulos y reglas puras', () => {
     const events = normalizeRunDetail({
       ...SUMMARY,
       events: [
-        { sequence: 1, at: '2026-11-13T10:00:00.000Z', stage: 'fetching_evidence', kind: 'started' },
-        { sequence: 2, at: '2026-11-13T10:00:04.000Z', stage: 'fetching_evidence', kind: 'completed' },
-        { sequence: 3, at: '2026-11-13T10:00:04.000Z', stage: 'model', kind: 'skipped', detail: { reason: 'NOT_ELIGIBLE' } },
+        {
+          sequence: 1,
+          at: '2026-11-13T10:00:00.000Z',
+          stage: 'fetching_evidence',
+          kind: 'started',
+        },
+        {
+          sequence: 2,
+          at: '2026-11-13T10:00:04.000Z',
+          stage: 'fetching_evidence',
+          kind: 'completed',
+        },
+        {
+          sequence: 3,
+          at: '2026-11-13T10:00:04.000Z',
+          stage: 'model',
+          kind: 'skipped',
+          detail: { reason: 'NOT_ELIGIBLE' },
+        },
         { sequence: 4, at: '2026-11-13T10:00:05.000Z', stage: 'writing', kind: 'started' },
       ],
     })!.events;
@@ -360,7 +391,10 @@ describe('configuración del analista', () => {
     expect(normalizeSettings({ ...SETTINGS, mode: 'yolo' })).toBeNull();
     expect(normalizeSettings({ ...SETTINGS, actions: { escalate: true } })).toBeNull();
     expect(
-      normalizeSettings({ ...SETTINGS, scope: { priorities: ['P1', 'P7'], inferenceMinPriority: 'P2' } }),
+      normalizeSettings({
+        ...SETTINGS,
+        scope: { priorities: ['P1', 'P7'], inferenceMinPriority: 'P2' },
+      }),
     ).toBeNull();
     expect(
       normalizeSettings({ ...SETTINGS, budget: { ...SETTINGS.budget, dailyCeilingMicroUsd: 'x' } }),
@@ -375,11 +409,17 @@ describe('configuración del analista', () => {
 
   it('sin canConfigure explícito queda en solo lectura', () => {
     expect(normalizeSettingsView({ settings: SETTINGS })!.canConfigure).toBe(false);
-    expect(normalizeSettingsView({ settings: SETTINGS, canConfigure: true })!.canConfigure).toBe(true);
+    expect(normalizeSettingsView({ settings: SETTINGS, canConfigure: true })!.canConfigure).toBe(
+      true,
+    );
     expect(normalizeSettingsView({ settings: {}, canConfigure: true })).toBeNull();
     expect(normalizeSettingsView({ settings: SETTINGS })!.deploymentEnabled).toBeNull();
-    expect(normalizeSettingsView({ settings: SETTINGS, deploymentEnabled: false })!.deploymentEnabled).toBe(false);
-    expect(normalizeSettingsView({ settings: SETTINGS, deploymentEnabled: true })!.deploymentEnabled).toBe(true);
+    expect(
+      normalizeSettingsView({ settings: SETTINGS, deploymentEnabled: false })!.deploymentEnabled,
+    ).toBe(false);
+    expect(
+      normalizeSettingsView({ settings: SETTINGS, deploymentEnabled: true })!.deploymentEnabled,
+    ).toBe(true);
   });
 
   it('convierte US$ ↔ micro-USD sin perder precisión', () => {
@@ -441,7 +481,9 @@ describe('configuración del analista', () => {
       'closeBenign.minHistory',
     );
     expect(settingsFromDraft({ ...base, closeMinHistory: '3.5' }).input).toBeNull();
-    expect(settingsFromDraft({ ...base, closeMinHistory: '50', digestHourLima: '0' }).input).not.toBeNull();
+    expect(
+      settingsFromDraft({ ...base, closeMinHistory: '50', digestHourLima: '0' }).input,
+    ).not.toBeNull();
     const noEscalation = settingsFromDraft({
       ...base,
       mode: 'autonomous',
@@ -457,17 +499,26 @@ describe('configuración del analista', () => {
     expect(actionApplies('assisted', 'closeBenign')).toBe(false);
     expect(actionApplies('autonomous', 'closeBenign')).toBe(true);
     const draft = draftFromSettings(SETTINGS);
-    expect(settingsRisk(SETTINGS, draft)).toEqual({ autonomous: false, closeBenign: false });
+    expect(settingsRisk(SETTINGS, draft)).toEqual({
+      autonomous: false,
+      closeBenign: false,
+      overBudget: false,
+    });
     expect(
       settingsRisk(SETTINGS, {
         ...draft,
         mode: 'autonomous',
         actions: { ...draft.actions, closeBenign: true },
       }),
-    ).toEqual({ autonomous: true, closeBenign: true });
+    ).toEqual({ autonomous: true, closeBenign: true, overBudget: false });
+    // Activar el margen de sobrepresupuesto del administrador también pide confirmación.
+    expect(settingsRisk(SETTINGS, { ...draft, overBudgetEnabled: true }).overBudget).toBe(
+      SETTINGS.budget.overBudgetEnabled !== true,
+    );
     // Ya estaba en autónomo: no se vuelve a pedir confirmación por el modo.
     expect(
-      settingsRisk({ ...SETTINGS, mode: 'autonomous' }, { ...draft, mode: 'autonomous' }).autonomous,
+      settingsRisk({ ...SETTINGS, mode: 'autonomous' }, { ...draft, mode: 'autonomous' })
+        .autonomous,
     ).toBe(false);
   });
 });
@@ -480,7 +531,10 @@ describe('informes', () => {
     expect(safeMarkdownFilename(null, '///')).toBe('informe.md');
     expect(normalizeRunReport({ filename: 'a.md', markdown: '' }, 'run-1')).toBeNull();
     expect(
-      normalizeRunReport({ filename: 'a b.md', markdown: '# Informe', generatedAt: 'ayer' }, 'run-1'),
+      normalizeRunReport(
+        { filename: 'a b.md', markdown: '# Informe', generatedAt: 'ayer' },
+        'run-1',
+      ),
     ).toEqual({ filename: 'a-b.md', markdown: '# Informe', generatedAt: null });
   });
 
@@ -546,7 +600,12 @@ describe('reputación de IP (AbuseIPDB) en la evidencia', () => {
             checkedAt: '2026-11-18T15:00:00.000Z',
           },
           { entityRef: 'ent_sinpuntaje' },
-          { entityRef: 'ent_blanca', abuseConfidenceScore: 100, isWhitelisted: true, countryCode: 'XYZ' },
+          {
+            entityRef: 'ent_blanca',
+            abuseConfidenceScore: 100,
+            isWhitelisted: true,
+            countryCode: 'XYZ',
+          },
         ],
       },
     });

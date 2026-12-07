@@ -42,6 +42,20 @@ export interface Alert {
   readonly signal?: unknown;
   readonly relatedAlertIds?: readonly string[];
   readonly rawRef?: string;
+  /** Regla del SIEM (APIs anteriores la dejaban solo en el título como «(wazuh N)»). */
+  readonly ruleId?: string | null;
+  /** Solo en `GET /alerts/:id`: lo que el catálogo de detección sabe de la regla. */
+  readonly explanation?: AlertExplanation | null;
+}
+
+/** `apps/api/src/soc/alert-explanation.ts`. */
+export interface AlertExplanation {
+  readonly useCase: string | null;
+  readonly level: number | null;
+  readonly falsePositives: readonly string[];
+  readonly escalateWhen: readonly string[];
+  readonly mitre: ReadonlyArray<{ readonly id: string; readonly name: string | null }>;
+  readonly runbook: { readonly title: string; readonly path: string; readonly firstStep: string | null } | null;
 }
 
 export const INCIDENT_STATUSES = ['open', 'contained', 'eradicated', 'resolved', 'closed'] as const;
@@ -63,6 +77,8 @@ export interface Incident {
   readonly summary: string;
   readonly openedAt: string;
   readonly closedAt: string | null;
+  /** Motivo y conclusión del cierre (APIs anteriores no lo envían). */
+  readonly closureReason?: string | null;
   readonly revision: number;
 }
 
@@ -132,9 +148,8 @@ export interface SourceHealth {
   readonly displayName: string;
   readonly enabled: boolean;
   readonly state: SourceState;
-  readonly reason: string;
-  /** Veredicto multiseñal de esta ingesta (aditivo; API anterior: ausente). */
   readonly verdict?: string;
+  readonly reason: string;
   readonly lastAttemptAt: string | null;
   readonly lastSuccessAt: string | null;
   readonly lastEventAt: string | null;
@@ -267,6 +282,8 @@ export interface RoleGrantView {
   readonly deployRoles: readonly string[];
   readonly groupOwnerRoles: readonly string[];
   readonly assignableRoles: readonly RequestableRole[];
+  /** `true` si quien mira concede directamente (dueño del grupo o admin de plataforma). */
+  readonly directGrant?: boolean;
 }
 
 export interface RoleRequestView {
@@ -649,7 +666,6 @@ export interface OperationsHealth {
       readonly databaseLatencyMs: number | null;
       readonly nodeVersion: string | null;
     };
-    /** Salud multiseñal por fuente (docs/20); ausente si el despliegue no la mide. */
     readonly sources?: {
       readonly status: OperationsStatus;
       readonly degradedReasons: readonly string[];
@@ -657,11 +673,7 @@ export interface OperationsHealth {
       readonly measuredAt: string | null;
       readonly counts: Readonly<Record<string, number>>;
       readonly issues: readonly { readonly code: string; readonly sourceId: string }[];
-      readonly sources: readonly {
-        readonly id: string;
-        readonly verdict: string;
-        readonly reasons: readonly string[];
-      }[];
+      readonly sources: readonly { readonly id: string; readonly verdict: string; readonly reasons: readonly string[] }[];
     };
   };
 }
@@ -732,4 +744,6 @@ export const CAPABILITIES = {
   investigationsConfigure: 'investigations.configure',
   dlpRead: 'dlp.read',
   dlpConfigure: 'dlp.configure',
+  allowlistRead: 'allowlist.read',
+  allowlistManage: 'allowlist.manage',
 } as const;

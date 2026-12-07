@@ -15,6 +15,9 @@
  * veredictos, incidentes, auditoría ni notificaciones pendientes.
  */
 
+import type { CloudflareTrafficSearch } from './cloudflare-traffic.js';
+import type { CloudflareBlocksProvider, CloudflareBlockStore } from './cloudflare-blocks.js';
+import type { CloudflareNightContainmentService } from './cloudflare-night-containment.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
@@ -28,6 +31,7 @@ import {
   evaluateNetwork,
   evaluateSession,
   consumeRateLimit,
+  HANDSHAKE_LIMITS,
   InMemoryAttemptStore,
   InMemoryHandshakeStore,
   InMemoryRateLimitStore,
@@ -59,14 +63,32 @@ import {
   entityKeysOf,
   PRIORITIZATION_RULESET_ID,
   PRIORITIZATION_RULESET_VERSION,
+  collidingRuleKeys,
   promotionKey,
   type CorrelationPolicy,
+  type DetectionCandidate,
   type PrioritizationContext,
   type SignalCatalog,
 } from '@b89/detection';
+import { OBSERVABLES_NORMALIZER_VERSION } from '@b89/contracts';
 import {
+  capForEngineState,
+  liveContextFrom,
+  ruleModesFrom,
+  type LiveContext,
+  checkLearningNoticeDelivery,
+  drainLearningQueue,
+  evaluateLearningHealth,
   InMemorySoc,
   ingestCandidate,
+  readinessSnapshotFrom,
+  refreshLearningPatterns,
+  type EngineContext,
+  type EngineSettings,
+  type LearningHealthMetrics,
+  type LearningHealthReport,
+  type LearningWorkerPolicy,
+  type ReadinessSnapshot,
   type EntityRefFactory,
   type OutboxLane,
   type SocDependencies,
@@ -103,13 +125,20 @@ import {
   type DemoAdminLogin,
 } from '../access/demo-admin-credentials.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
+import { rolesFromIdToken } from './role-grants.js';
 import type { AnalystHost } from './analyst-host.js';
 import type { InjectingServer } from '../assistant/internal-client.js';
 import { csrfTokenFor } from '../http/csrf.js';
 import { DEFAULT_RETURN_TO } from '../http/return-to.js';
 import type { ProcessInfo } from '../soc/operations-health.js';
 import type { EventsReader } from './events-reader.js';
-import type { SourceHealthMonitor } from './source-health.js';
+import { evaluateMonitor, type SourceHealthMonitor } from './source-health.js';
+import type { DlpPolicyStore } from './dlp-policy-store.js';
+import { InMemoryAllowlistStore, type AllowlistStore } from './allowlist-store.js';
+import {
+  InMemoryCloudflareIpReviewStore,
+  type CloudflareIpReviewStore,
+} from './cloudflare-ip-review-store.js';
 import type { SourceSignalsService } from './source-signals.js';
 import type { RoleGrantsConfig } from '@b89/configuration';
 import type { DirectoryDiagnostic, DirectoryStore, RoleAdministration } from '@b89/access';
@@ -154,9 +183,13 @@ import {
   type NotificationPolicyConfig,
 } from '@b89/soar';
 import { CONNECTED_SOURCE_SIGNAL_CATALOG } from './signal-catalog.js';
+import { ANOMALY_DETECTION_PROVIDER } from './opensearch-anomaly-ingestion.js';
 import type { IpReputationLookup } from './abuseipdb.js';
-import type { DlpPolicyStore } from './dlp-policy-store.js';
-import type { CloudflareBlocksProvider, CloudflareBlockStore } from './cloudflare-blocks.js';
+
+/** C-23: el vocabulario de proveedor entra a la promoción por el borde, no desde el dominio. */
+const PROMOTION_OPTIONS = Object.freeze({
+  bareTitleProviders: new Set([ANOMALY_DETECTION_PROVIDER]),
+});
 
 /**
  * Diagnóstico de un inicio de sesión rechazado. Solo códigos: ni tokens, ni claims, ni texto
@@ -179,6 +212,36 @@ export interface SignInDiagnostic {
 }
 
 const DIAGNOSTIC_CODE = /^[A-Za-z0-9_.,-]{1,80}$/u;
+
+/** Tope de vigencia de `B89_ENTRA_MFA_RELAXED_UNTIL`: no puede volverse permanente. */
+export const MFA_RELAXED_MAX_DAYS = 90;
+
+/**
+ * ¿Admite el MFA relajado esta denegación? Solo reemplaza una denegación por MFA/passkey de una
+ * identidad Entra real (no demo) con token válido, sin bloqueo y con al menos una capacidad
+ * (rol del dueño del grupo, asignación o grant), dentro de una ventana vigente de ≤ 90 días.
+ */
+export function relaxedMfaAdmits(input: {
+  readonly demo: boolean;
+  readonly denialReason: string | null;
+  readonly tokenValid: boolean;
+  readonly notLocked: boolean;
+  readonly capabilities: number;
+  readonly until: Date | undefined;
+  readonly at: Date;
+}): boolean {
+  const until = input.until?.getTime() ?? Number.NaN;
+  return (
+    !input.demo &&
+    (input.denialReason === 'MFA_REQUIRED' || input.denialReason === 'PASSKEY_REQUIRED') &&
+    input.tokenValid &&
+    input.notLocked &&
+    input.capabilities > 0 &&
+    Number.isFinite(until) &&
+    until <= input.at.getTime() + MFA_RELAXED_MAX_DAYS * 86_400_000 &&
+    input.at.getTime() < until
+  );
+}
 
 function diagnosticCode(value: unknown): string | undefined {
   return typeof value === 'string' && DIAGNOSTIC_CODE.test(value) ? value : undefined;
@@ -205,11 +268,49 @@ function decisionDiagnostic(
   return reason;
 }
 
+/** Aprendizaje SOC · etapas D y E. Sin estas opciones no se refresca ni se evalúa nada. */
+export interface LearningRuntimeOptions {
+  readonly settings: EngineSettings;
+  readonly samplingKey: Buffer | null;
+  readonly samplingKeyVersion?: string | null;
+  readonly samplingKeyIssuedAt?: Date | null;
+  readonly changeCalendarAckUntil: Date | null;
+  readonly refreshMs: number;
+  /** Aprobadores designados (`B89_SOC_LEARNING_APPROVERS`). */
+  readonly approvers: readonly string[];
+  /** Worker de la cola del motor (fase 2); por defecto `DEFAULT_LEARNING_WORKER_POLICY`. */
+  readonly worker?: LearningWorkerPolicy;
+  readonly workerIntervalMs?: number;
+  /** Fase 3: se pidió dry_run/activo sin canal de notificación y el techo quedó en sombra. */
+  readonly channelMissing?: boolean;
+}
+
+/** Huella de la configuración del motor de cada arranque (también con el motor apagado). */
+export interface LearningConfigFingerprint {
+  readonly hash: string;
+  readonly maxMode: 'off' | 'shadow' | 'dry_run' | 'active';
+  readonly activeRules: number;
+  readonly killSwitch: boolean;
+  readonly samplingKeyVersion: string | null;
+}
+
+/** Ventana de evidencia para la cobertura de huella fina por fuente (compuerta 4). */
+const LEARNING_COVERAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
 export interface RuntimeOptions {
   readonly access: AccessConfig;
   /** Clave CSRF compartida entre réplicas; solo efímera en perfiles de memoria/tests. */
   readonly csrfKey?: Buffer;
   readonly demoMfaExceptionUntil?: Date;
+  /**
+   * MFA relajado para Entra real (decisión del dueño, 2026-11-17, temporal): hasta esta fecha,
+   * una identidad YA AUTORIZADA (rol de dueño del grupo, asignación o grant: al menos una
+   * capacidad) entra aunque el `id_token` no traiga `amr` de MFA. Entra no emite `amr` en el
+   * id_token v2; el MFA queda a cargo del Acceso condicional del tenant. Token, red, bloqueo y
+   * rol se siguen exigiendo; no se inventa evidencia de AMR. Configuración:
+   * `B89_ENTRA_MFA_RELAXED_UNTIL` (ISO 8601, como máximo 90 días). Cada admisión se audita.
+   */
+  readonly mfaRelaxedUntil?: Date;
   /**
    * Excepción demo de contraseña del administrador (temporal). Solo existe si la configuración
    * la habilitó y validó; su vigencia la decide `activeAt` en cada intento y en cada request.
@@ -226,6 +327,8 @@ export interface RuntimeOptions {
   readonly correlatorRead?: { readonly baseUrl: string; readonly token: string };
   /** Reputación externa de IP (AbuseIPDB). Ausente: el enriquecimiento queda apagado. */
   readonly ipReputation?: IpReputationLookup;
+  /** Búsqueda en el tráfico de Cloudflare vía gateway (Bunny/MCP). */
+  readonly cloudflareTraffic?: CloudflareTrafficSearch;
   readonly teamsWorkflowUrl?: string;
   readonly transport?: NotificationTransport;
   readonly clock?: () => Date;
@@ -238,6 +341,17 @@ export interface RuntimeOptions {
   readonly signalCatalog?: SignalCatalog;
   /** Referencias opacas de entidad (D-10b). Sin ella, las alertas no se pueden pivotar. */
   readonly entityRefs?: EntityRefFactory;
+  /** Aprendizaje SOC · etapa A: `true` exige motivo estructurado al cerrar alertas. */
+  readonly closureReasonRequired?: boolean;
+  /** Aprendizaje SOC · etapas D y E: refresco de patrones y motor de decisión. */
+  readonly learning?: LearningRuntimeOptions;
+  readonly learningConfig?: LearningConfigFingerprint;
+  /** Aprendizaje SOC · etapa C: ventana y tramo de la agrupación por huella; sin ella no se agrupa. */
+  readonly alertGrouping?: {
+    readonly windowMs: number;
+    readonly maxSpanMs: number;
+    readonly maxAlerts?: number;
+  };
   /** Sesiones del BFF (C-18). Sin él, memoria: un reinicio cierra todas las sesiones. */
   readonly sessions?: SessionStore;
   /** Intentos de notificación de C-20. Sin él, memoria. */
@@ -266,8 +380,23 @@ export interface RuntimeOptions {
   readonly wazuhPushInbox?: WazuhPushInboxStore;
   /** Fuente vigilada por la salud por fuente (fase 2); existe aunque esté deshabilitada. */
   readonly sourceHealth?: SourceHealthMonitor;
-  /** Salud multiseñal por fuente (latido, auth, volumen, retraso, canario; docs/20). */
+  /** Salud multiseñal por fuente (latido, autenticación, volumen y retraso). */
   readonly sourceSignals?: SourceSignalsService;
+  readonly dlpPolicyStore?: DlpPolicyStore;
+  /** Lista blanca de la API de pagos; sin PostgreSQL se usa una en memoria. */
+  readonly allowlistStore?: AllowlistStore;
+  /** Revisión manual de IPs Cloudflare, separada de la whitelist. */
+  readonly cloudflareIpReviewStore?: CloudflareIpReviewStore;
+  /** Token con el que el sincronizador del colector de Cloudflare lee la lista (`B89_ALLOWLIST_FEED_TOKEN`). */
+  readonly allowlistFeedToken?: string;
+  readonly cloudflareBlocks?: CloudflareBlocksProvider;
+  readonly cloudflareBlockStore?: CloudflareBlockStore;
+  readonly cloudflareNightContainment?: {
+    readonly service?: CloudflareNightContainmentService;
+    readonly dispatchSecret: string;
+    readonly now: () => Date;
+    readonly blockedStatus?: string;
+  };
   /** Padrón del grupo de admisión (fase 3); sin él, la sincronización está deshabilitada. */
   /** Una función si el padrón puede activarse después del arranque (grupo resuelto tarde). */
   readonly directory?: RuntimeDirectory | (() => RuntimeDirectory);
@@ -295,9 +424,6 @@ export interface RuntimeOptions {
   readonly notificationPolicy?: NotificationPolicyConfig;
   /** Avisos al dispositivo (Web Push, Sprint 5); sin él la consola los muestra deshabilitados. */
   readonly push?: { readonly store: PushSubscriptionStore; readonly sender: PushSender };
-  readonly dlpPolicyStore?: DlpPolicyStore;
-  readonly cloudflareBlocks?: CloudflareBlocksProvider;
-  readonly cloudflareBlockStore?: CloudflareBlockStore;
 }
 
 /** Tope de alertas que la correlación lee por evento; protege frente a entidades ruidosas. */
@@ -368,9 +494,19 @@ export class SecOpsRuntime {
   private wazuhPushInboxDispatcher: NotificationDispatcher | undefined;
   private wazuhIngestionWakeup: (() => void) | undefined;
   private readonly digests: NotificationDispatcher;
+  /** Aprendizaje SOC · refresco periódico de patrones (solo con `learning`). */
+  private readonly learningLoop: NotificationDispatcher | undefined;
+  /** Fase 2 · worker de la cola del motor, fuera del camino de la ingesta. */
+  private readonly learningWorker: NotificationDispatcher | undefined;
+  /** Último estado medido de la fuente de ingesta, para la guarda `GUARD_SOURCE`. */
+  private learningSourceState: { readonly state: string; readonly at: Date } | undefined;
   public readonly correlatorServiceToken: string | undefined;
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
   public readonly ipReputation: IpReputationLookup | undefined;
+  public readonly cloudflareTraffic: CloudflareTrafficSearch | undefined;
+  public readonly cloudflareBlocks: CloudflareBlocksProvider | undefined;
+  public readonly cloudflareBlockStore: CloudflareBlockStore | undefined;
+  public readonly cloudflareNightContainment: RuntimeOptions['cloudflareNightContainment'];
   /** Bandeja de la consola: último eslabón del respaldo, siempre presente. */
   public readonly consoleFallback = new ConsoleFallbackChannel();
 
@@ -408,15 +544,23 @@ export class SecOpsRuntime {
    * ella, listas vacías y la prioridad depende solo de severidad y correlación.
    */
   public detectionContext: PrioritizationContext;
+  /** Contexto del entorno (capa fija); el de base se suma encima en cada refresco (fase 3). */
+  private detectionContextBase: PrioritizationContext | undefined;
+  /** Contexto vivo de la base (activos, identidades, calendario, never-suppress). */
+  private learningLiveContext: LiveContext | undefined;
   private readonly correlationPolicy: CorrelationPolicy;
   private readonly signalCatalog: SignalCatalog;
 
   public constructor(private readonly options: RuntimeOptions) {
+    this.cloudflareBlocks = options.cloudflareBlocks;
+    this.cloudflareBlockStore = options.cloudflareBlockStore;
+    this.cloudflareNightContainment = options.cloudflareNightContainment;
     this.wazuhPushSecret = options.wazuhPushSecret;
     this.wazuhPushInbox = options.wazuhPushInbox;
     this.correlatorServiceToken = options.correlatorServiceToken;
     this.correlatorRead = options.correlatorRead;
     this.ipReputation = options.ipReputation;
+    this.cloudflareTraffic = options.cloudflareTraffic;
     this.clock = options.clock ?? (() => new Date());
     this.csrfKey = options.csrfKey ?? randomBytes(32);
     this.soc = options.soc ?? new InMemorySoc();
@@ -446,6 +590,24 @@ export class SecOpsRuntime {
       intervalMs: DIGEST_INTERVAL_MS,
       onError: options.onDispatchError ?? (() => undefined),
     });
+    this.learningLoop = options.learning
+      ? new NotificationDispatcher({
+          drain: async () => {
+            await this.refreshLearning();
+            return 0;
+          },
+          intervalMs: options.learning.refreshMs,
+          onError: options.onDispatchError ?? (() => undefined),
+        })
+      : undefined;
+    this.learningWorker =
+      options.learning && this.soc.learningQueue
+        ? new NotificationDispatcher({
+            drain: async () => (await this.drainLearning()).claimed,
+            intervalMs: options.learning.workerIntervalMs ?? 5_000,
+            onError: options.onDispatchError ?? (() => undefined),
+          })
+        : undefined;
     this.detectionContext = options.detectionContext ?? {
       privilegedIdentities: new Set(),
       criticalAssets: new Set(),
@@ -570,7 +732,6 @@ export class SecOpsRuntime {
     return this.options.sourceHealth;
   }
 
-  /** Salud multiseñal por fuente; `undefined` solo en specs que no la declaran. */
   public get sourceSignals(): SourceSignalsService | undefined {
     return this.options.sourceSignals;
   }
@@ -582,17 +743,28 @@ export class SecOpsRuntime {
   public get push(): RuntimeOptions['push'] {
     return this.options.push;
   }
+  private fallbackAllowlist: AllowlistStore | undefined;
+
+  public get allowlistStore(): AllowlistStore {
+    if (this.options.allowlistStore) return this.options.allowlistStore;
+    this.fallbackAllowlist ??= new InMemoryAllowlistStore();
+    return this.fallbackAllowlist;
+  }
+
+  private fallbackCloudflareIpReviewStore: CloudflareIpReviewStore | undefined;
+
+  public get cloudflareIpReviewStore(): CloudflareIpReviewStore {
+    if (this.options.cloudflareIpReviewStore) return this.options.cloudflareIpReviewStore;
+    this.fallbackCloudflareIpReviewStore ??= new InMemoryCloudflareIpReviewStore();
+    return this.fallbackCloudflareIpReviewStore;
+  }
+
+  public get allowlistFeedToken(): string | undefined {
+    return this.options.allowlistFeedToken;
+  }
 
   public get dlpPolicyStore(): DlpPolicyStore | undefined {
     return this.options.dlpPolicyStore;
-  }
-
-  public get cloudflareBlocks(): CloudflareBlocksProvider | undefined {
-    return this.options.cloudflareBlocks;
-  }
-
-  public get cloudflareBlockStore(): CloudflareBlockStore | undefined {
-    return this.options.cloudflareBlockStore;
   }
 
   public get access(): AccessConfig {
@@ -650,6 +822,10 @@ export class SecOpsRuntime {
       clock: { now: () => this.now() },
       ids: { next: () => randomUUID() },
       ...(this.options.entityRefs ? { entityRefs: this.options.entityRefs } : {}),
+      closurePolicy: { reasonRequired: this.options.closureReasonRequired === true },
+      ...(this.options.alertGrouping ? { groupingPolicy: this.options.alertGrouping } : {}),
+      // Fase 2: con el motor encendido, la ingesta solo encola su trabajo.
+      ...(this.options.learning && this.soc.learningQueue ? { learningEnqueue: true } : {}),
     };
   }
 
@@ -780,6 +956,7 @@ export class SecOpsRuntime {
       { ...this.detectionContext, correlation },
       existing,
       this.now(),
+      PROMOTION_OPTIONS,
     );
     if (decision.outcome === 'duplicate') return 'duplicate';
     if (decision.outcome === 'not_promoted') {
@@ -795,6 +972,8 @@ export class SecOpsRuntime {
       });
     }
     if (!ingested.value.created) return 'duplicate';
+    // El trabajo del motor ya quedó en la cola con la alerta; el worker lo toma fuera de la ingesta.
+    this.learningWorker?.kick();
     this.dispatcher.kick();
     // Después del commit, nunca dentro de la transacción: un fallo del analista solo se registra.
     this.analyst?.alertCreated(ingested.value.alert);
@@ -890,11 +1069,207 @@ export class SecOpsRuntime {
     return this.options.processInfo?.() ?? null;
   }
 
+  /* ------------------------------------------------ Aprendizaje SOC (D y E) */
+
+  public get learningEnabled(): boolean {
+    return this.options.learning !== undefined;
+  }
+
+  public get learningApprovers(): readonly string[] {
+    return this.options.learning?.approvers ?? [];
+  }
+
+  /** Contexto vigente del motor (§6.2). El estado de la fuente vence a los dos refrescos. */
+  public learningEngineContext(): EngineContext {
+    const learning = this.options.learning;
+    const now = this.now();
+    const measured = this.learningSourceState;
+    const fresh =
+      measured !== undefined &&
+      learning !== undefined &&
+      now.getTime() - measured.at.getTime() <= 2 * learning.refreshMs;
+    return {
+      criticalAssets: this.detectionContext.criticalAssets.size,
+      privilegedIdentities: this.detectionContext.privilegedIdentities.size,
+      changeCalendarAckUntil: this.latestAck(
+        learning?.changeCalendarAckUntil ?? null,
+        this.learningLiveContext?.changeCalendarAckUntil ?? null,
+      ),
+      sourceState: fresh ? measured.state : null,
+      samplingKey: learning?.samplingKey ?? null,
+      samplingKeyVersion: learning?.samplingKeyVersion ?? null,
+    };
+  }
+
+  /** Foto de las compuertas de preparación (precondiciones de la etapa D) en este momento. */
+  public async learningReadiness(): Promise<ReadinessSnapshot> {
+    const now = this.now();
+    const metrics = this.soc.readinessMetrics
+      ? await this.soc.readinessMetrics(
+          this.tenantId,
+          new Date(now.getTime() - LEARNING_COVERAGE_WINDOW_MS),
+        )
+      : { closedAlertsWithoutOrigin: Number.MAX_SAFE_INTEGER, sourceCoverage: new Map() };
+    return readinessSnapshotFrom({
+      closureReasonRequired: this.options.closureReasonRequired === true,
+      approvers: this.learningApprovers,
+      closedAlertsWithoutOrigin: metrics.closedAlertsWithoutOrigin,
+      sourceCoverage: metrics.sourceCoverage,
+      collidingRuleKeys: collidingRuleKeys(),
+      currentNormalizerVersion: OBSERVABLES_NORMALIZER_VERSION,
+    });
+  }
+
+  /** Una pasada: mide la fuente y refresca patrones (candidatos, activación por compuertas, vencimientos). */
+  public async refreshLearning(): Promise<void> {
+    if (!this.options.learning) return;
+    const monitor = this.options.sourceHealth;
+    if (monitor && monitor.key.tenantId === this.tenantId) {
+      const evaluation = await evaluateMonitor(monitor, this.soc.ingestion, this.now());
+      this.learningSourceState = { state: evaluation.state, at: this.now() };
+    }
+    await this.applyLearningContext();
+    const result = await refreshLearningPatterns(this.socDependencies(), this.soc, {
+      tenantId: this.tenantId,
+      readiness: await this.learningReadiness(),
+      correlationId: `learning-refresh:${randomUUID()}`,
+    });
+    if (!result.ok) {
+      throw Object.assign(new Error(`LEARNING_REFRESH_FAILED:${result.reason}`), {
+        code: result.code,
+      });
+    }
+  }
+
+  private latestAck(left: Date | null, right: Date | null): Date | null {
+    if (left === null) return right;
+    if (right === null) return left;
+    return left > right ? left : right;
+  }
+
+  /**
+   * Fase 3 · suma el contexto vigente de la base al del entorno (unión, nunca reemplazo). Lo usa
+   * la priorización (razones CRITICAL_ASSET, PRIVILEGED_IDENTITY, BREAK_GLASS) y el motor (contexto
+   * vigente). Si la lectura falla, se conserva el último contexto conocido.
+   */
+  private async applyLearningContext(): Promise<void> {
+    if (!this.options.learning || !this.soc.listContextEntries) return;
+    const entries = await this.soc.listContextEntries(this.tenantId);
+    const live = liveContextFrom(entries, this.now());
+    this.learningLiveContext = live;
+    this.detectionContextBase ??= this.detectionContext;
+    const base = this.detectionContextBase;
+    this.detectionContext = {
+      ...base,
+      criticalAssets: new Set([...base.criticalAssets, ...live.criticalAssets]),
+      privilegedIdentities: new Set([...base.privilegedIdentities, ...live.privilegedIdentities]),
+      breakGlassIdentities: new Set([...(base.breakGlassIdentities ?? []), ...live.breakGlass]),
+    };
+  }
+
+  /** Una pasada del worker de la cola del motor. */
+  public async drainLearning() {
+    const learning = this.options.learning;
+    const queue = this.soc.learningQueue;
+    if (!learning || !queue) return { claimed: 0, done: 0, retried: 0, dead: 0 };
+    // AttentionPort: si un aviso del motor venció sin entregarse, el motor se pausa (a sombra).
+    await checkLearningNoticeDelivery(this.socDependencies(), this.soc, this.tenantId);
+    const state = await this.soc.learningEngineState?.(this.tenantId);
+    await this.applyLearningContext();
+    // Capa 2: solo las reglas con habilitación aprobada por dos personas y vigente pasan de sombra.
+    const enablements = (await this.soc.listRuleEnablements?.(this.tenantId)) ?? [];
+    const layered = {
+      ...capForEngineState(learning.settings, state),
+      ruleModes: ruleModesFrom(enablements, this.now()),
+      neverSuppressRules: new Set([
+        ...learning.settings.neverSuppressRules,
+        ...(this.learningLiveContext?.neverSuppressRules ?? []),
+      ]),
+    };
+    return drainLearningQueue({
+      dependencies: this.socDependencies(),
+      queue,
+      engine: {
+        settings: layered,
+        context: () => this.learningEngineContext(),
+      },
+      ...(learning.worker ? { policy: learning.worker } : {}),
+      // Unique per API process (container PIDs repeat); `process` is read only at the entrypoint.
+      workerId: `api-${randomUUID()}`,
+      tenantId: this.tenantId,
+    });
+  }
+
+  /** Configuración efectiva del motor en este arranque (huella, sin claves): alerta de cambios. */
+  private async recordLearningConfig(): Promise<void> {
+    const config = this.options.learningConfig;
+    const queue = this.soc.learningQueue;
+    if (!config || !queue) return;
+    await queue.recordConfig({
+      id: randomUUID(),
+      tenantId: this.tenantId,
+      configHash: config.hash,
+      maxMode: config.maxMode,
+      activeRules: config.activeRules,
+      killSwitch: config.killSwitch,
+      samplingKeyVersion: config.samplingKeyVersion,
+      at: this.now(),
+    });
+  }
+
+  /** Salud del motor (meta-monitoreo): agregados de la base + modo, kill switch y fuente. */
+  public async learningHealth(): Promise<{
+    readonly report: LearningHealthReport;
+    readonly metrics: LearningHealthMetrics;
+  }> {
+    const now = this.now();
+    const counts = this.soc.learningHealthCounts
+      ? await this.soc.learningHealthCounts(this.tenantId, now)
+      : undefined;
+    const learning = this.options.learning;
+    const metrics: LearningHealthMetrics = {
+      ...(counts ?? {
+        heartbeatAt: null,
+        backlog: { pending: 0, expiredLeases: 0, oldestPendingAt: null },
+        deadLast24h: 0,
+        lastHour: {
+          jobsFinished: 0,
+          jobsRetried: 0,
+          latencyP95Ms: null,
+          decisions: 0,
+          byApplied: {},
+          byEscalateReason: {},
+          hypotheticalCloses: 0,
+        },
+        last24h: { pauses: 0, reversals: 0, disagreements: 0, configChanges: 0, modeRaised: false },
+      }),
+      enabled: learning !== undefined,
+      enginePaused: (await this.soc.learningEngineState?.(this.tenantId))?.paused === true,
+      channelMissing: learning?.channelMissing === true,
+      ...(learning?.samplingKey
+        ? {
+            samplingKeyAgeDays: learning.samplingKeyIssuedAt
+              ? Math.floor((now.getTime() - learning.samplingKeyIssuedAt.getTime()) / 86_400_000)
+              : null,
+          }
+        : {}),
+      maxMode: learning?.settings.maxMode ?? 'off',
+      killSwitch: learning?.settings.killSwitch ?? false,
+      sourceState: this.learningEngineContext().sourceState,
+    };
+    return { report: evaluateLearningHealth(metrics, now), metrics };
+  }
+
   /** Arranca el despacho continuo. Lo llama el entrypoint, no las specs. */
   public startDispatcher(): void {
     this.urgentDispatcher.start();
     this.dispatcher.start();
     this.digests.start();
+    this.learningLoop?.start();
+    this.learningWorker?.start();
+    void this.recordLearningConfig().catch((error: unknown) =>
+      this.options.onDispatchError?.(error),
+    );
     this.wazuhPushInboxDispatcher?.start();
     this.options.channels?.start();
   }
@@ -905,6 +1280,8 @@ export class SecOpsRuntime {
       this.urgentDispatcher.stop(),
       this.dispatcher.stop(),
       this.digests.stop(),
+      this.learningLoop?.stop(),
+      this.learningWorker?.stop(),
       this.wazuhPushInboxDispatcher?.stop(),
     ]);
   }
@@ -1034,10 +1411,12 @@ export class SecOpsRuntime {
       },
       this.now(),
     );
-    this.rememberNonce(request.state, request.nonce);
+    this.prunePendingFlows(this.now());
+    this.rememberNonce(request.state, request.nonce, request.expiresAt);
     this.pendingReturnTo.set(request.state, {
       returnTo,
       browserBinding: request.browserBinding,
+      expiresAt: request.expiresAt,
     });
     await this.handshakes.save({
       state: request.state,
@@ -1163,12 +1542,38 @@ export class SecOpsRuntime {
     return { ...result, flow };
   }
 
-  private readonly pendingNonces = new Map<string, { nonce: string }>();
+  private readonly pendingNonces = new Map<string, { nonce: string; expiresAt: Date }>();
   /** Destino ya validado por `safeReturnTo`, atado al `state` del handshake (B-03). */
   private readonly pendingReturnTo = new Map<
     string,
-    { readonly returnTo: string; readonly browserBinding: string }
+    { readonly returnTo: string; readonly browserBinding: string; readonly expiresAt: Date }
   >();
+
+  /**
+   * `/api/auth/start` es anónimo: el estado auxiliar del flujo (nonce y destino) caduca con su
+   * handshake y tiene el mismo tope que el store, o un script agotaría la memoria del proceso.
+   */
+  private prunePendingFlows(at: Date): void {
+    for (const pending of [this.pendingNonces, this.pendingReturnTo] as Map<
+      string,
+      { readonly expiresAt: Date }
+    >[]) {
+      for (const [state, entry] of pending) {
+        if (entry.expiresAt.getTime() > at.getTime()) break;
+        pending.delete(state);
+      }
+      while (pending.size >= HANDSHAKE_LIMITS.maxPending) {
+        const oldest = pending.keys().next();
+        if (oldest.done) break;
+        pending.delete(oldest.value);
+      }
+    }
+  }
+
+  /** Flujos pendientes retenidos en memoria (diagnóstico y pruebas). */
+  public get pendingFlowCount(): { readonly nonces: number; readonly returnTo: number } {
+    return { nonces: this.pendingNonces.size, returnTo: this.pendingReturnTo.size };
+  }
 
   /** Se consume una sola vez, igual que el `state` al que pertenece. */
   public takeReturnTo(state: string | undefined, browserBinding: string | undefined): string {
@@ -1177,7 +1582,8 @@ export class SecOpsRuntime {
     if (
       !pending ||
       !browserBinding ||
-      !constantTimeEquals(browserBinding, pending.browserBinding)
+      !constantTimeEquals(browserBinding, pending.browserBinding) ||
+      pending.expiresAt.getTime() <= this.now().getTime()
     ) {
       return DEFAULT_RETURN_TO;
     }
@@ -1185,8 +1591,12 @@ export class SecOpsRuntime {
     return pending.returnTo;
   }
 
-  public rememberNonce(state: string, nonce: string): void {
-    this.pendingNonces.set(state, { nonce });
+  public rememberNonce(
+    state: string,
+    nonce: string,
+    expiresAt: Date = new Date(this.now().getTime() + HANDSHAKE_LIMITS.stateTtlMs),
+  ): void {
+    this.pendingNonces.set(state, { nonce, expiresAt });
   }
 
   public handshakePeek(state: string): { readonly nonce: string } | undefined {
@@ -1297,17 +1707,25 @@ export class SecOpsRuntime {
         code: diagnosticCode(error instanceof Error ? error.message : undefined) ?? 'UNKNOWN',
       });
     }
-    const verified = validateIdToken(
-      idToken,
-      signingKeys,
-      {
-        issuer: demo ? demo.issuer : this.options.access.issuer,
-        audience: this.options.access.clientId,
-        tenantId: this.options.access.tenantId,
-      },
-      callback.handshake.nonce,
-      at,
-    );
+    const tokenPolicy = {
+      issuer: demo ? demo.issuer : this.options.access.issuer,
+      audience: this.options.access.clientId,
+      tenantId: this.options.access.tenantId,
+    };
+    let verified = validateIdToken(idToken, signingKeys, tokenPolicy, callback.handshake.nonce, at);
+    // `kid` desconocido = Microsoft rotó sus claves después de la última lectura del JWKS. El
+    // código ya se canjeó (es de un solo uso): se refresca el JWKS una vez y se revalida el mismo
+    // token, en vez de rechazar todos los accesos hasta que venza la caché.
+    if (!verified.ok && verified.code === 'KEY_UNKNOWN') {
+      try {
+        const refreshed = await jwks.keys({ forceRefresh: true });
+        if (refreshed !== signingKeys) {
+          verified = validateIdToken(idToken, refreshed, tokenPolicy, callback.handshake.nonce, at);
+        }
+      } catch {
+        // Sin JWKS fresco se mantiene el rechazo original (`KEY_UNKNOWN`).
+      }
+    }
     // El prefijo `demo-admin:` es exclusivo del emisor demo, y ese emisor solo firma al sujeto de
     // la cuenta verificada: ningún otro token abre una sesión con identidad de la excepción ni al
     // revés, y una cuenta demo no puede obtener la sesión de otra.
@@ -1342,7 +1760,7 @@ export class SecOpsRuntime {
         ? (validation.claims.roles ?? []).filter((role) => role === demoAccount.role).slice(0, 1)
         : [
             ...new Set([
-              ...(validation.claims.roles ?? []),
+              ...rolesFromIdToken(validation.claims.roles),
               ...(backendRole ? [backendRole] : []),
               ...granted,
             ]),
@@ -1376,6 +1794,20 @@ export class SecOpsRuntime {
       exceptionUntil <= at.getTime() + 30 * 86_400_000 &&
       at.getTime() < exceptionUntil;
     if (demoMfaException) {
+      decision = { admitted: true, requiredAmr: [] };
+    }
+    // MFA relajado (temporal, Entra real): misma idea que la excepción demo pero para el tenant
+    // configurado. Solo identidades autorizadas (capacidades > 0) con token válido.
+    const mfaRelaxed = relaxedMfaAdmits({
+      demo: demo !== undefined,
+      denialReason: decision.admitted ? null : decision.reason,
+      tokenValid: validation.ok,
+      notLocked: lockout.allowed,
+      capabilities: capabilities.size,
+      until: this.options.mfaRelaxedUntil,
+      at,
+    });
+    if (mfaRelaxed) {
       decision = { admitted: true, requiredAmr: [] };
     }
     // Excepción demo de contraseña: decisión explícita y separada. Solo para el sujeto del
@@ -1485,9 +1917,12 @@ export class SecOpsRuntime {
         ? DEMO_ADMIN_AUDIT.admitted
         : demoMfaException
           ? 'temporary_demo_mfa_exception'
-          : backendRole
-            ? 'backend_mvp_role_binding'
-            : undefined,
+          : mfaRelaxed
+            ? 'temporary_mfa_relaxed'
+            : backendRole
+              ? 'backend_mvp_role_binding'
+              : undefined,
+      mfaRelaxed ? { mfa: 'relaxed' } : undefined,
     );
     return { ok: true, value: { session, supersededSessions: plan.supersedes } };
   }
@@ -1625,16 +2060,22 @@ export class SecOpsRuntime {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
     }
-    await this.sessions.update(evaluation.session, stored!.revision);
+    // Capabilities are a projection of the session's already-approved roles and the BFF's
+    // fixed scope ceiling. Recompute that projection on each request so newly deployed
+    // capability mappings (for example, DLP read access for SOC analysts) take effect
+    // without asking every active user to sign out. This does not add roles or scopes.
+    const capabilities = effectiveCapabilities(evaluation.session.roles, BFF_SCOPES);
+    const session = { ...evaluation.session, capabilities };
+    await this.sessions.update(session, stored!.revision);
     return {
       ok: true,
-      session: evaluation.session,
+      session,
       actor: {
-        subjectId: evaluation.session.subjectId,
-        tenantId: evaluation.session.tenantId,
-        sessionId: evaluation.session.id,
-        capabilities: evaluation.session.capabilities,
-        roles: evaluation.session.roles,
+        subjectId: session.subjectId,
+        tenantId: session.tenantId,
+        sessionId: session.id,
+        capabilities: session.capabilities,
+        roles: session.roles,
       },
     };
   }

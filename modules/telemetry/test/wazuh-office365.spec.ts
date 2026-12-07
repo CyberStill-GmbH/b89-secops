@@ -92,7 +92,7 @@ describe('C-12 · Office 365: lo que el analista necesita para triar', () => {
     expect(validateSecurityEvent(event).valid).toBe(true);
     expect(event.action).toBe('office365.new-inboxrule');
     expect(event.provenance.mappingVersion).toBe(WAZUH_MAPPING_VERSION);
-    expect(WAZUH_MAPPING_VERSION).toBe('1.3.0');
+    expect(WAZUH_MAPPING_VERSION).toBe('1.4.0');
   });
 
   it('identifica al usuario por UPN con dominio e identificador opaco', () => {
@@ -335,5 +335,83 @@ describe('C-12 · data.srcip genérico', () => {
       id: '192.0.2.10',
       type: 'source',
     });
+  });
+});
+
+describe('Cloudflare · IP del cliente como entidad', () => {
+  it('declara la IP de una petición HTTP de Cloudflare (sin data.srcip)', () => {
+    const outcome = normalizeWazuhAlert(
+      {
+        record: {
+          sourceRecordId: 'cf-http-01',
+          dataset: 'alerts',
+          collectedAt: '2026-11-18T16:56:47.000Z',
+          raw: {
+            timestamp: '2026-11-18T16:56:46.000Z',
+            rule: {
+              id: 101531,
+              level: 13,
+              description: 'B89 Cloudflare: backoffice desde VPN',
+              groups: ['cloudflare'],
+            },
+            data: {
+              cloudflare: {
+                http: { client_ip: '198.51.100.23', host: 'apipayments.example.test' },
+              },
+            },
+          },
+        },
+        raw: office365Alert({}).raw,
+      },
+      context,
+    );
+    if (outcome.status !== 'normalized') throw new Error('se esperaba normalización');
+    expect(outcome.event.entities.resources).toContainEqual({
+      kind: 'ip',
+      id: '198.51.100.23',
+      type: 'source',
+    });
+  });
+});
+
+describe('Cloudflare · hora real del evento', () => {
+  const build = (data: Record<string, unknown>) =>
+    normalizeWazuhAlert(
+      {
+        record: {
+          sourceRecordId: `cf-${JSON.stringify(data).length}`,
+          dataset: 'alerts',
+          collectedAt: '2026-11-18T19:00:00.000Z',
+          raw: {
+            timestamp: '2026-11-18T19:00:00.000Z',
+            rule: {
+              id: 101532,
+              level: 13,
+              description: 'B89 Cloudflare: exportación',
+              groups: ['cloudflare'],
+            },
+            data,
+          },
+        },
+        raw: office365Alert({}).raw,
+      },
+      context,
+    );
+
+  it('usa la hora de Cloudflare y no la de proceso de Wazuh', () => {
+    const outcome = build({
+      cloudflare: { http: { datetime: '2026-11-17T17:45:43Z', client_ip: '198.51.100.7' } },
+    });
+    if (outcome.status !== 'normalized') throw new Error('se esperaba normalización');
+    expect(outcome.event.occurredAt).toBe('2026-11-17T17:45:43.000Z');
+  });
+
+  it('ignora horas futuras o absurdas y vuelve al timestamp de Wazuh', () => {
+    const future = build({ cloudflare: { http: { datetime: '2027-01-01T00:00:00Z' } } });
+    const garbage = build({ cloudflare: { audit: { when: 'ayer' } } });
+    for (const outcome of [future, garbage]) {
+      if (outcome.status !== 'normalized') throw new Error('se esperaba normalización');
+      expect(outcome.event.occurredAt).toBe('2026-11-18T19:00:00.000Z');
+    }
   });
 });

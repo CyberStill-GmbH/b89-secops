@@ -12,6 +12,7 @@
  */
 
 import type { PlatformHealth } from './platform_health';
+import { TRAFFIC_APP_PATH } from './cloudflare_traffic';
 
 export const OVERVIEW_ROUTE = '/api/b89_ops/overview';
 
@@ -66,7 +67,6 @@ export interface IntegrationSpec {
   readonly permissions: readonly string[];
   /** Qué hacer si está bloqueada o sin datos. */
   readonly nextSteps: readonly string[];
-  /** Recorrido resumido del dato, cuando ayuda a explicar la operación al analista. */
   readonly flow?: {
     readonly steps: readonly string[];
     readonly coverageNote: string;
@@ -150,8 +150,7 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
       'Actividad por el módulo office365 o Purview Audit Search (Graph)',
       'Postura del tenant, sitios nuevos y enlaces anónimos/externos',
     ],
-    interval:
-      'B89 vuelve a consultar cada 5 min; Microsoft suele publicar la auditoría de SharePoint tras 60–90 min, sin plazo garantizado. Postura: cada 60 min.',
+    interval: 'Auditoría cada 5 min; postura cada 60 min',
     ruleRange: '101900–101979',
     ruleGroup: 'b89_sharepoint',
     policy:
@@ -214,31 +213,34 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
     vendor: 'Cloudflare',
     monogram: 'CF',
     summary:
-      'B89 consulta cada cinco minutos la actividad del WAF y los cambios de la cuenta. La llegada depende de cuándo Cloudflare publica cada evento.',
+      'Todo el tráfico de cada zona (HTTP, DNS, firewall/WAF) y la auditoría de la cuenta, con la hora real del evento.',
     collects: [
-      'Actividad de seguridad del WAF por zona: bloqueos, desafíos y reglas en modo de registro',
+      'Peticiones HTTP por zona: IP, país, ASN, host, ruta, método, estado, user-agent y acción de seguridad',
+      'Consultas DNS por zona (nombre, tipo, código de respuesta, colo)',
+      'Eventos de firewall/WAF (bloqueos, desafíos, solo-registro) por zona',
       'Audit logs de la cuenta (DNS, reglas de seguridad, credenciales)',
+      'Índices b89-cloudflare-traffic-AAAA.MM.DD por fecha del evento; historial recuperado incluido',
     ],
-    interval: 'Sondeo cada 5 min; se consultan eventos con al menos 2 min de antigüedad',
+    interval: 'Cada 5 min (b89-collector-cloudflare.timer)',
     ruleRange: '101500–101513',
     ruleGroup: 'cloudflare',
     policy:
       'Eliminar o deshabilitar un control de seguridad nivel 10; 20+ bloqueos de una IP en 5 min nivel 10.',
     permissions: ['API token con Account Audit Logs:Read y Zone Analytics:Read'],
     nextSteps: [
-      'Si no hay actividad, confirma primero el periodo y la zona en el panel de Cloudflare; un WAF sin eventos puede ser normal.',
+      'Investigue cualquier IP, host o ruta en «Tráfico de Cloudflare» (hora de Lima, exportable a CSV).',
+      'Parte del tráfico HTTP llega muestreado por Cloudflare (marcado «muestreado»): cada registro representa varias peticiones.',
     ],
     flow: {
       steps: [
-        'Cloudflare registra actividad del WAF y cambios de la cuenta.',
-        'B89 consulta los registros disponibles cada 5 min y espera 2 min antes de pedir los más recientes.',
-        'Si la conexión está activa, Wazuh recibe los registros y los envía al buscador del SIEM (Indexador).',
-        'B89 consulta allí los registros disponibles y muestra los que cumplen las reglas.',
+        'Cloudflare registra actividad del WAF, consultas DNS y cambios de la cuenta.',
+        'El colector consulta los registros disponibles cada 5 minutos y los entrega a Wazuh.',
+        'Wazuh aplica sus reglas y envía los eventos al Indexador del SIEM.',
+        'B89 consulta el Indexador y muestra las alertas y el tráfico disponibles.',
       ],
-      coverageNote:
-        'Esta conexión puede recibir solo una muestra de la actividad del WAF: no equivale a un archivo completo de registros. Logpush todavía no está conectado a esta instalación. Para reducir la demora y mejorar la cobertura, falta configurar Logpush y su destino; el tiempo final también depende de Cloudflare, la red y la indexación.',
+      coverageNote: 'La hora del evento puede ser anterior a la hora de llegada: Cloudflare publica algunos registros con retraso y parte del tráfico HTTP es muestreado. El sondeo de 5 minutos no elimina esa demora del proveedor.',
     },
-    links: [],
+    links: [{ label: 'Ver tráfico', href: TRAFFIC_APP_PATH }],
   },
   {
     id: 'aws',
@@ -449,7 +451,7 @@ export interface ProviderStats {
   readonly events24h: number;
   readonly lastEventAt: string | null;
   readonly levels24h: LevelCounts;
-  /** Métricas propias del proveedor (p. ej. `endpoints`, `waf_blocks`). */
+  /** Métricas propias del proveedor (p. ej. `endpoints`, `http_24h`). */
   readonly metrics: Readonly<Record<string, number>>;
 }
 

@@ -15,3 +15,9 @@ credenciales son referencias a autenticaciones del almacén cifrado, nunca valor
 ```bash
 node --test b89-respond/playbooks/playbooks.test.mjs
 ```
+
+## Importación en el nodo
+
+`import_playbooks.py` los importa en la organización del administrador de Shuffle, que es la misma en la que
+el puente SSO registra a los usuarios. Es idempotente y deja los webhooks detenidos. Importados en
+`dev.security.b89.io` el 2026-11-30, con la contención apagada (`b89_contencion_habilitada=false`).

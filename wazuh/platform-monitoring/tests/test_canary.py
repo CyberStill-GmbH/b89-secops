@@ -76,12 +76,12 @@ def test_verify_ok_missing_and_pending(tmp_path):
         "bitdefender": {"id": "c-bd", "injected_at": iso(t0)},
         "agent": {"id": "c-ag", "injected_at": iso(t0), "inject_error": "logger failed"},
     })
-    found = {"c-snyk": {"timestamp": iso(t0 + timedelta(seconds=40)).replace("Z", "+0000"), "rule": {"id": "101831"}},
-             "c-bd": {"timestamp": iso(t0 + timedelta(seconds=20)), "rule": {"id": "101830"}}}
+    found = {"c-snyk": {"timestamp": iso(t0 + timedelta(seconds=40)).replace("Z", "+0000"), "rule": {"id": "102131"}},
+             "c-bd": {"timestamp": iso(t0 + timedelta(seconds=20)), "rule": {"id": "102130"}}}
     b89_newest = [[iso(t0 + timedelta(seconds=30))]]   # B89 read up to t0+30 s: snyk (t0+40 s) not yet
     result = canary.verify(config(tmp_path), NOW, indexer=Indexer(found), rows_reader=lambda *a: b89_newest)
     v = result["verdicts"]
-    assert v["bitdefender"]["result"] == "ok" and "101830" in v["bitdefender"]["detail"]
+    assert v["bitdefender"]["result"] == "ok" and "102130" in v["bitdefender"]["detail"]
     assert v["snyk"]["result"] == "missing" and v["snyk"]["stage"] == "b89"
     assert v["aws"]["result"] == "missing" and v["aws"]["stage"] == "wazuh"
     assert v["agent"]["stage"] == "inject"
@@ -91,7 +91,7 @@ def test_verify_ok_missing_and_pending(tmp_path):
 def test_verify_without_b89_stage(tmp_path):
     t0 = NOW - timedelta(minutes=2)
     seed(tmp_path, {"snyk": {"id": "c1", "injected_at": iso(t0)}})
-    found = {"c1": {"timestamp": iso(t0 + timedelta(seconds=10)), "rule": {"id": "101831"}}}
+    found = {"c1": {"timestamp": iso(t0 + timedelta(seconds=10)), "rule": {"id": "102131"}}}
     result = canary.verify(config(tmp_path, check_b89=False), NOW, indexer=Indexer(found), rows_reader=None)
     assert result["verdicts"]["snyk"]["result"] == "ok" and result["verdicts"]["snyk"]["stage"] == "wazuh"
 
@@ -111,3 +111,17 @@ def test_monitor_watchdog(tmp_path):
     assert canary.watch_monitor(watch, NOW)
     recovered = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
     assert recovered["b89"]["health"]["status"] == "ok"
+
+
+def test_linux_servers_journald_lets_only_the_canary_tag_through():
+    """El grupo linux-servers filtra journald por _COMM; el canario «agent» entra por su propio bloque."""
+    import re
+    from pathlib import Path
+
+    conf = Path(__file__).resolve().parents[2] / "manager" / "policy" / "shared" / "linux-servers" / "agent.conf"
+    text = conf.read_text(encoding="utf-8")
+    comm = re.search(r'<filter field="_COMM">([^<]+)</filter>', text)
+    assert comm and re.search(comm.group(1), "sshd")
+    assert not re.search(comm.group(1), "logger"), "no abrir journald a cualquier logger del host"
+    tag = re.search(r'<filter field="SYSLOG_IDENTIFIER">([^<]+)</filter>', text)
+    assert tag and re.fullmatch(tag.group(1).strip("^$"), "b89-canary")

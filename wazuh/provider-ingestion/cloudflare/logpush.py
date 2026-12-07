@@ -15,12 +15,61 @@ import os
 import pathlib
 import re
 import sys
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "common"))
 from b89_collector import ProviderError, commit_batch, iso, read_state, recover_pending, utc_now
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import allowlist as payments_allowlist  # noqa: E402
 
 MAX_INPUT_BYTES = 16 * 1024 * 1024
 MAX_RECORD_BYTES = 60_000
+# Lotes ya confirmados que se recuerdan para suprimir reenvíos exactos (Logpush entrega cada pocos
+# minutos por job: sin tope el estado crecería sin límite).
+MAX_LEDGER = 20_000
+# Cloudflare valida un destino HTTP enviando este objeto: no es un registro del conjunto de datos.
+VALIDATION_RECORD = {"content": "tests"}
+
+HTTP_FIELDS = {
+    "ClientIP": "client_ip", "ClientCountry": "country", "ClientASN": "asn", "ClientASNDescription": "asn_name",
+    "ClientRequestHost": "host", "ClientRequestMethod": "method", "ClientRequestPath": "path",
+    "ClientRequestURI": "uri", "ClientRequestProtocol": "protocol", "ClientRequestUserAgent": "user_agent",
+    "ClientRequestReferer": "referer", "EdgeResponseStatus": "status", "OriginResponseStatus": "origin_status",
+    "EdgeStartTimestamp": "datetime", "RayID": "ray", "CacheCacheStatus": "cache", "SecurityAction": "security_action",
+    "SecuritySource": "security_source", "BotScore": "bot_score", "WAFAttackScore": "waf_attack_score",
+    "EdgeResponseBytes": "bytes", "ClientSSLProtocol": "tls",
+    # Detección OWASP sobre el log HTTP (no solo sobre eventos del WAF): la cadena de consulta y las
+    # puntuaciones del clasificador de ataques llegan aunque Cloudflare no bloquee.
+    "ClientRequestQuery": "query", "WAFSQLiAttackScore": "waf_sqli_score", "WAFXSSAttackScore": "waf_xss_score",
+    "WAFRCEAttackScore": "waf_rce_score", "WAFRequestSignatureCategories": "waf_signature_categories",
+    "SecurityRuleID": "security_rule_id", "SecurityRuleDescription": "security_rule_description",
+    "VerifiedBotCategory": "verified_bot_category", "RequestSource": "request_source",
+}
+# Destino de la petición (ruta + consulta) decodificado, para que las reglas vean `' or 1=1`, `<script>` o
+# `${jndi:` aunque lleguen como %27, %3C o %24%7B. Se acota para no crear términos enormes en el índice.
+MAX_TARGET_CHARS = 2048
+DNS_FIELDS = {
+    "Timestamp": "datetime", "QueryName": "query", "QueryType": "query_type", "ResponseCode": "response_code",
+    "SourceIP": "client_ip", "ColoCode": "colo", "EDNSSubnet": "edns_subnet", "ResponseCached": "cached",
+}
+FIREWALL_FIELDS = {
+    "Action": "action", "Source": "source", "Datetime": "datetime",
+    "ClientIP": "client_ip", "ClientCountry": "country", "ClientASN": "asn",
+    "ClientRequestHost": "host", "ClientRequestPath": "path",
+    "ClientRequestMethod": "method", "RayID": "ray", "RuleID": "rule_id",
+    "Description": "rule_description", "UserAgent": "user_agent",
+    "EdgeResponseStatus": "status",
+    "WAFAttackScore": "waf_attack_score", "WAFSQLiAttackScore": "waf_sqli_score",
+    "WAFXSSAttackScore": "waf_xss_score", "WAFRCEAttackScore": "waf_rce_score",
+    "WAFRequestSignatureCategories": "waf_signature_categories",
+    "WAFRequestSignatureRefs": "waf_signature_refs",
+}
+# dataset → (event_type, sección normalizada, campos)
+DATASETS = {
+    "firewall_events": ("firewall", "firewall", FIREWALL_FIELDS),
+    "http_requests": ("http", "http", HTTP_FIELDS),
+    "dns_logs": ("dns", "dns", DNS_FIELDS),
+}
 
 
 def read_batch(path: pathlib.Path) -> bytes:
@@ -41,25 +90,48 @@ def read_batch(path: pathlib.Path) -> bytes:
     return raw
 
 
-def normalize(record: dict, dataset: str, scope: str, batch: str, now: str) -> dict:
+def normalize(record: dict, dataset: str, scope: str, batch: str, now: str,
+              deduper: "payments_allowlist.Deduper | None" = None) -> dict:
     event = {
         "b89": {"vendor": "cloudflare", "source": "logpush", "event_type": "logpush", "collected_at": now},
         "cloudflare": {"dataset": dataset, "scope_id": scope, "batch_sha256": batch, "raw": record},
     }
-    if dataset == "firewall_events":
-        event["b89"]["event_type"] = "firewall"
-        names = {
-            "Action": "action", "Source": "source", "Datetime": "datetime",
-            "ClientIP": "client_ip", "ClientCountry": "country", "ClientASN": "asn",
-            "ClientRequestHost": "host", "ClientRequestPath": "path",
-            "ClientRequestMethod": "method", "RayID": "ray", "RuleID": "rule_id",
-            "Description": "rule_description", "UserAgent": "user_agent",
-            "EdgeResponseStatus": "status",
-        }
-        event["cloudflare"]["firewall"] = {
+    known = DATASETS.get(dataset)
+    if known:
+        event_type, section, names = known
+        event["b89"]["event_type"] = event_type
+        event["cloudflare"][section] = {
             dest: str(record[source]) for source, dest in names.items() if record.get(source) is not None
         }
+        if section == "http":
+            target = request_target(event["cloudflare"][section])
+            if target:
+                event["cloudflare"][section]["request_target"] = target
+            # Lista blanca de la API de pagos (reglas 101546-101549 y 102020-102024): sin archivo, sin
+            # veredicto. El deduplicador marca la primera aparición por ventana (allowlist_first).
+            verdict = payments_allowlist.classify(
+                event["cloudflare"][section], payments_allowlist.load(), payments_allowlist.hosts(), deduper)
+            if verdict:
+                event["cloudflare"][section].update(verdict)
     return event
+
+
+def request_target(http: dict) -> str:
+    """Ruta + consulta decodificadas (hasta dos veces, contra el doble %25), en minúsculas y acotadas."""
+    target = http.get("uri") or ""
+    if not target:
+        path, query = http.get("path") or "", http.get("query") or ""
+        target = path + (("" if query.startswith("?") else "?") + query if query else "")
+    if not target:
+        return ""
+    for _ in range(2):
+        decoded = urllib.parse.unquote_plus(target[: MAX_TARGET_CHARS * 3])
+        if decoded == target:
+            break
+        target = decoded
+    # Sin saltos de línea ni controles: una alerta Wazuh es una línea.
+    target = re.sub(r"[\x00-\x1f\x7f]+", " ", target)
+    return target[:MAX_TARGET_CHARS].lower()
 
 
 def ingest(path: pathlib.Path, output: pathlib.Path, state_path: pathlib.Path, dataset: str, scope: str) -> int:
@@ -113,7 +185,10 @@ def _ingest(path: pathlib.Path, output: pathlib.Path, state_path: pathlib.Path, 
         raise ProviderError("Logpush batch ledger is invalid")
     if key in committed:
         return 0
-    now = iso(utc_now())
+    current = utc_now()
+    now = iso(current)
+    deduper = payments_allowlist.Deduper(
+        state.get("allowlist_seen"), current.timestamp(), payments_allowlist.dedup_window())
     events = []
     try:
         for line in raw.decode("utf-8").splitlines():
@@ -123,14 +198,17 @@ def _ingest(path: pathlib.Path, output: pathlib.Path, state_path: pathlib.Path, 
                                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             if not isinstance(record, dict):
                 raise ValueError()
-            event = normalize(record, dataset, scope, digest, now)
+            if record == VALIDATION_RECORD:
+                continue
+            event = normalize(record, dataset, scope, digest, now, deduper)
             if len(json.dumps(event, ensure_ascii=False).encode("utf-8")) > MAX_RECORD_BYTES:
                 raise ProviderError("Logpush record exceeds delivery limit; retained for remediation")
             events.append(event)
     except (UnicodeError, ValueError, RecursionError) as error:
         raise ProviderError("Logpush batch contains an invalid JSON record; no records committed") from error
     return commit_batch(output, state_path, state, events, {
-        "output": binding, "batches": committed + [key], "last_success": now,
+        "output": binding, "batches": (committed + [key])[-MAX_LEDGER:], "last_success": now,
+        "allowlist_seen": deduper.export(),
     })
 
 

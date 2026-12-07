@@ -26,15 +26,19 @@ sources:
   sophos:      {name: "Sophos Central (normalizado)", prefix: "B89 Sophos:"}
   cato:        {name: "Cato Networks (normalizado)", prefix: "B89 Cato:"}
   platform:    {name: "Salud de integraciones B89", prefix: "B89 Integración:"}
+  vulnerability: {name: "Priorización de vulnerabilidades (KEV/EPSS y exposición)", prefix: "B89 Vulnerabilidad:"}
   launch:      {name: "Paquete de lanzamiento (proveedores normalizados)", prefix: "B89 <Fuente>:"}
   edge:        {name: "Edge nginx de la consola del SOC", prefix: "B89 Edge:"}
   network:     {name: "Red: reputación de IP y correlación entre fuentes", prefix: "B89 Red:"}
   sharepoint:  {name: "SharePoint y OneDrive", prefix: "B89 SharePoint:"}
+  dlp:         {name: "DLP de endpoints (Ferrispector)", prefix: "B89 DLP:"}
 
 # Rangos reservados. Un ID no se reutiliza: una regla retirada deja su ID documentado en su metadata.
 id_ranges:
   - {from: 100500, to: 100549, source: m365,        owner: soc-detection-engineering, note: "M365/Entra vía módulo office365"}
-  - {from: 101100, to: 101199, source: windows,     owner: soc-detection-engineering, note: "Endpoint Windows (Sysmon)"}
+  - {from: 101100, to: 101109, source: windows,     owner: soc-detection-engineering, note: "Endpoint Windows (Sysmon)"}
+  - {from: 101110, to: 101139, source: dlp,         owner: soc-detection-engineering, note: "DLP de endpoints (Ferrispector): hallazgos y salud del agente"}
+  - {from: 101140, to: 101199, source: windows,     owner: soc-detection-engineering, note: "Endpoint Windows (Sysmon)"}
   - {from: 101200, to: 101215, source: launch-pack, owner: soc-detection-engineering, note: "Paquete de lanzamiento de proveedores normalizados"}
   - {from: 101216, to: 101299, source: platform,    owner: provider-monitoring,       note: "Servicio de proveedores (archivo de otro owner, en curso)"}
   - {from: 101300, to: 101399, source: ad,          owner: soc-detection-engineering, note: "Active Directory (Security de DC)"}
@@ -53,6 +57,12 @@ id_ranges:
   - {from: 101800, to: 101899, source: network,     owner: network-visibility,        note: "Visibilidad de red (docs/18): conexiones Linux, auditd, SSH, Docker, edge, reputación, correlación y red Windows"}
   - {from: 101900, to: 101979, source: sharepoint, owner: provider-ingestion,        note: "SharePoint y OneDrive: auditoría, postura y exfiltración"}
   - {from: 101980, to: 101989, source: platform,   owner: soc-detection-engineering, note: "Latido de collectors (cobertura de fuentes para el correlador)"}
+  - {from: 102000, to: 102019, source: cloudflare,  owner: soc-detection-engineering, note: "Programa: OWASP Top 10, escaneo y fuerza bruta sobre el log HTTP"}
+  - {from: 102020, to: 102029, source: cloudflare,  owner: provider-ingestion,        note: "Lista blanca de la API de pagos, revisión 2: efecto, repetición y bots (b89_cloudflare_rules.xml)"}
+  # Monitor de plataforma (wazuh/platform-monitoring, docs/20). Hasta 2026-11-25 reutilizaba 101800-101875 del
+  # rango network (Wazuh se queda con la primera definición: las de b89_soc_*); se renumeró +300 con los mismos offsets.
+  - {from: 102100, to: 102149, source: platform,    owner: platform-monitoring,       note: "Salud de la plataforma (102100-102129) y canarios (102130-102149): b89_watch_platform_rules.xml"}
+  - {from: 102150, to: 102179, source: vulnerability, owner: platform-monitoring,     note: "Priorización KEV/EPSS: hijas Snyk, eventos b89-vulnprio y detector de Wazuh: b89_watch_vulnprio_rules.xml"}
 
 # Archivos de reglas B89 existentes (ruta canónica, no se mueven) y su suite de wazuh-logtest.
 rule_files:
@@ -134,8 +144,8 @@ lists:
   - name: b89-admin-ips
     path: etc/lists/b89-admin-ips
     source: detections/lists/b89-admin-ips
-    used_by: [101761, 101517, 101520, 101521]
-    purpose: "IPs/prefijos administrativos: SSH desde fuera de la lista se eleva (101761-101763); nunca disparan contención nocturna de Cloudflare"
+    used_by: [101761]
+    purpose: "IPs/prefijos administrativos: SSH desde fuera de la lista se eleva (101761-101763)"
   - name: b89-admin-accounts
     path: etc/lists/b89-admin-accounts
     source: detections/lists/b89-admin-accounts
@@ -149,13 +159,20 @@ lists:
   - name: b89-authorized-scanners
     path: etc/lists/b89-authorized-scanners
     source: detections/lists/b89-authorized-scanners
-    used_by: [101743, 101515, 101516, 101518, 101519]
-    purpose: "Escáneres/pentest autorizados en el WAF (con vencimiento en el valor); no son candidatos de contención nocturna"
-  - name: b89-cloudflare-no-auto-block
-    path: etc/lists/b89-cloudflare-no-auto-block
-    example: infra/wazuh/network/lists/b89-cloudflare-no-auto-block.example
-    used_by: [101517, 101520, 101521]
-    purpose: "Exclusiones aprobadas del bloqueo automático nocturno: IPs de clientes, pagos, proveedores y operación"
+    used_by: [101743, 102008]
+    purpose: "Escáneres/pentest autorizados en el WAF (con vencimiento en el valor)"
+  - name: b89-backoffice-trusted-egress
+    path: etc/lists/b89-backoffice-trusted-egress
+    source: detections/lists/b89-backoffice-trusted-egress
+    used_by: [101745]
+    purpose: "Salidas corporativas (oficina, VPN, automatización propia en nube) que usan el backoffice de pagos: degradación de 101531/101532/101537/101538, nunca supresión"
+  - name: b89-cf-payment-approved-egress
+    path: etc/lists/b89-cf-payment-approved-egress
+    # Lista de entorno: la mantiene en caliente sync_allowlist.py desde la lista blanca de la base de datos
+    # (cada 2 min). deploy-detections.sh solo la crea si falta; nunca la pisa con esta copia de ejemplo.
+    example: detections/lists/b89-cf-payment-approved-egress
+    used_by: [101746]
+    purpose: "Declared client/provider IPs and CIDRs; backoffice activity from matching networks remains searchable for audit without opening alerts"
   - name: b89-critical-zones
     path: etc/lists/b89-critical-zones
     source: detections/lists/b89-critical-zones
@@ -185,6 +202,17 @@ lists:
     source: detections/lists/b89-m365-sharing-approved
     used_by: [101925, 101929]
     purpose: "Cuentas aprobadas para publicar con enlaces anónimos o compartir con socios (degradación, nunca supresión)"
+  # MailItemsAccessed (detections/m365/mailbox-access-noise, 2026-11-25).
+  - name: b89-m365-mail-apps
+    path: etc/lists/b89-m365-mail-apps
+    source: detections/lists/b89-m365-mail-apps
+    used_by: [100532]
+    purpose: "ClientAppId de clientes de correo reconocidos (Outlook, OWA, Teams…): la lectura del dueño con ellos queda en 3"
+  - name: b89-m365-shared-mailboxes
+    path: etc/lists/b89-m365-shared-mailboxes
+    source: detections/lists/b89-m365-shared-mailboxes
+    used_by: [100534]
+    purpose: "Buzones compartidos declarados (MailboxOwnerUPN exacto): el acceso de sus miembros baja a 3"
 
 # Refinamientos esperados: con las reglas del programa cargadas, estos casos de suites existentes bajan
 # a una regla hija más específica. Es comportamiento buscado (más contexto), no una regresión.
@@ -200,3 +228,4 @@ refinements:
   - {suite: collectors, case: 15, from: 101455, to: 101733, reason: "calibración: alta no expuesta ni explotable baja a 7 (101733)"}
   - {suite: collectors, case: 16, from: 101456, to: 101734, reason: "calibración: crítica no expuesta ni explotable baja a 10 (101734)"}
   - {suite: collectors, case: 49, from: 101513, to: 101742, reason: "corroboración: example.test no es zona crítica (101742)"}
+  - {suite: collectors, case: 71, from: 101515, to: 102000, reason: "4xx muestreado (graphql-*) de una ruta no sensible: lo cuenta 102014"}

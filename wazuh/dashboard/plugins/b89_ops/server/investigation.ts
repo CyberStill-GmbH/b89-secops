@@ -422,11 +422,20 @@ export function findSource(
   return guarded<SourceResponse>(
     async () => {
       // Con descripción (título de la alerta B89) primero: varias alertas comparten regla y hora.
-      let hit = await attempt(params);
-      if (!hit && params.description) hit = await attempt({ ...params, description: undefined });
+      let hit = params.id ? await attempt({ id: params.id }) : undefined;
+      const exact = Boolean(hit);
+      if (!hit && params.ruleId && params.at) {
+        hit = await attempt({ ruleId: params.ruleId, at: params.at, description: params.description });
+        if (!hit && params.description) {
+          hit = await attempt({ ruleId: params.ruleId, at: params.at });
+        }
+      } else if (!hit && !params.id) {
+        hit = await attempt(params);
+        if (!hit && params.description) hit = await attempt({ ...params, description: undefined });
+      }
       return {
         access: 'ok' as const,
-        match: hit ? (params.id ? ('exact' as const) : ('matched' as const)) : ('none' as const),
+        match: hit ? (exact ? ('exact' as const) : ('matched' as const)) : ('none' as const),
         event: hit ? eventOf(hit) : null,
       };
     },

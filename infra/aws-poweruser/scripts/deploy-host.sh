@@ -147,6 +147,25 @@ if [[ ! -s $SECRETS/api.env ]]; then
   } >"$SECRETS/api.env"
   chmod 600 "$SECRETS/api.env"
 fi
+# Lista blanca de la API de pagos: un token propio para que el timer de colectores lea
+# /api/cloudflare/allowlist/feed. Se genera una vez y se conserva; la misma copia va al directorio
+# de credenciales de los colectores. Python escribe los archivos: el token nunca va en argumentos.
+install -d -o root -g root -m 0700 "$SECRETS/collectors"
+python3 - "$SECRETS/api.env" "$SECRETS/collectors/allowlist-feed-token" <<'PY'
+import os, secrets, sys
+from pathlib import Path
+env, token_file = map(Path, sys.argv[1:])
+lines = env.read_text(encoding="utf-8").splitlines()
+found = [line.split("=", 1)[1].strip().strip("'\"") for line in lines if line.startswith("B89_ALLOWLIST_FEED_TOKEN=")]
+value = found[-1] if found and len(found[-1]) >= 32 else secrets.token_urlsafe(48)
+lines = [line for line in lines if not line.startswith("B89_ALLOWLIST_FEED_TOKEN=")] + [f"B89_ALLOWLIST_FEED_TOKEN={value}"]
+NL = chr(10)
+for path, text in ((env, NL.join(lines) + NL), (token_file, value + NL)):
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+PY
 # Entra uses the app registration secret provisioned from the local .env into services.env.
 # Never let a generated placeholder secret make production sign-in appear configured.
 entra_client_secret="$(grep -s '^B89_ENTRA_CLIENT_SECRET=.' "$SECRETS/services.env" | cut -d= -f2- || true)"
@@ -158,6 +177,61 @@ sed -i '/^B89_ENTRA_CLIENT_SECRET=/d' "$SECRETS/api.env"
 printf "B89_ENTRA_CLIENT_SECRET='%s'\n" "$entra_client_secret" >>"$SECRETS/api.env"
 chmod 600 "$SECRETS/api.env"
 unset entra_client_secret
+# Cloudflare SOAR uses a dedicated account list. Keep provider credentials out of the public
+# config and copy only explicitly named values from the host's root-only services.env.
+sed -i '/^B89_CLOUDFLARE_/d' "$SECRETS/api.env"
+cf_response_token="$(grep -s '^B89_CLOUDFLARE_RESPONSE_TOKEN=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_response_token_ref="$(grep -s '^B89_CLOUDFLARE_RESPONSE_TOKEN_REF=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_account_id="$(grep -s '^B89_CLOUDFLARE_ACCOUNT_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_auto_list="$(grep -s '^B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_night_list="$(grep -s '^B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_exclusion_list="$(grep -s '^B89_CLOUDFLARE_EXCLUSION_LIST_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_waf_zone="$(grep -s '^B89_CLOUDFLARE_WAF_ZONE_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_waf_rule="$(grep -s '^B89_CLOUDFLARE_WAF_RULE_ID=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+cf_night_enabled="$(grep -s '^B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+for cf_id in "$cf_account_id" "$cf_auto_list" "$cf_night_list" "$cf_exclusion_list" "$cf_waf_zone" "$cf_waf_rule"; do
+  [[ -z $cf_id || $cf_id =~ ^[A-Za-z0-9_-]{1,128}$ ]] || {
+    echo 'Cloudflare: identificador inválido en services.env; no se reescribe configuración' >&2; exit 1;
+  }
+done
+# La lista de consola (AUTO_BLOCK) y la nocturna son listas distintas (B16): nunca se usa una como la
+# otra. Token y cuenta se escriben si hay alguna de las dos; la lista de consola solo si existe.
+if [[ ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && ( -n $cf_auto_list || -n $cf_night_list ) ]]; then
+  [[ $cf_response_token != *$'\n'* && $cf_response_token != *$'\r'* ]] || {
+    echo 'Cloudflare: token inválido en services.env; no se reescribe configuración' >&2; exit 1;
+  }
+  if [[ -n $cf_response_token ]]; then
+    printf "B89_CLOUDFLARE_RESPONSE_TOKEN='%s'\n" "$cf_response_token" >>"$SECRETS/api.env"
+  else
+    printf "B89_CLOUDFLARE_RESPONSE_TOKEN_REF='%s'\n" "$cf_response_token_ref" >>"$SECRETS/api.env"
+  fi
+  printf 'B89_CLOUDFLARE_ACCOUNT_ID=%s\n' "$cf_account_id" >>"$SECRETS/api.env"
+  if [[ -n $cf_auto_list ]]; then
+    printf 'B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID=%s\n' "$cf_auto_list" >>"$SECRETS/api.env"
+    log 'Cloudflare: lectura de bloqueos y retirada manual configuradas'
+  else
+    log 'Cloudflare: sin lista de consola; bloqueos manuales deshabilitados (la nocturna usa su propia lista)'
+  fi
+  chmod 600 "$SECRETS/api.env"
+else
+  log 'Cloudflare: falta token/account/list; administración de bloqueos queda deshabilitada'
+fi
+# Se escribe en secrets/api.env (limpiado de B89_CLOUDFLARE_* arriba): config/api.env se regenera
+# desde la plantilla más abajo y borraba esta configuración antes del arranque del API.
+if [[ $cf_night_enabled == true && ( -n $cf_response_token || -n $cf_response_token_ref ) && -n $cf_account_id && -n $cf_night_list && -n $cf_exclusion_list && -n $cf_waf_zone && -n $cf_waf_rule ]]; then
+  printf '%s\n' \
+    'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=true' \
+    "B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID=$cf_night_list" \
+    "B89_CLOUDFLARE_EXCLUSION_LIST_ID=$cf_exclusion_list" \
+    "B89_CLOUDFLARE_WAF_ZONE_ID=$cf_waf_zone" \
+    "B89_CLOUDFLARE_WAF_RULE_ID=$cf_waf_rule" >>"$SECRETS/api.env"
+  log 'Cloudflare SOAR: configuración completa; el runtime verificará WAF, exclusiones y permisos antes de admitir acciones'
+else
+  printf '%s\n' 'B89_CLOUDFLARE_NIGHT_CONTAINMENT_ENABLED=false' >>"$SECRETS/api.env"
+  log 'Cloudflare SOAR: contención nocturna deshabilitada hasta completar sus listas y regla WAF'
+fi
+chmod 600 "$SECRETS/api.env"
+unset cf_response_token cf_response_token_ref cf_account_id cf_auto_list cf_night_list cf_exclusion_list cf_waf_zone cf_waf_rule cf_night_enabled
 # Cuentas demo por rol (B89_DEMO_ACCOUNTS, docs/04-identidad-y-acceso.md): la fuente es
 # secrets/demo-accounts.txt (0600, una cuenta por línea: `usuario rol contraseña`; `#` comenta).
 # Una línea B89_DEMO_ACCOUNTS ya presente en secrets/api.env se conserva tal cual; si falta (p. ej.
@@ -189,6 +263,11 @@ grep -q "'B89_DEMO_LOGIN_WITH_ENTRA'" "$SRC/platform/configuration/src/schema/en
 # La excepción demo vence como máximo a los 30 días del arranque: se renueva en cada despliegue.
 DEMO_UNTIL="$(date -u -d '+29 days' +%Y-%m-%dT%H:%M:%SZ)" SOC_HOSTNAME="$SOC_HOSTNAME" \
   envsubst '${SOC_HOSTNAME} ${DEMO_UNTIL}' <"$HOST_DIR/api.env.template" >"$ROOT/config/api.env"
+# Informes de Bunny: sin el servicio desplegado (SKIP_API_BUILD=1) o con código que aún no admite
+# B89_REPORTS_* (KNOWN_B89_VARIABLES), la URL tumbaría el arranque del API: se quita de la config.
+if [[ ${SKIP_API_BUILD:-0} == 1 ]]   || ! grep -q "'B89_REPORTS_TOKEN'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  sed -i '/^B89_REPORTS_/d' "$ROOT/config/api.env"
+fi
 chmod 0644 "$ROOT/config/api.env"
 
 # Configuración pública del correlador; el helper conserva este archivo después de crearlo.
@@ -235,6 +314,14 @@ else
   log 'AbuseIPDB: sin ABUSEIPDB_API_KEY en secrets/services.env, reputación de IP apagada'
 fi
 unset abuseipdb_key
+# VirusTotal como proveedor alternativo de reputación de IP (se usa solo si no hay AbuseIPDB).
+sed -i '/^B89_VIRUSTOTAL_/d' "$SECRETS/api.env"
+vt_key="$(grep -sE '^(VIRUS_TOTAL_API_KEY|VIRUSTOTAL_API_KEY)=.+' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+if [[ -n $vt_key ]] && grep -q "'B89_VIRUSTOTAL_API_KEY'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  printf 'B89_VIRUSTOTAL_API_KEY=%s\n' "$vt_key" >>"$SECRETS/api.env"; chmod 600 "$SECRETS/api.env"
+  log 'VirusTotal: clave presente, reputación de IP por VirusTotal disponible'
+fi
+unset vt_key
 
 # Analista IA (24/7): el proceso vive dentro del API y lo enciende B89_ANALYST_ENABLED. Por decisión
 # del dueño queda ENCENDIDO por defecto; services.env puede apagarlo (B89_ANALYST_ENABLED=false) o
@@ -266,6 +353,23 @@ else
   fi
   unset analyst_enabled analyst_ceiling
 fi
+
+# MFA relajado temporal para Entra (decisión del dueño, 2026-11-17): Entra no emite `amr` en el
+# id_token v2, así que el MFA queda a cargo del Acceso condicional del tenant hasta la fecha que
+# fije services.env (B89_ENTRA_MFA_RELAXED_UNTIL=AAAA-MM-DD, como máximo 90 días). Sin la línea,
+# o con una fecha vencida, B89 vuelve a exigir el `amr` de MFA en el token.
+mfa_relaxed="$(grep -s '^B89_ENTRA_MFA_RELAXED_UNTIL=.' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+if [[ -n $mfa_relaxed ]]; then
+  if ! grep -q "'B89_ENTRA_MFA_RELAXED_UNTIL'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+    log 'Entra: el código aún no admite B89_ENTRA_MFA_RELAXED_UNTIL; se exige MFA en el token'
+  elif [[ $mfa_relaxed =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    printf 'B89_ENTRA_MFA_RELAXED_UNTIL=%s\n' "$mfa_relaxed" >>"$ROOT/config/api.env"
+    log "Entra: MFA relajado hasta $mfa_relaxed (identidades con rol; el MFA lo exige Entra)"
+  else
+    echo 'B89_ENTRA_MFA_RELAXED_UNTIL inválido en secrets/services.env (AAAA-MM-DD)' >&2; exit 1
+  fi
+fi
+unset mfa_relaxed
 
 # Teams Workflow: el webhook firmado es una credencial y solo vive en services.env (0600).
 # Se copia al env privado del API para activar el transporte SOC ya implementado; si no existe,
@@ -329,11 +433,11 @@ chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/b89-edge.sh
 # SKIP_API_BUILD=1: conserva las imágenes vigentes del API y del migrador (p. ej. si apps/api
 # tiene trabajo en curso que aún no compila).
 if [[ ${SKIP_API_BUILD:-0} == 1 ]]; then
-  log 'construyendo imagen del dashboard B89 (API, migrador y correlador sin cambios)'
+  log 'construyendo imagen del dashboard B89 (API, migrador, correlador e informes sin cambios)'
   "${COMPOSE[@]}" build wazuh.dashboard
 else
-  log 'construyendo imágenes (dashboard B89, API, migrador y correlador)'
-  "${COMPOSE[@]}" --profile tools build wazuh.dashboard api migrator correlator
+  log 'construyendo imágenes (dashboard B89, API, migrador, correlador e informes)'
+  "${COMPOSE[@]}" --profile tools build wazuh.dashboard api migrator correlator reports
 fi
 log 'arrancando Wazuh y PostgreSQL'
 "${COMPOSE[@]}" up -d wazuh.indexer wazuh.manager postgres --wait
@@ -344,6 +448,10 @@ log 'instalando localfile y reglas AWS en Wazuh'
 B89_RESTART=true bash "$SRC/wazuh/aws-events/install-aws-events.sh"
 log 'arrancando receptor AWS después de preparar el localfile'
 "${COMPOSE[@]}" up -d --wait aws-events
+# Cloudflare Logpush: spool y secreto antes del contenedor (si no, Docker montaría un directorio).
+bash "$SRC/wazuh/provider-ingestion/cloudflare/prepare-logpush-receiver.sh"
+log 'arrancando receptor de Cloudflare Logpush'
+"${COMPOSE[@]}" up -d --force-recreate --wait cloudflare-logpush
 
 log 'roles de base de datos'
 # Las contraseñas viajan por variables de entorno del exec (\getenv), no por argumentos.
@@ -365,8 +473,15 @@ INDEXER_ADMIN_PASSWORD="$INDEXER_ADMIN_PASSWORD" bash "$SRC/infra/aws-poweruser/
 if [[ ${SKIP_API_BUILD:-0} != 1 ]]; then
   log 'preparando secretos del correlador privado'
   bash "$SRC/infra/aws-poweruser/scripts/bootstrap-correlator.sh"
+  log 'preparando el token del servicio de informes de Bunny'
+  bash "$SRC/infra/aws-poweruser/scripts/bootstrap-reports.sh"
 else
-  log 'SKIP_API_BUILD=1: correlador omitido para conservar el contrato API desplegado'
+  log 'SKIP_API_BUILD=1: correlador e informes omitidos para conservar el contrato API desplegado'
+fi
+# Informes de Bunny: el servicio debe estar sano antes de recrear el API que lo consume.
+if [[ ${SKIP_API_BUILD:-0} != 1 ]]; then
+  log 'arrancando el servicio de informes de Bunny'
+  "${COMPOSE[@]}" up -d --wait reports
 fi
 "${COMPOSE[@]}" up -d --force-recreate wazuh-gateway
 

@@ -13,6 +13,10 @@ networks:
   correlator-internal:
     name: b89-correlator-internal
     internal: true
+  # Servicio de informes de Bunny: solo el API le llega; sin salida a Internet.
+  reports-internal:
+    name: b89-reports-internal
+    internal: true
 
 services:
   wazuh.manager:
@@ -131,8 +135,11 @@ services:
     volumes:
       - /opt/b89/pki/ca.pem:/etc/b89-local/ca.pem:ro
     networks:
-      - default
-      - correlator-internal
+      # Reserve a distinct address so API recreation cannot take the edge proxy's .11.
+      default:
+        ipv4_address: 172.30.89.15
+      correlator-internal: {}
+      reports-internal: {}
     depends_on:
       postgres:
         condition: service_healthy
@@ -212,6 +219,45 @@ services:
       options: { max-size: 10m, max-file: '3' }
     restart: unless-stopped
 
+  # Informes de Bunny (PDF/XLSX/CSV): POST /render con bearer B89_REPORTS_TOKEN. Solo en la red
+  # interna compartida con el API, sin puertos publicados. El token vive en secrets/reports.env
+  # (0600, scripts/bootstrap-reports.sh) y es el mismo que usa el API (secrets/api.env).
+  reports:
+    image: b89/reports:local
+    build:
+      context: /opt/b89/src/services/b89-reports
+      target: runtime
+    env_file:
+      - /opt/b89/secrets/reports.env
+    networks:
+      - reports-internal
+    user: '10089:10089'
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    mem_limit: 1g
+    cpus: 1.00
+    pids_limit: 128
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=3).status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+    restart: unless-stopped
+
   # Receptor del webhook SNS (monitoreo de la cuenta AWS sin IAM; wazuh/aws-events/README.md).
   # Sin puerto publicado: solo el edge le llega por /hooks/aws-sns. Escribe el JSONL dentro del
   # volumen de logs del manager (b89-collectors/aws), que Wazuh lee como <localfile log_format="json">.
@@ -236,6 +282,44 @@ services:
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+    restart: unless-stopped
+
+  # Receptor de Cloudflare Logpush (destino HTTP; wazuh/provider-ingestion/cloudflare/receiver).
+  # Sin puerto publicado: solo el edge le llega por /hooks/cloudflare-logpush/. Publica cada lote
+  # en el spool del host; el consumidor b89-collector-cloudflare-logpush (systemd) lo lleva a Wazuh.
+  # El spool y el secreto los prepara prepare-logpush-receiver.sh antes de arrancarlo.
+  cloudflare-logpush:
+    image: node:24.21.0-trixie-slim
+    user: '1000:1000'
+    working_dir: /app
+    command: ['node', '/app/logpush-receiver.mjs']
+    environment:
+      B89_LOGPUSH_TOKEN_FILE: /run/secrets/logpush-token
+      B89_LOGPUSH_SPOOL: /spool
+      NODE_ENV: production
+    volumes:
+      - /opt/b89/src/wazuh/provider-ingestion/cloudflare/receiver/logpush-receiver.mjs:/app/logpush-receiver.mjs:ro
+      - /opt/b89/secrets/collectors/cloudflare-logpush-token:/run/secrets/logpush-token:ro
+      - /opt/b89/collectors/spool/cloudflare-logpush:/spool
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 256m
     pids_limit: 64
     healthcheck:
       test:

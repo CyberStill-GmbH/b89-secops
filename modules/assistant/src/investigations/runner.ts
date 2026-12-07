@@ -56,6 +56,7 @@ import {
 import { estimateMicroUsd, worstCaseMicroUsd, type RateCard } from './rate-card.js';
 import { buildRunReport } from './reports.js';
 import {
+  ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD,
   DEFAULT_ANALYST_SETTINGS,
   type AnalystSettings,
   type AnalystSettingsStore,
@@ -78,6 +79,22 @@ import type {
 
 /** Tope duro: una sola llamada al modelo por run. */
 export const MAX_MODEL_CALLS_PER_RUN = 1;
+
+/**
+ * Estado final de un expediente sin modelo: si la valoración por reglas concluye «probable
+ * verdadero positivo», no se da por terminado en silencio: pasa a revisión humana.
+ */
+export function deterministicStatus(
+  status: 'completed' | 'requires_review' | 'partial',
+  result: InvestigationResult,
+): 'completed' | 'requires_review' | 'partial' {
+  // Solo con una señal de riesgo o urgencia (un hallazgo real de baja urgencia no molesta a nadie).
+  return status === 'completed' &&
+    result.verdict === 'likely_true_positive' &&
+    result.deterministic.reasons.includes('RULE_ASSESSMENT_RISK')
+    ? 'requires_review'
+    : status;
+}
 
 export interface InvestigationRunnerLimits {
   readonly leaseMs: number;
@@ -480,8 +497,6 @@ export class InvestigationRunner {
       : undefined;
     context.settings = settings;
     const base = this.options.limits;
-    // El prefijo solo lo crea la API tras verificar permiso admin, step-up y exceso estimado.
-    // Se persiste dentro de la clave idempotente para que sobreviva a reinicios sin una migración.
     const explicitBudgetOverride =
       job.trigger === 'user' &&
       job.source === 'manual' &&
@@ -493,14 +508,18 @@ export class InvestigationRunner {
     const limits: InvestigationRunnerLimits = settings
       ? {
           ...base,
-          dailyCeilingMicroUsd:
-            !settings.enabled ||
-            base.dailyCeilingMicroUsd === null ||
-            settings.budget.dailyCeilingMicroUsd === null
-              ? null
-              : explicitBudgetOverride
-                ? null
-                : Math.min(base.dailyCeilingMicroUsd, settings.budget.dailyCeilingMicroUsd),
+          dailyCeilingMicroUsd: (() => {
+            if (!settings.enabled || settings.budget.dailyCeilingMicroUsd === null) return null;
+            // A manual, administrator-requested budget override runs without the daily ceiling.
+            if (explicitBudgetOverride) return null;
+            const standard =
+              base.dailyCeilingMicroUsd === null
+                ? settings.budget.dailyCeilingMicroUsd
+                : Math.min(base.dailyCeilingMicroUsd, settings.budget.dailyCeilingMicroUsd);
+            return settings.budget.overBudgetEnabled
+              ? standard + ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD
+              : standard;
+          })(),
           maxOutputTokens: Math.min(base.maxOutputTokens, settings.budget.maxOutputTokens),
         }
       : base;
@@ -574,16 +593,6 @@ export class InvestigationRunner {
       fingerprint,
       estimatedInputTokens: null,
       packTruncated: false,
-      sources: bundle.sourceHealth.slice(0, 12).map((source) => ({
-        id: source.id.slice(0, 64),
-        label: source.label.slice(0, 120),
-        state: source.state.slice(0, 24),
-        fresh: source.fresh === true,
-        ...(source.verdict ? { verdict: source.verdict.slice(0, 16) } : {}),
-        ...(source.reasons
-          ? { reasons: source.reasons.slice(0, 6).map((code) => code.slice(0, 40)) }
-          : {}),
-      })),
       ...(bundle.context?.ipReputation && bundle.context.ipReputation.length > 0
         ? { ipReputation: bundle.context.ipReputation.slice(0, 5) }
         : {}),
@@ -627,20 +636,23 @@ export class InvestigationRunner {
         readonly errorCode?: string;
         readonly reasons?: readonly string[];
       } = {},
-    ): Promise<void> =>
-      this.finish(context, {
-        status: extra.status ?? decision.status,
-        result: caseFile([...(extra.reasons ?? []), reason]),
+    ): Promise<void> => {
+      const result = caseFile([...(extra.reasons ?? []), reason]);
+      return this.finish(context, {
+        status: extra.status ?? deterministicStatus(decision.status, result),
+        result,
         inference: extra.inference ?? 'none',
         evidence,
         ...(extra.errorCode === undefined ? {} : { errorCode: extra.errorCode }),
       });
+    };
 
     if (decision.decision === 'deterministic' || decision.tier === undefined) {
       await this.note(context, 'model', 'skipped', { reason: decision.reasons[0] ?? 'POLICY' });
+      const result = caseFile();
       return this.finish(context, {
-        status: decision.status,
-        result: caseFile(),
+        status: deterministicStatus(decision.status, result),
+        result,
         inference: 'none',
         evidence,
       });
@@ -695,7 +707,8 @@ export class InvestigationRunner {
         (prior.status === 'completed' || prior.status === 'partial');
       await skip(reusable ? 'REUSED_PRIOR_RESULT' : 'PRIOR_INFERENCE_SETTLED');
       if (!reusable || !prior.result) return fallback('PRIOR_INFERENCE_SETTLED');
-      const partial = decision.partial || pack.truncated || prior.status === 'partial';
+      // Sampling the pack for the model is not missing evidence (EVIDENCE_SAMPLED_FOR_MODEL, 2026-11-15).
+      const partial = decision.partial || prior.status === 'partial';
       return this.finish(context, {
         status: partial ? 'partial' : 'completed',
         result: {
@@ -881,8 +894,10 @@ export class InvestigationRunner {
     });
     const result: InvestigationResult = {
       summary: restore(output.summary),
-      verdict: decision.partial || pack.truncated ? 'inconclusive' : output.verdict,
-      confidence: decision.partial || pack.truncated ? 'low' : output.confidence,
+      // Solo la evidencia faltante degrada el veredicto. Que el modelo vea una muestra (con los
+      // agregados completos de `eventSummary`) no es evidencia faltante: queda como razón.
+      verdict: decision.partial ? 'inconclusive' : output.verdict,
+      confidence: decision.partial ? 'low' : output.confidence,
       recommendedPriority: output.recommendedPriority,
       facts: output.facts.map(statement),
       inferences: output.inferences.map(statement),
@@ -897,16 +912,13 @@ export class InvestigationRunner {
         reasons: [
           ...decision.reasons,
           ...routing,
+          ...(pack.truncated ? ['EVIDENCE_SAMPLED_FOR_MODEL'] : []),
           ...(output.verified ? [] : ['UNVERIFIED_OUTPUT']),
         ],
       },
     };
     return this.finish(context, {
-      status: !output.verified
-        ? 'requires_review'
-        : decision.partial || pack.truncated
-          ? 'partial'
-          : 'completed',
+      status: !output.verified ? 'requires_review' : decision.partial ? 'partial' : 'completed',
       result,
       inference: tier,
       evidence,

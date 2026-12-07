@@ -193,7 +193,7 @@ export function settings(overrides: Partial<AnalystSettings> = {}): AnalystSetti
   return {
     ...DEFAULT_ANALYST_SETTINGS,
     enabled: true,
-    budget: { dailyCeilingMicroUsd: 5_000_000, maxOutputTokens: 1_200, advancedTierEnabled: true },
+    budget: { dailyCeilingMicroUsd: 5_000_000, overBudgetEnabled: false, maxOutputTokens: 1_200, advancedTierEnabled: true },
     ...overrides,
   };
 }

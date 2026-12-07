@@ -58,6 +58,10 @@ func (r *Runner) BuildReport(from, to time.Time, top int, redact bool) Report {
 		}
 		list = append(list, c)
 	}
+	// The report lists candidates only; their linked B89 alert IDs stay out of it.
+	for j := range list {
+		list[j].B89AlertIDs = nil
+	}
 	wItems, wGroups, wRed := r.Eng.GroupStats()
 	topEntities := r.Eng.Top(top, "", to)
 	if redact {

@@ -67,12 +67,27 @@ export const CAPABILITIES = [
    * cola de alertas: solo administración de plataforma, con sesión reciente (step-up).
    */
   'investigations.configure',
-  /** Administrar reglas Ferrispector y fingerprints; solo administración de plataforma. */
+  /** Consultar la política DLP y el estado de los equipos Ferrispector. */
   'dlp.read',
+  /** Administrar reglas Ferrispector, fingerprints y equipos; solo administración de plataforma. */
   'dlp.configure',
-  /** Consultar y retirar bloqueos temporales de IP creados por el SOAR de Cloudflare. */
+  /** Ver la lista blanca de la API de pagos (clientes, proveedores e IPs autorizadas). */
+  'allowlist.read',
+  /** Agregar o cambiar clientes e IPs de la lista blanca; solo administración de plataforma. */
+  'allowlist.manage',
+  /** Ver las IPs bloqueadas por las acciones SOAR de Cloudflare. */
   'cloudflare.block.read',
+  /** Retirar un bloqueo SOAR de Cloudflare; solo administración de plataforma. */
   'cloudflare.block.manage',
+  /** Aprendizaje SOC · etapa D: ver patrones de FP, su evidencia y sus bloqueos de preparación. */
+  'learning.read',
+  /**
+   * Firmar, rechazar o revocar patrones de FP. Además de la capability, la persona debe estar en
+   * la lista de aprobadores designados (`B89_SOC_LEARNING_APPROVERS`): se otorga por persona.
+   */
+  'learning.patterns.approve',
+  /** Etapa E: resolver revisiones del motor (muestras, propuestas en dry-run) y revertir autocierres. */
+  'learning.reviews.resolve',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -109,6 +124,10 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'investigations.read',
     'investigations.run',
     'dlp.read',
+    'allowlist.read',
+    'cloudflare.block.read',
+    'learning.read',
+    'learning.reviews.resolve',
   ],
   'b89.soc.lead': [
     'events.read',
@@ -128,7 +147,11 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'audit.read',
     'investigations.read',
     'investigations.run',
-    'dlp.read',
+    'allowlist.read',
+    'cloudflare.block.read',
+    'learning.read',
+    'learning.patterns.approve',
+    'learning.reviews.resolve',
   ],
   'b89.auditor': [
     'audit.read',
@@ -136,6 +159,7 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'audit.verify',
     'incidents.read',
     'sources.health.read',
+    'learning.read',
   ],
   // La solicitud del producto define al administrador de plataforma como el rol
   // operativo con acceso a todos los módulos actuales. El enforcement sigue siendo
@@ -172,7 +196,9 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     // así que no se autoconcede nada por esta vía).
     'investigations.configure',
     'dlp.read',
+    'allowlist.read',
     'dlp.configure',
+    'allowlist.manage',
     'cloudflare.block.read',
     'cloudflare.block.manage',
   ],
@@ -201,7 +227,9 @@ const SCOPE_CAPABILITIES: Readonly<Record<Scope, readonly Capability[]>> = Objec
     'sessions.read',
     'investigations.read',
     'dlp.read',
+    'allowlist.read',
     'cloudflare.block.read',
+    'learning.read',
   ],
   'soc.write': [
     'alerts.triage',
@@ -219,7 +247,10 @@ const SCOPE_CAPABILITIES: Readonly<Record<Scope, readonly Capability[]>> = Objec
     'investigations.run',
     'investigations.configure',
     'dlp.configure',
+    'allowlist.manage',
     'cloudflare.block.manage',
+    'learning.patterns.approve',
+    'learning.reviews.resolve',
   ],
   'audit.read': ['audit.read', 'audit.read_sensitive', 'audit.verify'],
 });

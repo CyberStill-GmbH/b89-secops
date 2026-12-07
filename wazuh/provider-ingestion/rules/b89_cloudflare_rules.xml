@@ -1,8 +1,17 @@
 <!--
   B89 · Cloudflare (wazuh/provider-ingestion/cloudflare/security.py). IDs reservados: 101500-101549.
-  Auditoría de cuenta (b89.event_type=audit) y eventos de seguridad de zona (firewall). Las reglas solo
-  detectan; la contención nocturna (101517/101520/101521) la ejecuta B89 Respond tras sus propios controles.
+  Auditoría de cuenta (b89.event_type=audit) y eventos de seguridad de zona (firewall). Monitor-only.
 -->
+<!-- ASN de hosting/nube/VPN comercial: una sesión humana del backoffice no debería salir de ellos. -->
+<var name="B89_CF_HOSTING_ASN">(?i)(datacamp|amazon|\baws\b|google[- ]cloud|hetzner|\bovh|digitalocean|m247|leaseweb|constant company|vultr|choopa|linode|contabo|tencent|alibaba|oracle|microsoft|cdn77|packethub|g-core|gcore|ipxo|hostinger|scaleway|zenlayer|tefincom|nord|proton|mullvad|surfshark|express ?vpn|private internet|clouvider|datapacket|hostroyale|colocrossing|psychz|quadranet|buyvm|frantech|servers\.com|ionos|hostpapa|unified layer|bluehost|godaddy)</var>
+<!-- Wazuh 4.14 prueba las reglas hermanas por NIVEL descendente, no por orden del archivo, y un evento solo
+     cuenta para if_matched_* según su regla FINAL. Las exclusiones van explícitas (negate/listas) y las
+     correlaciones cuentan grupos (b89_cf_enforced). Un evento cuya regla final es de nivel 0 no se registra
+     para ninguna correlación: las fuentes contadas (101518, 101520, 101527) son de nivel 1, que sigue por
+     debajo del umbral de alerta. Detalle: docs/detection-engineering/14 y 16. -->
+<!-- Con <var> en el archivo, Wazuh sustituye variables en todo el XML: un ancla "$" seguida de ")" o "|"
+     se lee como variable y analysisd no carga el archivo. Usar \z para el final de cadena. -->
+
 <group name="b89_provider,cloudflare,">
   <rule id="101500" level="0">
     <decoded_as>json</decoded_as>
@@ -63,7 +72,7 @@
     <if_sid>101501</if_sid>
     <field name="cloudflare.audit.result">^true$</field>
     <field name="cloudflare.audit.action" type="pcre2" negate="yes">(?i)^(get|list|read|view|search)$</field>
-    <field name="cloudflare.audit.resource_type" type="pcre2">(?i)(token|member|api.?key|role|two.?factor|sso|organization|^user$|^account$)</field>
+    <field name="cloudflare.audit.resource_type" type="pcre2">(?i)(token|member|api.?key|role|two.?factor|sso|organization|^user\z|^account\z)</field>
     <description>B89 Cloudflare: cambio de identidad/credenciales ($(cloudflare.audit.action) $(cloudflare.audit.resource_type)) por $(cloudflare.audit.actor_email).</description>
     <options>no_full_log</options>
     <mitre><id>T1098</id></mitre>
@@ -81,28 +90,12 @@
     <group>b89_audit,b89_impact,</group>
   </rule>
 
-  <!-- Eventos de seguridad de zona (WAF, reglas personalizadas, rate limiting, bots).
-
-       Tres comportamientos de analysisd (Wazuh 4.14, verificados con wazuh-logtest) fijan este diseño:
-       1. Entre hermanos gana el primero que coincide y se prueban por NIVEL DESCENDENTE, no por orden del
-          archivo. Ninguna regla de esta sección depende de ese orden: las ramas se excluyen por acción.
-       2. Un evento solo cuenta para if_matched_sid/if_matched_group si su regla FINAL tiene ese SID o
-          grupo. Por eso b89_cf_enforced marca todo evento aplicado (101510, 101518, 101519, 101517,
-          101520) y 101513/101740 cuentan por grupo: un bloqueo de SQLi o de /.env sigue contando.
-       3. Una regla con varios padres en if_sid se registra una vez por padre en las listas de
-          if_matched_group y su evento cuenta doble (ignorando same_field). Toda regla que pertenezca a
-          un grupo contado tiene un único padre.
-       4. Las reglas que alimentan un if_matched_group se enlazan al CARGAR la regla correlacionadora: solo
-          cuentan las definidas antes que ella. 101513 va al final para contar también a 101517/101520.
-       5. Al disparar, una correlación marca los eventos con su nivel y otra correlación de nivel MENOR o
-          igual deja de contarlos. Los disparadores tienen nivel 7, por debajo de 101740 (8) y 101513 (10).
-       6. Con tres <list> en una misma regla, una se ignora (con dos funciona). Los escáneres autorizados
-          se excluyen en los candidatos; los disparadores solo consultan no-auto-block y admin-ips. -->
+  <!-- Eventos de seguridad de zona (WAF, reglas personalizadas, rate limiting, bots) -->
   <rule id="101510" level="3">
     <if_sid>101500</if_sid>
     <field name="b89.event_type">^firewall$</field>
     <field name="cloudflare.firewall.action" type="pcre2">(?i)^(block|drop|challenge|managed_challenge|jschallenge|js_challenge|challenge_failed|connection_close)$</field>
-    <description>B89 Cloudflare: $(cloudflare.firewall.action) de $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host) ($(cloudflare.firewall.source)).</description>
+    <description>Cloudflare $(cloudflare.firewall.action): solicitud a $(cloudflare.firewall.host)$(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip). Causa registrada: $(cloudflare.firewall.rule_description) ($(cloudflare.firewall.source), regla $(cloudflare.firewall.rule_id)).</description>
     <options>no_full_log</options>
     <group>b89_waf,b89_cf_enforced,</group>
   </rule>
@@ -111,7 +104,7 @@
     <if_sid>101500</if_sid>
     <field name="b89.event_type">^firewall$</field>
     <field name="cloudflare.firewall.action">^log$</field>
-    <description>B89 Cloudflare: regla $(cloudflare.firewall.rule_id) coincidió solo en modo log para $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host).</description>
+    <description>Cloudflare detectó una solicitud sospechosa pero solo la registró; pudo llegar a la aplicación: $(cloudflare.firewall.host)$(cloudflare.firewall.path), origen $(cloudflare.firewall.client_ip). Motivo: $(cloudflare.firewall.rule_description) (regla $(cloudflare.firewall.rule_id)).</description>
     <options>no_full_log</options>
     <group>b89_waf,</group>
   </rule>
@@ -133,114 +126,401 @@
     <group>b89_logpush,</group>
   </rule>
 
-  <!-- ===== Contención nocturna (B14, docs/detection-engineering/14) =====
-       Candidatos: ruta sensible o firma WAF de inyección/explotación. Wazuh no aplica horario: la ventana
-       20:00-08:00 America/Lima, la frescura, las exclusiones duraderas y el lease los decide B89 Respond.
-       Disparadores (grupo b89_cf_night_containment): 101517, 101520 y 101521. Son la misma detección
-       (3 candidatos de una IP en 15 min) partida por rama para no romper los conteos (puntos 2 y 3).
-       Sin ignore: en Wazuh el ignore silencia la regla para TODAS las IPs y dejaría sin contener a un
-       segundo atacante simultáneo. La deduplicación por IP la hace el lease de B89 Respond.
-       Nivel 7 (punto 5): a nivel 12 anulaban 101513 para todo atacante con firmas SQLi/XSS. B89 Respond recibe estas
-       alertas por el grupo b89_cf_night_containment, no por nivel (y Teams no recibe una tarjeta cada
-       tres eventos). -->
-
-  <!-- Rama no aplicada: el WAF solo registró (log) o dejó pasar (allow/skip/bypass) la petición, que llegó
-       al origen. Nivel 6 (más que el bloqueado y que 101511) para que 101511 no tome un evento candidato. -->
-  <rule id="101515" level="6">
+  <!-- HTTP (Logpush http_requests o traffic.py): cada petición entra a nivel 0 (sin alerta); alertan los patrones. -->
+  <rule id="101515" level="0">
     <if_sid>101500</if_sid>
-    <field name="b89.event_type">^firewall$</field>
-    <field name="cloudflare.firewall.action" type="pcre2" negate="yes">(?i)^(block|drop|challenge|managed_challenge|jschallenge|js_challenge|challenge_failed|connection_close)$</field>
-    <field name="cloudflare.firewall.path" type="pcre2">(?i)^/(?:\.env(?:\.|/|$)|\.git(?:/|$)|\.svn(?:/|$)|\.aws(?:/|$)|\.ssh(?:/|$)|wp-(?:login\.php|admin|config\.php|content|includes)(?:/|$)|xmlrpc\.php(?:$|\?)|(?:phpmyadmin|pma|adminer)(?:/|$)|actuator(?:/|$)|server-status(?:/|$)|vendor/phpunit(?:/|$)|cgi-bin(?:/|$)|(?:owa|ecp)(?:/|$)|manager/html(?:/|$)|\.vscode(?:/|$)|(?:backup|dump)\.sql(?:$|\?))</field>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
-    <description>B89 Cloudflare: sondeo de ruta sensible $(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host) (acción $(cloudflare.firewall.action), no bloqueado).</description>
+    <field name="b89.event_type">^http$</field>
+    <description>B89 Cloudflare: petición HTTP $(cloudflare.http.method) $(cloudflare.http.host)$(cloudflare.http.path) → $(cloudflare.http.status).</description>
+    <options>no_full_log</options>
+    <group>b89_http,</group>
+  </rule>
+
+  <rule id="101518" level="1">
+    <if_sid>101515</if_sid>
+    <field name="b89.source">^logpush$</field>
+    <field name="cloudflare.http.status" type="pcre2">^4\d\d$</field>
+    <description>B89 Cloudflare: respuesta 4xx a $(cloudflare.http.client_ip).</description>
+    <options>no_full_log</options>
+    <group>b89_http,</group>
+  </rule>
+
+  <rule id="101520" level="1">
+    <if_sid>101515</if_sid>
+    <field name="b89.source">^logpush$</field>
+    <field name="cloudflare.http.status" type="pcre2">^5\d\d$</field>
+    <description>B89 Cloudflare: error 5xx en $(cloudflare.http.host).</description>
+    <options>no_full_log</options>
+    <group>b89_http,</group>
+  </rule>
+
+  <!-- Backoffice de pagos (credenciales de empleados): acceso humano a /backoffice y /auth-service.
+       Ajuste de falsos positivos 2026-11-22 (docs/detection-engineering/16):
+       - Solo hosts del backoffice humano (prodv2-/stg-/uat-apipayments, *paymentsv2). apipayments.b89.io es la API de
+         integración de comercios (máquina a máquina, normalmente desde AWS/GCP) y ya no entra aquí.
+       - Ya no hay una alerta nivel 13 por cada petición: una sesión de 40 peticiones eran 40 alertas P1.
+         Alerta inmediata solo para lo que usa la credencial (login, refresh-token), escribe o exporta; el resto
+         se agrega por IP (101545).
+       - Preflight (OPTIONS/HEAD) no es uso de credencial. Staging/UAT desde nube es QA/CI: queda visible a nivel 3.
+       - Fuera de la lista de hosting: Akamai (iCloud Private Relay) y Google LLC (Google One VPN, Chrome IP
+         Protection): son relés de privacidad de dispositivos personales, no infraestructura del atacante.
+       Caso de referencia 17/11 (token robado SIN login: refresh + llamadas de staff desde Datacamp y AWS): lo
+       detectan 101531 (refresh) y 101545 (sesión sostenida); las escrituras de dinero, 101537. -->
+  <rule id="101530" level="0">
+    <if_sid>101515, 101518, 101520</if_sid>
+    <field name="cloudflare.http.host" type="pcre2">(?i)^(prodv2|stg|uat)-apipayments\.b89\.io\z|^(stg|uat)?paymentsv2\.b89\.io$</field>
+    <field name="cloudflare.http.path" type="pcre2">^/(backoffice|auth-service)/</field>
+    <description>B89 Cloudflare: backoffice de pagos $(cloudflare.http.method) $(cloudflare.http.path) desde $(cloudflare.http.client_ip) ($(cloudflare.http.status)).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_backoffice,</group>
+  </rule>
+
+  <rule id="101534" level="0">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.method" type="pcre2">^(OPTIONS|HEAD)$</field>
+    <description>B89 Cloudflare: verificación previa del navegador ($(cloudflare.http.method)) al backoffice; no usa credenciales.</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_backoffice,</group>
+  </rule>
+
+  <rule id="101536" level="3">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.host" type="pcre2">(?i)^(stg|uat)</field>
+    <field name="cloudflare.http.status" type="pcre2">^(2\d\d|304)$</field>
+    <field name="cloudflare.http.asn_name" type="pcre2">$B89_CF_HOSTING_ASN</field>
+    <description>B89 Cloudflare: backoffice de pruebas ($(cloudflare.http.host)) usado desde nube/VPN ($(cloudflare.http.asn_name)) IP $(cloudflare.http.client_ip). Habitual en QA/CI; sin alerta.</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_backoffice,</group>
+  </rule>
+
+  <rule id="101531" level="12">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.path" type="pcre2">^/auth-service/v1/(login|refresh-token)</field>
+    <field name="cloudflare.http.status" type="pcre2">^2\d\d$</field>
+    <field name="cloudflare.http.host" type="pcre2" negate="yes">(?i)^(stg|uat)</field>
+    <field name="cloudflare.http.asn_name" type="pcre2">$B89_CF_HOSTING_ASN</field>
+    <description>B89 Cloudflare: credencial del backoffice de pagos usada desde hosting/VPN ($(cloudflare.http.asn_name), $(cloudflare.http.country)) IP $(cloudflare.http.client_ip): $(cloudflare.http.path) correcto el $(cloudflare.http.datetime) UTC. Posible credencial o token robado.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1078</id><id>T1550.001</id></mitre>
+    <group>b89_http,b89_backoffice,b89_credential_misuse,</group>
+  </rule>
+
+  <rule id="101532" level="13">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.path" type="pcre2">(?i)/export</field>
+    <field name="cloudflare.http.status" type="pcre2">^2\d\d$</field>
+    <field name="cloudflare.http.host" type="pcre2" negate="yes">(?i)^(stg|uat)</field>
+    <field name="cloudflare.http.asn_name" type="pcre2">$B89_CF_HOSTING_ASN</field>
+    <description>B89 Cloudflare: exportación de datos del backoffice ($(cloudflare.http.path)) desde hosting/VPN en $(cloudflare.http.country), IP $(cloudflare.http.client_ip) ($(cloudflare.http.asn_name)) el $(cloudflare.http.datetime) UTC. Posible exfiltración.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1567</id><id>T1213</id></mitre>
+    <group>b89_http,b89_backoffice,b89_exfiltration,</group>
+  </rule>
+
+  <rule id="101537" level="13">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.method" type="pcre2">^(POST|PUT|PATCH|DELETE)$</field>
+    <field name="cloudflare.http.path" type="pcre2">^/backoffice/</field>
+    <field name="cloudflare.http.status" type="pcre2">^2\d\d$</field>
+    <field name="cloudflare.http.host" type="pcre2" negate="yes">(?i)^(stg|uat)</field>
+    <field name="cloudflare.http.asn_name" type="pcre2">$B89_CF_HOSTING_ASN</field>
+    <description>B89 Cloudflare: cambio en el backoffice de pagos ($(cloudflare.http.method) $(cloudflare.http.path)) desde hosting/VPN ($(cloudflare.http.asn_name), $(cloudflare.http.country)) IP $(cloudflare.http.client_ip) el $(cloudflare.http.datetime) UTC. Posible movimiento de dinero con credencial robada.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1078</id><id>T1565.001</id></mitre>
+    <group>b89_http,b89_backoffice,b89_credential_misuse,</group>
+  </rule>
+
+  <rule id="101538" level="3">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.status" type="pcre2">^(2\d\d|304)$</field>
+    <field name="cloudflare.http.asn_name" type="pcre2">$B89_CF_HOSTING_ASN</field>
+    <description>B89 Cloudflare: petición de backoffice desde hosting/VPN ($(cloudflare.http.asn_name)) IP $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.path). Señal; alerta si se sostiene (101545).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_backoffice,</group>
+  </rule>
+
+  <!-- Datos HTTP de GraphQL muestreados (~1 de cada 11): 5 registros en 30 min ≈ 50 peticiones reales. -->
+  <rule id="101545" level="12" frequency="5" timeframe="1800" ignore="900">
+    <if_matched_sid>101538</if_matched_sid>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <description>B89 Cloudflare: sesión sostenida en el backoffice de pagos desde hosting/VPN ($(cloudflare.http.asn_name), $(cloudflare.http.country)) IP $(cloudflare.http.client_ip): 5+ registros en 30 min. Posible token de sesión robado.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1550.001</id><id>T1078</id></mitre>
+    <group>b89_http,b89_backoffice,b89_credential_misuse,</group>
+  </rule>
+
+  <!-- Nivel 2: B89 opera en varios países (PE, UY, CO, EC, BR…): un login fuera de Perú es normal. Queda en el
+       índice de tráfico; el panel de análisis lo pondera con otras señales (hosting/VPN, sesión de personal). -->
+  <rule id="101533" level="2">
+    <if_sid>101530</if_sid>
+    <field name="cloudflare.http.method">^POST$</field>
+    <field name="cloudflare.http.path" type="pcre2">^/auth-service/v1/login$</field>
+    <field name="cloudflare.http.status" type="pcre2">^2\d\d$</field>
+    <field name="cloudflare.http.country" type="pcre2" negate="yes">^PE$</field>
+    <description>B89 Cloudflare: login correcto al backoffice de pagos desde $(cloudflare.http.country) IP $(cloudflare.http.client_ip) ($(cloudflare.http.asn_name)) el $(cloudflare.http.datetime) UTC.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1078</id></mitre>
+    <group>b89_http,b89_backoffice,b89_credential_misuse,</group>
+  </rule>
+
+  <!-- Nivel 2: un sondeo suelto de bot (/.env, /.git…) es ruido de Internet; queda en el índice de tráfico y lo
+       cuenta 101517 (escaneo). Con nivel 6 cada uno era una alerta P3: miles por hora (2026-11-18). -->
+  <rule id="101516" level="2">
+    <if_sid>101515, 101518, 101520</if_sid>
+    <field name="cloudflare.http.path" type="pcre2">(?i)(/\.env|/\.git/|/\.aws/|/\.ssh/|wp-login\.php|xmlrpc\.php|/phpmyadmin|/etc/passwd|\.\./|%2e%2e%2f|/actuator|/server-status|/cgi-bin/|/\.DS_Store|/config\.json|/backup|\.sql\z|\.bak\z)</field>
+    <description>B89 Cloudflare: sondeo de ruta sensible $(cloudflare.http.path) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host) ($(cloudflare.http.status)).</description>
     <options>no_full_log</options>
     <mitre><id>T1595.003</id></mitre>
-    <group>b89_waf,b89_cf_auto_block_candidate,b89_recon,</group>
+    <group>b89_http,b89_web_probe,</group>
   </rule>
 
-  <rule id="101516" level="6">
-    <if_sid>101500</if_sid>
-    <field name="b89.event_type">^firewall$</field>
-    <field name="cloudflare.firewall.action" type="pcre2" negate="yes">(?i)^(block|drop|challenge|managed_challenge|jschallenge|js_challenge|challenge_failed|connection_close)$</field>
-    <field name="cloudflare.firewall.rule_description" type="pcre2">(?i)(sql.?injection|sqli|cross.?site.?scripting|\bxss\b|remote.?code|\brce\b|command.?injection|path.?traversal|local.?file|\blfi\b|\brfi\b|exploit|malicious.?payload)</field>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
-    <description>B89 Cloudflare: regla WAF de ataque $(cloudflare.firewall.rule_description) desde $(cloudflare.firewall.client_ip) hacia $(cloudflare.firewall.path) (acción $(cloudflare.firewall.action), no bloqueado).</description>
-    <options>no_full_log</options>
-    <mitre><id>T1190</id><id>T1595</id></mitre>
-    <group>b89_waf,b89_cf_auto_block_candidate,b89_attack,</group>
-  </rule>
-
-  <!-- Rama aplicada (hijos de 101510): el WAF ya bloqueó o desafió. Los escáneres autorizados siguen en
-       101743 (nivel 2) y no cuentan como candidatos. -->
-  <rule id="101518" level="4">
-    <if_sid>101510</if_sid>
-    <field name="cloudflare.firewall.path" type="pcre2">(?i)^/(?:\.env(?:\.|/|$)|\.git(?:/|$)|\.svn(?:/|$)|\.aws(?:/|$)|\.ssh(?:/|$)|wp-(?:login\.php|admin|config\.php|content|includes)(?:/|$)|xmlrpc\.php(?:$|\?)|(?:phpmyadmin|pma|adminer)(?:/|$)|actuator(?:/|$)|server-status(?:/|$)|vendor/phpunit(?:/|$)|cgi-bin(?:/|$)|(?:owa|ecp)(?:/|$)|manager/html(?:/|$)|\.vscode(?:/|$)|(?:backup|dump)\.sql(?:$|\?))</field>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
-    <description>B89 Cloudflare: sondeo de ruta sensible $(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host); el WAF aplicó $(cloudflare.firewall.action).</description>
+  <rule id="101517" level="10" frequency="15" timeframe="120">
+    <if_matched_sid>101516</if_matched_sid>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <field name="b89.source">^logpush$</field>
+    <description>B89 Cloudflare: escaneo de rutas sensibles desde $(cloudflare.http.client_ip): 15+ sondeos en 2 min.</description>
     <options>no_full_log</options>
     <mitre><id>T1595.003</id></mitre>
-    <group>b89_waf,b89_cf_enforced,b89_cf_auto_block_candidate,b89_recon,</group>
+    <group>b89_http,b89_web_probe,b89_attack,</group>
   </rule>
 
-  <rule id="101519" level="4">
+  <rule id="101519" level="8" frequency="60" timeframe="120">
+    <if_matched_sid>101518</if_matched_sid>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <description>B89 Cloudflare: 60+ respuestas 4xx para $(cloudflare.http.client_ip) en 2 min; enumeración o fuerza bruta.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1595</id></mitre>
+    <group>b89_http,b89_attack,</group>
+  </rule>
+
+  <rule id="101521" level="9" frequency="50" timeframe="300">
+    <if_matched_sid>101520</if_matched_sid>
+    <same_field>cloudflare.http.host</same_field>
+    <description>B89 Cloudflare: 50+ errores 5xx en $(cloudflare.http.host) en 5 min; origen caído o bajo carga.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1499</id></mitre>
+    <group>b89_http,b89_availability,</group>
+  </rule>
+
+  <rule id="101522" level="7">
+    <if_sid>101515, 101518, 101520</if_sid>
+    <field name="cloudflare.http.method" type="pcre2">^(TRACE|TRACK|CONNECT|PROPFIND|DEBUG)$</field>
+    <description>B89 Cloudflare: método HTTP anómalo $(cloudflare.http.method) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1595</id></mitre>
+    <group>b89_http,b89_web_probe,</group>
+  </rule>
+
+  <!-- DNS (Logpush dns_logs o traffic.py, DNS autoritativo de Cloudflare) -->
+  <rule id="101525" level="0">
+    <if_sid>101500</if_sid>
+    <field name="b89.event_type">^dns$</field>
+    <description>B89 Cloudflare: consulta DNS $(cloudflare.dns.query) tipo $(cloudflare.dns.query_type).</description>
+    <options>no_full_log</options>
+    <group>b89_dns,</group>
+  </rule>
+
+  <rule id="101526" level="8">
+    <if_sid>101525</if_sid>
+    <field name="cloudflare.dns.query_type" type="pcre2">^(252|251|AXFR|IXFR)$</field>
+    <description>B89 Cloudflare: intento de transferencia de zona ($(cloudflare.dns.query_type)) de $(cloudflare.dns.query) desde $(cloudflare.dns.client_ip).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1590.002</id></mitre>
+    <group>b89_dns,b89_recon,</group>
+  </rule>
+
+  <rule id="101527" level="1">
+    <if_sid>101525</if_sid>
+    <field name="b89.source">^logpush$</field>
+    <field name="cloudflare.dns.response_code" type="pcre2">^(3|NXDOMAIN)$</field>
+    <description>B89 Cloudflare: NXDOMAIN para $(cloudflare.dns.query).</description>
+    <options>no_full_log</options>
+    <group>b89_dns,</group>
+  </rule>
+
+  <rule id="101528" level="8" frequency="100" timeframe="120">
+    <if_matched_sid>101527</if_matched_sid>
+    <same_field>cloudflare.dns.client_ip</same_field>
+    <description>B89 Cloudflare: 100+ NXDOMAIN desde $(cloudflare.dns.client_ip) en 2 min; enumeración de subdominios.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1590.002</id></mitre>
+    <group>b89_dns,b89_recon,</group>
+  </rule>
+
+  <rule id="101539" level="8">
     <if_sid>101510</if_sid>
-    <field name="cloudflare.firewall.rule_description" type="pcre2">(?i)(sql.?injection|sqli|cross.?site.?scripting|\bxss\b|remote.?code|\brce\b|command.?injection|path.?traversal|local.?file|\blfi\b|\brfi\b|exploit|malicious.?payload)</field>
+    <field name="cloudflare.firewall.source" type="pcre2">(?i)^(?:firewallmanaged|waf)$</field>
+    <field name="cloudflare.firewall.rule_description" type="pcre2">(?i)(?:sqli|sql.?injection|\bxss\b|cross.?site.?scripting|html injection|command injection|remote code execution|\brce\b|file inclusion|directory traversal|path traversal|log4j|log4shell|\bjndi\b|\bssrf\b|template injection|\bssti\b|\bxxe\b|owasp.*(?:injection|xss)|(?:injection|xss).*owasp)</field>
     <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
-    <description>B89 Cloudflare: regla WAF de ataque $(cloudflare.firewall.rule_description) desde $(cloudflare.firewall.client_ip) hacia $(cloudflare.firewall.path); el WAF aplicó $(cloudflare.firewall.action).</description>
+    <description>Cloudflare bloqueó una solicitud con patrón de posible inyección web en $(cloudflare.firewall.host)$(cloudflare.firewall.path), desde $(cloudflare.firewall.client_ip). Firma: $(cloudflare.firewall.rule_description) (regla $(cloudflare.firewall.rule_id)).</description>
     <options>no_full_log</options>
-    <mitre><id>T1190</id><id>T1595</id></mitre>
-    <group>b89_waf,b89_cf_enforced,b89_cf_auto_block_candidate,b89_attack,</group>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_waf,b89_cf_enforced,b89_web_injection,b89_owasp_signal,b89_attack,</group>
   </rule>
 
-  <!-- Disparadores SOAR. El de la rama aplicada conserva b89_cf_enforced (punto 2) y por eso tiene un
-       solo padre (punto 3): uno para rutas (101517) y otro para firmas (101520). -->
-  <rule id="101517" level="7" frequency="3" timeframe="900">
-    <if_sid>101518</if_sid>
-    <if_matched_group>b89_cf_auto_block_candidate</if_matched_group>
-    <same_field>cloudflare.firewall.client_ip</same_field>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-cloudflare-no-auto-block</list>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-admin-ips</list>
-    <description>B89 Cloudflare: 3+ sondeos o intentos de ataque muestreados en 15 min desde $(cloudflare.firewall.client_ip) (último: $(cloudflare.firewall.action) $(cloudflare.firewall.path)); evaluar contención nocturna temporal.</description>
+  <rule id="101540" level="12">
+    <if_sid>101511</if_sid>
+    <field name="cloudflare.firewall.source" type="pcre2">(?i)^(?:firewallmanaged|waf)$</field>
+    <field name="cloudflare.firewall.rule_description" type="pcre2">(?i)(?:sqli|sql.?injection|\bxss\b|cross.?site.?scripting|html injection|command injection|remote code execution|\brce\b|file inclusion|directory traversal|path traversal|log4j|log4shell|\bjndi\b|\bssrf\b|template injection|\bssti\b|\bxxe\b|owasp.*(?:injection|xss)|(?:injection|xss).*owasp)</field>
+    <description>Cloudflare detectó un patrón de posible inyección web y lo dejó en modo registro; la solicitud pudo llegar a la aplicación. Revisar ahora: $(cloudflare.firewall.host)$(cloudflare.firewall.path), origen $(cloudflare.firewall.client_ip). Firma: $(cloudflare.firewall.rule_description) (regla $(cloudflare.firewall.rule_id)).</description>
     <options>no_full_log</options>
-    <mitre><id>T1190</id><id>T1595</id></mitre>
-    <group>b89_waf,b89_attack,b89_cf_enforced,b89_cf_night_containment,</group>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_waf,b89_web_injection,b89_owasp_signal,b89_attack,</group>
+  </rule>
+  <rule id="101541" level="8">
+    <if_sid>101510</if_sid>
+    <field name="cloudflare.firewall.source" type="pcre2">(?i)^(?:firewallmanaged|waf)$</field>
+    <field name="cloudflare.firewall.waf_signature_categories" type="pcre2">(?i)(?:sqli|sql.?injection|xss|cross.?site|rce|remote.?code|command.?injection|ssrf|xxe|lfi|rfi|traversal|ssti|template.?injection|cve-\d{4}-\d+)</field>
+    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>Cloudflare detuvo una solicitud con firma de ataque web ($(cloudflare.firewall.waf_signature_categories)). No llegó a la aplicación según la acción registrada. Sitio: $(cloudflare.firewall.host)$(cloudflare.firewall.path); origen: $(cloudflare.firewall.client_ip).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_waf,b89_cf_enforced,b89_web_attack,b89_owasp_signal,b89_attack,</group>
+  </rule>
+  <rule id="101542" level="12">
+    <if_sid>101511</if_sid>
+    <field name="cloudflare.firewall.source" type="pcre2">(?i)^(?:firewallmanaged|waf)$</field>
+    <field name="cloudflare.firewall.waf_signature_categories" type="pcre2">(?i)(?:sqli|sql.?injection|xss|cross.?site|rce|remote.?code|command.?injection|ssrf|xxe|lfi|rfi|traversal|ssti|template.?injection|cve-\d{4}-\d+)</field>
+    <description>Cloudflare registró una firma de ataque web ($(cloudflare.firewall.waf_signature_categories)) sin bloquearla; la solicitud pudo llegar a la aplicación. Revisar ahora: $(cloudflare.firewall.host)$(cloudflare.firewall.path), origen $(cloudflare.firewall.client_ip).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_waf,b89_web_attack,b89_owasp_signal,b89_attack,</group>
   </rule>
 
-  <rule id="101520" level="7" frequency="3" timeframe="900">
-    <if_sid>101519</if_sid>
-    <if_matched_group>b89_cf_auto_block_candidate</if_matched_group>
-    <same_field>cloudflare.firewall.client_ip</same_field>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-cloudflare-no-auto-block</list>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-admin-ips</list>
-    <description>B89 Cloudflare: 3+ sondeos o intentos de ataque muestreados en 15 min desde $(cloudflare.firewall.client_ip) (último: $(cloudflare.firewall.action) $(cloudflare.firewall.path)); evaluar contención nocturna temporal.</description>
-    <options>no_full_log</options>
-    <mitre><id>T1190</id><id>T1595</id></mitre>
-    <group>b89_waf,b89_attack,b89_cf_enforced,b89_cf_night_containment,</group>
-  </rule>
-
-  <!-- Rama no aplicada: no pertenece a b89_cf_enforced, así que puede tener dos padres. -->
-  <rule id="101521" level="7" frequency="3" timeframe="900">
-    <if_sid>101515, 101516</if_sid>
-    <if_matched_group>b89_cf_auto_block_candidate</if_matched_group>
-    <same_field>cloudflare.firewall.client_ip</same_field>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-cloudflare-no-auto-block</list>
-    <list field="cloudflare.firewall.client_ip" lookup="not_address_match_key">etc/lists/b89-admin-ips</list>
-    <description>B89 Cloudflare: 3+ sondeos o intentos de ataque muestreados en 15 min desde $(cloudflare.firewall.client_ip) (último: $(cloudflare.firewall.action) $(cloudflare.firewall.path)); evaluar contención nocturna temporal.</description>
-    <options>no_full_log</options>
-    <mitre><id>T1190</id><id>T1595</id></mitre>
-    <group>b89_waf,b89_attack,b89_cf_night_containment,</group>
-  </rule>
-
-  <!-- 20 eventos aplicados (bloqueo/desafío) de una IP en 5 min, incluidos los que terminaron en una
-       regla candidata o disparadora. Va AL FINAL a propósito (punto 4). Varios padres está bien aquí:
-       101513 no pertenece a ningún grupo contado. -->
+  <!-- 20 bloqueos/desafíos de una IP en 5 min, incluidos los que terminan en 101539/101541 (grupo
+       b89_cf_enforced). Va después de esas reglas: Wazuh enlaza las fuentes de un if_matched_group al
+       cargar la regla correlacionadora (docs/detection-engineering/14). -->
   <rule id="101513" level="10" frequency="20" timeframe="300">
-    <if_sid>101510, 101518, 101519</if_sid>
+    <if_sid>101510, 101539, 101541</if_sid>
     <if_matched_group>b89_cf_enforced</if_matched_group>
     <same_field>cloudflare.firewall.client_ip</same_field>
     <description>B89 Cloudflare: 20+ bloqueos/desafíos para $(cloudflare.firewall.client_ip) en 5 min; ataque sostenido contra el perímetro.</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id><id>T1595</id></mitre>
     <group>b89_waf,b89_attack,</group>
+  </rule>
+  <rule id="101543" level="10">
+    <if_sid>101512</if_sid>
+    <field name="cloudflare.firewall.source" type="pcre2">(?i)^(?:firewallmanaged|waf)$</field>
+    <field name="cloudflare.firewall.waf_signature_categories" type="pcre2">(?i)(?:sqli|sql.?injection|xss|cross.?site|rce|remote.?code|command.?injection|ssrf|xxe|lfi|rfi|traversal|ssti|template.?injection|cve-\d{4}-\d+)</field>
+    <description>Cloudflare observó una firma de ataque web ($(cloudflare.firewall.waf_signature_categories)); la acción fue $(cloudflare.firewall.action). Confirma si la solicitud alcanzó la aplicación. Sitio: $(cloudflare.firewall.host)$(cloudflare.firewall.path); origen: $(cloudflare.firewall.client_ip).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_waf,b89_web_attack,b89_owasp_signal,b89_attack,</group>
+  </rule>
+  <rule id="101544" level="8">
+    <if_sid>101512</if_sid>
+    <field name="cloudflare.firewall.waf_attack_score" type="pcre2">^(?:[1-9]|1[0-9]|20)$</field>
+    <description>Cloudflare clasificó esta solicitud como ataque probable (puntuación WAF $(cloudflare.firewall.waf_attack_score), escala 1–99); revisa $(cloudflare.firewall.host)$(cloudflare.firewall.path), acción $(cloudflare.firewall.action), origen $(cloudflare.firewall.client_ip).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_waf,b89_web_attack,b89_attack,</group>
+  </rule>
+  <!-- Lista blanca de la API de pagos (doc detection-engineering/17). El colector agrega
+       cloudflare.http.allowlist_verdict con la lista de la consola (Cloudflare → Lista blanca):
+       allowed | client_without_ip | outside | unknown | verified_bot. Sin archivo de lista no hay veredicto
+       ni alerta. Regla del dueño 2026-11-23: cliente con IPs desde otra IP = crítica; cliente sin IPs = sin
+       alerta.
+       Revisión 2 (2026-11-25, registro en detection-engineering/07): el colector agrega además
+       allowlist_effect (accepted | rejected | error | blocked | unknown) y allowlist_first (primera vez que se ve
+       la misma combinación veredicto/cliente/IP/tipo en la última hora; los registros históricos de
+       GraphQL nunca son «primera»). Solo la primera petición aceptada abre la alerta crítica; las
+       repeticiones y los sondeos rechazados quedan indexados (nivel 3) y la ráfaga de sondeos tiene su
+       propia regla (102025). Las condiciones de los hijos son excluyentes: no dependen del orden. -->
+  <rule id="101546" level="0">
+    <if_sid>101515</if_sid>
+    <field name="cloudflare.http.allowlist_verdict" type="pcre2">^(allowed|client_without_ip|outside|unknown|verified_bot)$</field>
+    <description>B89 Cloudflare: API de pagos, lista blanca: $(cloudflare.http.allowlist_verdict).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_allowlist,</group>
+  </rule>
+
+  <rule id="101547" level="13">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^outside$</field>
+    <field name="cloudflare.http.allowlist_first">^true$</field>
+    <field name="cloudflare.http.allowlist_effect" type="pcre2">^(accepted|error|unknown)$</field>
+    <description>B89 Cloudflare: el cliente $(cloudflare.http.allowlist_client) llamó a la API de pagos desde una IP que no es suya ($(cloudflare.http.client_ip)) y la API respondió $(cloudflare.http.status): $(cloudflare.http.method) $(cloudflare.http.path). Una alerta por cliente e IP por hora.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1078</id></mitre>
+    <group>b89_http,b89_allowlist,b89_attack,</group>
+  </rule>
+
+  <rule id="102020" level="8">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^outside$</field>
+    <field name="cloudflare.http.allowlist_first">^true$</field>
+    <field name="cloudflare.http.allowlist_effect" type="pcre2">^(rejected|blocked)$</field>
+    <description>B89 Cloudflare: intento con el identificador del cliente $(cloudflare.http.allowlist_client) desde una IP que no es suya ($(cloudflare.http.client_ip)); la API o Cloudflare lo rechazó ($(cloudflare.http.status)): $(cloudflare.http.method) $(cloudflare.http.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1078</id></mitre>
+    <group>b89_http,b89_allowlist,</group>
+  </rule>
+
+  <rule id="102021" level="3">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^outside$</field>
+    <field name="cloudflare.http.allowlist_first">^false$</field>
+    <description>B89 Cloudflare: repetición (ya alertada en la última hora) o registro histórico del cliente $(cloudflare.http.allowlist_client) desde la IP ajena $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.path) → $(cloudflare.http.status).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_allowlist,</group>
+  </rule>
+
+  <rule id="101548" level="12">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^unknown$</field>
+    <field name="cloudflare.http.allowlist_sensitive">^true$</field>
+    <field name="cloudflare.http.allowlist_first">^true$</field>
+    <field name="cloudflare.http.allowlist_effect" type="pcre2">^(accepted|error|unknown)$</field>
+    <description>B89 Cloudflare: login o pago aceptado ($(cloudflare.http.status)) en la API de pagos desde una IP fuera de la lista blanca ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path). Una alerta por IP por hora.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1078</id></mitre>
+    <group>b89_http,b89_allowlist,b89_attack,</group>
+  </rule>
+
+  <rule id="102022" level="3">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^unknown$</field>
+    <field name="cloudflare.http.allowlist_sensitive">^true$</field>
+    <field name="cloudflare.http.allowlist_first">^false$</field>
+    <field name="cloudflare.http.allowlist_effect" type="pcre2">^(accepted|error|unknown)$</field>
+    <description>B89 Cloudflare: repetición (ya alertada en la última hora) o registro histórico de login o pago desde la IP fuera de lista $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.path) → $(cloudflare.http.status).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_allowlist,</group>
+  </rule>
+
+  <rule id="102023" level="3">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^unknown$</field>
+    <field name="cloudflare.http.allowlist_sensitive">^true$</field>
+    <field name="cloudflare.http.allowlist_effect" type="pcre2">^(rejected|blocked)$</field>
+    <description>B89 Cloudflare: login o pago rechazado ($(cloudflare.http.status)) en la API de pagos para la IP fuera de lista $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.path).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_allowlist,b89_allowlist_rejected,</group>
+  </rule>
+
+  <rule id="101549" level="3">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^unknown$</field>
+    <field name="cloudflare.http.allowlist_sensitive">^false$</field>
+    <description>B89 Cloudflare: petición a la API de pagos desde una IP fuera de la lista blanca ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path) → $(cloudflare.http.status).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_allowlist,</group>
+  </rule>
+
+  <rule id="102024" level="3">
+    <if_sid>101546</if_sid>
+    <field name="cloudflare.http.allowlist_verdict">^verified_bot$</field>
+    <description>B89 Cloudflare: bot verificado por Cloudflare ($(cloudflare.http.verified_bot_category)) en la API de pagos desde $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.path) → $(cloudflare.http.status).</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_allowlist,</group>
+  </rule>
+
+  <rule id="102025" level="10" frequency="10" timeframe="300" ignore="1800">
+    <if_matched_sid>102023</if_matched_sid>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <description>B89 Cloudflare: 10+ logins o pagos rechazados en 5 min en la API de pagos desde la IP fuera de lista $(cloudflare.http.client_ip): fuerza bruta o sondeo dirigido.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1110</id></mitre>
+    <group>b89_http,b89_allowlist,b89_attack,</group>
   </rule>
 </group>

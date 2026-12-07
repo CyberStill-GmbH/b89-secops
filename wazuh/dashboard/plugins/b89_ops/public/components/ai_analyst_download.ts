@@ -1,15 +1,15 @@
 /* Copyright B89. SPDX-License-Identifier: Apache-2.0 */
 import { safeMarkdownFilename } from '../../common';
 
-const escape = (text: string) =>
-  text.replace(
-    /[&<>"']/g,
-    (char) =>
-      (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<
-        string,
-        string
-      >)[char] as string),
-  );
+const HTML_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+const escape = (text: string) => text.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
 
 /** Restricted report renderer: source text cannot inject HTML, scripts or remote resources. */
 export function analystReportHtml(filename: string, markdown: string, basePath = ''): string {

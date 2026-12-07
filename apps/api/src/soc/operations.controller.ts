@@ -296,26 +296,17 @@ export class OperationsController {
     );
     const sections: Record<string, { readonly status: HealthStatus }> = { summary };
 
-    // Salud multiseñal por fuente: solo si el despliegue la mide (sin ingesta no se agrega una
-    // sección que solo diría «sin dato»).
-    if (
-      actor.capabilities.has('sources.health.read') &&
-      monitor?.key.tenantId === actor.tenantId &&
-      this.runtime.sourceSignals
-    ) {
+    if (actor.capabilities.has('sources.health.read') && monitor?.key.tenantId === actor.tenantId && this.runtime.sourceSignals) {
       const signals = await this.runtime.sourceSignals.snapshot(at);
       if (signals.status !== 'not_configured') {
-        sections['sources'] = sourcesSection(
-          {
-            modelVersion: signals.modelVersion,
-            measuredAt: signals.measuredAt,
-            stale: signals.stale,
-            status: signals.status,
-            verdicts: signals.verdicts,
-            issues: sourceIssues(signals.verdicts).items,
-          },
-          at,
-        );
+        sections['sources'] = sourcesSection({
+          modelVersion: signals.modelVersion,
+          measuredAt: signals.measuredAt,
+          stale: signals.stale,
+          status: signals.status,
+          verdicts: signals.verdicts,
+          issues: sourceIssues(signals.verdicts).items,
+        }, at);
       }
     }
 

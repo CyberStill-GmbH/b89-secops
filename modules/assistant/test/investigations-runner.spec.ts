@@ -105,7 +105,7 @@ describe('runner · caminos felices', () => {
     expect(h.advanced.requests).toHaveLength(0);
     const request = h.economy.requests[0]!;
     expect(request).toMatchObject({ system: ANALYST_SYSTEM_PROMPT, tools: [], allowTools: false });
-    expect(request.maxTokens).toBeLessThanOrEqual(700);
+    expect(request.maxTokens).toBeLessThanOrEqual(2000);
     const done = await h.store.byId(TENANT, job.id);
     expect(done).toMatchObject({ status: 'completed', inference: 'economy' });
     expect(done?.result).toMatchObject({ verified: true, verdict: 'likely_true_positive' });
@@ -551,6 +551,7 @@ describe('ajustes del administrador gobiernan el runner', () => {
       settings({
         budget: {
           dailyCeilingMicroUsd: 5_000_000,
+          overBudgetEnabled: false,
           maxOutputTokens: 300,
           advancedTierEnabled: false,
         },
@@ -570,7 +571,7 @@ describe('ajustes del administrador gobiernan el runner', () => {
   it('techo de los ajustes más bajo que el despliegue: manda el más estricto', async () => {
     const { h, job } = await withSettings(
       settings({
-        budget: { dailyCeilingMicroUsd: 10, maxOutputTokens: 1_200, advancedTierEnabled: true },
+        budget: { dailyCeilingMicroUsd: 10, overBudgetEnabled: false, maxOutputTokens: 1_200, advancedTierEnabled: true },
       }),
     );
     expect(calls(h)).toBe(0);
@@ -593,22 +594,15 @@ describe('acciones sobre el SOC', () => {
     return { h, job, runner };
   }
 
-  it('autónomo: cierra el benigno determinista, adjunta el informe y avisa (en resumen)', async () => {
+  it('autónomo: cierra el benigno determinista y adjunta el informe, sin pedir revisión', async () => {
     const soc = new FakeSocActions();
     const { h, job, runner } = await benignRun(soc);
     await runner.runOnce();
     expect(calls(h)).toBe(0);
-    expect(soc.calls).toEqual(['close_benign', 'report', 'request_review']);
-    expect(soc.reviews[0]).toMatchObject({
-      reason: 'REVIEW_STATE_CHANGE_NOTICE',
-      urgency: 'digest',
-    });
+    expect(soc.calls).toEqual(['close_benign', 'report']);
+    expect(soc.reviews).toEqual([]);
     const actions = await h.store.actions(TENANT, job.id);
     expect(actions.every((action) => action.state === 'executed')).toBe(true);
-    expect(actions.find((action) => action.kind === 'request_review')?.ref).toEqual({
-      kind: 'notification',
-      id: 'notification-3',
-    });
     const done = await h.store.byId(TENANT, job.id);
     expect(done).toMatchObject({ status: 'completed', plannedStatus: null });
     expect((await h.store.events(TENANT, job.id)).some((event) => event.stage === 'acting')).toBe(
@@ -626,7 +620,7 @@ describe('acciones sobre el SOC', () => {
       state: 'failed',
       errorCode: 'ACTION_FAILED',
     });
-    expect(actions.find((action) => action.kind === 'request_review')?.state).toBe('executed');
+    expect(actions.find((action) => action.kind === 'report')?.state).toBe('executed');
     expect((await h.store.byId(TENANT, job.id))?.status).toBe('completed');
     expect(JSON.stringify(await h.store.events(TENANT, job.id))).not.toContain('secret data');
   });
@@ -648,7 +642,7 @@ describe('acciones sobre el SOC', () => {
     expect((await h.store.byId(TENANT, job.id))?.status).toBe('running');
     await runner.runOnce();
     expect(soc.calls.filter((name) => name === 'close_benign')).toHaveLength(1);
-    expect(soc.calls.filter((name) => name === 'request_review')).toHaveLength(1);
+    expect(soc.calls.filter((name) => name === 'request_review')).toHaveLength(0);
     expect(h.evidence.calls).toBe(1);
     expect(await h.store.byId(TENANT, job.id)).toMatchObject({ status: 'completed', attempt: 2 });
   });

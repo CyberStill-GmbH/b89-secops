@@ -74,11 +74,6 @@ func TestCorrelatorCatchingUpMarksEverySourceIncomplete(t *testing.T) {
 	_ = sources.Cursor{}
 }
 
-func TestCoverageIsCompleteWhenCollectorIsBehindButSilent(t *testing.T) {
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	return now
-}
-
 func TestDuplicateReadsAreCountedPerSource(t *testing.T) {
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	eventAt := now.Add(-30 * time.Second)

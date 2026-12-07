@@ -75,6 +75,26 @@ def test_sources_events_and_heartbeat_logic():
     assert "office365" not in found
 
 
+def test_collector_heartbeat_quiet_beyond_window_is_no_activity_not_alarm():
+    spec = {"sources": {
+        "cloudflare": {"mode": "heartbeat", "heartbeat": {"collector": "cloudflare"}, "max_silence_minutes": 20,
+                       "event_window_hours": 72, "query": {}},
+        "strict": {"mode": "heartbeat", "heartbeat": {"collector": "strict"}, "max_silence_minutes": 20,
+                   "event_window_hours": 72, "alert_on_quiet": True, "query": {}},
+    }}
+    last = {"cloudflare": NOW - timedelta(days=4), "strict": NOW - timedelta(days=4)}
+    beats = {"cloudflare": NOW - timedelta(minutes=2), "strict": NOW - timedelta(minutes=2)}
+    found = {f.source: f for f in mon.check_sources(spec, NOW, last, beats, {})}
+    # Collector healthy and the provider reported nothing: «sin actividad», not a silent source.
+    assert not found["cloudflare"].problem
+    assert "sin actividad nueva" in found["cloudflare"].summary
+    # Opt-in keeps the old behavior for a source that must never be quiet.
+    assert found["strict"].problem and "silenciosa" in found["strict"].summary
+    # A dead collector is still critical.
+    dead = {f.source: f for f in mon.check_sources(spec, NOW, last, {"cloudflare": NOW - timedelta(hours=2)}, {})}
+    assert dead["cloudflare"].problem and dead["cloudflare"].severity == "critical"
+
+
 def test_heartbeat_dead_is_critical():
     found = {f.source: f for f in mon.check_sources(SOURCES, NOW, {"snyk": NOW}, {"snyk": NOW - timedelta(hours=2)},
                                                      {"b89-aws-events-1": {"running": False, "health": "unhealthy"}})}
@@ -303,3 +323,47 @@ def test_run_once_dry_run_survives_failing_checks(tmp_path, monkeypatch):
     lines = (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()
     assert real["events"] == len(lines) > 0
     assert all(json.loads(l)["b89"]["vendor"] == "b89-platform" for l in lines)
+
+
+def test_source_status_carries_the_collector_scope(tmp_path):
+    state = tmp_path / "cloudflare.json"
+    state.write_text(json.dumps({"last_success": "2026-11-16T21:00:00Z", "scope": {"accounts": 1, "zones": [
+        {"id": "z1", "name": "b89.io"}, {"id": "z2", "name": "b89payments.com"}, {"id": "z3", "name": "b89payments.io"}]}}),
+        encoding="utf-8")
+    config = {"snapshot_minutes": 60,
+              "collectors": {"cloudflare": {"state_file": str(state)}},
+              "sources": {"cloudflare": {"mode": "heartbeat", "heartbeat": {"collector": "cloudflare"}, "query": {}}}}
+    findings = [mon.Finding("source_silent", "cloudflare", False, "ok", "info")]
+    events, _ = mon.source_snapshots(findings, config, {}, NOW)
+    health = events[0]["b89"]["health"]
+    assert health["scope_kind"] == "zones" and health["scope_count"] == 3
+    assert "b89payments.io" in health["scope_items"]
+    # Without collector state the snapshot still goes out, just without scope.
+    config["collectors"]["cloudflare"]["state_file"] = str(tmp_path / "missing.json")
+    events, _ = mon.source_snapshots(findings, config, {}, NOW)
+    assert "scope_count" not in events[0]["b89"]["health"]
+
+
+def test_learning_engine_dead_mans_switch():
+    fresh = (NOW - timedelta(minutes=1)).isoformat()
+    healthy = [["shadow", fresh, "0", "", "0", "0", "0"]]
+    found = {f.check: f for f in mon.check_learning_engine({}, NOW, lambda *a: healthy)}
+    assert not any(f.problem for f in found.values())
+    stale = [["shadow", (NOW - timedelta(minutes=9)).isoformat(), "4", (NOW - timedelta(minutes=40)).isoformat(), "12", "1", "0"]]
+    found = {f.check: f for f in mon.check_learning_engine({}, NOW, lambda *a: stale)}
+    assert found["learning_heartbeat"].problem and found["learning_heartbeat"].severity == "critical"
+    assert found["learning_backlog"].problem and found["learning_backlog"].severity == "critical"
+    assert found["learning_dead_letters"].severity == "critical"
+    assert found["learning_pattern_paused"].problem
+    never = [["shadow", "", "0", "", "0", "0", "0"]]
+    (_config, beat, *_rest) = mon.check_learning_engine({}, NOW, lambda *a: never)
+    assert beat.problem and "nunca" in beat.summary
+
+
+def test_learning_engine_off_or_absent():
+    assert mon.check_learning_engine({}, NOW, lambda *a: []) == []
+    assert mon.check_learning_engine({}, NOW, lambda *a: [["", "", "", "", "", "", ""]]) == []
+    (config,) = mon.check_learning_engine({}, NOW, lambda *a: [["off", "", "0", "", "0", "0", "1"]])
+    assert config.check == "learning_config_changed" and config.problem and config.severity == "warning"
+    (raised, *_rest) = mon.check_learning_engine({}, NOW, lambda *a: [["active", NOW.isoformat(), "0", "", "0", "0", "1"]])
+    assert raised.problem and raised.severity == "critical"

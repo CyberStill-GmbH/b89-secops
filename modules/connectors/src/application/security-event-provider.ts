@@ -22,7 +22,20 @@ export interface EventFilters {
   readonly severity?: readonly string[];
   readonly category?: readonly string[];
   readonly outcome?: string;
+  /** Entidades para consultas del analista; el proveedor valida y acota el filtro. */
+  readonly entities?: readonly EventEntityFilter[];
 }
+
+export interface EventEntityFilter {
+  readonly kind: 'user' | 'ip';
+  readonly value: string;
+}
+
+export const EVENT_ENTITY_FILTER_LIMITS = Object.freeze({
+  maxEntities: 10,
+  minChars: 3,
+  maxChars: 256,
+});
 
 export interface EventQuery {
   readonly filters?: EventFilters;
@@ -57,41 +70,6 @@ export interface StreamActivity {
   readonly stream: string;
   readonly count: number;
   readonly lastEventAt: string | null;
-}
-
-/** Conteo agregado de actividad para una IP; no incluye documentos crudos. */
-export interface IpActivityQuery {
-  readonly sourceId: string;
-  readonly dataset: string;
-  readonly ip: string;
-  readonly from: string;
-  readonly to: string;
-  readonly signal?: AbortSignal;
-}
-
-export interface IpActivityBucket {
-  readonly key: string;
-  readonly count: number;
-}
-
-export interface IpActivityFacet {
-  readonly buckets: readonly IpActivityBucket[];
-  readonly omittedCount: number;
-}
-
-export interface IpActivityReport {
-  readonly from: string;
-  readonly to: string;
-  readonly total: number;
-  readonly totalIsExact: boolean;
-  readonly firstSeenAt: string | null;
-  readonly lastSeenAt: string | null;
-  readonly byRule: IpActivityFacet;
-  readonly byCategory: IpActivityFacet;
-  readonly byHost: IpActivityFacet;
-  readonly byAction: IpActivityFacet;
-  readonly byCountry: IpActivityFacet;
-  readonly byPath: IpActivityFacet;
 }
 
 /**
@@ -234,14 +212,49 @@ export interface ProviderHealth {
   readonly components: readonly ProviderComponentHealth[];
 }
 
+/** Conteo agregado de actividad para una IP; no incluye documentos crudos. */
+export interface IpActivityQuery {
+  readonly sourceId: string;
+  readonly dataset: string;
+  readonly ip: string;
+  readonly from: string;
+  readonly to: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface IpActivityBucket {
+  readonly key: string;
+  readonly count: number;
+}
+
+export interface IpActivityFacet {
+  readonly buckets: readonly IpActivityBucket[];
+  readonly omittedCount: number;
+}
+
+export interface IpActivityReport {
+  readonly from: string;
+  readonly to: string;
+  readonly total: number;
+  readonly totalIsExact: boolean;
+  readonly firstSeenAt: string | null;
+  readonly lastSeenAt: string | null;
+  readonly byRule: IpActivityFacet;
+  readonly byCategory: IpActivityFacet;
+  readonly byHost: IpActivityFacet;
+  readonly byAction: IpActivityFacet;
+  readonly byCountry: IpActivityFacet;
+  readonly byPath: IpActivityFacet;
+}
+
 export interface SecurityEventProvider {
   capabilities(): Promise<SourceCapabilities>;
   health(): Promise<ProviderHealth>;
   readPage(query: EventQuery): Promise<EventPage>;
   /** Actividad por stream (opcional: no todo proveedor la ofrece). */
   readActivity?(query: ActivityQuery): Promise<readonly StreamActivity[]>;
+  /** Señales de salud por fuente en una consulta acotada (opcional). */
   /** Agregación de actividad por IP en origen (opcional; no materializa eventos). */
   readIpActivity?(query: IpActivityQuery): Promise<IpActivityReport>;
-  /** Señales de salud por fuente en una consulta acotada (opcional). */
   readSourceSignals?(query: SourceSignalsQuery): Promise<SourceSignalsReport>;
 }

@@ -9,19 +9,16 @@ import {
   dashboardHref,
   HEALTH_TONE,
   IntegrationSpec,
-  LEVEL_BAND_LABEL,
   LEVEL_BANDS,
   LevelBand,
   LevelCounts,
   OperationsHealth,
   OverviewResponse,
-  parseVerdicts,
   PRIORITY_STEP,
   PROVIDER_DASHBOARDS,
   PROVIDER_IDS,
   ProviderId,
   SourceHealth,
-  SourceVerdictView,
   TrendBucket,
 } from '../../common';
 import { fetchOverview, probeRespond } from '../api/overview';
@@ -54,8 +51,6 @@ export function useInterval(callback: () => void, ms: number): void {
 export interface PlatformData {
   readonly overview: AsyncState<OverviewResponse>;
   readonly sources: AsyncState<SourceHealth[] | null>;
-  /** Veredicto multiseñal por fuente (docs/20); `null`/ausente si la API no lo informa. */
-  readonly verdicts?: readonly SourceVerdictView[] | null;
   readonly operations: AsyncState<OperationsHealth | null>;
   readonly bunny: AsyncState<BunnyConfig | null>;
   readonly respond: AsyncState<boolean>;
@@ -69,21 +64,14 @@ export interface PlatformData {
 export function usePlatformData(basePath: string): PlatformData {
   const { api, can } = useConsole();
   const overview = useAsync(() => fetchOverview(basePath), [basePath]);
-  const health = useAsync(
+  const sources = useAsync(
     () =>
       can(CAPABILITIES.sourcesRead)
-        ? api.get<{ sources: SourceHealth[]; verdicts?: unknown }>('/sources/health')
+        ? api
+            .get<{ sources: SourceHealth[] }>('/sources/health')
+            .then((response) => response.sources)
         : Promise.resolve(null),
     [api],
-  );
-  // Una sola lectura de `/sources/health`: la ingesta (forma anterior) y los veredictos.
-  const sources = useMemo<AsyncState<SourceHealth[] | null>>(
-    () => ({ ...health, data: health.data ? health.data.sources : null }),
-    [health],
-  );
-  const verdicts = useMemo(
-    () => (health.data && health.data.verdicts !== undefined ? parseVerdicts(health.data.verdicts) : null),
-    [health.data],
   );
   const operations = useAsync(
     () =>
@@ -105,7 +93,7 @@ export function usePlatformData(basePath: string): PlatformData {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [overview.reload, sources.reload, operations.reload, bunny.reload, respond.reload],
   );
-  return { overview, sources, verdicts, operations, bunny, respond, reload };
+  return { overview, sources, operations, bunny, respond, reload };
 }
 
 /* ------------------------------------------------------------------- Piezas */
@@ -137,8 +125,17 @@ export interface Metric {
   readonly emphasis?: 'danger' | 'warning';
   /** Consulta KQL de las alertas que cuenta la métrica; la tarjeta la convierte en enlace. */
   readonly drill?: { readonly kql: string; readonly from: string };
+  /** Vista de la consola (ruta `/app/…`, sin basePath) con lo que cuenta la métrica. */
+  readonly path?: string;
   /** Destino del valor: la lista de alertas contadas, para investigarlas una a una. */
   readonly href?: string;
+  /**
+   * El valor filtra la lista «Atención prioritaria» de la misma tarjeta (sin salir):
+   * `critical` deja solo el nivel 12 o más; `all`, el nivel 8 o más.
+   */
+  readonly focus?: 'critical' | 'all';
+  /** Acción en la tarjeta; tiene prioridad sobre `href`. */
+  readonly onSelect?: () => void;
 }
 
 export function MetricList({ metrics }: { metrics: readonly Metric[] }) {
@@ -149,11 +146,24 @@ export function MetricList({ metrics }: { metrics: readonly Metric[] }) {
         <div key={metric.label} className="b89Metrics__item" data-emphasis={metric.emphasis}>
           <dt>{metric.label}</dt>
           <dd className="b89Tabular" title={metric.hint}>
-            {metric.href ? (
+            {metric.onSelect ? (
+              <button
+                type="button"
+                className="b89Metrics__link b89Metrics__button"
+                onClick={metric.onSelect}
+                aria-label={`${metric.label}: ${
+                  metric.focus === 'all'
+                    ? 'mostrar los eventos de nivel 8 o más en esta tarjeta'
+                    : 'mostrar solo los eventos de nivel 12 o más en esta tarjeta'
+                }`}
+              >
+                {metric.value}
+              </button>
+            ) : metric.href ? (
               <a
                 className="b89Metrics__link"
                 href={metric.href}
-                aria-label={`${metric.label}: investigar estas alertas`}
+                aria-label={`${metric.label}: ${metric.drill ? 'investigar estas alertas' : 'ver el detalle'}`}
               >
                 {metric.value}
               </a>
@@ -167,45 +177,115 @@ export function MetricList({ metrics }: { metrics: readonly Metric[] }) {
   );
 }
 
-export function SeverityBar({ levels, label }: { levels: LevelCounts; label: string }) {
+/**
+ * Nombre de cada banda del SIEM por su rango de nivel («Nivel 12–15»). Nunca «Crítica/Alta»: esas
+ * palabras son de la prioridad de las alertas (P1–P4) y de la severidad de los incidentes.
+ */
+export const LEVEL_BAND_NAME: Readonly<Record<LevelBand, string>> = {
+  low: 'Nivel 0–3',
+  medium: 'Nivel 4–7',
+  high: 'Nivel 8–11',
+  critical: 'Nivel 12–15',
+};
+
+/** Complemento de una cifra, para enlaces del tipo «3 de nivel 12–15 →». */
+export const LEVEL_BAND_PLURAL: Readonly<Record<LevelBand, string>> = {
+  low: 'de nivel 0–3',
+  medium: 'de nivel 4–7',
+  high: 'de nivel 8–11',
+  critical: 'de nivel 12–15',
+};
+
+/** Destino de una banda (p. ej. Discover con solo esa banda); sin él, la pieza no es enlace. */
+export type BandHref = (band: LevelBand) => string;
+
+export function SeverityBar({
+  levels,
+  label,
+  hrefFor,
+}: {
+  levels: LevelCounts;
+  label: string;
+  hrefFor?: BandHref;
+}) {
   const total = LEVEL_BANDS.reduce((sum, band) => sum + levels[band], 0);
   const summary = LEVEL_BANDS.map(
-    (band) => `${LEVEL_BAND_LABEL[band]} ${formatNumber(levels[band])}`,
+    (band) => `${LEVEL_BAND_NAME[band]}: ${formatNumber(levels[band])}`,
   ).join(', ');
-  return (
+  const segments =
+    total === 0 ? (
+      <span className="b89SeverityBar__empty" />
+    ) : (
+      LEVEL_BANDS.map((band) => {
+        if (levels[band] === 0) return null;
+        const style = { flexGrow: levels[band], backgroundColor: LEVEL_COLOR[band] };
+        const title = `${LEVEL_BAND_NAME[band]}: ${formatNumber(levels[band])}`;
+        return hrefFor ? (
+          <a
+            key={band}
+            className="b89SeverityBar__segment"
+            style={style}
+            href={hrefFor(band)}
+            title={`${title} · ver solo estos`}
+            aria-label={`Ver solo los ${formatNumber(levels[band])} eventos ${LEVEL_BAND_PLURAL[band]}`}
+            data-band={band}
+          />
+        ) : (
+          <span key={band} className="b89SeverityBar__segment" style={style} title={title} />
+        );
+      })
+    );
+  return hrefFor ? (
+    <div className="b89SeverityBar b89SeverityBar--links" aria-label={`${label}: ${summary}`}>
+      {segments}
+    </div>
+  ) : (
     <div className="b89SeverityBar" role="img" aria-label={`${label}: ${summary}`}>
-      {total === 0 ? (
-        <span className="b89SeverityBar__empty" />
-      ) : (
-        LEVEL_BANDS.map((band) =>
-          levels[band] > 0 ? (
-            <span
-              key={band}
-              className="b89SeverityBar__segment"
-              style={{ flexGrow: levels[band], backgroundColor: LEVEL_COLOR[band] }}
-              title={`${LEVEL_BAND_LABEL[band]}: ${formatNumber(levels[band])}`}
-            />
-          ) : null,
-        )
-      )}
+      {segments}
     </div>
   );
 }
 
-export function LevelLegend({ levels }: { levels?: LevelCounts }) {
+/**
+ * Leyenda de niveles del SIEM. Con `hrefFor`, cada banda es un enlace a solo esa banda y con
+ * conteos dice exactamente lo que filtra («3 de nivel 12–15 →»).
+ */
+export function LevelLegend({ levels, hrefFor }: { levels?: LevelCounts; hrefFor?: BandHref }) {
   return (
-    <ul className="b89Legend">
-      {[...LEVEL_BANDS].reverse().map((band) => (
-        <li key={band}>
+    <ul className={`b89Legend${hrefFor ? ' b89Legend--links' : ''}`}>
+      {[...LEVEL_BANDS].reverse().map((band) => {
+        const swatch = (
           <span
             aria-hidden="true"
             className="b89Legend__swatch"
             style={{ backgroundColor: LEVEL_COLOR[band] }}
           />
-          <span>{LEVEL_BAND_LABEL[band]}</span>
-          {levels && <strong className="b89Tabular">{formatNumber(levels[band])}</strong>}
-        </li>
-      ))}
+        );
+        if (hrefFor) {
+          return (
+            <li key={band}>
+              <a className="b89Legend__link" href={hrefFor(band)} data-band={band}>
+                {swatch}
+                {levels ? (
+                  <span>
+                    <strong className="b89Tabular">{formatNumber(levels[band])}</strong>{' '}
+                    {LEVEL_BAND_PLURAL[band]} →
+                  </span>
+                ) : (
+                  <span>{LEVEL_BAND_NAME[band]} →</span>
+                )}
+              </a>
+            </li>
+          );
+        }
+        return (
+          <li key={band}>
+            {swatch}
+            <span>{LEVEL_BAND_NAME[band]}</span>
+            {levels && <strong className="b89Tabular">{formatNumber(levels[band])}</strong>}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -214,15 +294,18 @@ const HOUR = new Intl.DateTimeFormat('es-PE', { hour: '2-digit', minute: '2-digi
 const DAY = new Intl.DateTimeFormat('es-PE', { weekday: 'short', day: '2-digit' });
 
 /**
- * Barras apiladas por severidad, en HTML (columnas flex): escala con el contenedor sin
+ * Barras apiladas por nivel del SIEM, en HTML (columnas flex): escala con el contenedor sin
  * deformar el texto y se lee en un teléfono. Cada columna lleva su resumen accesible.
  */
 export function TrendChart({
   trend24h,
   trend7d,
+  hrefFor,
 }: {
   trend24h: readonly TrendBucket[];
   trend7d: readonly TrendBucket[];
+  /** Destino de una banda en el rango visible (`now-24h` o `now-7d`). */
+  hrefFor?: (band: LevelBand, from: string) => string;
 }) {
   const [range, setRange] = useState<'24h' | '7d'>('24h');
   const buckets = range === '24h' ? trend24h : trend7d;
@@ -235,7 +318,11 @@ export function TrendChart({
   return (
     <div className="b89Trend">
       <div className="b89Trend__toolbar">
-        <LevelLegend />
+        <LevelLegend
+          hrefFor={
+            hrefFor ? (band) => hrefFor(band, range === '24h' ? 'now-24h' : 'now-7d') : undefined
+          }
+        />
         <EuiButtonGroup
           legend="Rango del gráfico"
           buttonSize="compressed"
@@ -250,7 +337,7 @@ export function TrendChart({
       {totals.every((value) => value === 0) ? (
         <p className="b89Trend__empty">Sin eventos en este rango.</p>
       ) : (
-        <div className="b89Trend__plot" role="list" aria-label="Eventos por severidad">
+        <div className="b89Trend__plot" role="list" aria-label="Eventos por nivel">
           <span className="b89Trend__max b89Tabular" aria-hidden="true">
             {formatNumber(max)}
           </span>
@@ -259,7 +346,7 @@ export function TrendChart({
               ...LEVEL_BANDS,
             ]
               .reverse()
-              .map((band) => `${LEVEL_BAND_LABEL[band]} ${bucket.levels[band]}`)
+              .map((band) => `${LEVEL_BAND_NAME[band]}: ${bucket.levels[band]}`)
               .join(', ')})`;
             return (
               <div key={bucket.at} className="b89Trend__column" role="listitem">

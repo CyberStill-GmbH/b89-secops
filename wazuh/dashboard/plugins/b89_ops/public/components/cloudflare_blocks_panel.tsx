@@ -239,7 +239,7 @@ export function CloudflareBlocksPanel() {
     }
   };
 
-  if (!allowedToRead) return null;
+  if (!allowedToRead || state.data?.configured === false) return null;
 
   if (state.loading && !state.data) {
     return <section className="b89Panel" aria-labelledby="b89-cloudflare-blocks-title"><EuiLoadingContent lines={3} /></section>;

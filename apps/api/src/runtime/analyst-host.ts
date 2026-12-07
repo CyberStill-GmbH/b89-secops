@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   buildDigest,
+  ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD,
   DEFAULT_ANALYST_SETTINGS,
   fingerprintOf,
   InvestigationRunner,
@@ -57,21 +58,26 @@ export const LIMA_OFFSET_MS = 5 * 3_600_000;
 const PRIORITY_ORDER: readonly InvestigationPriority[] = ['P1', 'P2', 'P3', 'P4'];
 
 export const ANALYST_RUNNER_LIMITS = Object.freeze({
-  leaseMs: 120_000,
+  // La recolección pagina hasta agotar la evidencia de la entidad: más plazo que una muestra.
+  leaseMs: 240_000,
   heartbeatMs: 20_000,
   maxAttempts: 3,
-  maxInputTokens: 6_000,
+  /** Paquete al modelo: muestra amplia + agregados completos. El techo diario sigue mandando. */
+  maxInputTokens: 24_000,
   /** Techo del despliegue; los ajustes acotan 200–4000 y la política por nivel. */
   maxOutputTokens: 4_000,
-  deadlineMs: 90_000,
+  deadlineMs: 180_000,
 });
 
 export const ANALYST_HOST_DEFAULTS = Object.freeze({
   workIntervalMs: 15_000,
   sweepIntervalMs: 5 * 60_000,
   digestIntervalMs: 5 * 60_000,
-  /** Trabajos nuevos por pasada del barrido del atraso. */
-  sweepBatch: 10,
+  /**
+   * Trabajos nuevos por pasada del barrido del atraso (cada 5 min). Tras una versión nueva de la
+   * política, las alertas abiertas se reinvestigan con ella (P1 primero) a este ritmo.
+   */
+  sweepBatch: 25,
   /** Incidentes abiertos sin expediente del analista documentados por pasada. */
   incidentSweepBatch: 5,
   /** Trabajos leídos como máximo para un resumen (20 páginas de 100). */
@@ -308,19 +314,19 @@ export class AnalystHost {
   /** Techo diario efectivo (ajustes recortados al despliegue); `null` = sin inferencia. */
   public effectiveCeiling(settings: AnalystSettings): number | null {
     if (!settings.enabled) return null;
-    return clampSettings(settings, this.options.config.dailyCeilingMicroUsd).budget
+    const standard = clampSettings(settings, this.options.config.dailyCeilingMicroUsd).budget
       .dailyCeilingMicroUsd;
+    return standard === null || !settings.budget.overBudgetEnabled
+      ? standard
+      : standard + ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD;
   }
 
-  /** Peor caso estimado para una llamada con los límites por ejecución vigentes. */
+  /** Peor caso por una sola invocación, limitado por los topes del despliegue y los ajustes. */
   public estimatedRunCostMicroUsd(settings: AnalystSettings): number {
-    const tier = settings.budget.advancedTierEnabled ? 'advanced' : 'economy';
     const outputTokens = Math.min(ANALYST_RUNNER_LIMITS.maxOutputTokens, settings.budget.maxOutputTokens);
-    return worstCaseMicroUsd(
-      ANALYST_RUNNER_LIMITS.maxInputTokens,
-      outputTokens,
-      tier,
-      this.options.config.rateCard,
+    return Math.max(
+      worstCaseMicroUsd(ANALYST_RUNNER_LIMITS.maxInputTokens, outputTokens, 'economy', this.options.config.rateCard),
+      worstCaseMicroUsd(ANALYST_RUNNER_LIMITS.maxInputTokens, outputTokens, 'advanced', this.options.config.rateCard),
     );
   }
 
@@ -330,7 +336,7 @@ export class AnalystHost {
     input: {
       readonly source: InvestigationSource;
       readonly initiatedBy?: string;
-      /** Only for an explicitly authorized manual run that would exceed the daily ceiling. */
+      /** Excepción de presupuesto aprobada por una persona administradora. */
       readonly allowBudgetOverrun?: boolean;
       /** Clave propia (p. ej. `incident:<id>` del barrido de incidentes). */
       readonly idempotencyKey?: string;
@@ -349,15 +355,16 @@ export class AnalystHost {
       trigger: manual ? 'user' : 'system',
       source: input.source,
       initiatedBy: manual ? (input.initiatedBy ?? null) : null,
-      // Sistema: un trabajo por alerta. Persona: uno por revisión de la alerta (repetir el pedido
-      // sobre la misma alerta sin cambios reutiliza el trabajo).
+      // Sistema: un trabajo por alerta y versión de la política (una política mejor reinvestiga
+      // lo que sigue abierto). Persona: uno por revisión de la alerta (repetir el pedido sobre la
+      // misma alerta sin cambios reutiliza el trabajo).
       idempotencyKey:
         input.idempotencyKey ??
         (manual
           ? input.allowBudgetOverrun === true
             ? `manual:budget-override:${alert.id}:${alert.revision}`
             : `manual:${alert.id}:${alert.revision}`
-          : `alert:${alert.id}`),
+          : `alert:${alert.id}:${POLICY_VERSION}`),
       fingerprint: fingerprintOf(
         alert.tenantId,
         [alert.id],
@@ -635,11 +642,11 @@ export class AnalystHost {
     const items = page.items.filter((alert) => alert.tenantId === this.options.tenantId);
     if (items.length < page.total || items.length > ANALYST_BACKLOG_LIMITS.maxAlerts) return null;
     if (items.length === 0) return 0;
-    const found = await this.store.existingKeys(
-      this.options.tenantId,
-      items.map((alert) => `alert:${alert.id}`),
-    );
-    return items.filter((alert) => !found.has(`alert:${alert.id}`)).length;
+    // Clave del sistema con la versión vigente: una alerta investigada con una política anterior
+    // cuenta como pendiente (el barrido la reinvestiga).
+    const keyOf = (alert: Alert) => `alert:${alert.id}:${POLICY_VERSION}`;
+    const found = await this.store.existingKeys(this.options.tenantId, items.map(keyOf));
+    return items.filter((alert) => !found.has(keyOf(alert))).length;
   }
 
   private async incidentsWithoutCaseFile(): Promise<number | null> {

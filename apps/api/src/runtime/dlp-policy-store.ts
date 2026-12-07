@@ -15,7 +15,11 @@ export interface DlpEndpointRecord {
   readonly lastSeenAt: Date | null;
   readonly revokedAt: Date | null;
   readonly appliedRevision: number;
+  readonly credentialVersion: number;
   readonly policyVersion: string | null;
+  readonly usbControlStatus: string | null;
+  readonly usbControlCode: string | null;
+  readonly usbControlCheckedAt: Date | null;
   readonly enrollmentExpiresAt: Date;
 }
 
@@ -38,10 +42,15 @@ export interface DlpPolicyStore {
   enrollEndpoint(input: {
     tenantId: string;
     tokenHash: string;
+    credentialHash: string;
     hostname: string;
     agentId: string;
     at: Date;
   }): Promise<DlpEndpointRecord | undefined>;
+  /** Pending or used enrollment by its id (the endpoint row id), for the connection wizard. */
+  enrollment(input: { tenantId: string; id: string }): Promise<DlpEndpointRecord | undefined>;
+  /** Deletes an enrollment token that has not been used yet. */
+  cancelEnrollment(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
   endpointByToken(input: {
     tenantId: string;
     tokenHash: string;
@@ -52,6 +61,8 @@ export interface DlpPolicyStore {
     tenantId: string;
     revision: number;
     policyVersion: string;
+    usbControlStatus: string;
+    usbControlCode: string | null;
     at: Date;
   }): Promise<boolean>;
   endpoints(tenantId: string): Promise<readonly DlpEndpointRecord[]>;

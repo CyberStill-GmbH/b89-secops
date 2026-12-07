@@ -2,11 +2,10 @@
  * Copyright B89. SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Priority, SourceState } from './api_contract';
-import { PRIORITIES, SOURCE_STATES } from './api_contract';
+import type { AlertStatus, AlertVerdict, Priority, SourceState } from './api_contract';
+import { ALERT_STATUSES, ALERT_VERDICTS, PRIORITIES, SOURCE_STATES } from './api_contract';
 import type { HealthTone } from './catalog';
 import { SOURCE_STATE_LABEL } from './catalog';
-import { SOURCE_VERDICTS, SourceVerdict } from './source_health';
 
 /**
  * Analista IA (`/api/ai-investigations`): investigaciones durables de alertas. Según el modo que
@@ -76,6 +75,23 @@ export interface AiRunSubject {
   readonly title: string;
 }
 
+/**
+ * Estado ACTUAL de la alerta revisada, tal como lo lee el API del modelo de lectura del SOC (no lo
+ * que vio el analista). `null` en la investigación: sin `alerts.read`, sin una alerta única o la
+ * alerta ya no existe; la consola lo trata como «sin dato», nunca como atendida.
+ */
+export interface AiRunAlert {
+  readonly status: AlertStatus | 'unknown';
+  /** Enmascarado por la API. */
+  readonly assigneeId: string | null;
+  /** Solo `true` explícito: la alerta está asignada a quien mira la consola. */
+  readonly assignedToYou: boolean;
+  readonly verdict: AlertVerdict | 'unknown' | null;
+  readonly incidentId: string | null;
+  /** Solo `true` explícito: el incidente lo abrió o adjuntó el propio analista. */
+  readonly incidentByAnalyst: boolean;
+}
+
 export interface AiRunSummary {
   readonly id: string;
   readonly status: AiRunStatusView;
@@ -85,8 +101,6 @@ export interface AiRunSummary {
   readonly trigger: 'system' | 'user' | 'unknown';
   /** Ya enmascarado por la API. */
   readonly initiatedBy: string | null;
-  /** Esta ejecución recibió autorización manual para superar el techo diario. */
-  readonly budgetOverride: boolean | null;
   readonly subject: AiRunSubject;
   readonly alertCount: number | null;
   /** `null`: todavía no se decidió (o no llegó) el nivel de inferencia. */
@@ -101,6 +115,8 @@ export interface AiRunSummary {
   readonly estimatedCostMicroUsd: number | null;
   /** Tipos de acción que el analista EJECUTÓ (no las planificadas ni omitidas). */
   readonly actionKinds: readonly string[];
+  /** Estado actual de la alerta revisada; `null` = sin dato (ver `AiRunAlert`). */
+  readonly alert: AiRunAlert | null;
 }
 
 export type AiEventDetail = Readonly<Record<string, string | number | boolean>>;
@@ -118,9 +134,6 @@ export interface AiEvidenceSource {
   readonly label: string;
   readonly state: string;
   readonly fresh: boolean | null;
-  /** Veredicto multiseñal al leer (docs/20); `null` en expedientes anteriores. */
-  readonly verdict: SourceVerdict | null;
-  readonly reasons: readonly string[];
 }
 
 /** Reputación externa de una IP de la alerta (AbuseIPDB). La IP no viaja: solo la referencia. */
@@ -155,7 +168,7 @@ export const AI_IP_REPUTATION_BAND_LABEL: Record<AiIpReputationBand, string> = {
   suspicious: 'Sospechosa',
   low: 'Pocos reportes',
   clean: 'Sin reportes en 90 días',
-  whitelisted: 'En lista blanca',
+  whitelisted: 'En lista de confianza',
 };
 
 export interface AiEvidence {
@@ -235,6 +248,7 @@ export interface AiBudget {
   readonly enabled: boolean | null;
   readonly mode: string | null;
   readonly inferenceEnabled: boolean | null;
+  readonly overBudgetEnabled: boolean | null;
   readonly day: {
     readonly date: string | null;
     readonly limitMicroUsd: number | null;
@@ -318,6 +332,19 @@ function strings(value: unknown, max: number, maxLength = 2000): string[] {
   return out;
 }
 
+export function normalizeRunAlert(raw: unknown): AiRunAlert | null {
+  const value = bag(raw);
+  if (!value || value.status === undefined || value.status === null) return null;
+  return {
+    status: oneOf(ALERT_STATUSES, value.status) ?? 'unknown',
+    assigneeId: text(value.assigneeId, 200),
+    assignedToYou: value.assignedToYou === true,
+    verdict: enumOrUnknown(ALERT_VERDICTS, value.verdict),
+    incidentId: text(value.incidentId, 128),
+    incidentByAnalyst: value.incidentByAnalyst === true,
+  };
+}
+
 export function normalizeRunSummary(raw: unknown): AiRunSummary | null {
   const value = bag(raw);
   const id = value ? text(value.id, 128) : null;
@@ -331,7 +358,6 @@ export function normalizeRunSummary(raw: unknown): AiRunSummary | null {
     priority: oneOf(PRIORITIES, value.priority),
     trigger: oneOf(['system', 'user'] as const, value.trigger) ?? 'unknown',
     initiatedBy: text(value.initiatedBy, 200),
-    budgetOverride: flag(value.budgetOverride),
     subject: {
       kind: subjectKind ?? 'unknown',
       id: (subject ? text(subject.id, 128) : null) ?? '',
@@ -347,6 +373,7 @@ export function normalizeRunSummary(raw: unknown): AiRunSummary | null {
     revision: count(value.revision),
     estimatedCostMicroUsd: count(value.estimatedCostMicroUsd),
     actionKinds: Array.from(new Set(strings(value.actionKinds, 10, 64))),
+    alert: normalizeRunAlert(value.alert),
   };
 }
 
@@ -398,8 +425,6 @@ function normalizeEvidence(raw: unknown): AiEvidence | null {
       label: text(source.label, 200) ?? id,
       state: text(source.state, 64) ?? 'unknown',
       fresh: flag(source.fresh),
-      verdict: oneOf(SOURCE_VERDICTS, source.verdict) as SourceVerdict | null,
-      reasons: strings(source.reasons, 6),
     });
   }
   const ipReputation: AiIpReputation[] = [];
@@ -545,6 +570,7 @@ export function normalizeBudget(raw: unknown): AiBudget {
     enabled: flag(value.enabled),
     mode: text(value.mode, 32),
     inferenceEnabled: flag(value.inferenceEnabled),
+    overBudgetEnabled: flag(value.overBudgetEnabled),
     day: {
       date: text(day.date, 32),
       limitMicroUsd: count(day.limitMicroUsd),
@@ -581,7 +607,7 @@ export const AI_RUN_STATUS_LABEL: Record<AiRunStatusView, string> = {
   requires_review: 'Requiere revisión',
   partial: 'Parcial',
   budget_exhausted: 'Presupuesto agotado',
-  usage_unreconciled: 'Uso por conciliar',
+  usage_unreconciled: 'Costo por confirmar',
   cancelled: 'Detenida',
   failed: 'Fallida',
   unknown: 'Estado desconocido',
@@ -602,11 +628,11 @@ export const AI_RUN_STATUS_TONE: Record<AiRunStatusView, HealthTone> = {
 
 export const AI_STAGE_LABEL: Record<AiRunStage, string> = {
   fetching_evidence: 'Recolección de evidencia',
-  triage: 'Triaje determinista',
-  model: 'Consulta al modelo',
-  validating: 'Validación de citas',
+  triage: 'Revisión con reglas',
+  model: 'Consulta a la IA',
+  validating: 'Comprobación de la evidencia',
   acting: 'Acciones del analista',
-  writing: 'Registro del resultado',
+  writing: 'Guardado del resultado',
 };
 
 /** Etapa conocida → rótulo; desconocida → `null` (la UI muestra el código crudo en mono). */
@@ -618,8 +644,8 @@ export function stageLabel(stage: string | null): string | null {
 
 export const AI_INFERENCE_LABEL: Record<AiInference | 'unknown', string> = {
   none: 'Sin IA',
-  economy: 'Económico',
-  advanced: 'Avanzado',
+  economy: 'IA estándar',
+  advanced: 'IA avanzada',
   unknown: 'Nivel desconocido',
 };
 
@@ -631,11 +657,11 @@ export const AI_VERDICT_LABEL: Record<AiVerdict | 'unknown', string> = {
   likely_true_positive: 'Probable verdadero positivo',
   likely_false_positive: 'Probable falso positivo',
   inconclusive: 'No concluyente',
-  unknown: 'Veredicto desconocido',
+  unknown: 'Conclusión desconocida',
 };
 
 export function verdictLabel(verdict: AiRunSummary['verdict']): string {
-  return verdict === null ? 'Sin veredicto' : AI_VERDICT_LABEL[verdict];
+  return verdict === null ? 'Sin conclusión' : AI_VERDICT_LABEL[verdict];
 }
 
 export const AI_CONFIDENCE_LABEL: Record<AiConfidence | 'unknown', string> = {
@@ -656,11 +682,11 @@ export const AI_TRIGGER_LABEL: Record<AiRunSummary['trigger'], string> = {
 };
 
 export const AI_INVOCATION_STATE_LABEL: Record<AiInvocationState | 'unknown', string> = {
-  reserved: 'Presupuesto reservado',
-  dispatching: 'Llamada en envío',
-  settled: 'Uso confirmado',
-  released: 'Reserva liberada',
-  usage_unknown: 'Uso por conciliar',
+  reserved: 'Costo apartado',
+  dispatching: 'Enviando a la IA',
+  settled: 'Costo confirmado',
+  released: 'Costo devuelto',
+  usage_unknown: 'Costo por confirmar',
   unknown: 'Estado desconocido',
 };
 
@@ -928,7 +954,7 @@ export const AI_MODE_NAME: Record<AiMode, string> = {
 export const AI_MODE_SUMMARY: Record<AiMode, string> = {
   shadow: 'solo recomienda; no cambia alertas ni notifica',
   assisted: 'recomienda y pide revisión humana por notificación; no cambia alertas',
-  autonomous: 'ejecuta las acciones permitidas y siempre avisa a una persona',
+  autonomous: 'ejecuta las acciones permitidas, cierra lo benigno con una nota y solo avisa a una persona ante peligro',
 };
 
 export function parseMode(value: unknown): AiMode | null {
@@ -1114,6 +1140,8 @@ export type AiDigestMode = (typeof AI_DIGEST_MODES)[number];
 export const AI_SETTINGS_LIMITS = {
   minHistoryMin: 3,
   minHistoryMax: 50,
+  /** Mismo tope que `ANALYST_SETTINGS_LIMITS.maxDailyCeilingMicroUsd` del backend (US$1.000). */
+  dailyCeilingMicroUsdMax: 1_000_000_000,
   hourMin: 0,
   hourMax: 23,
   instructionsMax: 1000,
@@ -1145,6 +1173,7 @@ export interface AnalystSettingsInput {
   readonly budget: {
     /** `null`: IA desactivada (solo reglas deterministas). */
     readonly dailyCeilingMicroUsd: number | null;
+    readonly overBudgetEnabled: boolean;
     readonly maxOutputTokens: number;
     readonly advancedTierEnabled: boolean;
   };
@@ -1171,6 +1200,8 @@ export interface AnalystSettingsView {
    * en este entorno y lo guardado aquí no tiene efecto hasta encenderlo. `null`: la API no lo dijo.
    */
   readonly deploymentEnabled: boolean | null;
+  /** Techo fijado por el despliegue; ausente en APIs antiguos, `null` cuando la inferencia está apagada. */
+  readonly deploymentCeilingMicroUsd?: number | null;
 }
 
 /** Lista de enums estricta: un elemento desconocido invalida la lectura completa. */
@@ -1223,6 +1254,7 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
   const ceiling = ceilingRaw === null ? null : count(ceilingRaw);
   const maxOutputTokens = count(budget.maxOutputTokens);
   const advancedTierEnabled = flag(budget.advancedTierEnabled);
+  const overBudgetEnabled = flag(budget.overBudgetEnabled);
   const perRun = flag(reports.perRun);
   const digest = oneOf(AI_DIGEST_MODES, reports.digest);
   const digestHourLima = count(reports.digestHourLima);
@@ -1246,6 +1278,7 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
     (ceilingRaw !== null && ceiling === null) ||
     maxOutputTokens === null ||
     advancedTierEnabled === null ||
+    overBudgetEnabled === null ||
     perRun === null ||
     digest === null ||
     digestHourLima === null ||
@@ -1270,7 +1303,7 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
     escalation: { minConfidence, priorities: escalationPriorities },
     closeBenign: { maxPriority, minHistory },
     review: { notifyPriorities, notifyOnStatuses },
-    budget: { dailyCeilingMicroUsd: ceiling, maxOutputTokens, advancedTierEnabled },
+    budget: { dailyCeilingMicroUsd: ceiling, overBudgetEnabled, maxOutputTokens, advancedTierEnabled },
     reports: { perRun, digest, digestHourLima },
     instructions: value.instructions,
   };
@@ -1283,7 +1316,19 @@ export function normalizeSettingsView(raw: unknown): AnalystSettingsView | null 
   // Sin `canConfigure: true` explícito el formulario queda en solo lectura.
   const deploymentEnabled =
     typeof value.deploymentEnabled === 'boolean' ? value.deploymentEnabled : null;
-  return { settings, canConfigure: value.canConfigure === true, deploymentEnabled };
+  const rawCeiling = value.deploymentCeilingMicroUsd;
+  const deploymentCeilingMicroUsd =
+    rawCeiling === null
+      ? null
+      : typeof rawCeiling === 'number' && Number.isSafeInteger(rawCeiling) && rawCeiling >= 0
+        ? rawCeiling
+        : undefined;
+  return {
+    settings,
+    canConfigure: value.canConfigure === true,
+    deploymentEnabled,
+    ...(deploymentCeilingMicroUsd !== undefined ? { deploymentCeilingMicroUsd } : {}),
+  };
 }
 
 /** Texto en US$ («1,50» o «1.50») → micro-USD; `null` si no es un monto válido y positivo. */
@@ -1320,6 +1365,7 @@ export interface AiSettingsDraft {
   readonly notifyOnStatuses: readonly AiReviewStatus[];
   /** `false` ⇒ `dailyCeilingMicroUsd: null` (IA desactivada). */
   readonly inferenceOn: boolean;
+  readonly overBudgetEnabled: boolean;
   readonly dailyCeilingUsd: string;
   readonly maxOutputTokens: string;
   readonly advancedTierEnabled: boolean;
@@ -1329,8 +1375,22 @@ export interface AiSettingsDraft {
   readonly instructions: string;
 }
 
-export function draftFromSettings(settings: AnalystSettingsInput): AiSettingsDraft {
-  const ceiling = settings.budget.dailyCeilingMicroUsd;
+export function draftFromSettings(
+  settings: AnalystSettingsInput,
+  deploymentCeilingMicroUsd?: number | null,
+): AiSettingsDraft {
+  const storedCeiling = settings.budget.dailyCeilingMicroUsd;
+  const inferenceDisabledByDeployment =
+    deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
+  const maximum =
+    deploymentCeilingMicroUsd === undefined
+      ? AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax
+      : Math.min(AI_SETTINGS_LIMITS.dailyCeilingMicroUsdMax, deploymentCeilingMicroUsd);
+  const ceiling = inferenceDisabledByDeployment
+    ? null
+    : storedCeiling === null || storedCeiling <= 0
+      ? null
+      : Math.min(storedCeiling, maximum);
   return {
     enabled: settings.enabled,
     mode: settings.mode,
@@ -1343,8 +1403,9 @@ export function draftFromSettings(settings: AnalystSettingsInput): AiSettingsDra
     closeMinHistory: String(settings.closeBenign.minHistory),
     notifyPriorities: settings.review.notifyPriorities,
     notifyOnStatuses: settings.review.notifyOnStatuses,
-    inferenceOn: ceiling !== null,
-    dailyCeilingUsd: ceiling === null ? '' : microUsdToUsdText(ceiling),
+    inferenceOn: !inferenceDisabledByDeployment && ceiling !== null,
+    overBudgetEnabled: settings.budget.overBudgetEnabled,
+    dailyCeilingUsd: ceiling === null || inferenceDisabledByDeployment ? '' : microUsdToUsdText(ceiling),
     maxOutputTokens: String(settings.budget.maxOutputTokens),
     advancedTierEnabled: settings.budget.advancedTierEnabled,
     reportsPerRun: settings.reports.perRun,
@@ -1369,7 +1430,10 @@ export interface AiSettingsParse {
 }
 
 /** Valida el borrador con los mismos límites que el backend y arma el cuerpo del PUT. */
-export function settingsFromDraft(draft: AiSettingsDraft): AiSettingsParse {
+export function settingsFromDraft(
+  draft: AiSettingsDraft,
+  deploymentCeilingMicroUsd?: number | null,
+): AiSettingsParse {
   const errors: Record<string, string> = {};
   const limits = AI_SETTINGS_LIMITS;
 
@@ -1392,10 +1456,25 @@ export function settingsFromDraft(draft: AiSettingsDraft): AiSettingsParse {
     errors['closeBenign.minHistory'] =
       `Escribe un número entero entre ${limits.minHistoryMin} y ${limits.minHistoryMax}.`;
   }
-  const ceiling = draft.inferenceOn ? usdTextToMicroUsd(draft.dailyCeilingUsd) : null;
-  if (draft.inferenceOn && ceiling === null) {
+  // Con API antigua (undefined) sigue aplicándose el tope fijo. Si el despliegue declara `null`,
+  // la inferencia no está disponible: se persiste sin techo para permitir guardar otros campos.
+  const inferenceUnavailable = deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
+  const ceiling = draft.inferenceOn && !inferenceUnavailable
+    ? usdTextToMicroUsd(draft.dailyCeilingUsd)
+    : null;
+  if (draft.inferenceOn && !inferenceUnavailable && ceiling === null) {
     errors['budget.dailyCeilingMicroUsd'] =
       'Escribe un monto en US$ mayor que cero, por ejemplo 2,50. Para no usar IA, desactívala.';
+  }
+  if (ceiling !== null && ceiling > limits.dailyCeilingMicroUsdMax) {
+    errors['budget.dailyCeilingMicroUsd'] = 'El máximo permitido por el sistema es US$1.000 al día.';
+  } else if (
+    ceiling !== null &&
+    deploymentCeilingMicroUsd !== undefined &&
+    ceiling > deploymentCeilingMicroUsd
+  ) {
+    errors['budget.dailyCeilingMicroUsd'] =
+      `El máximo de este despliegue es US$${microUsdToUsdText(deploymentCeilingMicroUsd)} al día.`;
   }
   const maxOutputTokens = wholeNumber(draft.maxOutputTokens);
   if (
@@ -1445,6 +1524,7 @@ export function settingsFromDraft(draft: AiSettingsDraft): AiSettingsParse {
       },
       budget: {
         dailyCeilingMicroUsd: ceiling,
+        overBudgetEnabled: draft.overBudgetEnabled,
         maxOutputTokens,
         advancedTierEnabled: draft.advancedTierEnabled,
       },
@@ -1472,6 +1552,7 @@ export function actionApplies(mode: AiMode, action: AiSettingsAction): boolean {
 export interface AiSettingsRisk {
   readonly autonomous: boolean;
   readonly closeBenign: boolean;
+  readonly overBudget: boolean;
 }
 
 /** Cambios que exigen confirmación explícita antes de guardar. */
@@ -1479,6 +1560,7 @@ export function settingsRisk(saved: AnalystSettingsInput, draft: AiSettingsDraft
   return {
     autonomous: draft.mode === 'autonomous' && saved.mode !== 'autonomous',
     closeBenign: draft.actions.closeBenign && !saved.actions.closeBenign,
+    overBudget: draft.overBudgetEnabled && !saved.budget.overBudgetEnabled,
   };
 }
 

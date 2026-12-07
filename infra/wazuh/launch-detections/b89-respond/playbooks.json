@@ -162,18 +162,14 @@
       "priority": "P1",
       "sources": ["cloudflare", "wazuh"],
       "status": "authorized-gated-not-deployed",
-      "ownerAuthorization": "docs/10-decisiones.md#B14, 2026-11-29",
+      "ownerAuthorization": "docs/10-decisiones.md#B15, 2026-11-30",
       "trigger": {
-        "catalogDetection": "cloudflare/night-scan-containment",
-        "ruleGroup": "b89_cf_night_containment",
-        "ruleIds": [101517, 101520, 101521],
-        "ruleLevel": 7,
-        "routing": "route by ruleGroup, never by level; the legacy level>=12 Shuffle webhook drops the IP and cannot carry this trigger",
-        "repeats": "the trigger repeats every 3 candidate events of the same IP (no global Wazuh ignore); dedupe and renew by active lease",
-        "minimumEvidence": 3,
-        "evidenceWindowSeconds": 900,
-        "evidenceUnit": "sampled-firewall-events-from-the-same-source-ip",
-        "qualifyingActivity": ["sensitive-path-scan", "injection", "exploit", "waf-attack-signature"],
+        "catalogDetection": "cloudflare/audit-and-waf",
+        "ruleIds": [101517],
+        "minimumEvidence": 15,
+        "evidenceWindowSeconds": 120,
+        "evidenceUnit": "Cloudflare-Logpush-http_requests-sensitive-path-probes-from-the-same-source-ip",
+        "qualifyingActivity": ["sensitive-path-scan"],
         "allowlisted": false
       },
       "input": {
@@ -191,11 +187,11 @@
         "failClosedOnAllowlistOrCloudflareError": true
       },
       "steps": [
-        "validate signed Wazuh dispatch, rule group b89_cf_night_containment (101517/101520/101521), event freshness and stable executionKey",
+        "validate signed Wazuh dispatch, exact rule 101517, 15 probes in 120 seconds, event freshness and stable executionKey",
         "validate sourceIp as one public IP; reject CIDRs, private, reserved and malformed addresses",
         "evaluate current time in America/Lima and stop without action outside [20:00, 08:00)",
-        "check durable approved exclusions (CDB lists already applied by Wazuh plus B89 false-positive exclusions via isIpExcluded); on missing/stale list or lookup error do not block",
-        "deduplicate active lease (renew within the window, max 4 h) and add exact IP to dedicated b89-night-auto-block list with comment b89-soar:v1:<base64url {reason,source,zoneName,alertId}>",
+        "check durable approved exclusions; on missing/stale list or lookup error do not block",
+        "deduplicate active lease and add exact IP to dedicated b89-night-auto-block list",
         "poll Cloudflare bulk operation to confirmed completion; ambiguous result becomes UNKNOWN without blind retry",
         "verify WAF rule applies to the temporary list and record the lease expiry",
         "remove only the item created by this execution when its lease expires; reconcile failed cleanup",
@@ -214,9 +210,9 @@
         "runtime token limited to Account Filter Lists Edit for the required account",
         "durable idempotent lease, automatic expiry and ambiguous-write reconciliation",
         "controlled synthetic-IP acceptance in a test zone",
-        "authenticated Wazuh-to-Respond dispatch filtered by rule group b89_cf_night_containment carries only the minimum listed evidence (sourceIp included)"
+        "custom-b89-night-containment dispatch filters only rule 101517 and sends minimized references, never raw path/query/body/log"
       ],
-      "docs": "docs/detection-engineering/14-cloudflare-night-containment.md"
+      "docs": "docs/detection-engineering/16-cloudflare-night-containment-runtime.md"
     }
   ],
   "globalGuards": [
