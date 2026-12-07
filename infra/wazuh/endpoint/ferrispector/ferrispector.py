@@ -31,6 +31,232 @@ ALLOWED_RULES = DEFAULT_RULES | {
     "B89_PII_PERU_RUC_CONTEXTUAL",
 }
 
+# Local storage limits (config.json keys, all optional). Values outside [min, max] are clamped.
+LIMITS = {
+    "events_max_bytes": (10 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
+    "events_max_files": (5, 1, 20),
+    "diagnostics_max_bytes": (2 * 1024 * 1024, 256 * 1024, 100 * 1024 * 1024),
+    "diagnostics_max_files": (3, 1, 10),
+    "quarantine_max_bytes": (1024 * 1024 * 1024, 16 * 1024 * 1024, 1024 ** 4),
+    "min_free_bytes": (512 * 1024 * 1024, 0, 1024 ** 4),
+    "scan_summary_interval_minutes": (60, 0, 1440),
+    "coverage_failed_files_threshold": (5, 1, 1000000),
+    "coverage_inaccessible_roots_threshold": (1, 1, 256),
+    "coverage_inaccessible_dirs_threshold": (1, 1, 1000000),
+}
+SKIP_REASONS = ("symlink", "reparse_point", "not_regular", "policy_not_ready", "vanished")
+STORAGE_REPEAT_SECONDS = 3600
+# In-process storage telemetry: never persisted, never contains paths.
+STORAGE = {"events_write_failures": 0, "rotation_failed": False, "quarantine_blocked": None,
+           "state_write_failed": False, "last_status": None, "last_code": None, "last_emitted": 0.0}
+
+
+def limit(config, name):
+    default, low, high = LIMITS[name]
+    value = config.get(name, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        return default
+    return max(low, min(high, value))
+
+
+def rotate_file(path, max_bytes, max_files):
+    """Rename-based rotation (path -> path.1 -> ... -> path.N). Wazuh's logcollector follows the
+    rename and keeps reading the configured path; copy-truncate would race with it. Only rotated
+    JSONL/diagnostic archives are ever deleted, never quarantine objects."""
+    try:
+        if os.stat(path).st_size < max_bytes:
+            return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        for index in range(20, max_files, -1):
+            try:
+                os.unlink(f"{path}.{index}")
+            except FileNotFoundError:
+                pass
+        for index in range(max_files - 1, 0, -1):
+            if os.path.exists(f"{path}.{index}"):
+                os.replace(f"{path}.{index}", f"{path}.{index + 1}")
+        os.replace(path, f"{path}.1")
+        return True
+    except OSError:
+        return False
+
+
+def append_line(path, line, max_bytes, max_files):
+    rotated = rotate_file(path, max_bytes, max_files)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, (line + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    return rotated
+
+
+def diagnostic(config, code, error=None):
+    """Bounded local diagnostics for the help desk: codes and exception types only, no messages
+    (they can carry paths) and no secrets."""
+    record = {"at": utc_now(), "code": code}
+    if error is not None:
+        record["error_type"] = type(error).__name__
+        if isinstance(error, urllib.error.HTTPError):
+            record["http_status"] = error.code
+    path = config.get("diagnostics_path") or str(Path(config["events_path"]).parent / "diagnostics.log")
+    try:
+        append_line(path, json.dumps(record, separators=(",", ":")), limit(config, "diagnostics_max_bytes"),
+                    limit(config, "diagnostics_max_files"))
+    except OSError:
+        pass
+
+
+def directory_bytes(path):
+    total, count = 0, 0
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    total += entry.stat(follow_symlinks=False).st_size
+                    count += 1
+    except OSError:
+        pass
+    return total, count
+
+
+def free_bytes(path):
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def quarantine_capacity(config, incoming):
+    """None if the quarantine may take `incoming` more bytes, otherwise the blocking code. Existing
+    evidence is never deleted to make room: the action is refused and reported instead."""
+    used, _ = directory_bytes(Path(config["quarantine_path"]) / "objects")
+    if used + incoming > limit(config, "quarantine_max_bytes"):
+        return "QUARANTINE_LIMIT_REACHED"
+    free = free_bytes(Path(config["events_path"]).parent)
+    if free is not None and free - incoming < limit(config, "min_free_bytes"):
+        return "LOW_DISK_SPACE"
+    return None
+
+
+def storage_health(config):
+    used, items = directory_bytes(Path(config["quarantine_path"]) / "objects")
+    free = free_bytes(Path(config["events_path"]).parent)
+    code = None
+    if STORAGE["events_write_failures"]:
+        code = "EVENTS_WRITE_FAILED"
+    elif free is not None and free < limit(config, "min_free_bytes"):
+        code = "LOW_DISK_SPACE"
+    elif STORAGE["quarantine_blocked"] or used >= limit(config, "quarantine_max_bytes"):
+        code = STORAGE["quarantine_blocked"] or "QUARANTINE_LIMIT_REACHED"
+    elif STORAGE["state_write_failed"]:
+        code = "STATE_WRITE_FAILED"
+    elif STORAGE["rotation_failed"]:
+        code = "EVENTS_ROTATION_FAILED"
+    return {"storage_status": "degraded" if code else "ok", "storage_code": code,
+            "disk_free_bytes": -1 if free is None else free, "min_free_bytes": limit(config, "min_free_bytes"),
+            "quarantine_bytes": used, "quarantine_items": items,
+            "quarantine_max_bytes": limit(config, "quarantine_max_bytes"),
+            "events_write_failures": STORAGE["events_write_failures"]}
+
+
+def report_storage(config, now=None):
+    """Emit storage_health when the status changes, and hourly while degraded. Resets the
+    per-period failure flags after reporting them."""
+    now = time.monotonic() if now is None else now
+    health = storage_health(config)
+    changed = (health["storage_status"], health["storage_code"]) != (STORAGE["last_status"], STORAGE["last_code"])
+    repeat = health["storage_status"] == "degraded" and now - STORAGE["last_emitted"] >= STORAGE_REPEAT_SECONDS
+    if changed and STORAGE["last_status"] is None and health["storage_status"] == "ok":
+        changed = False  # Healthy at startup: nothing to report.
+    if changed or repeat:
+        emit(config, dict(health, event_type="storage_health", endpoint=platform.node()))
+        STORAGE["last_emitted"] = now
+    STORAGE.update({"last_status": health["storage_status"], "last_code": health["storage_code"],
+                    "events_write_failures": 0, "quarantine_blocked": None, "state_write_failed": False})
+    return health
+
+
+def new_scan(trigger, roots_configured, state):
+    return {"trigger": trigger, "started_at": utc_now(), "started": time.monotonic(),
+            "roots_configured": roots_configured, "roots_inaccessible": 0, "directories_inaccessible": 0,
+            "files_examined": 0, "files_failed": 0, "files_cache_hits": 0,
+            "skipped": {reason: 0 for reason in SKIP_REASONS},
+            "policy_revision": int(state.get("revision") or 0), "policy_sha256": state.get("policy_sha256") or ""}
+
+
+def record_outcome(scan, outcome):
+    if outcome == "examined":
+        scan["files_examined"] += 1
+    elif outcome == "failed":
+        scan["files_failed"] += 1
+    elif outcome == "cache_hit":
+        scan["files_cache_hits"] += 1
+    elif outcome in scan["skipped"]:
+        scan["skipped"][outcome] += 1
+
+
+def scan_summary_event(config, scan, storage):
+    """Aggregated per-cycle summary for the SIEM (rules 101123-101124). Counts only: no paths,
+    file names or content."""
+    failed_limit = limit(config, "coverage_failed_files_threshold")
+    reason = "none"
+    if scan["roots_inaccessible"] >= limit(config, "coverage_inaccessible_roots_threshold"):
+        reason = "roots_inaccessible"
+    elif scan["files_failed"] >= failed_limit:
+        reason = "read_failures"
+    elif scan["directories_inaccessible"] >= limit(config, "coverage_inaccessible_dirs_threshold"):
+        reason = "directories_inaccessible"
+    event = {"event_type": "scan_summary", "endpoint": platform.node(), "scan_trigger": scan["trigger"],
+             "scan_started_at": scan["started_at"], "scan_completed_at": utc_now(),
+             "scan_duration_ms": int((time.monotonic() - scan["started"]) * 1000),
+             "roots_configured": scan["roots_configured"], "roots_inaccessible": scan["roots_inaccessible"],
+             "directories_inaccessible": scan["directories_inaccessible"],
+             "files_examined": scan["files_examined"], "files_skipped": sum(scan["skipped"].values()),
+             "files_failed": scan["files_failed"], "files_cache_hits": scan["files_cache_hits"],
+             "policy_revision": scan["policy_revision"], "policy_sha256": scan["policy_sha256"],
+             "coverage_status": "complete" if reason == "none" else "degraded", "coverage_reason": reason,
+             "storage_status": storage["storage_status"], "storage_code": storage["storage_code"] or "none"}
+    for name, value in scan["skipped"].items():
+        event["skipped_" + name] = value
+    return event
+
+
+def api_scan_summary(event):
+    """The same cycle in the control-plane contract (POST /api/dlp/agent/ack, scanSummary)."""
+    return {"trigger": event["scan_trigger"], "startedAt": event["scan_started_at"],
+            "completedAt": event["scan_completed_at"], "durationMs": event["scan_duration_ms"],
+            "rootsConfigured": event["roots_configured"], "rootsInaccessible": event["roots_inaccessible"],
+            "directoriesInaccessible": event["directories_inaccessible"],
+            "filesExamined": event["files_examined"], "filesSkipped": event["files_skipped"],
+            "filesFailed": event["files_failed"], "cacheHits": event["files_cache_hits"],
+            "skippedByReason": {"symlink": event["skipped_symlink"], "reparsePoint": event["skipped_reparse_point"],
+                                "notRegular": event["skipped_not_regular"],
+                                "policyNotReady": event["skipped_policy_not_ready"],
+                                "vanished": event["skipped_vanished"]},
+            "policyRevision": event["policy_revision"], "storageStatus": event["storage_status"],
+            "storageCode": None if event["storage_code"] == "none" else event["storage_code"]}
+
+
+def finish_scan(config, state, scan, last):
+    """Close a cycle: report storage, keep the control-plane summary and emit the JSONL summary
+    on startup, policy change, resync, status change or every scan_summary_interval_minutes."""
+    storage = report_storage(config)
+    event = scan_summary_event(config, scan, storage)
+    state["last_scan_summary"] = api_scan_summary(event)
+    now = time.monotonic()
+    interval = limit(config, "scan_summary_interval_minutes") * 60
+    status = (event["coverage_status"], event["storage_status"])
+    if (scan["trigger"] != "periodic" or status != last.get("status") or "emitted" not in last
+            or now - last["emitted"] >= interval):
+        emit(config, event)
+        last.update({"emitted": now, "status": status})
+    return event
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -98,12 +324,14 @@ def read_fingerprints(path):
 def emit(config, event):
     event.update({"integration": "b89_ferrispector", "observed_at": utc_now()})
     path = Path(config["events_path"])
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, (json.dumps(event, separators=(",", ":"), ensure_ascii=True) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        STORAGE["rotation_failed"] = not append_line(
+            str(path), json.dumps(event, separators=(",", ":"), ensure_ascii=True),
+            limit(config, "events_max_bytes"), limit(config, "events_max_files"))
+    except OSError:
+        # A full disk must not crash the service: count it and report it in the next summary/ack.
+        STORAGE["events_write_failures"] += 1
 
 
 def policy_hash(config, enabled, fingerprints, version):
@@ -126,6 +354,10 @@ def quarantine_exact_file(config, path, expected_hash, info):
     record_path = records / (item_id + ".json")
     temporary = objects / ("." + item_id + ".tmp")
     source = path.resolve(strict=True)
+    blocked = quarantine_capacity(config, info.st_size)
+    if blocked:
+        STORAGE["quarantine_blocked"] = blocked
+        return {"status": "failed", "id": None, "code": "QUARANTINE_SPACE_LIMIT"}
     try:
         if sha256_path(source) != expected_hash:
             return {"status": "failed", "id": None, "code": "FILE_CHANGED"}
@@ -254,25 +486,39 @@ def sync_policy(config, state):
             state["files"] = {}
         state["remote_policy_ready"] = True
         request_json(url.rstrip("/") + "/api/dlp/agent/ack", method="POST", token=token,
-                     body={"revision": revision, "policyVersion": version,
-                           "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"}})
+                     body=ack_body(state, revision, version))
         return state
-    except Exception:
+    except Exception as error:
+        diagnostic(config, "DLP_POLICY_UNAVAILABLE", error)
         emit(config, {"event_type": "policy_sync_error", "error_code": "DLP_POLICY_UNAVAILABLE"})
         return state
 
 
+def ack_body(state, revision, version):
+    body = {"revision": revision, "policyVersion": version,
+            "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"}}
+    # Optional and backward compatible: older APIs ignore it, invalid summaries never block the ack.
+    if isinstance(state.get("last_scan_summary"), dict):
+        body["scanSummary"] = state["last_scan_summary"]
+    return body
+
+
 def process_file(config, path, state):
+    """Scan one file. Returns its outcome for the cycle summary: examined, failed, cache_hit or
+    a skip reason from SKIP_REASONS."""
+    outcome = "examined"
     try:
         info = path.stat(follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or path.is_symlink():
-            return
+        if path.is_symlink():
+            return "symlink"
+        if not stat.S_ISREG(info.st_mode):
+            return "not_regular"
         signature = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
         key = str(path)
         if state.setdefault("files", {}).get(key) == signature:
-            return
+            return "cache_hit"
         if config.get("control_plane_url") and not state.get("remote_policy_ready"):
-            return
+            return "policy_not_ready"
         digest = hashlib.sha256()
         with open(path, "rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -291,6 +537,7 @@ def process_file(config, path, state):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, check=False)
         if result.returncode:
+            outcome = "failed"
             emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
                           "file_extension": extension, "error_code": "YARA_X_SCAN_FAILED"})
         else:
@@ -304,6 +551,7 @@ def process_file(config, path, state):
                                       "file_extension": extension, "file_size_bytes": info.st_size,
                                       "policy_sha256": state["policy_sha256"]})
                 except (ValueError, TypeError, AttributeError):
+                    outcome = "failed"
                     emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
                                   "file_extension": extension, "error_code": "YARA_X_OUTPUT_INVALID"})
         if fingerprint_event:
@@ -316,19 +564,34 @@ def process_file(config, path, state):
                 fingerprint_event["quarantine_status"] = "disabled"
             emit(config, fingerprint_event)
         state["files"][key] = signature
+        return outcome
+    except FileNotFoundError:
+        return "vanished"  # Deleted or renamed between listing and reading: not a coverage gap.
     except (OSError, ValueError, subprocess.SubprocessError):
         emit(config, {"event_type": "scan_error", "error_code": "FILE_SCAN_FAILED"})
+        return "failed"
 
 
-def walk(config, state, tick=lambda: None):
+def walk(config, state, tick=lambda: None, scan=None):
+    scan = scan if scan is not None else new_scan("periodic", len(config["watch_roots"]), state)
+
+    def unreadable(_error):
+        scan["directories_inaccessible"] += 1
+
     for root in config["watch_roots"]:
-        for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
-            dirs[:] = [name for name in dirs if not (Path(directory) / name).is_symlink()]
+        if Path(root).is_symlink() or not os.path.isdir(root) or not os.access(root, os.R_OK | os.X_OK):
+            # Unmounted volume, removed folder or lost permission: report the gap, keep running.
+            scan["roots_inaccessible"] += 1
+            continue
+        for directory, dirs, files in os.walk(root, topdown=True, onerror=unreadable, followlinks=False):
+            linked = [name for name in dirs if (Path(directory) / name).is_symlink()]
+            scan["skipped"]["symlink"] += len(linked)
+            dirs[:] = [name for name in dirs if name not in linked]
             for name in files:
                 path = Path(directory) / name
-                if not path.is_symlink():
-                    process_file(config, path, state)
+                record_outcome(scan, "symlink" if path.is_symlink() else process_file(config, path, state))
                 tick()
+    return scan
 
 
 def run(config_path):
@@ -341,9 +604,10 @@ def run(config_path):
     if not isinstance(roots, list) or not roots:
         raise SystemExit("No hay carpetas aprobadas configuradas.")
     for root in roots:
-        path = Path(root)
-        if not path.is_absolute() or path.is_symlink() or not path.is_dir():
-            raise SystemExit("Una carpeta aprobada ya no está disponible o no es válida.")
+        if not isinstance(root, str) or not Path(root).is_absolute():
+            raise SystemExit("Una carpeta aprobada no es válida.")
+    # A root that is missing now (unmounted volume, removed folder) no longer stops the service:
+    # each cycle counts it as inaccessible and reports degraded coverage (rule 101124).
     state_path = Path(config["state_path"])
     try:
         state = load_json(state_path)
@@ -364,10 +628,23 @@ def run(config_path):
             sync_policy(config, state)
             last_sync[0] = time.monotonic()
 
+    last_summary = {}
+    trigger = "startup"
     while True:
+        before = state.get("revision")
         tick()
-        walk(config, state, tick)
-        atomic_json(state_path, state)
+        revision = state.get("revision")
+        if trigger == "periodic" and revision != before:
+            trigger = "policy-change"
+        scan = walk(config, state, tick, new_scan(trigger, len(roots), state))
+        finish_scan(config, state, scan, last_summary)
+        try:
+            atomic_json(state_path, state)
+        except OSError as error:
+            STORAGE["state_write_failed"] = True
+            diagnostic(config, "STATE_WRITE_FAILED", error)
+        # The next cycle is a full rescan if the policy changed while this one ran.
+        trigger = "policy-change" if state.get("revision") != revision else "periodic"
         time.sleep(30)
 
 
