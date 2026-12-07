@@ -23,6 +23,11 @@ export interface AssistantTool {
   readonly inputSchema: Readonly<Record<string, unknown>>;
   /** Etiqueta corta para mostrar a la persona («Buscando alertas»). */
   readonly label: string;
+  /**
+   * `false`: la herramienta tiene un efecto (p. ej. encolar una investigación). Sin el campo se
+   * considera de solo lectura; el servidor MCP lo publica como `readOnlyHint`.
+   */
+  readonly readOnly?: boolean;
   run(input: ToolInput, signal?: AbortSignal): Promise<ToolOutcome>;
 }
 
@@ -85,6 +90,21 @@ export interface ModelUsage {
   readonly cacheReadTokens?: number;
   /** Tokens escritos en la caché de prompt. */
   readonly cacheWriteTokens?: number;
+}
+
+export interface Modelrequest {
+  readonly system: string;
+  readonly messages: readonly ConversationMessage[];
+  readonly tools: readonly ModelToolDefinition[];
+  readonly maxTokens: number;
+  /** `false` fuerza una respuesta final sin llamar herramientas (presupuesto agotado). */
+  readonly allowTools: boolean;
+}
+
+export interface ModelResponse {
+  readonly content: readonly ModelBlock[];
+  readonly stopReason: ModelStopReason;
+  readonly usage: ModelUsage;
 }
 
 export interface ModelResponse {

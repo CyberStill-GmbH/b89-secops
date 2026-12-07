@@ -15,11 +15,13 @@ import {
   LevelCounts,
   OperationsHealth,
   OverviewResponse,
+  parseVerdicts,
   PRIORITY_STEP,
   PROVIDER_DASHBOARDS,
   PROVIDER_IDS,
   ProviderId,
   SourceHealth,
+  SourceVerdictView,
   TrendBucket,
 } from '../../common';
 import { fetchOverview, probeRespond } from '../api/overview';
@@ -52,6 +54,8 @@ export function useInterval(callback: () => void, ms: number): void {
 export interface PlatformData {
   readonly overview: AsyncState<OverviewResponse>;
   readonly sources: AsyncState<SourceHealth[] | null>;
+  /** Veredicto multiseñal por fuente (docs/20); `null`/ausente si la API no lo informa. */
+  readonly verdicts?: readonly SourceVerdictView[] | null;
   readonly operations: AsyncState<OperationsHealth | null>;
   readonly bunny: AsyncState<BunnyConfig | null>;
   readonly respond: AsyncState<boolean>;
@@ -65,14 +69,21 @@ export interface PlatformData {
 export function usePlatformData(basePath: string): PlatformData {
   const { api, can } = useConsole();
   const overview = useAsync(() => fetchOverview(basePath), [basePath]);
-  const sources = useAsync(
+  const health = useAsync(
     () =>
       can(CAPABILITIES.sourcesRead)
-        ? api
-            .get<{ sources: SourceHealth[] }>('/sources/health')
-            .then((response) => response.sources)
+        ? api.get<{ sources: SourceHealth[]; verdicts?: unknown }>('/sources/health')
         : Promise.resolve(null),
     [api],
+  );
+  // Una sola lectura de `/sources/health`: la ingesta (forma anterior) y los veredictos.
+  const sources = useMemo<AsyncState<SourceHealth[] | null>>(
+    () => ({ ...health, data: health.data ? health.data.sources : null }),
+    [health],
+  );
+  const verdicts = useMemo(
+    () => (health.data && health.data.verdicts !== undefined ? parseVerdicts(health.data.verdicts) : null),
+    [health.data],
   );
   const operations = useAsync(
     () =>
@@ -94,7 +105,7 @@ export function usePlatformData(basePath: string): PlatformData {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [overview.reload, sources.reload, operations.reload, bunny.reload, respond.reload],
   );
-  return { overview, sources, operations, bunny, respond, reload };
+  return { overview, sources, verdicts, operations, bunny, respond, reload };
 }
 
 /* ------------------------------------------------------------------- Piezas */
@@ -124,6 +135,10 @@ export interface Metric {
   readonly value: React.ReactNode;
   readonly hint?: string;
   readonly emphasis?: 'danger' | 'warning';
+  /** Consulta KQL de las alertas que cuenta la métrica; la tarjeta la convierte en enlace. */
+  readonly drill?: { readonly kql: string; readonly from: string };
+  /** Destino del valor: la lista de alertas contadas, para investigarlas una a una. */
+  readonly href?: string;
 }
 
 export function MetricList({ metrics }: { metrics: readonly Metric[] }) {
@@ -134,7 +149,17 @@ export function MetricList({ metrics }: { metrics: readonly Metric[] }) {
         <div key={metric.label} className="b89Metrics__item" data-emphasis={metric.emphasis}>
           <dt>{metric.label}</dt>
           <dd className="b89Tabular" title={metric.hint}>
-            {metric.value}
+            {metric.href ? (
+              <a
+                className="b89Metrics__link"
+                href={metric.href}
+                aria-label={`${metric.label}: investigar estas alertas`}
+              >
+                {metric.value}
+              </a>
+            ) : (
+              metric.value
+            )}
           </dd>
         </div>
       ))}

@@ -251,6 +251,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "sections": [
     "Triage en 10 minutos",
     "Contención (cambio aprobado)",
+    "Playbook: escaneo/ataque nocturno de rutas sensibles",
     "Investigación y cierre",
     "Consultas"
    ],
@@ -268,13 +269,22 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101511",
     "101512",
     "101513",
+    "101514",
+    "101515",
+    "101516",
+    "101517",
+    "101518",
+    "101519",
+    "101520",
+    "101521",
     "101740"
    ],
    "useCases": [
     "B89-DET-CF-001",
+    "B89-DET-CF-003",
     "B89-DET-CF-002"
    ],
-   "markdown": "# Runbook · Oleada de ataques en el WAF (Cloudflare)\n\nAlcance: `cloudflare/audit-and-waf` (101501–101513) y `cloudflare/waf-attack-surge` (101740).\n\n## Triage en 10 minutos\n\n1. **¿Una IP o muchas?** 101513 = una IP insistente (20 en 5 min); 101740 = oleada distribuida (50 IPs distintas en\n   10 min sobre un host) → P2.\n2. **¿Qué buscan?** Rutas (`data.cloudflare.firewall.path`) y regla del WAF (`rule_description`): SQLi, RCE,\n   `/login` (credenciales), rutas de un CVE reciente.\n3. **¿Pasa algo?** Eventos `log` (101511) con la misma firma = la regla está solo en modo registro: el ataque llega\n   a la aplicación → P1 si coincide con una vulnerabilidad expuesta (caza **H07**).\n4. **¿Alguien tocó los controles?** 101504/101505 (WAF/ruleset deshabilitado) en la misma ventana → P1.\n\n## Contención (cambio aprobado)\n\n- Rate limiting o regla de bloqueo por ASN/país/ruta; Under Attack mode si afecta disponibilidad.\n- Pasar a `block` la regla administrada que está en `log`.\n- Nunca bloquear rangos de proveedores de B89 sin confirmar (pagos, monitoreo).\n\n## Investigación y cierre\n\nTop IPs, ASN y países (H08), user agents, horarios; correlacionar con errores 5xx de la aplicación y con logins\nexitosos en la misma ventana. Cerrar con la medida aplicada y su vencimiento.\n\n## Consultas\n\n```text\nrule.id:(101513 or 101740)\nrule.groups:b89_waf and data.cloudflare.firewall.host:\"<host>\"\nrule.id:101511\n```"
+   "markdown": "# Runbook · Oleada de ataques en el WAF (Cloudflare)\n\nAlcance: `cloudflare/audit-and-waf` (101501–101514), `cloudflare/night-scan-containment` (101515–101521) y\n`cloudflare/waf-attack-surge` (101740).\n\n## Triage en 10 minutos\n\n1. **¿Una IP o muchas?** 101513 = una IP insistente (20 en 5 min); 101740 = oleada distribuida (50 IPs distintas en\n   10 min sobre un host) → P2/alta para investigar. El nivel 8 refleja volumen observado, no ataque exitoso: los eventos que la activan son bloqueos o desafíos.\n2. **¿Qué buscan?** Rutas (`data.cloudflare.firewall.path`) y regla del WAF (`rule_description`): SQLi, RCE,\n   `/login` (credenciales), rutas de un CVE reciente.\n3. **¿Pasa algo?** Eventos `log` (101511) o candidatos no bloqueados (101515 ruta sensible, 101516 firma de ataque,\n   nivel 6) = la solicitud pudo llegar a la aplicación. Correlaciona con logs de aplicación, respuesta HTTP y vulnerabilidad expuesta antes de elevar a P1 (caza **H07**).\n4. **¿Alguien tocó los controles?** 101504/101505 (WAF/ruleset deshabilitado) en la misma ventana → P1.\n\n## Contención (cambio aprobado)\n\n- Rate limiting o regla de bloqueo por ASN/país/ruta; Under Attack mode si afecta disponibilidad.\n- Pasar a `block` la regla administrada que está en `log`.\n- Nunca bloquear rangos de proveedores de B89 sin confirmar (pagos, monitoreo).\n\n## Playbook: escaneo/ataque nocturno de rutas sensibles\n\nLos disparadores `101517`, `101520` y `101521` (grupo `b89_cf_night_containment`, nivel 7) se activan con\n**3+ eventos WAF muestreados en 15 min** desde la misma IP, clasificados como sondeo de rutas sensibles o\nfirmas de inyección/exploit (candidatos 101515/101516 no bloqueados, 101518/101519 bloqueados). El SOAR solo\npuede poner la IP exacta en la lista temporal de Cloudflare entre **20:00 y 08:00, hora de Lima**. Nunca\ndisparan para `b89-cloudflare-no-auto-block`, `b89-authorized-scanners` ni `b89-admin-ips`. El disparador se\nrepite cada 3 candidatos de la IP: no es una alerta nueva, sino la misma campaña.\n\nEl playbook con validación, lease de 60 min (máximo 4 h), retiro automático, estados de error y permisos\nestá descrito en [14 · Contención nocturna Cloudflare](../14-cloudflare-night-containment.md) y en el\nmanifiesto `infra/wazuh/launch-detections/b89-respond/playbooks.json` (`b89.cloudflare-night-scan-containment`).\n**Aún no ejecuta acciones en producción**: Wazuh→Respond no transmite estos campos, el SOAR actual no tiene\nejecutor de acciones Cloudflare y falta el token de escritura/lista WAF. Hasta pasar sus gates, las alertas\nse investigan manualmente; no activar otro playbook ni una regla general de bloqueo.\n\n## Investigación y cierre\n\nTop IPs, ASN y países (H08), user agents, horarios; correlacionar con errores 5xx de la aplicación y con logins\nexitosos en la misma ventana. Cerrar con la medida aplicada y su vencimiento.\n\n## Consultas\n\n```text\nrule.id:(101513 or 101740)\nrule.groups:b89_waf and data.cloudflare.firewall.host:\"<host>\"\nrule.groups:b89_cf_enforced and data.cloudflare.firewall.client_ip:\"<ip>\"\nrule.id:(101511 or 101515 or 101516)\nrule.groups:b89_cf_night_containment\n```"
   },
   {
    "id": "vulnerabilidad-expuesta",
@@ -501,7 +511,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101510",
     "101511",
     "101512",
-    "101513"
+    "101513",
+    "101514"
    ],
    "mitre": [
     "T1584.002",
@@ -519,6 +530,36 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "dataSources": [
     "Cloudflare audit logs y firewall events por zona (collector b89-collector-cloudflare, cada 5 min)"
+   ]
+  },
+  {
+   "id": "B89-DET-CF-003",
+   "title": "Escaneo de rutas sensibles e intentos de ataque en WAF",
+   "source": "cloudflare",
+   "useCase": "night-scan-containment",
+   "status": "testing",
+   "ruleIds": [
+    "101515",
+    "101516",
+    "101517",
+    "101518",
+    "101519",
+    "101520",
+    "101521"
+   ],
+   "mitre": [
+    "T1595.003",
+    "T1190",
+    "T1595"
+   ],
+   "priorityHint": "P2; el lease nocturno lo decide B89 Respond con su propia política",
+   "falsePositives": [
+    "Pentest/escáner con autorización vigente; mantener su IP en b89-authorized-scanners.",
+    "IPs de clientes, pagos, proveedores o administración; mantenerlas en b89-cloudflare-no-auto-block.",
+    "Etiqueta de regla WAF no concluyente; revisar evidencia y afinar el catálogo de firmas."
+   ],
+   "dataSources": [
+    "Cloudflare firewall events (acción, IP, host, ruta y descripción de regla)"
    ]
   },
   {
@@ -1160,6 +1201,25 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "dataSources": [
     "listas CDB b89-ti-blocklist y b89-ti-tor (timer diario del host)",
     "SSH, edge, command monitoring y auditd"
+   ]
+  },
+  {
+   "id": "B89-DET-PLAT-001",
+   "title": "Latido de los collectors de proveedores (cobertura de fuentes)",
+   "source": "platform",
+   "useCase": "source-health",
+   "status": "testing",
+   "ruleIds": [
+    "101980",
+    "101981"
+   ],
+   "mitre": [],
+   "priorityHint": "ninguna (evidencia de cobertura, no alerta)",
+   "falsePositives": [
+    "No aplica; el volumen es una alerta por corrida de cada collector."
+   ],
+   "dataSources": [
+    "Latido de wazuh/provider-ingestion/common/b89_collector.py (source_heartbeat, allowlist sin URLs ni secretos)"
    ]
   },
   {
@@ -1917,6 +1977,28 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "runbooks": [
     "malware-edr"
    ]
+  },
+  "101110": {
+   "id": "101110",
+   "level": 5,
+   "description": "B89 Windows: una regla de detección DLP encontró contenido sensible en un archivo (regla YARA: $(yara_rule_id), huella SHA-256: $(file_sha256)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "101111": {
+   "id": "101111",
+   "level": 8,
+   "description": "B89 Windows: se encontro una credencial reconocible o un archivo protegido por fingerprint (regla $(yara_rule_id), SHA-256 $(file_sha256)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
   },
   "101200": {
    "id": "101200",
@@ -2873,7 +2955,8 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "description": "B89 Cloudflare: $(cloudflare.firewall.action) de $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host) ($(cloudflare.firewall.source)).",
    "mitre": [],
    "groups": [
-    "b89_waf"
+    "b89_waf",
+    "b89_cf_enforced"
    ],
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
    "useCases": [
@@ -2901,7 +2984,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101512": {
    "id": "101512",
-   "level": 2,
+   "level": 3,
    "description": "B89 Cloudflare: evento de seguridad $(cloudflare.firewall.action) en $(cloudflare.firewall.host).",
    "mitre": [],
    "groups": [
@@ -2930,6 +3013,171 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
    "useCases": [
     "B89-DET-CF-001"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101514": {
+   "id": "101514",
+   "level": 3,
+   "description": "B89 Cloudflare: registro Logpush recibido; revisar el conjunto de datos antes de clasificar.",
+   "mitre": [],
+   "groups": [
+    "b89_logpush"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-001"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101515": {
+   "id": "101515",
+   "level": 6,
+   "description": "B89 Cloudflare: sondeo de ruta sensible $(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host) (acción $(cloudflare.firewall.action), no bloqueado).",
+   "mitre": [
+    "T1595.003"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_cf_auto_block_candidate",
+    "b89_recon"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101516": {
+   "id": "101516",
+   "level": 6,
+   "description": "B89 Cloudflare: regla WAF de ataque $(cloudflare.firewall.rule_description) desde $(cloudflare.firewall.client_ip) hacia $(cloudflare.firewall.path) (acción $(cloudflare.firewall.action), no bloqueado).",
+   "mitre": [
+    "T1190",
+    "T1595"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_cf_auto_block_candidate",
+    "b89_attack"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101517": {
+   "id": "101517",
+   "level": 7,
+   "description": "B89 Cloudflare: 3+ sondeos o intentos de ataque muestreados en 15 min desde $(cloudflare.firewall.client_ip) (último: $(cloudflare.firewall.action) $(cloudflare.firewall.path)); evaluar contención nocturna temporal.",
+   "mitre": [
+    "T1190",
+    "T1595"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_attack",
+    "b89_cf_enforced",
+    "b89_cf_night_containment"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101518": {
+   "id": "101518",
+   "level": 4,
+   "description": "B89 Cloudflare: sondeo de ruta sensible $(cloudflare.firewall.path) desde $(cloudflare.firewall.client_ip) en $(cloudflare.firewall.host); el WAF aplicó $(cloudflare.firewall.action).",
+   "mitre": [
+    "T1595.003"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_cf_enforced",
+    "b89_cf_auto_block_candidate",
+    "b89_recon"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101519": {
+   "id": "101519",
+   "level": 4,
+   "description": "B89 Cloudflare: regla WAF de ataque $(cloudflare.firewall.rule_description) desde $(cloudflare.firewall.client_ip) hacia $(cloudflare.firewall.path); el WAF aplicó $(cloudflare.firewall.action).",
+   "mitre": [
+    "T1190",
+    "T1595"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_cf_enforced",
+    "b89_cf_auto_block_candidate",
+    "b89_attack"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101520": {
+   "id": "101520",
+   "level": 7,
+   "description": "B89 Cloudflare: 3+ sondeos o intentos de ataque muestreados en 15 min desde $(cloudflare.firewall.client_ip) (último: $(cloudflare.firewall.action) $(cloudflare.firewall.path)); evaluar contención nocturna temporal.",
+   "mitre": [
+    "T1190",
+    "T1595"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_attack",
+    "b89_cf_enforced",
+    "b89_cf_night_containment"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
+   ],
+   "runbooks": [
+    "oleada-waf"
+   ]
+  },
+  "101521": {
+   "id": "101521",
+   "level": 7,
+   "description": "B89 Cloudflare: 3+ sondeos o intentos de ataque muestreados en 15 min desde $(cloudflare.firewall.client_ip) (último: $(cloudflare.firewall.action) $(cloudflare.firewall.path)); evaluar contención nocturna temporal.",
+   "mitre": [
+    "T1190",
+    "T1595"
+   ],
+   "groups": [
+    "b89_waf",
+    "b89_attack",
+    "b89_cf_night_containment"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-003"
    ],
    "runbooks": [
     "oleada-waf"
@@ -3931,7 +4179,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101740": {
    "id": "101740",
-   "level": 12,
+   "level": 8,
    "description": "B89 Cloudflare: oleada distribuida contra $(cloudflare.firewall.host): 50+ bloqueos o desafíos desde IPs distintas en 10 min.",
    "mitre": [
     "T1595.002",
@@ -6239,6 +6487,28 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "runbooks": [
     "exfiltracion-sharepoint"
+   ]
+  },
+  "101980": {
+   "id": "101980",
+   "level": 3,
+   "description": "B89 Integración: latido del collector $(b89.heartbeat.source_id) ($(b89.heartbeat.outcome), atraso $(b89.heartbeat.provider_lag_seconds) s).",
+   "mitre": [],
+   "groups": [],
+   "file": "detections/platform/collector-heartbeat/rule.xml",
+   "useCases": [
+    "B89-DET-PLAT-001"
+   ]
+  },
+  "101981": {
+   "id": "101981",
+   "level": 3,
+   "description": "B89 Integración: latido del collector $(b89.heartbeat.source_id) ($(b89.heartbeat.outcome), atraso $(b89.heartbeat.provider_lag_seconds) s).",
+   "mitre": [],
+   "groups": [],
+   "file": "detections/platform/collector-heartbeat/rule.xml",
+   "useCases": [
+    "B89-DET-PLAT-001"
    ]
   }
  },

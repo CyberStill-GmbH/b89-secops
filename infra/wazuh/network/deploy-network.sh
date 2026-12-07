@@ -36,9 +36,10 @@ mkdir -p "$stage/rules" "$stage/decoders" "$stage/lists"
 # ---------------------------------------------------------------- listas
 b89_python "$here/threat-intel/b89_threat_intel.py" fetch --out "$stage/lists" --cache "$cache" \
   --egress-static "$here/lists/b89-egress-static" ${B89_TI_FIREHOL:+--firehol} >&2
-# IPs del WAF de Cloudflare (bloqueo/desafío) con 5+ eventos en 7 días.
+# IPs del WAF de Cloudflare (bloqueo/desafío) con 5+ eventos en 7 días. 101517-101520 son bloqueos que terminan
+# en una regla de contención nocturna (grupo b89_cf_enforced, docs/detection-engineering/14).
 cat >"$B89_WORK/cf-query.json" <<'JSON'
-{"size":0,"query":{"bool":{"filter":[{"terms":{"rule.id":["101510","101513","101740","101741","101742"]}},
+{"size":0,"query":{"bool":{"filter":[{"terms":{"rule.id":["101510","101513","101517","101518","101519","101520","101740","101741","101742"]}},
  {"range":{"timestamp":{"gte":"now-7d"}}}]}},
  "aggs":{"ips":{"terms":{"field":"data.cloudflare.firewall.client_ip","size":5000,"min_doc_count":5}}}}
 JSON

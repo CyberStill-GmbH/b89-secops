@@ -37,7 +37,8 @@ function alertView(alert: Alert, capabilities: ReadonlySet<string>) {
   return projectFields(
     {
       id: alert.id,
-      title: alert.title,
+      // Compatibilidad visual con alertas guardadas antes de retirar proveedor e ID del título.
+      title: alert.title.replace(/\s+\([a-z0-9._-]+\s+\d+\)$/iu, '').trim(),
       priority: alert.priority,
       score: alert.score,
       status: alert.status,
@@ -128,9 +129,9 @@ export class SocController {
     });
     const page = paginate(
       result.items,
-      (alert) => ({ at: alert.occurredAt.getTime(), id: alert.id }),
+      (alert) => ({ sort: alert.priority, at: alert.occurredAt.getTime(), id: alert.id }),
       query,
-      `alerts:status=${query.status ?? ''}:q=${search}:priority=${query.priority ?? ''}:entity=${entity ?? ''}`,
+      `alerts:order=priority-occurred:status=${query.status ?? ''}:q=${search}:priority=${query.priority ?? ''}:entity=${entity ?? ''}`,
       correlationId,
     );
     return {

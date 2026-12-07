@@ -180,6 +180,13 @@ $b89OvEase: cubic-bezier(0.16, 1, 0.3, 1);
   }
 }
 
+.b89Kpi__total {
+  display: flex;
+  flex-direction: column;
+  gap: $ouiSizeXS;
+  color: inherit;
+}
+
 // ------------------------------------------------------------- Barra severidad
 .b89SeverityBar {
   display: flex;
@@ -551,6 +558,19 @@ $b89OvEase: cubic-bezier(0.16, 1, 0.3, 1);
   }
 }
 
+// El conteo es un enlace a las alertas que resume: hereda el color de énfasis.
+.b89Metrics__link,
+.b89Kpi__drill {
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+
+  &:hover,
+  &:focus-visible {
+    text-decoration: underline;
+  }
+}
+
 .b89Metrics__item[data-emphasis='danger'] dd {
   color: #ff5f57;
 }
@@ -874,5 +894,211 @@ $b89OvEase: cubic-bezier(0.16, 1, 0.3, 1);
   td.b89Tabular {
     font-size: 16px;
     font-weight: 700;
+  }
+}
+
+// ---------------------------------------------------------------- DLP de endpoints
+.b89Dlp__intro,
+.b89Dlp__note {
+  max-width: 76ch;
+  color: $ouiTextSubduedColor;
+  line-height: 1.5;
+}
+
+.b89Dlp__rules {
+  display: grid;
+  gap: $ouiSizeS;
+  margin-top: $ouiSize;
+
+  h3 {
+    margin: $ouiSizeS 0 0;
+    font-size: 15px;
+  }
+}
+
+.b89Dlp__rule {
+  display: grid;
+  grid-template-columns: minmax(190px, 1fr) minmax(220px, 1.4fr) auto;
+  align-items: center;
+  gap: $ouiSize;
+  padding: $ouiSizeS $ouiSize;
+  border: 1px solid $ouiBorderColor;
+  border-radius: $b89OvRadius;
+  background: $ouiColorEmptyShade;
+
+  &:focus-within {
+    outline: 2px solid $ouiColorPrimary;
+    outline-offset: 2px;
+  }
+
+  &--advanced {
+    border-left: 3px solid $ouiColorWarning;
+  }
+
+  .euiCheckbox__label {
+    font-weight: $ouiFontWeightMedium;
+  }
+
+  .b89Mono {
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+}
+
+.b89Dlp__ruleDetail {
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.b89Dlp__file {
+  max-width: 100%;
+  padding: $ouiSizeXS 0;
+}
+
+.b89Dlp__validation {
+  margin: $ouiSizeS 0 0;
+  color: $ouiColorDanger;
+}
+
+.b89Dlp__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: $ouiSize;
+  margin: $ouiSizeL 0;
+}
+
+.b89Dlp__version {
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+}
+
+.b89Dlp__token {
+  display: grid;
+  gap: $ouiSizeS;
+  max-width: 760px;
+  padding: $ouiSize;
+  border: 1px solid $ouiBorderColor;
+  border-radius: $b89OvRadius;
+  background: $ouiColorLightestShade;
+
+  > div {
+    display: flex;
+    align-items: center;
+    gap: $ouiSize;
+    overflow-wrap: anywhere;
+  }
+
+  p {
+    margin: 0;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+}
+
+.b89Dlp__table {
+  width: 100%;
+  border-collapse: collapse;
+
+  th,
+  td {
+    padding: $ouiSizeS $ouiSize;
+    border-bottom: 1px solid $ouiBorderColor;
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  th[scope='row'] {
+    font-weight: $ouiFontWeightMedium;
+  }
+
+  small {
+    display: block;
+    margin-top: 3px;
+    color: $ouiTextSubduedColor;
+    font-weight: normal;
+  }
+}
+
+@media (max-width: $b89OvMobile) {
+  .b89Dlp__rule {
+    grid-template-columns: 1fr;
+    gap: $ouiSizeXS;
+
+    .b89Mono {
+      text-align: left;
+    }
+  }
+}
+
+.b89Attention {
+  margin-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  padding-top: 14px;
+  header,
+  &__row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  header span,
+  &__scope,
+  small {
+    font-size: 12px;
+    color: #aeb4bf;
+  }
+  &__controls {
+    display: grid;
+    gap: 10px;
+    margin: 12px 0;
+  }
+  &__controls label {
+    font-size: 13px;
+  }
+  input[type='search'] {
+    width: 100%;
+    color: inherit;
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid #626873;
+    padding: 8px;
+    border-radius: 6px;
+  }
+  &__list {
+    max-height: 340px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin: 10px 0;
+    padding: 0;
+    list-style: none;
+  }
+  &__list li {
+    padding: 12px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    overflow-wrap: anywhere;
+  }
+  &__list p,
+  &__row {
+    font-size: 12px;
+    margin: 6px 0;
+  }
+  &__severity {
+    color: #f4bd73;
+    font-weight: 700;
+  }
+  &__severity[data-critical='true'] {
+    color: #ff9595;
+  }
+  &__all,
+  small {
+    display: block;
+    margin-top: 10px;
+  }
+  a:focus-visible,
+  input:focus-visible,
+  &__list:focus-visible {
+    outline: 2px solid #e8af54;
+    outline-offset: 3px;
   }
 }

@@ -16,7 +16,14 @@ import type { PlatformHealth } from './platform_health';
 export const OVERVIEW_ROUTE = '/api/b89_ops/overview';
 
 /** Proveedores medidos en `wazuh-alerts-*` por su grupo de regla. */
-export const PROVIDER_IDS = ['office365', 'sharepoint', 'bitdefender', 'snyk', 'cloudflare', 'aws'] as const;
+export const PROVIDER_IDS = [
+  'office365',
+  'sharepoint',
+  'bitdefender',
+  'snyk',
+  'cloudflare',
+  'aws',
+] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 /** Servicios de la plataforma que no son proveedores de eventos. */
@@ -59,6 +66,11 @@ export interface IntegrationSpec {
   readonly permissions: readonly string[];
   /** Qué hacer si está bloqueada o sin datos. */
   readonly nextSteps: readonly string[];
+  /** Recorrido resumido del dato, cuando ayuda a explicar la operación al analista. */
+  readonly flow?: {
+    readonly steps: readonly string[];
+    readonly coverageNote: string;
+  };
   readonly links: readonly IntegrationLink[];
 }
 
@@ -138,10 +150,12 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
       'Actividad por el módulo office365 o Purview Audit Search (Graph)',
       'Postura del tenant, sitios nuevos y enlaces anónimos/externos',
     ],
-    interval: 'Auditoría cada 5 min; postura cada 60 min',
+    interval:
+      'B89 vuelve a consultar cada 5 min; Microsoft suele publicar la auditoría de SharePoint tras 60–90 min, sin plazo garantizado. Postura: cada 60 min.',
     ruleRange: '101900–101979',
     ruleGroup: 'b89_sharepoint',
-    policy: 'Doble vía de auditoría sin duplicación, allowlist de cuentas de servicio/sincronización y collector apagado hasta validar permisos.',
+    policy:
+      'Doble vía de auditoría sin duplicación, allowlist de cuentas de servicio/sincronización y collector apagado hasta validar permisos.',
     permissions: [
       'ActivityFeed.Read (Management APIs) o AuditLogsQuery-SharePoint.Read.All (Graph)',
       'AuditLogsQuery-OneDrive.Read.All (Graph)',
@@ -151,7 +165,12 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
       'Verificar permisos de aplicación y consentimiento de administrador en Entra ID.',
       'Activar B89_ENABLE_SHAREPOINT solo después de que el chequeo de acceso confirme HTTP 200 para la vía elegida.',
     ],
-    links: [{ label: 'Dashboard SharePoint y OneDrive', href: dashboardHref('b89-dashboard-sharepoint-onedrive') }],
+    links: [
+      {
+        label: 'Dashboard SharePoint y OneDrive',
+        href: dashboardHref('b89-dashboard-sharepoint-onedrive'),
+      },
+    ],
   },
   {
     id: 'bitdefender',
@@ -194,18 +213,31 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
     name: 'Cloudflare',
     vendor: 'Cloudflare',
     monogram: 'CF',
-    summary: 'Bloqueos del WAF por zona y auditoría de la cuenta.',
+    summary:
+      'B89 consulta cada cinco minutos la actividad del WAF y los cambios de la cuenta. La llegada depende de cuándo Cloudflare publica cada evento.',
     collects: [
-      'Eventos de firewall/WAF (bloqueos, desafíos, solo-log) por zona',
+      'Actividad de seguridad del WAF por zona: bloqueos, desafíos y reglas en modo de registro',
       'Audit logs de la cuenta (DNS, reglas de seguridad, credenciales)',
     ],
-    interval: 'Cada 5 min (b89-collector-cloudflare.timer)',
+    interval: 'Sondeo cada 5 min; se consultan eventos con al menos 2 min de antigüedad',
     ruleRange: '101500–101513',
     ruleGroup: 'cloudflare',
     policy:
       'Eliminar o deshabilitar un control de seguridad nivel 10; 20+ bloqueos de una IP en 5 min nivel 10.',
     permissions: ['API token con Account Audit Logs:Read y Zone Analytics:Read'],
-    nextSteps: ['Los bloqueos del WAF dependen del tráfico real: 0 eventos puede ser normal.'],
+    nextSteps: [
+      'Si no hay actividad, confirma primero el periodo y la zona en el panel de Cloudflare; un WAF sin eventos puede ser normal.',
+    ],
+    flow: {
+      steps: [
+        'Cloudflare registra actividad del WAF y cambios de la cuenta.',
+        'B89 consulta los registros disponibles cada 5 min y espera 2 min antes de pedir los más recientes.',
+        'Si la conexión está activa, Wazuh recibe los registros y los envía al buscador del SIEM (Indexador).',
+        'B89 consulta allí los registros disponibles y muestra los que cumplen las reglas.',
+      ],
+      coverageNote:
+        'Esta conexión puede recibir solo una muestra de la actividad del WAF: no equivale a un archivo completo de registros. Logpush todavía no está conectado a esta instalación. Para reducir la demora y mejorar la cobertura, falta configurar Logpush y su destino; el tiempo final también depende de Cloudflare, la red y la indexación.',
+    },
     links: [],
   },
   {
@@ -445,6 +477,12 @@ export interface AgentsSummary {
   readonly measuredAt: string | null;
 }
 
+export interface ServiceAttention {
+  readonly access: Readability;
+  readonly total: number | null;
+  readonly events: readonly TopEvent[];
+}
+
 export interface OverviewResponse {
   readonly generatedAt: string;
   readonly alertsAccess: Readability;
@@ -458,6 +496,7 @@ export interface OverviewResponse {
   } | null;
   readonly providers: Readonly<Record<ProviderId, ProviderStats>> | null;
   readonly topEvents: readonly TopEvent[];
+  readonly attention?: Readonly<Partial<Record<ServiceId, ServiceAttention>>>;
   readonly agents: AgentsSummary | null;
   readonly integrations: IntegrationsConfig;
   /** Monitor de plataforma (docs/20); ausente en respuestas de versiones anteriores. */

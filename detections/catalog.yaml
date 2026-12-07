@@ -52,6 +52,7 @@ id_ranges:
   - {from: 101770, to: 101799, source: reserved,    owner: soc-detection-engineering, note: "Reservado: correlación Windows/AD cuando haya agentes"}
   - {from: 101800, to: 101899, source: network,     owner: network-visibility,        note: "Visibilidad de red (docs/18): conexiones Linux, auditd, SSH, Docker, edge, reputación, correlación y red Windows"}
   - {from: 101900, to: 101979, source: sharepoint, owner: provider-ingestion,        note: "SharePoint y OneDrive: auditoría, postura y exfiltración"}
+  - {from: 101980, to: 101989, source: platform,   owner: soc-detection-engineering, note: "Latido de collectors (cobertura de fuentes para el correlador)"}
 
 # Archivos de reglas B89 existentes (ruta canónica, no se mueven) y su suite de wazuh-logtest.
 rule_files:
@@ -133,8 +134,8 @@ lists:
   - name: b89-admin-ips
     path: etc/lists/b89-admin-ips
     source: detections/lists/b89-admin-ips
-    used_by: [101761]
-    purpose: "IPs/prefijos administrativos: SSH desde fuera de la lista se eleva (101761-101763)"
+    used_by: [101761, 101517, 101520, 101521]
+    purpose: "IPs/prefijos administrativos: SSH desde fuera de la lista se eleva (101761-101763); nunca disparan contención nocturna de Cloudflare"
   - name: b89-admin-accounts
     path: etc/lists/b89-admin-accounts
     source: detections/lists/b89-admin-accounts
@@ -148,8 +149,13 @@ lists:
   - name: b89-authorized-scanners
     path: etc/lists/b89-authorized-scanners
     source: detections/lists/b89-authorized-scanners
-    used_by: [101743]
-    purpose: "Escáneres/pentest autorizados en el WAF (con vencimiento en el valor)"
+    used_by: [101743, 101515, 101516, 101518, 101519]
+    purpose: "Escáneres/pentest autorizados en el WAF (con vencimiento en el valor); no son candidatos de contención nocturna"
+  - name: b89-cloudflare-no-auto-block
+    path: etc/lists/b89-cloudflare-no-auto-block
+    example: infra/wazuh/network/lists/b89-cloudflare-no-auto-block.example
+    used_by: [101517, 101520, 101521]
+    purpose: "Exclusiones aprobadas del bloqueo automático nocturno: IPs de clientes, pagos, proveedores y operación"
   - name: b89-critical-zones
     path: etc/lists/b89-critical-zones
     source: detections/lists/b89-critical-zones

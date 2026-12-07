@@ -300,3 +300,16 @@ PDF sigue siendo un expediente HTML local: la ventana de vista previa muestra la
 El panel permite cancelar una consulta en curso con `AbortController`; el cierre del stream llega al servidor y la interfaz conserva el borrador para un reenvío explícito. Cancelar no reintenta ni afirma que el servidor no alcanzó a iniciar el turno. Si el proxy rechaza expresamente SSE antes de aceptar la solicitud (404/405/406/415/501 sin `correlationId` B89), el cliente usa una sola vez `POST /assistant/chat`. Los errores de red ambiguos, 5xx, respuestas SSE ya recibidas o streams cortados tras iniciar no se reenvían automáticamente para evitar doble invocación. Una respuesta JSON completa ya devuelta por el proxy se valida y se usa directamente.
 
 La disponibilidad de configuración tiene estados distintos: comprobando, disponible (incluye `enabled=false`) y no disponible. Un fallo de lectura no se interpreta como asistente deshabilitado y ofrece reintento. El progreso expone el fallback de transporte como tal; no inventa actividad del modelo ni muestra razonamiento privado.
+
+### Herramientas del Analista IA (2026-11-14)
+
+Mismo servidor MCP (`POST /api/assistant/mcp`) y mismo bucle de Bunny; no hay un segundo servidor.
+
+- `list_investigations`, `get_investigation_run`, `get_investigation_report`: lecturas `GET` de
+  `/api/ai-investigations` con la sesión de la persona; requieren `investigations.read`.
+- `start_investigation {alertId}`: **acción** (encola una investigación manual idempotente);
+  requiere `investigations.run`, se publica con `readOnlyHint: false` y su descripción obliga a
+  pedir confirmación explícita antes de usarla. Auditada como `ai.analyst.investigation.requested`
+  (`via: mcp|bunny`). Con el analista apagado responde un error legible y no encola.
+- El expediente es dato, no instrucción. Detalle y guardas en
+  [27 · Implementación](27-aisoc-mcp-evaluacion-y-plan.md#implementación-2026-11-14).

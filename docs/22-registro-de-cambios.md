@@ -571,3 +571,93 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Runbooks alineados con el plan guardado y la publicación al EC2 existente mediante EC2 Instance Connect/`ship.sh`; el nodo se actualiza bajo su lock, sin crear una instancia duplicada. Se eliminó el comando local directo `terraform apply` de la guía PowerUser.
 - Validación local: suite de política de workflows 13/13 PASS, YAML parseado; typecheck OSD 2.19.6 PASS con el volumen Docker fijado; `go test ./...` y `gofmt` PASS en `golang:1.23.12-bookworm`; `git diff --check` PASS. La revisión de CI, OIDC efectivo, canario y runtime quedan pendientes.
 - **Despliegue:** no se ejecutó Terraform ni `ship.sh`. La identidad AWS de `.env` falló STS y los perfiles locales probados tampoco autenticaron; el servicio live conserva el release previamente documentado.
+
+## 2026-11-13 · Inicialización explícita de los canales de aviso (local, sin deploy)
+
+- **Arranque:** `NotificationChannelRegistry.initialize()` crea la fila de cada canal sin fila (`system:bootstrap`, auditada como `notifications.channel.initialized`, solo con máscara). Si el despliegue trae `B89_TEAMS_WORKFLOW_URL` y hay clave, la guarda cifrada; configurado ⇒ activo, sin configurar ⇒ apagado y visible como pendiente. Una fila existente no se toca (la base manda). Antes no se escribía nada y un canal sin configurar figuraba `enabled`.
+- **Visibilidad:** una línea de arranque `notifications.channel.status` por canal (sin destino) y `notifications.channels.no_p1_delivery`; `GET /api/operations/health` añade `NOTIFICATION_TEAMS_NOT_CONFIGURED` y `NOTIFICATION_NO_P1_CHANNEL`.
+- **Concurrencia:** migración `20261113120000_notification_channel_revision` (columna `revision`, aditiva). `PUT …/channels/teams` y `enable|disable` aceptan `expectedRevision` → `STATE_CONFLICT`. La salud de los envíos se guarda aparte: ya no reescribe la fila completa ni puede pisar un cambio de la consola hecho en otra réplica.
+- **Push:** el canal `push` apagado ya no avisa a dispositivos en el despacho.
+- **Consola (`b89_ops`):** guía «Puesta en marcha de Microsoft Teams» en la pestaña Canales, `push` como «Avisos al navegador» con activar/probar, aviso cuando ni Teams ni correo pueden entregar, y distinción entre falta de permiso y API que no sirve los canales.
+- **Despliegue:** `deploy-host.sh` copia `B89_ALERT_MAIL_SENDER` de `services.env` a `api.env` como el webhook de Teams. Sin variables `B89_*` nuevas.
+- **Validación local:** specs de API/SOAR/base/configuración y del plugin en verde; typecheck de API, `@b89/soar` y `@b89/database`. **Sin desplegar:** no se aplicó la migración a ninguna base real ni se probó contra Teams/Graph reales. Procedimiento en `docs/06` §5 y `docs/18`.
+
+## 2026-11-14 · Analista IA conectado al API (local, sin deploy)
+
+- Bucle del Analista IA dentro del API (apagado por defecto, `B89_ANALYST_*`), adaptador de Claude
+  sin reintentos, lector de evidencia con el alcance de Bunny sin modelo, acciones con la identidad
+  `svc:b89-ai-analyst`, escalación sin duplicados (asocia a incidente abierto del grupo en 72 h),
+  barrido de alertas e incidentes sin expediente, pedidos de revisión por el outbox
+  (`soc.alert.review_requested`) y resumen diario.
+- API `/api/ai-investigations` con el contrato de la consola; capacidades `investigations.read|run`
+  (analista, líder, admin) y `investigations.configure` (admin). Herramientas MCP del analista.
+- Política `b89-analyst-2026-11-14.1` (paquete con contexto ampliado). Sin commit; sin evidencia de
+  proveedor real. Ver docs/27 «Implementación (2026-11-14)».
+
+## 2026-11-14 · Analista IA: panel «Actividad» (local, sin deploy)
+
+- `GET /api/ai-investigations/activity` (`investigations.read`): estado del host **en memoria del
+  proceso que responde** (`AnalystHost.status()`), cola actual por prioridad, conteos del **día de
+  Lima** en curso (`today.from`–`today.to`, incluido el costo estimado de invocaciones creadas en esa
+  ventana; `/budget` sigue en día UTC), atraso sin expediente (caché 60 s; lectura incompleta ⇒
+  `null`) y feed de 24 h (≤ 50, sin texto del modelo, títulos enmascarados).
+- Store: `activityCounts`, `recentJobs`, `escalationOutcomes`, `existingKeys` (memoria y PostgreSQL,
+  sin migración: usan índices existentes).
+- Consola: pestaña «Actividad» (por defecto) con la mascota `b89-ai-analyst-bunny-160.webp` /
+  `b89-ai-analyst-bunny.webp` (2x), KPI del día, cola, atraso y feed con sondeo de 5 s.
+- Validación local: specs API/assistant/arquitectura, plugin, typecheck (incluido el del plugin con
+  TS 4.0.2), lint, boundaries e integración PostgreSQL 18.6 efímera del store. Sin deploy.
+
+## 2026-11-18 · Correlador: secuencias, identidad tipada, evidencia tardía y cobertura (local)
+
+- Nueva secuencia `identity-change-new-location-endpoint`, en modo sombra. Las reglas admiten
+  `MinDistinctRules` y `Mode`, que se pueden ajustar por configuración. Cada etapa registra el
+  criterio que la satisfizo. Detalle en `docs/detection-engineering/15-correlacion-secuencias-y-cobertura.md`.
+- Procedencia y confianza por entidad. Solo una confianza `medium` o mayor puede conectar etapas.
+- Hora del proveedor separada de la hora de ingesta. La reevaluación con evidencia tardía actualiza
+  el candidato del mismo episodio (`revision`, `additionalStageEvidence`). Probado con orden
+  invertido, replay y reinicio.
+- Explicación con umbrales, contradicciones, datos faltantes y alcance «candidato, no incidente».
+  La API los guarda como razones de la alerta.
+- Cobertura por fuente a partir de los latidos de los colectores (`complete|incomplete|unknown`).
+  Nuevas métricas de duplicados, eventos tardíos, candidatos abiertos y actualizados, y ventana
+  pendiente.
+- `evaluate-corpus`: cortes por fuente y prioridad, y duplicados contados aparte.
+- Corrección: `B89_CORRELATOR_PATTERNS_JSON` y `B89_CORRELATOR_MEMBERS_DIR` se agregan al allowlist
+  de `config.Load`. El compose ya las definía y el correlador no habría arrancado.
+- Validación: `go vet` y `go test -race ./...` (golang:1.23.12) más `apps/api/test/correlator.spec.ts`
+  y `tsc`. Sin despliegue ni datos reales.
+- Consola y API (misma fecha): cobertura por fuente en Operaciones («Cobertura incompleta», nunca
+  «sin actividad»); candidatos en sombra separados en el expediente de la entidad; razones de
+  alerta agrupadas (secuencia, umbrales, contradicciones, datos faltantes). Nueva regla Wazuh de
+  latidos de collectors (101980/101981). La API acepta el estado `catching_up` del correlador.
+
+## 2026-11-18 · Reputación de IP con AbuseIPDB (local, sin commit ni despliegue)
+
+- API: cliente `apps/api/src/runtime/abuseipdb.ts`. Solo consulta IP públicas, con caché de 6 h,
+  enfriamiento ante 429 y errores `ABUSEIPDB_*`. Variable secreta `B89_ABUSEIPDB_API_KEY`, que se
+  agrega a `KNOWN_B89_VARIABLES`.
+- Analista IA: `EvidenceContext.ipReputation` y `InvestigationEvidenceSummary.ipReputation`
+  (JSONB opcional, sin migración). La política sube a `b89-analyst-2026-11-18.1` con el motivo
+  `IP_REPUTATION_MALICIOUS`, y el prompt incluye una guía para ponderar la reputación.
+- Bunny/MCP: herramienta `ip_reputation`.
+- Consola: sección «Reputación de IP (AbuseIPDB)» en el expediente y rótulo del motivo nuevo.
+- Despliegue: `deploy-host.sh` copia `ABUSEIPDB_API_KEY` de `services.env`. Detalle en
+  [18](18-integraciones.md#abuseipdb--reputación-de-ip).
+
+## 2026-11-18 · Salud real por fuente: latido, sonda de auth y veredicto multiseñal (local, sin deploy)
+
+- Collectors: latido `source_heartbeat` por corrida en el mismo JSONL (`b89_collector.run_collector`) y
+  sonda de auth de solo lectura (Bitdefender, Snyk, Cloudflare, SharePoint). M365/Entra: el timer
+  `b89-provider-m365-health` lista suscripciones y blobs y emite el latido en `health.jsonl`. Receptor AWS:
+  latido periódico con firmas verificadas y fallidas. Reglas: las existentes 101980/101981
+  (`detections/platform/collector-heartbeat`).
+- API: `SourceSignalsService` (`runtime/source-signals.ts`, modelo `b89-source-health-2026-11-18.1`) con
+  una búsqueda acotada (`readSourceSignals` del conector Wazuh). Aditivo en `/api/sources/health`
+  (`verdicts`, `healthModel`), sección `sources` de `/api/operations/health` (`SOURCE_*`) y evidencia del
+  Analista IA (veredicto por fuente involucrada; `quiet` no es un vacío).
+- Consola: tarjetas de «Salud de fuentes», píldora del Resumen/Integraciones, sección de Operaciones y
+  cobertura del expediente con el mismo veredicto. Detalle en [20 §4](20-monitoreo-de-plataforma-y-priorizacion.md).
+- Redesplegar: `install-b89-collectors.sh` (collectors), `deploy-provider-monitoring.sh` (M365 health),
+  imagen `aws-events`, reglas 101980/101981 (`deploy-detections`), API y dashboard.
+

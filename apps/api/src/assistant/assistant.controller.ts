@@ -69,6 +69,7 @@ import { auditConversationRemoval, type ConversationHistory } from './conversati
 import { createInternalGet } from './internal-client.js';
 import { buildSocTools } from './soc-tools.js';
 import { connectMcpInProcess } from './mcp-protocol.js';
+import { startInvestigationAction } from './analyst-tools.js';
 
 /** Capacidades de lectura: haber una basta para usar a Bunny (las herramientas filtran el resto). */
 const READ_CAPABILITIES = [
@@ -482,10 +483,15 @@ export class AssistantController {
     const server = this.runtime.internalServer;
     if (!server) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     const capabilities = [...actor.capabilities].sort();
-    const handlers = buildSocTools(createInternalGet(server, request, signal), {
-      roles: actor.roles,
-      capabilities,
-    });
+    const startInvestigation = startInvestigationAction(this.runtime, actor, correlationId, 'bunny');
+    const handlers = buildSocTools(
+      createInternalGet(server, request, signal),
+      { roles: actor.roles, capabilities },
+      {
+        ...(startInvestigation ? { startInvestigation } : {}),
+        ...(this.runtime.ipReputation ? { ipReputation: this.runtime.ipReputation } : {}),
+      },
+    );
     const tools = await connectMcpInProcess(handlers);
     // Con historial activo manda el servidor: el del cliente se ignora (una conversación nueva
     // empieza vacía) para que lo guardado sea exactamente lo que vio el modelo. Sin historial,

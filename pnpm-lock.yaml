@@ -220,6 +220,9 @@ importers:
       '@b89/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@b89/database':
+        specifier: workspace:*
+        version: link:../../platform/database
       '@b89/detection':
         specifier: workspace:*
         version: link:../../modules/detection

@@ -280,9 +280,10 @@ export class InMemorySoc implements SocPersistence {
             .toLocaleLowerCase()
             .includes(search),
       )
-      .sort((left, right) =>
-        newestFirst({ at: left.occurredAt, id: left.id }, { at: right.occurredAt, id: right.id }),
-      );
+      .sort((left, right) => {
+        if (left.priority !== right.priority) return left.priority < right.priority ? -1 : 1;
+        return newestFirst({ at: left.occurredAt, id: left.id }, { at: right.occurredAt, id: right.id });
+      });
     return Promise.resolve({ items, total: items.length });
   }
 

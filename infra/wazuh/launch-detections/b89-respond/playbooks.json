@@ -155,10 +155,72 @@
         "approval": "required-before-any-containment",
         "externalEffects": []
       }
+    },
+    {
+      "id": "b89.cloudflare-night-scan-containment",
+      "version": "1.0.0",
+      "priority": "P1",
+      "sources": ["cloudflare", "wazuh"],
+      "status": "authorized-gated-not-deployed",
+      "ownerAuthorization": "docs/10-decisiones.md#B14, 2026-11-29",
+      "trigger": {
+        "catalogDetection": "cloudflare/night-scan-containment",
+        "ruleGroup": "b89_cf_night_containment",
+        "ruleIds": [101517, 101520, 101521],
+        "ruleLevel": 7,
+        "routing": "route by ruleGroup, never by level; the legacy level>=12 Shuffle webhook drops the IP and cannot carry this trigger",
+        "repeats": "the trigger repeats every 3 candidate events of the same IP (no global Wazuh ignore); dedupe and renew by active lease",
+        "minimumEvidence": 3,
+        "evidenceWindowSeconds": 900,
+        "evidenceUnit": "sampled-firewall-events-from-the-same-source-ip",
+        "qualifyingActivity": ["sensitive-path-scan", "injection", "exploit", "waf-attack-signature"],
+        "allowlisted": false
+      },
+      "input": {
+        "required": ["alertRef", "executionKey", "sourceIp", "eventTimestamp", "zoneRef", "pathRef", "ruleRef"],
+        "prohibited": ["providerToken", "authorizationHeader", "rawRequestBody", "rawQueryString", "fullLog"]
+      },
+      "policy": {
+        "timezone": "America/Lima",
+        "window": {"startInclusive": "20:00", "endExclusive": "08:00"},
+        "useExecutionTime": true,
+        "ipScope": "single-global-ip-only",
+        "initialLeaseSeconds": 3600,
+        "maximumLeaseSeconds": 14400,
+        "allowlistRefs": ["b89-cloudflare-no-auto-block", "b89-authorized-scanners", "b89-admin-ips"],
+        "failClosedOnAllowlistOrCloudflareError": true
+      },
+      "steps": [
+        "validate signed Wazuh dispatch, rule group b89_cf_night_containment (101517/101520/101521), event freshness and stable executionKey",
+        "validate sourceIp as one public IP; reject CIDRs, private, reserved and malformed addresses",
+        "evaluate current time in America/Lima and stop without action outside [20:00, 08:00)",
+        "check durable approved exclusions (CDB lists already applied by Wazuh plus B89 false-positive exclusions via isIpExcluded); on missing/stale list or lookup error do not block",
+        "deduplicate active lease (renew within the window, max 4 h) and add exact IP to dedicated b89-night-auto-block list with comment b89-soar:v1:<base64url {reason,source,zoneName,alertId}>",
+        "poll Cloudflare bulk operation to confirmed completion; ambiguous result becomes UNKNOWN without blind retry",
+        "verify WAF rule applies to the temporary list and record the lease expiry",
+        "remove only the item created by this execution when its lease expires; reconcile failed cleanup",
+        "append action result and expiry evidence to B89 incident; notify SOC without closing the alert"
+      ],
+      "failure": "fail closed; retain alert; mark execution UNKNOWN or BLOCKED; notify SOC; never retry an ambiguous provider write blindly",
+      "response": {
+        "mode": "automatic-temporary-containment-after-B14-gate-is-cleared",
+        "approval": "owner-authorized-scoped-policy",
+        "externalEffects": ["add/remove exact IP in dedicated Cloudflare account IP list"],
+        "reversible": true
+      },
+      "deploymentGates": [
+        "complete customer/payment/provider/admin/scanner exclusions",
+        "provision dedicated temporary and exclusion lists plus WAF rule",
+        "runtime token limited to Account Filter Lists Edit for the required account",
+        "durable idempotent lease, automatic expiry and ambiguous-write reconciliation",
+        "controlled synthetic-IP acceptance in a test zone",
+        "authenticated Wazuh-to-Respond dispatch filtered by rule group b89_cf_night_containment carries only the minimum listed evidence (sourceIp included)"
+      ],
+      "docs": "docs/detection-engineering/14-cloudflare-night-containment.md"
     }
   ],
   "globalGuards": [
-    "all playbooks are read-only until separately approved action workflows are implemented",
+    "all playbooks are read-only until separately approved action workflows are implemented; the Cloudflare containment exception remains non-operational until its explicit deploymentGates are cleared",
     "no API keys, OAuth tokens, passwords, raw mailbox body or attachments in Shuffle variables or exports",
     "all events are untrusted input; validate schema, signature, timestamp, nonce, replay window, tenant and references",
     "stable executionKey and durable B89 audit/outbox; retries must be idempotent",

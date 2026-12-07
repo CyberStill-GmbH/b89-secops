@@ -59,6 +59,7 @@ import {
   useAsync,
   useIsMobile,
 } from './primitives';
+import { AlertReasonsList } from './alert_reasons_list';
 
 type StatusFilter = 'open' | AlertStatus;
 
@@ -387,6 +388,15 @@ function AlertFlyout({
             >
               Investigar: línea de tiempo, entidades y evento
             </EuiButton>
+            {can(CAPABILITIES.investigationsRun) && (
+              <EuiButtonEmpty
+                size="s"
+                href={`${basePath}/app/b89-ai-analyst?alertId=${encodeURIComponent(alert.id)}`}
+                data-test-subj="b89InvestigateWithAnalyst"
+              >
+                Investigar con Analista IA
+              </EuiButtonEmpty>
+            )}
           </>
         )}
       </EuiFlyoutHeader>
@@ -437,17 +447,7 @@ function AlertFlyout({
               <h3>Por qué tiene esta prioridad</h3>
             </EuiTitle>
             <EuiSpacer size="s" />
-            {alert.reasons.length === 0 ? (
-              <EmptyLine>El motor de priorización no registró motivos.</EmptyLine>
-            ) : (
-              <ul className="b89List" data-b89-no-translate="">
-                {alert.reasons.map((reason) => (
-                  <li key={reason.code}>
-                    <Mono>{reason.code}</Mono> <span>{reason.detail}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <AlertReasonsList reasons={alert.reasons} />
             <EuiSpacer size="l" />
             <EuiTitle size="xxs">
               <h3>Entidades correlacionadas</h3>

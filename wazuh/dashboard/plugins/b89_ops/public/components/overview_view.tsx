@@ -30,8 +30,10 @@ import {
 } from './overview_parts';
 import { DataZone, ErrorCallout, PriorityMark, Timestamp, useAsync } from './primitives';
 import { VendorLogo } from './vendor_logo';
-import { vendorOfProvider } from '../../common';
+import { discoverUrlForQuery, vendorOfProvider } from '../../common';
+import { indexerUnavailableMessage } from '../../common/indexer_status';
 import { ServiceCard, serviceModels } from './service_cards';
+import { attentionQuery } from './service_attention';
 
 const REFRESH_MS = 60_000;
 const PRIORITY_RANK: Record<Priority, number> = { P1: 0, P2: 1, P3: 2, P4: 3 };
@@ -148,7 +150,12 @@ export function OverviewView({ basePath }: { basePath: string }) {
         ) : data.overview.loading ? (
           <EuiLoadingContent lines={5} />
         ) : (
-          <p className="b89Panel__empty">Sin datos del Indexer.</p>
+          <p className="b89Panel__empty">
+            {indexerUnavailableMessage({
+              failed: data.overview.error != null,
+              access: overview?.alertsAccess ?? null,
+            })}
+          </p>
         )}
       </section>
 
@@ -210,7 +217,12 @@ export function OverviewView({ basePath }: { basePath: string }) {
             data.overview.loading ? (
               <EuiLoadingContent lines={5} />
             ) : (
-              <p className="b89Panel__empty">Sin datos del Indexer.</p>
+              <p className="b89Panel__empty">
+                {indexerUnavailableMessage({
+                  failed: data.overview.error != null,
+                  access: overview?.alertsAccess ?? null,
+                })}
+              </p>
             )
           ) : overview.topEvents.length === 0 ? (
             <p className="b89Panel__empty">Ningún evento de severidad alta o crítica en 7 días.</p>
@@ -272,22 +284,26 @@ function KpiRow({
   const pending = <span className="b89Kpi__pending">—</span>;
   return (
     <div className="b89KpiRow">
-      <a className="b89Kpi" href={`${basePath}${ALERTS_PATH}`}>
-        <span className="b89Kpi__label">Alertas abiertas</span>
-        <span className="b89Kpi__value b89Tabular">
-          {queue ? formatNumber(queue.open) : queueLoading ? pending : '—'}
-        </span>
+      <div className="b89Kpi">
+        <a className="b89Kpi__total" href={`${basePath}${ALERTS_PATH}`}>
+          <span className="b89Kpi__label">Alertas abiertas</span>
+          <span className="b89Kpi__value b89Tabular">
+            {queue ? formatNumber(queue.open) : queueLoading ? pending : '—'}
+          </span>
+        </a>
         <span className="b89Kpi__sub">
           {queue
             ? PRIORITIES.filter((p) => p !== 'P4').map((priority) => (
-                <span key={priority} className="b89Kpi__chip">
+                <a key={priority} className="b89Kpi__chip"
+                  href={`${basePath}${ALERTS_PATH}?priority=${priority}`}
+                  aria-label={`Ver alertas abiertas de prioridad ${priority}`}>
                   <PriorityMark priority={priority} />
                   <strong className="b89Tabular">{formatNumber(queue.byPriority[priority])}</strong>
-                </span>
+                </a>
               ))
             : 'Cola B89 no disponible'}
         </span>
-      </a>
+      </div>
       <div className="b89Kpi">
         <span className="b89Kpi__label">Eventos SIEM · 24 h</span>
         <span className="b89Kpi__value b89Tabular">
@@ -296,9 +312,12 @@ function KpiRow({
         {siem ? (
           <>
             <SeverityBar levels={siem.levels24h} label="Eventos 24 h por severidad" />
-            <span className="b89Kpi__sub">
-              {formatNumber(siem.levels24h.high + siem.levels24h.critical)} altas o críticas
-            </span>
+            <a
+              className="b89Kpi__sub b89Kpi__drill"
+              href={discoverUrlForQuery(basePath, attentionQuery('wazuh', true), 'now-24h', 'now')}
+            >
+              {formatNumber(siem.levels24h.critical)} críticas →
+            </a>
           </>
         ) : (
           <span className="b89Kpi__sub">wazuh-alerts-*</span>

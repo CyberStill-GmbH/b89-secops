@@ -16,10 +16,11 @@
 | Microsoft 365 · SharePoint/OneDrive | Módulo `office365` (Audit.SharePoint) o collector Purview `sharepoint.py audit` + postura `sharepoint.py posture` | 5 min · 60 min | 101900–101979 (+ 100515) | **Activo** (auditoría por el módulo office365); postura **bloqueada**: faltan `SharePointTenantSettings.Read.All` y `Sites.Read.All` |
 | Bitdefender GravityZone | Collector `gravityzone.py` (systemd) | 10 min | 101400–101411 (+ 101720–101729) | Activo |
 | Snyk | Collector `issues.py` (systemd) | 15 min | 101450–101458 (+ 101730–101739) | Activo |
-| Cloudflare | Collector `security.py` (systemd) | 5 min | 101500–101513 (+ 101740–101749) | Activo |
+| Cloudflare | Collector `security.py` (systemd) | 5 min | 101500–101521 (+ 101740–101749) | Activo |
 | AWS (cuenta B89) | EventBridge → SNS → webhook → receptor `aws-events` | Push, casi tiempo real | 101600–101699 (+ 101710–101719) | Activo (17 suscripciones) |
 | Correo de alertas | `b89_alert_mail.py` → Microsoft Graph `sendMail` | `ALERT_INTERVAL_MIN` | Nivel ≥ 8 | **Bloqueado**: falta `Mail.Send` |
 | Bunny | API de Anthropic (Claude) | Bajo demanda | — | Activo si hay clave ([15](15-bunny-asistente.md)) |
+| AbuseIPDB (reputación de IP) | `GET /api/v2/check` desde el API | Bajo demanda, caché 6 h | — | Activo si hay clave ([abajo](#abuseipdb--reputación-de-ip)) |
 | B89 Respond | Embebido por SSO | Bajo demanda | — | Activo ([20](20-guia-de-usuario.md#b89-respond)) |
 
 Escala de severidad B89 sobre `rule.level` (`modules/telemetry`): baja 0–3, media 4–7, **alta
@@ -41,6 +42,25 @@ reinicia solo el manager. Estado: `systemctl list-timers 'b89-*'`.
 > Trabajo en curso de otro agente (sin fusionar): una variante de monitoreo de proveedores con
 > `deploy-provider-monitoring.sh`, timers `b89-provider-*` (incluida la salud de M365) y reglas
 > `b89_provider_service_rules.xml` (101216–101299). Cuando se fusione, esta página se actualiza.
+
+## Salud por fuente (latido, sonda de auth y veredicto)
+
+Cada collector emite **un latido por corrida** en su propio JSONL y prueba la credencial con una
+llamada de solo lectura antes de leer datos; la API combina latido, auth, volumen esperado, retraso y
+canario en un veredicto (Sana, Silenciosa, Degradada, Fallando, Desconocida). Modelo, umbrales y campos:
+[20 §4](20-monitoreo-de-plataforma-y-priorizacion.md#4-salud-por-fuente-multiseñal-api-b89).
+
+| Fuente | Latido | Sonda de auth (solo lectura) | Lo que sigue sin medirse |
+| --- | --- | --- | --- |
+| Bitdefender | `gravityzone.py`, cada corrida | `general.getApiKeyDetails`; sin API `Network` habilitada ⇒ `denied` | Hora de cambio del proveedor (sin atraso informado) |
+| Snyk | `issues.py` | `GET /rest/self` (401/403 ⇒ `denied`; Snyk no distingue token vencido) | Atraso del proveedor |
+| Cloudflare | `security.py` | `/user/tokens/verify` (`expired` ⇒ vencido); token de cuenta ⇒ `GET /accounts?per_page=1` | — (atraso = `recovery.lag_seconds`) |
+| SharePoint | `sharepoint.py audit/posture` (`vendor: m365`) | token Graph nuevo; AADSTS7000222/700027 ⇒ `expired` | Una credencial rechazada ya no escribe los eventos `capability` de esa corrida: lo informa el latido |
+| Microsoft 365 / Entra | `third_party.py m365` (`b89-provider-m365-health.timer`, credenciales de `/opt/b89/secrets/provider-services`) | token `manage.office.com` + `subscriptions/list`; luego lista blobs (no los consume) de las últimas 3 h por tipo | Los datos los recoge el wodle `office365`: el latido prueba API y suscripciones, no el wodle en sí |
+| AWS | receptor `aws-events`, cada `B89_AWS_HEARTBEAT_SECONDS` (300) | `auth: ok` si alguna firma SNS se verificó desde el arranque; si no, `unknown` | Estado de suscripción en SNS (solo las confirmadas por este proceso) |
+| Agentes Wazuh | — | — | Solo el canario diario `b89-canary` (101835) |
+
+Sophos y Cato no tienen latido: no son fuentes contratadas.
 
 ## Agentes Wazuh (endpoints y servidores)
 
@@ -148,8 +168,10 @@ reinicia solo el manager. Estado: `systemctl list-timers 'b89-*'`.
 
 - **Recoge:** audit logs de la cuenta (DNS, reglas de seguridad, tokens, miembros) y
   `firewallEventsAdaptive` (GraphQL) por zona.
-- **Reglas:** 101500–101513. Zona eliminada 12; control de seguridad eliminado o cambio de
-  tokens/miembros 10; 20 bloqueos de una IP en 5 min 10.
+- **Reglas:** 101500–101521. Zona eliminada 12; control de seguridad eliminado o cambio de
+  tokens/miembros 10; 20 bloqueos de una IP en 5 min 10. 101515–101521 son los candidatos y disparadores
+  de la contención nocturna ([14](detection-engineering/14-cloudflare-night-containment.md)); los
+  disparadores (nivel 7) solo actúan a través de B89 Respond cuando se cumplan sus gates.
 - **Permisos:** API token con `Account Audit Logs:Read` y `Zone Analytics:Read`. Secreto:
   `CLOUDFLARE_API_TOKEN`.
 - **Nota:** los bloqueos del WAF dependen del tráfico real; 0 eventos puede ser normal.
@@ -176,6 +198,28 @@ reinicia solo el manager. Estado: `systemctl list-timers 'b89-*'`.
   aws_events_receiver_env` a `infra/aws-poweruser/host/aws-events.env`, `sudo bash
   wazuh/aws-events/install-aws-events.sh` y recrear `aws-events`. Las suscripciones se confirman solas.
 
+## AbuseIPDB · reputación de IP
+
+Enriquecimiento externo, no una fuente de eventos. El API consulta AbuseIPDB (reportes de 90 días)
+para las IP **públicas** de una alerta. Las IP privadas, reservadas o de documentación nunca salen.
+
+- **Analista IA**: el lector de evidencia consulta hasta 3 IP públicas de la alerta principal y las
+  agrega a `context.ipReputation`. Viajan con la referencia opaca `ent_…`, nunca con la IP. El modelo
+  recibe el puntaje, los reportes, el país, el tipo de uso, Tor y la lista blanca. La política de
+  triaje (`b89-analyst-2026-11-18.1`) trata un puntaje de 75 o más, fuera de lista blanca, como
+  `IP_REPUTATION_MALICIOUS`: anula el atajo «patrón benigno conocido», lleva un P3/P4 aislado a
+  inferencia económica y sube un P2 a nivel avanzado. Nunca cierra ni rebaja una alerta.
+- **Consola**: el expediente del analista muestra la sección «Reputación de IP (AbuseIPDB)» con la
+  banda, el puntaje, los reportes, el país, el tipo de uso, el ISP, Tor y la fecha del último reporte.
+- **Bunny/MCP**: la herramienta de solo lectura `ip_reputation` está disponible con `alerts.read` o
+  `events.read`.
+- **Fallas**: un 429 activa un enfriamiento hasta `Retry-After` (15 min si el proveedor no lo
+  indica). La falla queda como vacío del expediente, pero no vuelve parcial la evidencia interna.
+- **Secreto**: `ABUSEIPDB_API_KEY` va en `/opt/b89/secrets/services.env`. `deploy-host.sh` la copia
+  a `secrets/api.env` como `B89_ABUSEIPDB_API_KEY`. Sin clave, la integración queda apagada y el
+  expediente lo indica. El plan gratuito permite 1000 consultas al día; la caché en memoria (6 h,
+  2000 IP) las ahorra.
+
 ## Correo de alertas
 
 - **Qué hace:** un correo por intervalo con las alertas nuevas de nivel ≥ 8 (lotes de hasta 50,
@@ -188,6 +232,44 @@ reinicia solo el manager. Estado: `systemctl list-timers 'b89-*'`.
 - **Habilitar:** conceder el permiso; comprobar con
   `python3 /opt/b89/collectors/alert-mail/b89_alert_mail.py --config /opt/b89/collectors/etc/alert-mail.json --check`
   y `--test`; relanzar `install-b89-collectors.sh`; cambiar `b89_ops.integrations.alertMail.state`.
+
+## Inicialización de canales de aviso
+
+Los avisos del SOC (API, `modules/soar`) salen por tres canales administrables en
+**Notificaciones → Canales**: Microsoft Teams (Workflows), correo de respaldo (Graph `Mail.Send`)
+y avisos al navegador (Web Push). La bandeja de B89 es el último respaldo y no se apaga.
+
+| Canal | Entrada del despliegue | Queda «configurado» cuando |
+| --- | --- | --- |
+| `teams` | `B89_TEAMS_WORKFLOW_URL` en `secrets/services.env`, o el webhook pegado en la consola | hay URL en la base o en el entorno |
+| `email` | `B89_ALERT_MAIL_SENDER` en `secrets/services.env` + `B89_ENTRA_CLIENT_SECRET` | están el buzón y el secreto de la app |
+| `push` | `B89_VAPID_PRIVATE_KEY` | existe la clave VAPID |
+
+**Qué hace el arranque** (`NotificationChannelRegistry.initialize()`, idempotente):
+
+- Por cada canal sin fila en `notification_channels` escribe una con autor `system:bootstrap` y
+  `revision = 1`. Configurado ⇒ nace activo; sin configurar ⇒ nace apagado y la consola lo muestra
+  como pendiente (`setup: configure`), nunca como canal sano.
+- Si hay URL de Teams en el entorno y existe `B89_ENTITY_REF_KEY`, la guarda cifrada
+  (AES-256-GCM). Sin clave, o si la URL no pasa la validación del webhook, no guarda el secreto:
+  la URL sigue sirviendo desde el entorno y el arranque lo informa (`secretSkipped`).
+- Una fila existente no se toca: **la base manda sobre el entorno**. Varias réplicas pueden
+  arrancar a la vez (inserción «solo si no existe»).
+- Cada siembra queda auditada (`notifications.channel.initialized`, actor de servicio) solo con
+  la máscara del destino. Con la base caída el arranque no falla: lo reporta y los canales
+  configurados por entorno siguen entregando.
+
+**Dónde se ve:** una línea de arranque `notifications.channel.status` por canal (estado, `setup`,
+origen, revisión; sin destino); `degradedReasons` de `GET /api/operations/health`
+(`NOTIFICATION_TEAMS_NOT_CONFIGURED`, `NOTIFICATION_NO_P1_CHANNEL`); y la pestaña Canales, con la
+guía de puesta en marcha de Teams mientras falte configurar, activar o probar.
+
+**Concurrencia:** `GET /api/notifications/channels` publica `revision`, `setup` y `needsSetup`
+por canal. `PUT …/teams` y `POST …/{id}/enable|disable` aceptan `expectedRevision`; si la fila
+cambió responden `STATE_CONFLICT` sin escribir. Los resultados de envío (salud) se guardan
+aparte y no cambian la revisión. Con el canal `push` apagado no se avisa a ningún dispositivo.
+
+Procedimiento paso a paso: [06 · Operación](06-operacion.md#inicialización-de-canales-de-aviso).
 
 ## Integraciones instaladas sin activar
 

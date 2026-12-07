@@ -66,7 +66,7 @@ Se ejecutan en el host con timers systemd y escriben dentro del volumen de logs 
 | --- | --- | --- | --- | --- |
 | Bitdefender | `bitdefender/gravityzone.py` | Estado de endpoints administrados (cambios + snapshot diario) y cuarentena. La key tiene Network, Quarantine, Accounts, Companies, Policies, Reports; **no** Push/Licensing/Packages/Integrations; Incidents responde "sin EDR". | 101400–101411 | 10 min |
 | Snyk | `snyk/issues.py` | Issues REST (`version=2024-10-15`) por `updated_after`, dedupe por id+updated_at; sin `SNYK_ORG_ID` lee todas las orgs visibles. | 101450–101458 | 15 min |
-| Cloudflare | `cloudflare/security.py` | Audit logs de cuenta y `firewallEventsAdaptive` (GraphQL) por zona. | 101500–101513 | 5 min |
+| Cloudflare | `cloudflare/security.py` | Audit logs de cuenta y `firewallEventsAdaptive` (GraphQL) por zona. | 101500–101521 | 5 min |
 
 Niveles alineados con `modules/telemetry` (12+ crítica, 8–11 alta): Snyk critical 12 (13 con exploit
 maduro), high 10 (11); Bitdefender infectado 12, detección/aislado/antimalware off/cuarentena 10;

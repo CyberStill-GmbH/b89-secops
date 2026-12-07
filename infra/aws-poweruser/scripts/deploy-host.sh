@@ -221,6 +221,52 @@ else
 fi
 unset bunny_key
 
+# Reputación de IP (AbuseIPDB) para el Analista IA y Bunny: clave ABUSEIPDB_API_KEY de
+# secrets/services.env (nunca en el repo), copiada en cada despliegue (una rotación se aplica).
+# Sin clave el enriquecimiento queda apagado y los expedientes lo declaran como vacío.
+sed -i '/^B89_ABUSEIPDB_/d' "$SECRETS/api.env"
+abuseipdb_key="$(grep -s '^ABUSEIPDB_API_KEY=.\+' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+if ! grep -q "'B89_ABUSEIPDB_API_KEY'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  log 'AbuseIPDB: el código aún no admite B89_ABUSEIPDB_API_KEY; reputación de IP apagada'
+elif [[ -n $abuseipdb_key ]]; then
+  printf 'B89_ABUSEIPDB_API_KEY=%s\n' "$abuseipdb_key" >>"$SECRETS/api.env"; chmod 600 "$SECRETS/api.env"
+  log 'AbuseIPDB: clave presente, reputación de IP activada'
+else
+  log 'AbuseIPDB: sin ABUSEIPDB_API_KEY en secrets/services.env, reputación de IP apagada'
+fi
+unset abuseipdb_key
+
+# Analista IA (24/7): el proceso vive dentro del API y lo enciende B89_ANALYST_ENABLED. Por decisión
+# del dueño queda ENCENDIDO por defecto; services.env puede apagarlo (B89_ANALYST_ENABLED=false) o
+# cambiar el techo diario de gasto estimado (B89_ANALYST_DAILY_CEILING_USD, por defecto 2 USD).
+# Sin clave de Claude no hay inferencia: el techo no se escribe y todo se resuelve por reglas.
+# Lo que el admin elige en Analista IA → Configuración (modo, acciones, techo menor) se aplica
+# encima de esto: la configuración solo puede restringir lo que el despliegue habilita.
+if ! grep -q "'B89_ANALYST_ENABLED'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  log 'Analista IA: el código aún no admite B89_ANALYST_*; analista apagado'
+else
+  analyst_enabled="$(grep -s '^B89_ANALYST_ENABLED=' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+  analyst_enabled="${analyst_enabled:-true}"
+  [[ $analyst_enabled == true || $analyst_enabled == false ]] || {
+    echo 'B89_ANALYST_ENABLED inválido en secrets/services.env (true|false)' >&2; exit 1;
+  }
+  printf 'B89_ANALYST_ENABLED=%s\n' "$analyst_enabled" >>"$ROOT/config/api.env"
+  if [[ $analyst_enabled == true ]] && grep -q '^B89_BUNNY_API_KEY=.' "$SECRETS/api.env"; then
+    analyst_ceiling="$(grep -s '^B89_ANALYST_DAILY_CEILING_USD=' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+    analyst_ceiling="${analyst_ceiling:-2}"
+    [[ $analyst_ceiling =~ ^[0-9]{1,4}(\.[0-9]{1,2})?$ ]] || {
+      echo 'B89_ANALYST_DAILY_CEILING_USD inválido en secrets/services.env' >&2; exit 1;
+    }
+    printf 'B89_ANALYST_DAILY_CEILING_USD=%s\n' "$analyst_ceiling" >>"$ROOT/config/api.env"
+    log "Analista IA: encendido; techo diario estimado ${analyst_ceiling} USD"
+  elif [[ $analyst_enabled == true ]]; then
+    log 'Analista IA: encendido sin clave de Claude; solo reglas deterministas (sin inferencia)'
+  else
+    log 'Analista IA: apagado por secrets/services.env'
+  fi
+  unset analyst_enabled analyst_ceiling
+fi
+
 # Teams Workflow: el webhook firmado es una credencial y solo vive en services.env (0600).
 # Se copia al env privado del API para activar el transporte SOC ya implementado; si no existe,
 # el canal queda apagado. Nunca mostrar ni pasar la URL por argumentos o logs.
@@ -237,6 +283,26 @@ else
   log 'Teams: falta B89_TEAMS_WORKFLOW_URL en secrets/services.env; notificaciones apagadas'
 fi
 unset teams_workflow_url
+
+# Respaldo por correo: el buzón remitente (UPN) también vive en services.env y se copia igual que
+# el webhook de Teams. Sin él, el canal de correo queda «sin configurar» y el respaldo de un P1 es
+# solo la bandeja. Guarda: el código debe admitir la variable (una desconocida tumba el arranque)
+# y el valor debe ser una dirección de una sola línea. La dirección no se muestra en el log.
+sed -i '/^B89_ALERT_MAIL_SENDER=/d' "$SECRETS/api.env"
+alert_mail_sender="$(grep -s '^B89_ALERT_MAIL_SENDER=.' "$SECRETS/services.env" | cut -d= -f2- || true)"
+if ! grep -q "'B89_ALERT_MAIL_SENDER'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  log 'Correo: el código aún no admite B89_ALERT_MAIL_SENDER; respaldo por correo apagado'
+elif [[ -n $alert_mail_sender ]]; then
+  [[ $alert_mail_sender =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$ ]] || {
+    echo 'B89_ALERT_MAIL_SENDER inválido en secrets/services.env' >&2; exit 1;
+  }
+  printf 'B89_ALERT_MAIL_SENDER=%s\n' "$alert_mail_sender" >>"$SECRETS/api.env"
+  chmod 600 "$SECRETS/api.env"
+  log 'Correo: buzón remitente del respaldo configurado'
+else
+  log 'Correo: falta B89_ALERT_MAIL_SENDER en secrets/services.env; respaldo por correo sin configurar'
+fi
+unset alert_mail_sender
 
 COMPOSE=(docker compose --env-file "$SECRETS/compose.env" -f "$WD/docker-compose.yml" -f "$HOST_DIR/compose.b89.yaml")
 # Con B89 Respond ya desplegado (deploy-respond.sh), el proyecto incluye sus servicios.

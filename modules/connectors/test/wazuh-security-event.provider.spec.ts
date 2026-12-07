@@ -558,4 +558,71 @@ describe('WazuhSecurityEventProvider', () => {
       }),
     ).rejects.toMatchObject({ code: 'PROVIDER_QUERY_REJECTED' });
   });
+
+  it('agrega la actividad completa de una IP en OpenSearch sin devolver documentos', async () => {
+    client.search.mockResolvedValueOnce({
+      hits: { total: { value: 2, relation: 'eq' }, hits: [] },
+      aggregations: {
+        first_seen: { value: Date.parse(QUERY.from) },
+        last_seen: { value: Date.parse(QUERY.to) },
+        rules: { buckets: [{ key: '101510', doc_count: 2 }], sum_other_doc_count: 0 },
+        categories: { buckets: [{ key: 'b89_waf', doc_count: 2 }], sum_other_doc_count: 0 },
+        hosts: { buckets: [{ key: 'app.example.test', doc_count: 2 }], sum_other_doc_count: 0 },
+        actions: { buckets: [{ key: 'block', doc_count: 2 }], sum_other_doc_count: 0 },
+        countries: { buckets: [{ key: 'PE', doc_count: 2 }], sum_other_doc_count: 0 },
+        paths: { buckets: [{ key: '/login', doc_count: 2 }], sum_other_doc_count: 0 },
+      },
+    });
+    await expect(
+      instance.readIpActivity({
+        sourceId: 'lab',
+        dataset: 'wazuh-alerts',
+        ip: '203.0.113.10',
+        from: QUERY.from,
+        to: QUERY.to,
+      }),
+    ).resolves.toEqual({
+      from: QUERY.from,
+      to: QUERY.to,
+      total: 2,
+      totalIsExact: true,
+      firstSeenAt: QUERY.from,
+      lastSeenAt: QUERY.to,
+      byRule: { buckets: [{ key: '101510', count: 2 }], omittedCount: 0 },
+      byCategory: { buckets: [{ key: 'b89_waf', count: 2 }], omittedCount: 0 },
+      byHost: { buckets: [{ key: 'app.example.test', count: 2 }], omittedCount: 0 },
+      byAction: { buckets: [{ key: 'block', count: 2 }], omittedCount: 0 },
+      byCountry: { buckets: [{ key: 'PE', count: 2 }], omittedCount: 0 },
+      byPath: { buckets: [{ key: '/login', count: 2 }], omittedCount: 0 },
+    });
+    expect(client.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        size: 0,
+        track_total_hits: true,
+        query: expect.objectContaining({
+          bool: expect.objectContaining({ minimum_should_match: 1 }),
+        }),
+        aggs: expect.objectContaining({
+          rules: { terms: { field: 'rule.id', size: 20 } },
+          categories: { terms: { field: 'rule.groups', size: 20 } },
+        }),
+      }),
+      undefined,
+    );
+    expect(client.search.mock.calls.at(-1)?.[0]).not.toHaveProperty('script');
+  });
+
+  it('rechaza filtros de IP no válidos antes de consultar OpenSearch', async () => {
+    const calls = client.search.mock.calls.length;
+    await expect(
+      instance.readIpActivity({
+        sourceId: 'lab',
+        dataset: 'wazuh-alerts',
+        ip: 'not-an-ip',
+        from: QUERY.from,
+        to: QUERY.to,
+      }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_QUERY_REJECTED' });
+    expect(client.search).toHaveBeenCalledTimes(calls);
+  });
 });

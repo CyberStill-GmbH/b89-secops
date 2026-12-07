@@ -145,7 +145,8 @@ write("cloudflare.json", {"token_file": f"{cs}/cloudflare-api-token", "state_fil
     "catchup_cursor_field": "firewall_cursors", "catchup_max_batches": 4, "catchup_delay_seconds": 120})
 write("sharepoint-audit.json", {"credentials_dir": cs, "mode": "auto",
     "state_file": f"{state}/sharepoint-audit.json", "output_file": f"{out}/sharepoint-audit.jsonl",
-    "initial_lookback_hours": 24, "lag_minutes": 30, "overlap_minutes": 120})
+    # Consulta más reciente; la superposición permite recuperar eventos que Microsoft publique tarde.
+    "initial_lookback_hours": 24, "lag_minutes": 5, "overlap_minutes": 120})
 write("sharepoint-posture.json", {"credentials_dir": cs, "state_file": f"{state}/sharepoint-posture.json",
     "output_file": f"{out}/sharepoint-posture.jsonl", "snapshot_hours": 24})
 write("alert-mail.json", {"tenant_id_file": f"{cs}/entra-tenant-id", "client_id_file": f"{cs}/entra-client-id",

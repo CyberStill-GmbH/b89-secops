@@ -32,13 +32,17 @@ import type { SocPersistence, WazuhPushInboxStore } from '@b89/soc';
 import { composeApi } from './composition-root.js';
 import { createAssistantService } from './assistant/assistant-service.js';
 import { assistantConversationStoreFor } from './assistant/conversation-history.js';
+import { composeAnalyst } from './assistant/analyst-wiring.js';
+import type { AnalystLog } from './runtime/analyst-host.js';
 import type { InjectingServer } from './assistant/internal-client.js';
 import { ApiLifecycle, type ApiEvent } from './lifecycle.js';
 import { resolveApiSecretEnvironment } from './runtime/secret-environment.js';
+import { abuseIpdbFromEnvironment } from './runtime/abuseipdb.js';
 import { DemoAdminLogin } from './access/demo-admin-credentials.js';
 import { entityRefFactory } from './runtime/entity-refs.js';
 import { deriveCsrfKey } from './http/csrf.js';
 import type { ProcessInfo } from './soc/operations-health.js';
+import type { DlpPolicyStore } from './runtime/dlp-policy-store.js';
 import {
   SecOpsRuntime,
   type RuntimeDirectory,
@@ -87,6 +91,8 @@ import {
   recordSourceHealth,
   sourceHealthMonitor,
 } from './runtime/source-health.js';
+import { SourceSignalsService } from './runtime/source-signals.js';
+import { CloudflareBlocksProvider } from './runtime/cloudflare-blocks.js';
 
 /** Límite de cierre de C-02: 5 segundos, incluidos el despacho en curso y los pools. */
 export const API_SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -129,6 +135,8 @@ interface DurableStores {
   readonly push: PushSubscriptionStore & { close(): Promise<void> };
   readonly roleAdministration: RoleAdministration & { close(): Promise<void> };
   readonly wazuhPushInbox?: WazuhPushInboxStore & { close(): Promise<void> };
+  readonly dlpPolicy: DlpPolicyStore & { close(): Promise<void> };
+  readonly cloudflareBlocks?: import('./runtime/cloudflare-blocks.js').CloudflareBlockStore & { close(): Promise<void> };
 }
 
 /**
@@ -142,16 +150,19 @@ interface DurableStores {
 async function durableStoresFor(
   config: SocPersistenceConfig,
   enableWazuhPushInbox: boolean,
+  enableCloudflareBlocks: boolean,
 ): Promise<DurableStores | undefined> {
   if (config.mode === 'memory') return undefined;
   const [
     { PostgresSocPersistence, PostgresWazuhPushInboxStore },
     { PostgresNotificationAttemptStore, PostgresPushSubscriptionStore },
-    { PostgresSessionStore, PostgresDirectoryStore, PostgresRoleAdministration },
+    { PostgresSessionStore, PostgresDirectoryStore, PostgresRoleAdministration, PrismaDlpPolicyStore },
+    cloudflareDb,
   ] = await Promise.all([
     import('@b89/soc/postgres'),
     import('@b89/soar/postgres'),
     import('@b89/access/postgres'),
+    enableCloudflareBlocks ? import('@b89/database/cloudflare-block-store') : Promise.resolve(undefined),
   ]);
   const { postgres } = config;
   const connectionString = connectionStringFor(config);
@@ -205,10 +216,26 @@ async function durableStoresFor(
         maxConnections: 2,
       })
     : undefined;
+  const dlpPolicy = PrismaDlpPolicyStore.connect({
+    connectionString,
+    connectionTimeoutMs: postgres.connectionTimeoutMs,
+    statementTimeoutMs: postgres.statementTimeoutMs,
+    maxConnections: 2,
+  });
+  const cloudflareBlocks = enableCloudflareBlocks && cloudflareDb
+    ? cloudflareDb.PrismaCloudflareBlockStore.connect({
+        connectionString,
+        connectionTimeoutMs: postgres.connectionTimeoutMs,
+        statementTimeoutMs: postgres.statementTimeoutMs,
+        maxConnections: 2,
+      })
+    : undefined;
   try {
     // Falla al arrancar, no en la primera alerta: sin base o con esquema viejo no se sirve.
     await soc.ready();
     await wazuhPushInbox?.ready();
+    await dlpPolicy.ready();
+    await cloudflareBlocks?.ready();
   } catch (error) {
     await Promise.allSettled([
       soc.close(),
@@ -217,6 +244,8 @@ async function durableStoresFor(
       directory.close(),
       push.close(),
       roleAdministration.close(),
+      dlpPolicy.close(),
+      ...(cloudflareBlocks ? [cloudflareBlocks.close()] : []),
       ...(wazuhPushInbox ? [wazuhPushInbox.close()] : []),
     ]);
     throw error;
@@ -228,6 +257,8 @@ async function durableStoresFor(
     directory,
     push,
     roleAdministration,
+    dlpPolicy,
+    ...(cloudflareBlocks ? { cloudflareBlocks } : {}),
     ...(wazuhPushInbox ? { wazuhPushInbox } : {}),
   };
 }
@@ -247,6 +278,8 @@ export async function buildApi(
   demoMfaExceptionUntil?: Date,
   /** Inicios de sesión rechazados: etapa y código técnico, sin datos de la cuenta. */
   onSignInDenied?: (diagnostic: SignInDiagnostic) => void,
+  /** Eventos del Analista IA: códigos, etapas e ids; nunca prompts ni evidencia. */
+  onAnalystEvent?: AnalystLog,
 ) {
   const environment = await resolveApiSecretEnvironment(unresolvedEnvironment);
   const config = loadApiConfig(environment);
@@ -274,6 +307,17 @@ export async function buildApi(
     : undefined;
   const detection = loadDetectionContextConfig(environment);
   const persistenceConfig = loadSocPersistenceConfig(environment);
+  const cloudflareEnvironmentKeys = [
+    'B89_CLOUDFLARE_RESPONSE_TOKEN', 'B89_CLOUDFLARE_ACCOUNT_ID', 'B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID',
+  ] as const;
+  const configuredCloudflareValues = cloudflareEnvironmentKeys.map((key) => environment[key]?.trim());
+  const cloudflareEnabled = configuredCloudflareValues.every((value) => Boolean(value));
+  if (configuredCloudflareValues.some(Boolean) && !cloudflareEnabled) {
+    throw new Error('CLOUDFLARE_BLOCK_CONFIGURATION_INCOMPLETE');
+  }
+  if (cloudflareEnabled && persistenceConfig.mode !== 'postgres') {
+    throw new Error('CLOUDFLARE_BLOCKS_REQUIRE_POSTGRES');
+  }
   const entityRefKey = loadEntityRefKey(environment);
   const entityRefSecret = entityRefKey?.reveal();
   const ingestionConfig = loadIngestionConfig(environment);
@@ -352,17 +396,18 @@ export async function buildApi(
   // del grupo en vez del ID, se resuelve una vez aquí con tiempo acotado. Si no se puede (sin
   // consentimiento, nombre ambiguo, red), el API arranca igual con el padrón deshabilitado y el
   // código queda en el log: Graph nunca impide servir el SOC.
-  const directoryReader =
-    directoryConfig.mode === 'graph' && clientSecret
-      ? new GraphDirectoryReader({
-          accessToken: new EntraClientCredentialsTokenSource({
-            tenantId: access.tenantId,
-            clientId: access.clientId,
-            clientSecret,
-            scope: 'https://graph.microsoft.com/.default',
-          }).token,
-        })
-      : undefined;
+  const directoryTokens = directoryConfig.mode === 'graph' && clientSecret
+    ? new EntraClientCredentialsTokenSource({
+        tenantId: access.tenantId,
+        clientId: access.clientId,
+        clientSecret,
+        scope: 'https://graph.microsoft.com/.default',
+      }) : undefined;
+  const directoryReader = directoryTokens
+    ? new GraphDirectoryReader({
+        accessToken: directoryTokens.token,
+        refreshRejectedToken: directoryTokens.refreshRejected,
+      }) : undefined;
   // Si el nombre no se resuelve al arrancar (sin consentimiento, red), se reintenta en segundo
   // plano con espera exponencial y el padrón se activa solo al resolverse, sin reiniciar.
   // El ciclo de sincronización existe después; al resolverse el grupo se le pide una pasada.
@@ -381,6 +426,7 @@ export async function buildApi(
   const durable = await durableStoresFor(
     persistenceConfig,
     ingestionConfig.source === 'wazuh' && ingestionConfig.pushSecret !== undefined,
+    cloudflareEnabled,
   );
   // Avisos: política de ruido, canales administrables y correo (si hay buzón y secreto).
   const notificationPolicy = notificationPolicyFrom(loadNotificationPolicy(environment));
@@ -434,6 +480,8 @@ export async function buildApi(
   // entorno. Mientras ese provider no esté disponible, el transporte queda sin destino
   // alcanzable y el crítico sale por el fallback de C-20, que es el comportamiento
   // declarado para esta condición.
+  // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; sin clave queda apagada.
+  const ipReputation = abuseIpdbFromEnvironment(environment);
   const runtime: SecOpsRuntime = new SecOpsRuntime({
     access,
     ...(demoMfaExceptionUntil ? { demoMfaExceptionUntil } : {}),
@@ -450,6 +498,17 @@ export async function buildApi(
       ? { soc: durable.soc, notifications: durable.notifications, sessions: durable.sessions }
       : {}),
     ...(durable?.wazuhPushInbox ? { wazuhPushInbox: durable.wazuhPushInbox } : {}),
+    ...(durable ? { dlpPolicyStore: durable.dlpPolicy } : {}),
+    ...(cloudflareEnabled && durable?.cloudflareBlocks
+      ? {
+          cloudflareBlocks: new CloudflareBlocksProvider({
+            token: environment['B89_CLOUDFLARE_RESPONSE_TOKEN']!,
+            accountId: environment['B89_CLOUDFLARE_ACCOUNT_ID']!,
+            listId: environment['B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID']!,
+          }),
+          cloudflareBlockStore: durable.cloudflareBlocks,
+        }
+      : {}),
     ...(onDispatchError ? { onDispatchError } : {}),
     ...(onSignInDenied ? { onSignInDenied } : {}),
     ...(processInfo ? { processInfo } : {}),
@@ -457,6 +516,7 @@ export async function buildApi(
     ...(ingestionConfig.source === 'wazuh' && ingestionConfig.pushSecret
       ? { wazuhPushSecret: ingestionConfig.pushSecret.reveal() }
       : {}),
+    ...(ipReputation ? { ipReputation } : {}),
     ...(environment['B89_CORRELATOR_SERVICE_TOKEN']
       ? { correlatorServiceToken: environment['B89_CORRELATOR_SERVICE_TOKEN'] }
       : {}),
@@ -540,6 +600,14 @@ export async function buildApi(
           }
         : { mode: 'disabled' },
     sourceHealth: monitor,
+    // Sin ingesta Wazuh, la salud multiseñal se declara «no configurada», no se adivina.
+    sourceSignals: new SourceSignalsService({
+      sourceId: monitor.key.sourceId,
+      dataset: WAZUH_DATASET,
+      ...(eventProvider?.readSourceSignals && ingestionConfig.source === 'wazuh'
+        ? { read: eventProvider.readSourceSignals.bind(eventProvider) }
+        : {}),
+    }),
     ...(vapidKey
       ? {
           push: {
@@ -559,6 +627,9 @@ export async function buildApi(
         }
       : {}),
   });
+  // Inicialización de canales: una fila por canal que aún no la tenga (`system:bootstrap`,
+  // auditada). Idempotente; una fila existente no se toca (la base manda sobre el entorno).
+  const channelInitialization = await channels.initialize({ audit: runtime.audit });
   // Bunny (asistente de IA): solo existe con B89_BUNNY_ENABLED=true; sin él, el endpoint no responde.
   // Su historial va a PostgreSQL cuando el SOC es durable (pool propio y mínimo); si no, a memoria.
   const assistantConversations = await assistantConversationStoreFor(
@@ -573,6 +644,24 @@ export async function buildApi(
       : undefined,
   );
   runtime.assistant = createAssistantService(environment, undefined, assistantConversations);
+  // Analista IA (docs/27): la consola siempre ve lista, ajustes y presupuesto; el bucle solo corre
+  // con B89_ANALYST_ENABLED=true. Pool propio y mínimo en PostgreSQL; memoria en otro caso.
+  const analyst = await composeAnalyst({
+    environment,
+    runtime,
+    ...(persistenceConfig.mode === 'postgres'
+      ? {
+          connection: {
+            connectionString: connectionStringFor(persistenceConfig),
+            connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
+            statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
+            maxConnections: 2,
+          },
+        }
+      : {}),
+    ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+  });
+  runtime.analyst = analyst.host;
   const ingestion =
     eventProvider && ingestionConfig.source === 'wazuh'
       ? createWazuhIngestion({
@@ -683,6 +772,8 @@ export async function buildApi(
       await ingestion?.stop();
       await activation?.stop();
       await directorySync?.stop();
+      // El analista se drena antes que el despacho: sus acciones pueden encolar avisos.
+      await analyst.host?.stop();
       await runtime.stopDispatcher();
       await application.close();
       await runtime.soc.close();
@@ -691,8 +782,10 @@ export async function buildApi(
       await durable?.directory.close();
       await durable?.push.close();
       await durable?.roleAdministration.close();
+      await durable?.dlpPolicy.close();
       await durable?.wazuhPushInbox?.close();
       await assistantConversations?.close();
+      await analyst.close();
     }, API_SHUTDOWN_TIMEOUT_MS);
   return {
     application,
@@ -703,6 +796,25 @@ export async function buildApi(
     persistence: runtime.soc.kind,
     /** Fuente de ingesta efectiva, para el registro de arranque. */
     ingestion: ingestionConfig.source,
+    /** Estado de cada canal de aviso al arrancar (sin secretos), para el registro de arranque. */
+    notificationChannels: channels.views().map((view) => {
+      const seed = channelInitialization.seeded.find((item) => item.channelId === view.id);
+      return {
+        channel: view.id,
+        status: view.status,
+        setup: view.setup,
+        enabled: view.enabled,
+        configured: view.configured,
+        source: view.source,
+        revision: view.revision,
+        initialized: seed
+          ? 'seeded'
+          : channelInitialization.failed.includes(view.id)
+            ? 'failed'
+            : 'existing',
+        secretSkipped: seed?.secretSkipped ?? null,
+      };
+    }),
     /** Vencimiento de la excepción demo de contraseña, para la advertencia del arranque. */
     demoAdminLoginUntil: demoAdminLogin?.until,
     /** Despliegue que justificó la excepción (`entra` = convivencia con Entra real). */
@@ -719,6 +831,7 @@ export async function buildApi(
           // El despacho arranca con el servidor listo; las specs que no llaman `start` no lo
           // activan y despachan con `POST /api/notifications/drain`.
           runtime.startDispatcher();
+          analyst.host?.start();
           ingestion?.start();
           directorySync?.start();
           activation?.start();

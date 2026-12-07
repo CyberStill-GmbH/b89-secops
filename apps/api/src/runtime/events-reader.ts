@@ -9,7 +9,12 @@
  * `unparsedCount` para que la UI diga que la página tiene registros que no se pudieron mostrar.
  */
 
-import type { EventFilters, ProviderRecord, SecurityEventProvider } from '@b89/connectors';
+import type {
+  EventFilters,
+  IpActivityReport,
+  ProviderRecord,
+  SecurityEventProvider,
+} from '@b89/connectors';
 import type { SecurityEvent } from '@b89/contracts';
 
 import type { RecordConversion } from './ingestion-poller.js';
@@ -30,6 +35,7 @@ export interface EventsReadResult {
 
 export interface EventsReader {
   read(request: EventsReadRequest): Promise<EventsReadResult>;
+  summarizeIp?(ip: string, from: Date, to: Date, signal?: AbortSignal): Promise<IpActivityReport>;
 }
 
 export function createEventsReader(options: {
@@ -61,5 +67,18 @@ export function createEventsReader(options: {
       }
       return { items, unparsedCount, nextCursor: page.nextCursor ?? null };
     },
+    ...(options.provider.readIpActivity
+      ? {
+          summarizeIp: (ip: string, from: Date, to: Date, signal?: AbortSignal) =>
+            options.provider.readIpActivity!({
+              sourceId: options.sourceId,
+              dataset: options.dataset,
+              ip,
+              from: from.toISOString(),
+              to: to.toISOString(),
+              ...(signal ? { signal } : {}),
+            }),
+        }
+      : {}),
   };
 }

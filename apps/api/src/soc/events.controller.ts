@@ -20,6 +20,7 @@
  *   vencido, alterado o de otra consulta: `422` sobre `cursor`.
  */
 
+import { isIP } from 'node:net';
 import { Controller, Get, Inject, Query, Req } from '@nestjs/common';
 import { projectFields } from '@b89/access';
 import { SecurityEventProviderError } from '@b89/connectors';
@@ -95,6 +96,46 @@ function eventView(event: SecurityEvent, raw: unknown, capabilities: ReadonlySet
 @Controller('api')
 export class EventsController {
   public constructor(@Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime) {}
+
+  /** Agregación por IP en el Indexer: respuesta compacta sin traer páginas de documentos al API. */
+  @Get('events/ip-summary')
+  public async ipSummary(
+    @Req() request: IncomingRequest,
+    @Query() query: { ip?: string; from?: string; to?: string },
+  ) {
+    const { actor, correlationId } = await readingActor(this.runtime, request);
+    if (!actor.capabilities.has('events.read'))
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const now = this.runtime.now();
+    const to = query.to ? new Date(query.to) : now;
+    const from = query.from
+      ? new Date(query.from)
+      : new Date(to.getTime() - EVENTS_LIMITS.defaultWindowMs);
+    const invalid: string[] = [];
+    if (typeof query.ip !== 'string' || query.ip.length > 45 || isIP(query.ip) === 0)
+      invalid.push('ip');
+    if (query.to && !ISO_PATTERN.test(query.to)) invalid.push('to');
+    if (query.from && !ISO_PATTERN.test(query.from)) invalid.push('from');
+    if (
+      invalid.length === 0 &&
+      (from.getTime() > to.getTime() ||
+        to.getTime() - from.getTime() > EVENTS_LIMITS.maximumRangeMs)
+    )
+      invalid.push('from', 'to');
+    if (invalid.length > 0) throw new ApiError('VALIDATION_FAILED', correlationId, invalid);
+
+    const reader = this.runtime.events;
+    if (!reader?.summarizeIp)
+      return { correlationId, status: 'disabled' as const, ip: query.ip, items: null };
+    try {
+      const summary = await reader.summarizeIp(query.ip!, from, to);
+      return { correlationId, status: 'ok' as const, ip: query.ip, summary };
+    } catch (error) {
+      if (error instanceof SecurityEventProviderError)
+        throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+      throw error;
+    }
+  }
 
   @Get('events')
   public async events(

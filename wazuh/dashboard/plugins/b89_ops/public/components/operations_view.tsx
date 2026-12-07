@@ -17,6 +17,7 @@ import {
   CAPABILITIES,
   CORRELATOR_FEEDBACK_STATUS_LABEL,
   CORRELATOR_FEEDBACK_STATUS_TONE,
+  CorrelatorCoverage,
   DEGRADED_REASON_LABEL,
   HealthTone,
   NOTIFICATION_STATUS_LABEL,
@@ -26,6 +27,12 @@ import {
   SocCorrelatorHealth,
   OperationsHealth,
   OperationsStatus,
+  SOURCE_COVERAGE_REASON_LABEL,
+  SOURCE_ISSUE_LABEL,
+  SOURCE_VERDICT_LABEL,
+  SOURCE_VERDICT_TONE,
+  SourceVerdict,
+  verdictReasonLabel,
 } from '../../common';
 import { B89Page, B89Section, useChanges, useConsole } from './console_context';
 import { ErrorCallout, HealthMark, Timestamp, useAsync } from './primitives';
@@ -61,9 +68,10 @@ export function formatOutboxQueueSummary(input: {
   return `${input.pending} pendientes · ${input.processing} en curso · más antigua ${duration(input.oldestPendingAgeSeconds)} · ${input.expiredProcessing} leases vencidos${expired}`;
 }
 
-export function describeCorrelatorHealth(
-  correlator: SocCorrelatorHealth | null | undefined,
-): { label: string; tone: HealthTone } {
+export function describeCorrelatorHealth(correlator: SocCorrelatorHealth | null | undefined): {
+  label: string;
+  tone: HealthTone;
+} {
   if (!correlator) return { label: 'Sin respuesta', tone: 'neutral' };
 
   if (correlator.feedbackStatus === 'stale') {
@@ -93,6 +101,42 @@ export function describeCorrelatorHealth(
   };
 }
 
+/**
+ * Cobertura por fuente vista por el correlador. `unknown` (sin latido del colector) e
+ * `incomplete` se presentan como «Cobertura incompleta»: la ausencia de eventos en esas
+ * fuentes no prueba ausencia de actividad.
+ */
+export function describeSourceCoverage(coverage: CorrelatorCoverage | undefined): {
+  label: string;
+  tone: HealthTone;
+  details: readonly string[];
+} {
+  if (!coverage) return { label: 'Sin dato de cobertura', tone: 'neutral', details: [] };
+  const gaps = coverage.sources.filter((source) => source.state !== 'complete');
+  if (coverage.complete && gaps.length === 0) {
+    return {
+      label: coverage.sources.length === 0 ? 'Sin fuentes observadas' : 'Completa',
+      tone: coverage.sources.length === 0 ? 'neutral' : 'ok',
+      details: [],
+    };
+  }
+  const details = gaps.map((source) => {
+    const reason =
+      (source.reason && SOURCE_COVERAGE_REASON_LABEL[source.reason]) ??
+      (source.state === 'unknown' ? 'no verificada' : 'incompleta');
+    const lag =
+      source.providerLagSeconds !== null && source.reason === 'collector_behind_provider'
+        ? ` (${duration(source.providerLagSeconds)})`
+        : '';
+    return `${source.source}: ${reason}${lag}`;
+  });
+  return {
+    label: 'Cobertura incompleta',
+    tone: gaps.some((source) => source.state === 'incomplete') ? 'warn' : 'neutral',
+    details,
+  };
+}
+
 function SectionPanel({
   title,
   status,
@@ -114,13 +158,61 @@ function SectionPanel({
       {reasons && reasons.length > 0 && (
         <ul className="b89List">
           {reasons.map((reason) => (
-            <li key={reason}>{DEGRADED_REASON_LABEL[reason] ?? reason}</li>
+            <li key={reason}>
+              {DEGRADED_REASON_LABEL[reason] ?? SOURCE_ISSUE_LABEL[reason] ?? reason}
+            </li>
           ))}
         </ul>
       )}
       <EuiSpacer size="m" />
       {children}
     </EuiPanel>
+  );
+}
+
+const VERDICT_ORDER: readonly SourceVerdict[] = ['failing', 'degraded', 'quiet', 'healthy', 'unknown'];
+
+/** Sección `sources` (docs/20): conteo por veredicto y los problemas abiertos por fuente. */
+export function SourcesHealthPanel({
+  section,
+}: {
+  section: NonNullable<OperationsHealth['sections']['sources']>;
+}) {
+  const problems = section.sources.filter(
+    (item) => item.verdict === 'failing' || item.verdict === 'degraded',
+  );
+  return (
+    <SectionPanel title="Salud por fuente" status={section.status} reasons={section.degradedReasons}>
+      <p className="b89Health__counts">
+        {VERDICT_ORDER.map((verdict) => (
+          <span key={verdict} className="b89Health__count">
+            <HealthMark
+              tone={SOURCE_VERDICT_TONE[verdict]}
+              label={`${SOURCE_VERDICT_LABEL[verdict]}: ${section.counts[verdict] ?? 0}`}
+            />{' '}
+          </span>
+        ))}
+      </p>
+      {problems.length > 0 ? (
+        <ul className="b89List" aria-label="Fuentes con problemas">
+          {problems.map((item) => (
+            <li key={item.id}>
+              <strong>{item.id}</strong> · {SOURCE_VERDICT_LABEL[item.verdict as SourceVerdict] ?? item.verdict}
+              {item.reasons.length > 0 ? ` · ${item.reasons.map(verdictReasonLabel).join('; ')}` : ''}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EuiText size="xs" color="subdued">
+          <p>Ninguna fuente medida está degradada ni fallando.</p>
+        </EuiText>
+      )}
+      <EuiText size="xs" color="subdued">
+        <p>
+          Medido <Timestamp iso={section.measuredAt} /> · modelo {section.modelVersion}
+        </p>
+      </EuiText>
+    </SectionPanel>
   );
 }
 
@@ -230,6 +322,25 @@ function OperationsContent({ embedded }: { embedded: boolean }) {
                                   Último éxito <Timestamp iso={correlator.lastFeedbackSuccess} />
                                 </>
                               )}
+                            </span>
+                          );
+                        })(),
+                      },
+                      {
+                        title: 'Cobertura de fuentes',
+                        description: (() => {
+                          const state = describeSourceCoverage(
+                            data.sections.soc?.correlator?.coverage,
+                          );
+                          return (
+                            <span>
+                              <HealthMark tone={state.tone} label={state.label} />
+                              {state.details.map((detail) => (
+                                <React.Fragment key={detail}>
+                                  <br />
+                                  {detail}
+                                </React.Fragment>
+                              ))}
                             </span>
                           );
                         })(),
@@ -347,6 +458,11 @@ function OperationsContent({ embedded }: { embedded: boolean }) {
                     ]}
                   />
                 </SectionPanel>
+              </EuiFlexItem>
+            )}
+            {data.sections.sources && (
+              <EuiFlexItem>
+                <SourcesHealthPanel section={data.sections.sources} />
               </EuiFlexItem>
             )}
             {data.sections.platform && (

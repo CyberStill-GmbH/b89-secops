@@ -10,10 +10,12 @@ import type { ChangeFeed } from './api/change_feed';
 import type { B89ApiClient } from './api/client';
 import { ViewErrorBoundary } from './render_failure';
 import { AccessView } from './components/access_view';
+import { AiAnalystView } from './components/ai_analyst_view';
 import { AlertsView } from './components/alerts_view';
 import { AuditView } from './components/audit_view';
 import { ConsoleProvider } from './components/console_context';
 import { IncidentsView } from './components/incidents_view';
+import { DlpView } from './components/dlp_view';
 import { IntegrationsView } from './components/integrations_view';
 import { InvestigationView } from './components/investigation_view';
 import { OverviewView } from './components/overview_view';
@@ -62,6 +64,8 @@ function Console({
       return <IntegrationsView basePath={basePath} />;
     case 'policies':
       return <PoliciesView basePath={basePath} />;
+    case 'dlp':
+      return <DlpView />;
     case 'alerts':
       // `?investigate=1` abre la investigación (alerta `id` o entidad `entity` + `at`).
       if (params.get('investigate') === '1') {
@@ -78,6 +82,7 @@ function Console({
       }
       return (
         <AlertsView
+          key={JSON.stringify([params.get('priority'), params.get('q')])}
           selectedId={selected}
           onSelect={select}
           basePath={basePath}
@@ -87,6 +92,16 @@ function Console({
       );
     case 'incidents':
       return <IncidentsView selectedId={selected} onSelect={select} />;
+    case 'ai_analyst':
+      // `?id=` abre un expediente; `?alertId=` precarga «Investigar alerta».
+      return (
+        <AiAnalystView
+          selectedId={selected}
+          onSelect={select}
+          basePath={basePath}
+          initialAlertId={params.get('alertId')}
+        />
+      );
     case 'notifications':
       return <NotificationsView />;
     case 'sources':

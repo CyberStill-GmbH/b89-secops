@@ -232,10 +232,95 @@ sudo /usr/bin/python3 -I /opt/b89/platform-monitoring/bin/b89_canary.py inject -
 sudo /usr/bin/python3 -I /opt/b89/platform-monitoring/bin/b89_canary.py status --config /opt/b89/platform-monitoring/etc/canary.json
 ```
 
+## 4. Salud por fuente (multiseñal, API B89)
+
+> Local al 2026-11-18, sin despliegue. Código: `apps/api/src/runtime/source-signals.ts`,
+> `modules/connectors/src/infrastructure/wazuh/wazuh-source-signals.ts`, latido en
+> `wazuh/provider-ingestion/common/b89_collector.py`. Modelo versionado `b89-source-health-2026-11-18.1`.
+
+Antes, la salud de una fuente era «tiempo desde el último log»: una fuente callada y una rota se veían
+igual, y el Analista IA marcaba «no medida» a todo lo que no fuera el Indexer. Ahora cada fuente se juzga
+con cinco señales independientes, leídas por la API con **una** búsqueda `size: 0` acotada del lector de
+solo lectura (gateway `wazuh-alerts-*/_search`), con caché de 5 min compartida por las tres vistas.
+
+| Señal | De dónde sale | Qué prueba |
+| --- | --- | --- |
+| Latido del collector | Un evento `b89.event_type: source_heartbeat` por corrida, en el **mismo** JSONL que los datos (reglas 101980/101981, grupo `b89_source_health`) | Collector → logcollector → analysisd → indexer funcionan aunque el proveedor no tenga nada nuevo |
+| Autenticación activa | Sonda de solo lectura en cada corrida (`auth: ok/denied/expired/unknown`) | Credencial y permiso vigentes; vencida ≠ rechazada ≠ error de red |
+| Volumen esperado | Eventos de la ventana actual (3 h) contra la mediana de la misma ventana de las 4 semanas anteriores | Caída anómala con el collector sano ⇒ «sin eventos esperados» (posible cambio en el origen) |
+| Retraso de ingesta | `timestamp` del documento contra `finished_at` del latido | Retraso collector → análisis del manager. El Indexer no guarda una hora de ingesta propia: no se mide más allá |
+| Canario | Último canario por pipeline (101830–101835; agentes: `logger -t b89-canary`, 101835) | Extremo a extremo diario; para los agentes Wazuh es la única señal de pipeline |
+
+Campos del latido (allowlist; nunca URLs, tokens ni texto del proveedor): `source_id`, `run_id`,
+`started_at`, `finished_at`, `outcome` (`ok|partial|failed`), `auth`, `http_status_class`
+(`2xx…5xx|none`), `items_fetched`, `cursor_advanced`, `cursor_position`, `provider_lag_seconds`,
+`error_code` (enum saneado: `auth_denied`, `auth_expired`, `rate_limited`, `provider_server_error`,
+`provider_client_error`, `network`, `invalid_response`, `config_invalid`, `secret_unavailable`, `local_io`,
+`recovery_stalled`, `pagination_limit`, `unknown`), `collector_version`. M365 agrega `content.<aad|exchange|sharepoint|general>.{enabled,last_blob_at}`; AWS agrega `topics_configured`, `subscriptions_confirmed` (solo las de este proceso), `signature_failures`, `last_message_at`. El latido no se escribe si quedó un lote pendiente del checkpoint (rompería su recuperación).
+
+### Veredicto
+
+| Veredicto | Rótulo | Cuándo |
+| --- | --- | --- |
+| `healthy` | Sana | Latido al día, auth ok, sin señales degradadas y eventos dentro de la ventana de silencio de la fuente |
+| `quiet` | Silenciosa | Latido al día y auth ok, sin eventos nuevos y sin caída frente a lo esperado. **No es una falla** |
+| `degraded` | Degradada | Corrida fallida aislada o parcial, atraso del proveedor, retraso de ingesta, caída de volumen, canario viejo |
+| `failing` | Fallando | Credencial vencida o rechazada, 3 corridas fallidas seguidas, sin latido más de 2 ciclos + 5 min, suscripción M365 deshabilitada |
+| `unknown` | Desconocida | Nunca reportó latido (no desplegado o sin actualizar), sin canario (agentes) o el Indexer no respondió. **Nunca se muestra como sana** |
+
+Precedencia: `failing` > `degraded` > `healthy/quiet`. Códigos de motivo: `HEARTBEAT_MISSING`,
+`AUTH_DENIED`, `AUTH_EXPIRED`, `CONSECUTIVE_FAILURES`, `CONTENT_DISABLED`, `RUN_FAILED`, `RUN_PARTIAL`,
+`PROVIDER_LAG`, `INGEST_LAG`, `VOLUME_DROP`, `CANARY_STALE`, `HEARTBEAT_OK`, `CANARY_OK`,
+`EVENTS_RECENT`, `NO_RECENT_EVENTS`, `HEARTBEAT_NEVER_SEEN`, `EVENTS_WITHOUT_HEARTBEAT`,
+`CANARY_NEVER_SEEN`, `SIGNALS_NOT_CONFIGURED`, `SIGNALS_UNAVAILABLE` y los de la ingesta Wazuh → B89
+(`INGESTION_*`). Rótulos en español: `b89_ops/common/source_health.ts`.
+
+### Umbrales (`SOURCE_HEALTH_MODEL`)
+
+| Parámetro | Valor |
+| --- | --- |
+| Latido ausente | > 2 × cadencia + 5 min |
+| Corridas fallidas seguidas para `failing` | 3 |
+| Atraso del proveedor | > 2 h (M365/Entra: > 6 h, Microsoft publica blobs con demora) |
+| Retraso de ingesta (máximo de las 6 muestras) | > 15 min |
+| Volumen | ventana 3 h, 4 semanas; opina con ≥ 2 semanas con dato y mediana ≥ 20; caída si actual < 20 % de la mediana. Una semana sin **ningún** documento en el índice (retención, despliegue posterior) se excluye, no cuenta como cero |
+| Canario viejo | > 26 h |
+
+| Fuente | Latido (`source_id`, cadencia) | Datos | Canario | Silencio normal |
+| --- | --- | --- | --- | --- |
+| Microsoft 365 (Exchange, SharePoint, General) | `m365`, 5 min (`b89-provider-m365-health.timer`) | `data.office365.Subscription` | — | 24 h |
+| Entra ID | `m365` (`content.aad`) | `Audit.AzureActiveDirectory` | — | 24 h |
+| SharePoint · postura / auditoría Purview | `sharepoint-posture` 60 min / `sharepoint-audit` 5 min | `data.b89.source` | — | 26 h / 24 h |
+| Bitdefender | `bitdefender`, 10 min | grupo `bitdefender` | 101830 | 26 h |
+| Snyk | `snyk`, 15 min | grupo `snyk` | 101831 | 7 d |
+| Cloudflare | `cloudflare`, 5 min | grupo `cloudflare` | 101832 | 72 h |
+| AWS | `aws`, 5 min (receptor, `B89_AWS_HEARTBEAT_SECONDS`) | grupo `aws` | 101833 | 72 h |
+| Agentes Wazuh | — | `agent.id ≠ 000` | 101835 | 24 h |
+
+Cambiar un umbral exige subir `version` del modelo (viaja en cada respuesta).
+
+### Dónde se ve
+
+- `GET /api/sources/health` (aditivo): `verdicts[]` (la ingesta Wazuh → B89 primero), `healthModel`,
+  y `verdict` en la entrada heredada de `sources`.
+- `GET /api/operations/health`: sección `sources` (solo si el despliegue mide) con conteos por veredicto
+  y `degradedReasons` `SOURCE_AUTH_FAILED`, `SOURCE_COLLECTOR_SILENT`, `SOURCE_RUNS_FAILING`,
+  `SOURCE_SUBSCRIPTION_DISABLED`, `SOURCE_VOLUME_DROP`, `SOURCE_LAGGING`, `SOURCE_CANARY_STALE`,
+  `SOURCE_SIGNALS_UNAVAILABLE`, `SOURCE_SIGNALS_STALE`. Una fuente `unknown` no genera problema.
+- Analista IA: la evidencia lleva veredicto y motivos de las fuentes **de las alertas** (más la ingesta);
+  `quiet` es fresca. Solo queda el vacío «no medida» si ninguna fuente del proveedor está medida.
+- Consola: «Salud de fuentes» (tarjeta por fuente con veredicto, motivos y línea de tiempo de señales;
+  «Sin dato» donde no hay medición), píldora de las tarjetas del Resumen/Integraciones, sección
+  «Salud por fuente» de Operaciones y cobertura del expediente del Analista IA.
+
+Sophos y Cato no son fuentes contratadas (docs/18) y no están en el modelo.
+
 ## Pruebas
 
 ```bash
 python -m pytest -q wazuh/platform-monitoring/tests        # 53 pruebas, sin red ni docker
+python -m pytest -q wazuh/provider-ingestion/tests wazuh/provider-ingestion/sharepoint/tests   # latido y sondas incluidos
+pnpm exec vitest run --config vitest.config.ts apps/api/test/source-signals.spec.ts modules/connectors/test/wazuh-source-signals.spec.ts
 bash wazuh/platform-monitoring/tests/run-logtest.sh        # 62 casos wazuh-logtest en un manager 4.14.8 desechable (con la calibración Snyk de detections/)
 python wazuh/manager/policy/check_rule_ids.py <todas las reglas B89>   # 101800-101879 sin colisiones
 ```

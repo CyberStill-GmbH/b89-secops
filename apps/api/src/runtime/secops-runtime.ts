@@ -103,12 +103,14 @@ import {
   type DemoAdminLogin,
 } from '../access/demo-admin-credentials.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
+import type { AnalystHost } from './analyst-host.js';
 import type { InjectingServer } from '../assistant/internal-client.js';
 import { csrfTokenFor } from '../http/csrf.js';
 import { DEFAULT_RETURN_TO } from '../http/return-to.js';
 import type { ProcessInfo } from '../soc/operations-health.js';
 import type { EventsReader } from './events-reader.js';
 import type { SourceHealthMonitor } from './source-health.js';
+import type { SourceSignalsService } from './source-signals.js';
 import type { RoleGrantsConfig } from '@b89/configuration';
 import type { DirectoryDiagnostic, DirectoryStore, RoleAdministration } from '@b89/access';
 import {
@@ -143,13 +145,18 @@ export type RuntimeDirectory =
 import { NotificationDispatcher } from './notification-dispatcher.js';
 import type { NotificationChannelRegistry } from './notification-channels.js';
 import {
+  runAnalystDigest,
   runLowPriorityDigest,
   runSuppressedDigest,
+  type AnalystDigestInput,
   type MailChannel,
   type NotificationEnricher,
   type NotificationPolicyConfig,
 } from '@b89/soar';
 import { CONNECTED_SOURCE_SIGNAL_CATALOG } from './signal-catalog.js';
+import type { IpReputationLookup } from './abuseipdb.js';
+import type { DlpPolicyStore } from './dlp-policy-store.js';
+import type { CloudflareBlocksProvider, CloudflareBlockStore } from './cloudflare-blocks.js';
 
 /**
  * Diagnóstico de un inicio de sesión rechazado. Solo códigos: ni tokens, ni claims, ni texto
@@ -217,6 +224,8 @@ export interface RuntimeOptions {
    * Absent: the risk endpoints answer DEPENDENCY_DEGRADED.
    */
   readonly correlatorRead?: { readonly baseUrl: string; readonly token: string };
+  /** Reputación externa de IP (AbuseIPDB). Ausente: el enriquecimiento queda apagado. */
+  readonly ipReputation?: IpReputationLookup;
   readonly teamsWorkflowUrl?: string;
   readonly transport?: NotificationTransport;
   readonly clock?: () => Date;
@@ -257,6 +266,8 @@ export interface RuntimeOptions {
   readonly wazuhPushInbox?: WazuhPushInboxStore;
   /** Fuente vigilada por la salud por fuente (fase 2); existe aunque esté deshabilitada. */
   readonly sourceHealth?: SourceHealthMonitor;
+  /** Salud multiseñal por fuente (latido, auth, volumen, retraso, canario; docs/20). */
+  readonly sourceSignals?: SourceSignalsService;
   /** Padrón del grupo de admisión (fase 3); sin él, la sincronización está deshabilitada. */
   /** Una función si el padrón puede activarse después del arranque (grupo resuelto tarde). */
   readonly directory?: RuntimeDirectory | (() => RuntimeDirectory);
@@ -284,6 +295,9 @@ export interface RuntimeOptions {
   readonly notificationPolicy?: NotificationPolicyConfig;
   /** Avisos al dispositivo (Web Push, Sprint 5); sin él la consola los muestra deshabilitados. */
   readonly push?: { readonly store: PushSubscriptionStore; readonly sender: PushSender };
+  readonly dlpPolicyStore?: DlpPolicyStore;
+  readonly cloudflareBlocks?: CloudflareBlocksProvider;
+  readonly cloudflareBlockStore?: CloudflareBlockStore;
 }
 
 /** Tope de alertas que la correlación lee por evento; protege frente a entidades ruidosas. */
@@ -356,6 +370,7 @@ export class SecOpsRuntime {
   private readonly digests: NotificationDispatcher;
   public readonly correlatorServiceToken: string | undefined;
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
+  public readonly ipReputation: IpReputationLookup | undefined;
   /** Bandeja de la consola: último eslabón del respaldo, siempre presente. */
   public readonly consoleFallback = new ConsoleFallbackChannel();
 
@@ -371,6 +386,11 @@ export class SecOpsRuntime {
   public readonly localIssuer: LocalDevelopmentIssuer | undefined;
   /** Bunny (asistente de IA); `undefined` si `B89_BUNNY_ENABLED` no está activo. */
   public assistant: AssistantService | undefined;
+  /**
+   * Analista IA (docs/27): lista, ajustes y presupuesto siempre; bucle solo con
+   * `B89_ANALYST_ENABLED=true`. `undefined` si su almacén no está disponible.
+   */
+  public analyst: AnalystHost | undefined;
   /** Servidor HTTP para las lecturas internas de Bunny (lo asigna el arranque; ver bootstrap). */
   public internalServer: InjectingServer | undefined;
   public readonly networkPolicy: NetworkPolicy;
@@ -396,6 +416,7 @@ export class SecOpsRuntime {
     this.wazuhPushInbox = options.wazuhPushInbox;
     this.correlatorServiceToken = options.correlatorServiceToken;
     this.correlatorRead = options.correlatorRead;
+    this.ipReputation = options.ipReputation;
     this.clock = options.clock ?? (() => new Date());
     this.csrfKey = options.csrfKey ?? randomBytes(32);
     this.soc = options.soc ?? new InMemorySoc();
@@ -549,12 +570,29 @@ export class SecOpsRuntime {
     return this.options.sourceHealth;
   }
 
+  /** Salud multiseñal por fuente; `undefined` solo en specs que no la declaran. */
+  public get sourceSignals(): SourceSignalsService | undefined {
+    return this.options.sourceSignals;
+  }
+
   public wazuhPushInboxMetrics(at = this.now()) {
     return this.wazuhPushInbox?.metrics(at) ?? Promise.resolve(null);
   }
 
   public get push(): RuntimeOptions['push'] {
     return this.options.push;
+  }
+
+  public get dlpPolicyStore(): DlpPolicyStore | undefined {
+    return this.options.dlpPolicyStore;
+  }
+
+  public get cloudflareBlocks(): CloudflareBlocksProvider | undefined {
+    return this.options.cloudflareBlocks;
+  }
+
+  public get cloudflareBlockStore(): CloudflareBlockStore | undefined {
+    return this.options.cloudflareBlockStore;
   }
 
   public get access(): AccessConfig {
@@ -652,6 +690,13 @@ export class SecOpsRuntime {
    */
   private readonly claimTokens = new Map<string, string>();
 
+  /** El canal push apagado desde la consola no avisa a ningún dispositivo. */
+  private pushGate(
+    inner: NonNullable<DispatchDependencies['devices']>,
+  ): NonNullable<DispatchDependencies['devices']> {
+    return this.options.channels ? this.options.channels.devices(inner) : inner;
+  }
+
   public dispatchDependencies(lane: OutboxLane = 'all'): DispatchDependencies {
     return {
       outbox: this.outboxReader(lane),
@@ -668,7 +713,7 @@ export class SecOpsRuntime {
       ...(this.options.notificationPolicy ? { policy: this.options.notificationPolicy } : {}),
       ...(this.options.push
         ? {
-            devices: {
+            devices: this.pushGate({
               notify: (tenantId: string, subjectKeys: readonly string[]) =>
                 notifyDevices({
                   store: this.options.push!.store,
@@ -677,7 +722,7 @@ export class SecOpsRuntime {
                   subjectKeys,
                   now: () => this.now(),
                 }),
-            },
+            }),
           }
         : {}),
     };
@@ -751,6 +796,8 @@ export class SecOpsRuntime {
     }
     if (!ingested.value.created) return 'duplicate';
     this.dispatcher.kick();
+    // Después del commit, nunca dentro de la transacción: un fallo del analista solo se registra.
+    this.analyst?.alertCreated(ingested.value.alert);
     return 'promoted';
   }
 
@@ -925,6 +972,24 @@ export class SecOpsRuntime {
     };
     await runSuppressedDigest(dependencies);
     await runLowPriorityDigest(dependencies);
+  }
+
+  /** Resumen diario del Analista IA por el mismo canal y evidencia que los demás resúmenes. */
+  public async sendAnalystDigest(input: AnalystDigestInput): Promise<void> {
+    await runAnalystDigest(
+      {
+        tenantId: this.tenantId,
+        attempts: this.notifications,
+        transport: this.transport,
+        audit: this.soc.audit,
+        clock: { now: () => this.now() },
+        consoleBaseUrl: this.options.access.consoleBaseUrl,
+        ...(this.options.notificationPolicy ? { policy: this.options.notificationPolicy } : {}),
+        ...(this.options.recipients ? { recipients: this.options.recipients } : {}),
+        ...(this.options.mail ? { mail: this.options.mail } : {}),
+      },
+      input,
+    );
   }
 
   /** Token CSRF de la sesión: se entrega en `GET /api/auth/session` y se exige al mutar. */

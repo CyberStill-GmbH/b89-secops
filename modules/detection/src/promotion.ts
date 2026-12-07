@@ -102,8 +102,10 @@ export function candidateId(key: string, occurredAt: Date): string {
 
 function titleFor(event: SecurityEvent): string {
   const rule = event.detection?.rule;
-  if (rule) return `${rule.name} (${rule.provider} ${rule.id})`;
-  return `${event.source.product} · ${event.action ?? event.category[0]}`;
+  // El nombre de regla ya describe el evento en lenguaje operativo. El proveedor y el ID
+  // siguen disponibles en el detalle, pero añadirlos al título dificulta leer la cola.
+  if (rule?.name.trim()) return rule.name.trim();
+  return `Se detectó actividad de seguridad en ${event.source.product}`;
 }
 
 export function decidePromotion(

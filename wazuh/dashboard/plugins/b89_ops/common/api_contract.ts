@@ -133,6 +133,8 @@ export interface SourceHealth {
   readonly enabled: boolean;
   readonly state: SourceState;
   readonly reason: string;
+  /** Veredicto multiseñal de esta ingesta (aditivo; API anterior: ausente). */
+  readonly verdict?: string;
   readonly lastAttemptAt: string | null;
   readonly lastSuccessAt: string | null;
   readonly lastEventAt: string | null;
@@ -476,7 +478,10 @@ export interface NotificationChannelView {
   } | null;
   readonly updatedAt?: string | null;
   readonly updatedBy?: string | null;
+  /** Revisión de la configuración; se devuelve como `expectedRevision` en cada cambio. */
   readonly revision?: number;
+  /** El API indica que el canal aún no demostró que puede entregar (falta configurar, activar o probar). */
+  readonly needsSetup?: boolean;
 }
 
 export interface NotificationChannelsResponse {
@@ -528,12 +533,33 @@ export interface ChangesResponse {
 export type OperationsStatus = 'OK' | 'NO_DATA' | 'STALE' | 'DEGRADED';
 
 export type CorrelatorFeedbackStatus =
-  | 'ready'
-  | 'pending'
-  | 'failed'
-  | 'stale'
-  | 'unavailable'
-  | 'unconfigured';
+  'ready' | 'pending' | 'failed' | 'stale' | 'unavailable' | 'unconfigured';
+
+export type SourceCoverageState = 'complete' | 'incomplete' | 'unknown';
+
+export type SourceCoverageReason =
+  | 'no_collector_heartbeat'
+  | 'collector_run_partial'
+  | 'collector_run_failed'
+  | 'collector_heartbeat_stale'
+  | 'collector_behind_provider'
+  | 'correlator_backfilling'
+  | 'correlator_read_failed'
+  | 'correlator_catching_up';
+
+/** `unknown` = sin evidencia de cobertura (ningún latido); nunca significa «sin actividad». */
+export interface CorrelatorSourceCoverage {
+  readonly source: string;
+  readonly state: SourceCoverageState;
+  readonly reason: SourceCoverageReason | null;
+  readonly providerLagSeconds: number | null;
+  readonly lastEventAgeSeconds: number | null;
+}
+
+export interface CorrelatorCoverage {
+  readonly complete: boolean;
+  readonly sources: readonly CorrelatorSourceCoverage[];
+}
 
 export interface SocCorrelatorHealth {
   readonly status: OperationsStatus;
@@ -541,6 +567,8 @@ export interface SocCorrelatorHealth {
   readonly feedbackStatus: CorrelatorFeedbackStatus;
   readonly feedbackAgeSeconds: number | null;
   readonly lastFeedbackSuccess: string | null;
+  /** Ausente con correladores anteriores a la cobertura por fuente. */
+  readonly coverage?: CorrelatorCoverage;
 }
 
 export interface OperationsHealth {
@@ -621,6 +649,20 @@ export interface OperationsHealth {
       readonly databaseLatencyMs: number | null;
       readonly nodeVersion: string | null;
     };
+    /** Salud multiseñal por fuente (docs/20); ausente si el despliegue no la mide. */
+    readonly sources?: {
+      readonly status: OperationsStatus;
+      readonly degradedReasons: readonly string[];
+      readonly modelVersion: string;
+      readonly measuredAt: string | null;
+      readonly counts: Readonly<Record<string, number>>;
+      readonly issues: readonly { readonly code: string; readonly sourceId: string }[];
+      readonly sources: readonly {
+        readonly id: string;
+        readonly verdict: string;
+        readonly reasons: readonly string[];
+      }[];
+    };
   };
 }
 
@@ -684,4 +726,10 @@ export const CAPABILITIES = {
   notificationsManage: 'notifications.manage',
   observabilitySoc: 'observability.read_soc',
   observabilityPlatform: 'observability.read_platform',
+  /** Analista IA: ver investigaciones / iniciar, detener y reintentar / configurar (admin). */
+  investigationsRead: 'investigations.read',
+  investigationsRun: 'investigations.run',
+  investigationsConfigure: 'investigations.configure',
+  dlpRead: 'dlp.read',
+  dlpConfigure: 'dlp.configure',
 } as const;

@@ -56,6 +56,10 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_CORRELATOR_URL',
   'B89_CORRELATOR_READ_TOKEN_REF',
   'B89_CORRELATOR_READ_TOKEN',
+  'B89_CLOUDFLARE_RESPONSE_TOKEN',
+  'B89_CLOUDFLARE_RESPONSE_TOKEN_REF',
+  'B89_CLOUDFLARE_ACCOUNT_ID',
+  'B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID',
   'B89_SECRET_PROVIDER_TYPE',
   'B89_SECRET_PROVIDER_TIMEOUT',
   'B89_SECRET_PROVIDER_ENDPOINT',
@@ -124,6 +128,17 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_BUNNY_RATE_LIMIT',
   'B89_BUNNY_HISTORY_ENABLED',
   'B89_BUNNY_RETENTION_DAYS',
+  // Analista IA (docs/27); validación en assistant.schema.ts. Apagado por defecto; reutiliza el
+  // proveedor y las credenciales de Bunny. Lista literal por la misma razón que la de Bunny.
+  'B89_ANALYST_ENABLED',
+  'B89_ANALYST_ECONOMY_MODEL',
+  'B89_ANALYST_ADVANCED_MODEL',
+  'B89_ANALYST_DAILY_CEILING_USD',
+  'B89_ANALYST_RATE_CARD',
+  'B89_ANALYST_CONCURRENCY',
+  'B89_ANALYST_BACKLOG_SWEEP',
+  // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; secreto. Sin ella, apagada.
+  'B89_ABUSEIPDB_API_KEY',
   // Política de ruido de avisos (configuration-loader › loadNotificationPolicy). Sin estas
   // entradas, definir cualquiera tumbaba el arranque con CONFIG_VALUE_INVALID.
   'B89_NOTIFY_QUIET_P1_MINUTES',

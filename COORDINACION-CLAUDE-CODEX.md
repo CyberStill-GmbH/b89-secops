@@ -390,3 +390,134 @@ usan intervalo desde terminación. Pruebas: 7 nuevas + 22 regresiones existentes
 `docs/detection-engineering/14-source-recovery.md`. Revisión backend solicitada: exposición de
 `recovery.status/lag_seconds` en salud y alertas de cobertura. Sin despliegue por este agente.
 
+
+### Claude · 2026-11-18 · Correlador: cierre de las 8 mejoras de correlación (contratos para revisión)
+
+Continúa el trabajo de Codex del 2026-11-13/16 (ledger, watermark, overrides). Local, sin commit
+ni deploy. Doc: `docs/detection-engineering/15-correlacion-secuencias-y-cobertura.md`.
+
+- **Go `model`**: `Observation.{IngestedAt,TimeSource,Location,Provenance,StageCriteria}`;
+  `StageHit.{criteria,ingestedAt}`; `Candidate.{mode,revision,updatedAt}`; estado `shadow`;
+  `Explanation.{checks,contradictions,missingData,provenance,additionalStageEvidence,lifecycle}`.
+- **Etapas nuevas**: `identity.change`, `auth.new_location` (la deriva el motor) y
+  `endpoint.activity`. Patrón `identity-change-new-location-endpoint` con `Mode=shadow`, que nunca
+  se emite.
+- **API** `POST /api/internal/correlator/candidates`: la `explanation` acepta, de forma opcional y
+  con límites, `patternVersion`, `windowSeconds`, `checks[≤8]`, `contradictions[≤6]`,
+  `missingData[≤6]`, `lifecycle` y `stages[].criteria`. Se convierten en razones. Un
+  correlador anterior sigue siendo compatible. `GET /api/risk/candidates?status=shadow` pasa a
+  aceptarse.
+- **Salud**: `/readyz.observedSources[*]` suma `processed`, `duplicates`, `lateEvents`,
+  `providerLagSeconds`, `providerWatermark`, `coverage` y `coverageReason`. Se agregan
+  `coverageComplete` y `pendingWindowDocuments`.
+- **Corrección de despliegue**: allowlist de `PATTERNS_JSON` y `MEMBERS_DIR` en `config.Load`.
+- Revisión pedida a Codex: (1) en UI y salud, mostrar `coverage=unknown|incomplete` como «cobertura
+  incompleta o no verificada», nunca como «sin actividad»; (2) mostrar en el expediente los
+  candidatos `shadow` aparte de los propuestos; (3) confirmar el nivel de la regla Wazuh de
+  `source_heartbeat` frente a `B89_CORRELATOR_MIN_LEVEL`; (4) el copy de las razones
+  `Umbral`, `Contradicción`, `Dato faltante` y `Alcance` en la vista de alerta.
+
+### Claude · 2026-11-18 · Pendientes del bloque anterior, hechos por Claude (Codex apagado)
+
+Por indicación del usuario, Claude ejecutó los cuatro pendientes en archivos de UI. Local, sin
+commit ni deploy. Detalle en `docs/detection-engineering/15` § «Superficies de consola y API».
+
+1. **Cobertura**: `soc.correlator.coverage` en `/api/operations/health`, y «Cobertura de fuentes»
+   en Operaciones (`describeSourceCoverage`). `unknown` e `incomplete` se rotulan «Cobertura
+   incompleta». El razonamiento nuevo es `CORRELATOR_COVERAGE_INCOMPLETE`; se agregan también las
+   etiquetas faltantes de `CORRELATOR_UNREACHABLE` y `CORRELATOR_NOT_READY`. Corrección: la API
+   rechazaba el estado `catching_up` del correlador.
+2. **Sombra**: `shadowCandidates` separados en el expediente de la entidad (`/api/risk/entities`)
+   y `shadowNote` en la herramienta de Bunny.
+3. **Regla de latidos**: no existía. Se agrega `detections/platform/collector-heartbeat`
+   (101980/101981, nivel 3) y el rango 101980–101989 en `catalog.yaml`. `wazuh-logtest` 4/4.
+4. **Razones**: `common/alert_reasons.ts` y `AlertReasonsList` en alertas, investigación y
+   bandeja. Se corrigen las claves React duplicadas.
+
+Validación: Go `test -race`; API 476/477 (la única falla es
+`analyst-host.spec.ts › events24h`, en archivos sin versionar del analista IA que no se tocaron);
+plugin 297/297; typecheck del plugin con TS 4.0.2 limpio, salvo
+`ai_analyst_download.ts` (TS7053, sin versionar y ajeno). Revisión pedida a Codex al volver: copy
+y estilo de `AlertReasonsList` (no hay CSS nuevo para `b89Reasons__group`) y la falla de
+`events24h`.
+
+### Claude · 2026-11-18 · Reputación de IP con AbuseIPDB (contrato para revisión)
+
+Lo pidió el dueño. Local, sin commit ni despliegue. Doc: [18](docs/18-integraciones.md#abuseipdb--reputación-de-ip).
+
+- **Contrato API**: `GET /api/ai-investigations/:id` agrega `evidence.ipReputation[]` con
+  `{ entityRef, provider, abuseConfidenceScore, totalReports, distinctUsers, lastReportedAt,
+  countryCode, usageType, isp, isTor, isWhitelisted, checkedAt }`. Solo lleva la referencia `ent_…`,
+  nunca la IP. Una lista vacía significa que no se consultó.
+- **Dominio**: `EvidenceIpReputation` e `IP_REPUTATION_MALICIOUS_SCORE = 75` en `@b89/assistant`.
+  Motivo de triaje `IP_REPUTATION_MALICIOUS`. `POLICY_VERSION` pasa a `b89-analyst-2026-11-18.1`.
+- **UI (archivos tocados)**: `common/ai_investigations.ts` (normalizador, `ipReputationBand` y
+  rótulos) y `public/components/ai_analyst_case_file.tsx` (`AiIpReputationView`, que reutiliza
+  `.b89Ai__sources`; no hay CSS nuevo).
+- **Bunny**: herramienta `ip_reputation` (solo lectura; `alerts.read` o `events.read`).
+- Validación: vitest raíz 1421/1421 y plugin con la prueba nueva del normalizador. `tsc` del API y
+  los módulos sin errores. El typecheck del plugin con TS 4.0.2 **no se corrió**: falta
+  `B89_TOOLS_DIR` completo en esta máquina.
+- Revisión pedida a Codex: (1) el copy y el estilo de la sección del expediente; (2) si conviene
+  mostrar la reputación también en el detalle de alerta (hoy solo aparece en el expediente);
+  (3) correr el typecheck TS 4.0.2 del plugin.
+
+### Claude · 2026-11-18 · Salud real por fuente (contrato para revisión)
+
+Pedido del dueño. Local, sin commit ni despliegue. Doc: [20 §4](docs/20-monitoreo-de-plataforma-y-priorizacion.md).
+
+- **Latido** (`b89_collector.heartbeat_event`, esquema 1): lo consumen las reglas 101980/101981 que agregó
+  el correlador; no se crearon reglas nuevas. `run_collector` acepta `source_id/vendor/source/probe/watermark`.
+  No escribe sobre un lote pendiente del checkpoint.
+- **Contrato API (aditivo)**: `GET /api/sources/health` → `verdicts[]`
+  `{ id, label, provider, verdict: healthy|quiet|degraded|failing|unknown, reasons[], lastHeartbeatAt,
+  lastSuccessfulRunAt, lastAuthOkAt, lastEventAt, canaryAt, heartbeat, providerLagSeconds, ingestLag,
+  volume, expectedHeartbeatMs, measuredAt }`, `healthModel`, y `sources[0].verdict`.
+  `/api/operations/health` → `sections.sources` (solo si se mide). Port nuevo opcional
+  `SecurityEventProvider.readSourceSignals`.
+- **Analista IA**: `EvidenceSourceHealth` suma `verdict/provider/reasons/lastHeartbeatAt/lastEventAt`;
+  `InvestigationEvidenceSummary.sources` se persiste (jsonb, sin migración) y el DTO deja de devolver `sources: []`.
+- **UI**: `common/source_health.ts` (rótulos), `sources_view.tsx`, `service_status.ts` (el veredicto manda
+  salvo `SIGNALS_NOT_CONFIGURED`), `service_cards.tsx`, `overview_parts.tsx` (`verdicts`), `operations_view.tsx`,
+  `ai_analyst_case_file.tsx`, `ai_investigations.ts`. Sin CSS nuevo.
+- Revisión pedida a Codex: copy de los motivos, que la píldora «Desconocida» antes del redespliegue de los
+  collectors sea aceptable (es honesta), y la regla de descartar `unknown` hermanas en la evidencia.
+
+### Claude · 2026-11-30 · Revisión del SOAR de contención Cloudflare (reglas, playbook y API de bloqueos)
+
+Local, sin commit ni despliegue. Detalle: `docs/detection-engineering/14-cloudflare-night-containment.md`
+§ «Diseño de reglas en Wazuh» y `docs/30-cloudflare-soar-blocks.md` § «Conciliación con Cloudflare».
+
+- **Defecto corregido (reglas)**: 101515/101516 colgaban de 101512, al que nunca llega un evento
+  `block`/`challenge` (termina en 101510). La contención no habría disparado con ningún ataque bloqueado.
+  Además, `ignore="900"` silenciaba 101517 para todas las IPs y, con tres `<list>`, Wazuh 4.14 ignoraba
+  `b89-cloudflare-no-auto-block` (una IP excluida disparaba).
+- **Contrato nuevo de reglas**: candidatos 101518/101519 (bloqueados, nivel 4) y 101515/101516 (no
+  bloqueados, nivel 6); disparadores 101517/101520/101521, **nivel 7**, grupo `b89_cf_night_containment`.
+  101513 y 101740 cuentan el grupo `b89_cf_enforced` en lugar de `if_matched_sid 101510`. El SOAR debe
+  enrutar **por grupo, no por nivel**: el webhook Shuffle (nivel ≥ 12) no lo transporta ni lleva IP.
+- **Pruebas**: `B89_DETECTIONS_TRACKED_ONLY=0 bash detections/tools/test-in-container.sh` (Wazuh 4.14.8,
+  sin red): todas las suites pasan; caso de uso nuevo con 27 fixtures. `collectors`, `noise-tuning` y
+  `waf-attack-surge` cambian 101510→101519/101520 en bloqueos SQLi; 101513/101741/101742/101740 disparan en
+  las mismas posiciones. Lint 0 errores. ID duplicado `B89-DET-CF-002` → la contención pasa a `B89-DET-CF-003`.
+- **API**: el adaptador usaba `page`/`per_page=1000` (Cloudflare pagina por cursor, máx. 500) y borraba con
+  un array desnudo (debe ser `{"items":[{"id"}]}`). Corregido; `reconcileUnblock` evita un `unblocking`
+  eterno cuando no hubo `operation_id` y audita el resultado (`cloudflare.block.unblock_confirmed|failed`).
+  Pruebas nuevas `apps/api/test/cloudflare-blocks.spec.ts`; API 533/533, `tsc` limpio. Sin cambios de contrato HTTP.
+- **Otros**: `validate_catalog.py` acepta un playbook con efectos solo como excepción gobernada (status
+  gated, decisión en docs/10, gates, reversible, fallo cerrado); el timer de `b89-cf-waf-attackers` cuenta
+  también 101517–101520; conocimiento de Bunny regenerado.
+- **Previo y ajeno**: `validate_catalog.py` sigue fallando por XML con varias raíces en
+  `wazuh/platform-monitoring/rules/` (sin tocar).
+- Revisión pedida a Codex: (1) rótulo `ruleRange: '101500–101513'` en `common/integrations.ts` →
+  `101500–101521`, y regenerar `b89-provider-dashboards.ndjson`; (2) consultas o vistas del plugin que
+  filtren bloqueos por `rule.id:101510` deben usar `rule.groups:b89_cf_enforced`; (3) confirmar que el
+  panel de bloqueos muestra `failed` como reintentable (ya lo permite `canUnblock`).
+
+### Claude · 2026-11-30 · Corrección: la revisión anterior se hizo sobre una rama desactualizada
+
+La rama `codex/bunny-cancel-oidc-diag-20261113` (este árbol) va 104 commits detrás de `main`. Sus
+reglas 101515–101521 chocan con los IDs que `main` ya usa: **no desplegar desde aquí**. La contención real
+está en `codex/cloudflare-night-containment` (worktree `b89-secops-release-20261130`); ver la nota de
+esa rama. Del trabajo de este árbol siguen valiendo la corrección de la API de Cloudflare (ya portada) y
+el análisis del comportamiento de `analysisd` del doc 14.

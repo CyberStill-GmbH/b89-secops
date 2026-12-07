@@ -13,6 +13,11 @@
       "types": "./src/infrastructure/postgres-conversation-store.ts",
       "development": "./src/infrastructure/postgres-conversation-store.ts",
       "default": "./dist/infrastructure/postgres-conversation-store.js"
+    },
+    "./postgres-investigations": {
+      "types": "./src/infrastructure/postgres-investigation-store.ts",
+      "development": "./src/infrastructure/postgres-investigation-store.ts",
+      "default": "./dist/infrastructure/postgres-investigation-store.js"
     }
   },
   "scripts": {

@@ -55,6 +55,9 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     pool: 'threads',
+    // Reusar el único worker evita crear uno por archivo en esta suite extensa.
+    // El modo se midió contra el default: mismos resultados y menor tiempo total.
+    isolate: false,
     maxWorkers: 1,
     setupFiles: ['./tools/testing/vitest.setup.ts'],
     restoreMocks: true,
