@@ -929,3 +929,43 @@ worktree; no se hizo commit ni despliegue.
   `high-impact-rules.generated`, 6 del plugin (análisis/tráfico/IA/DLP) y 2 de `test_cloudflare_traffic.py`.
 - **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
   de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).
+
+### Claude · 2026-12-07 · RabbitDLP: contrato de hallazgos v2 para la consola (Codex)
+
+Rama `claude/dlp-detection` (sin push). Contrato **aditivo**: ningún campo existente de `DlpFindings`
+cambia de nombre, forma ni significado. El código está en `common/dlp_findings_contract.ts`, sin tocar
+`dlp_findings.ts`. La ruta `GET /api/b89_ops/dlp/findings` ahora devuelve `DlpFindingsWithContract`. Pedidos para la
+vista (`dlp_view.tsx`, `dlp_overview.tsx`; no los modifiqué):
+
+- **Titular de equipos.** `byHost` es un top N, no el total. Usar `byHostLimit` y `byHostTruncated` para
+  etiquetar «Equipos con más hallazgos (top N)». Para el total de equipos usar
+  `hostsDistinct: { value, approximate: true, precisionThreshold: 3000 }` (`cardinality` sobre `agent.id`)
+  con una marca de aproximado, o no mostrarlo. `total` es exacto y coincide con `discover.findings`
+  (`rule.id:(101110 or 101111 or 101112)`). El enlace «Ver todos en el SIEM» debe usar esa KQL:
+  `rule.groups:b89_dlp` también cuenta eventos de salud.
+- **Fallas agrupadas.** `agentIssuesByHost[]` incluye `{ host, agentId, count, last, causes[] }`, con una
+  entrada por agente. Cada causa trae `{ ruleId, cause, count, last }`, ordenada de la más reciente a la
+  más antigua. Las causas son `policy_unavailable` (101114), `scan_failures` (101116), `heartbeat_failures`
+  (101118), `usb_policy_not_applied` (101121) y `watch_root_unavailable` (101122). Un equipo con 101114 y
+  101116 cuenta una vez (`agentIssueHosts.value`). Etiqueta: «Fallas observadas» con `range.from`–`range.to`
+  y la hora de cada causa. Nunca usar «falla actual». `agentIssues` (por fila) se mantiene por compatibilidad.
+- **Acción local.** `latest[*]` conserva sus campos y suma `agentId`, `index`, `alertId`, `observedAt`,
+  `policySha256`, `quarantineStatus`, `quarantineId`, `actionCode`, `action` y `discoverQuery`. Valores de
+  `action`: `quarantined`, `failed`, `disabled`, `alert_only` (regla de contenido, solo alerta) o
+  `unconfirmed`. Con `unconfirmed`, mostrar «Acción sin confirmar» y enlazar `discoverQuery`.
+- **Estados.** `outcome` toma los valores `results`, `empty`, `error` o `forbidden`. «Sin hallazgos» solo
+  corresponde a `empty`. `partial: true` indica un timeout o shards fallidos, y los números pueden quedarse
+  cortos. El vacío que arma `public/api/dlp.ts` ante un fallo de red no trae `outcome`. Para cubrir ambos
+  casos, usar `dlpOutcome(findings)`. También se añaden `queriedAt` y `contractRevision: 2`.
+- **Conflicto previsto con `origin/claude/dlp-ux-agent-health` (ec8b567e).** `server/plugin.ts` choca en el
+  bloque de la ruta DLP y en el import de `emptyDlpFindings`. Resolverlo con `readDlpFindings(client,
+  window, new Date(), { query: () => dlpFindingsQuery(window, scope.hosts, scope.agentIds), parse: (body)
+  => parseDlpFindings(window, body, scope.hosts, scope.agentIds) })`. El módulo del contrato pasó sus
+  pruebas también con el `dlp_findings.ts` de esa rama. Otro choque trivial: este archivo de coordinación
+  (ambas ramas añaden al final).
+
+Detección: corpus por regla (`infra/wazuh/endpoint/tests/dlp-corpus`), matriz y puerta de promoción.
+Detalle en `docs/rabbit-dlp/deteccion.md`. Las reglas 101110–101116 no cambiaron. Queda abierta la duda
+`same_field agent.id`; el job `endpoint-logtest` la verifica con `dlp-logtest-cases.jsonl`. Revisión pedida
+a Codex: la vista con el contrato v2, con 27 equipos, un equipo con 101114 y 101116 y una sesión sin
+permiso de índice (`outcome: forbidden`).
