@@ -79,4 +79,19 @@ Un archivo restaurado puede volver a cumplir la política vigente. Coordinar con
 | P1 · Plataforma y SOC | Definir límites de rotación de JSONL, diagnóstico y cuarentena, alarma de espacio, y vigilancia de fallos de distribución por versión. Medir CPU, memoria, disco y tiempo de análisis bajo carga representativa. | Con carga y espacio limitado se conserva la evidencia crítica y se informa degradación. Publicar mediciones y umbrales aceptados para las clases de equipo que se van a activar. |
 | P1 · Mesa de ayuda | Entregar instrucciones y ficha por sistema con responsable, canal, ventana de cambios y señales de escalado. Registrar etapa de instalación, SO, arquitectura, versión, digest, revisión, hora, ID técnico redactado y último contacto. Excluir credenciales, contenido, rutas personales y configuraciones completas de los tickets. | Un técnico distinto reproduce alta y recuperación usando solo el paquete y la guía. El responsable SOC puede localizar el evento de prueba por ID y hora. |
 
+### Límites locales y telemetría de operación
+
+El agente aplica estos límites desde `config.json`. Todas las claves son opcionales y un valor fuera de rango se ajusta al mínimo o al máximo. Los instaladores todavía no las escriben, así que rigen los valores por defecto hasta que TI acuerde otros por clase de equipo.
+
+| Clave | Por defecto | Efecto |
+| --- | --- | --- |
+| `events_max_bytes` / `events_max_files` | 10 MiB / 5 | `events.jsonl` rota por renombrado a `events.jsonl.1 … .5`. Wazuh sigue leyendo la ruta configurada. Los archivos rotados no se reenvían. |
+| `diagnostics_max_bytes` / `diagnostics_max_files` | 2 MiB / 3 | `diagnostics.log` en el directorio de datos. Guarda códigos, tipo de excepción y estado HTTP. Excluye mensajes, rutas y secretos. |
+| `quarantine_max_bytes` | 1 GiB | Una cuarentena nueva que exceda el límite se rechaza con `action_code QUARANTINE_SPACE_LIMIT` en el evento 101112. El archivo queda en su sitio y la evidencia previa nunca se borra. |
+| `min_free_bytes` | 512 MiB | Por debajo de ese espacio libre en el volumen de datos se rechazan cuarentenas nuevas y se emite `storage_health` degradado (101125). |
+| `scan_summary_interval_minutes` | 60 | Frecuencia mínima del resumen en el SIEM. También se emite al iniciar, tras un cambio de política, tras un resync del watcher y cuando cambia el estado. La API recibe siempre el último ciclo con el acuse de 30 segundos. |
+| `coverage_failed_files_threshold`, `coverage_inaccessible_roots_threshold`, `coverage_inaccessible_dirs_threshold` | 5, 1, 1 | Desde ese número de lecturas fallidas, carpetas aprobadas o subcarpetas inaccesibles en un ciclo, el resumen marca `coverage_status=degraded` (101124). |
+
+Si el disco se llena, el agente sigue en marcha. Cuenta las escrituras fallidas y las informa en `storage_health` y en el acuse. Una carpeta aprobada ausente ya no detiene el servicio Unix: cuenta como inaccesible en cada ciclo. En Windows el resumen cubre las pasadas completas de reconciliación. Los cambios detectados por el watcher entre pasadas siguen generando sus propios eventos. Para aceptar la operación sostenida, medir en el piloto CPU, memoria, duración del ciclo y crecimiento de logs y cuarentena con estos límites. Ensayar además disco casi lleno y una carpeta desmontada. [Guía del componente](../../infra/wazuh/endpoint/ferrispector/README.md)
+
 **Salida del piloto.** Plataforma conserva la evidencia de instalación limpia, actualización, restauración y retirada por combinación anunciada. SOC firma la recepción del hallazgo y del acuse. TI de endpoints aprueba la ventana, el responsable de guardia y el tiempo de recuperación medido. Cada combinación pendiente queda identificada en el catálogo antes de abrir el siguiente anillo.

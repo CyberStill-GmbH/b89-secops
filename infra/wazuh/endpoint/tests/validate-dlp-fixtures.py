@@ -26,7 +26,16 @@ def matches(rule_id: str, event: dict) -> bool:
     return all(pattern.search(str(event.get(name, ""))) for name, pattern in fields(rule_id).items())
 
 
+def telemetry(event: dict) -> str:
+    """Scan summary and local storage health (101123-101125)."""
+    if matches("101123", event):
+        return "101124" if matches("101124", event) else "101123"
+    return "101125" if matches("101125", event) else ""
+
+
 def classify(event: dict) -> str:
+    if telemetry(event):
+        return telemetry(event)
     if matches("101110", event):
         for child in ("101112", "101111"):
             if matches(child, event):

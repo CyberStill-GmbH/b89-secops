@@ -23,6 +23,9 @@ export interface DlpEndpointRow {
   readonly usbControlStatus: string | null;
   readonly usbControlCode: string | null;
   readonly usbControlCheckedAt: Date | null;
+  /** Último resumen de escaneo normalizado por la API (contadores y horas, sin rutas). */
+  readonly lastScan: unknown;
+  readonly lastScanReportedAt: Date | null;
   readonly enrollmentExpiresAt: Date;
 }
 
@@ -115,6 +118,7 @@ export class PrismaDlpPolicyStore {
                  "applied_revision" AS "appliedRevision", "credential_version" AS "credentialVersion", "policy_version" AS "policyVersion",
                  "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
                  "usb_control_checked_at" AS "usbControlCheckedAt",
+                 "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
                  "enrollment_expires_at" AS "enrollmentExpiresAt"`;
     return rows[0];
   }
@@ -130,6 +134,7 @@ export class PrismaDlpPolicyStore {
              "applied_revision" AS "appliedRevision", "credential_version" AS "credentialVersion", "policy_version" AS "policyVersion",
              "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
              "usb_control_checked_at" AS "usbControlCheckedAt",
+                 "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
              "enrollment_expires_at" AS "enrollmentExpiresAt"
         FROM "dlp_endpoints" WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id}`;
     return rows[0];
@@ -161,6 +166,7 @@ export class PrismaDlpPolicyStore {
                  "applied_revision" AS "appliedRevision", "credential_version" AS "credentialVersion", "policy_version" AS "policyVersion",
                  "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
                  "usb_control_checked_at" AS "usbControlCheckedAt",
+                 "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
                  "enrollment_expires_at" AS "enrollmentExpiresAt"`;
     return rows[0];
   }
@@ -184,13 +190,18 @@ export class PrismaDlpPolicyStore {
     readonly policyVersion: string;
     readonly usbControlStatus: string;
     readonly usbControlCode: string | null;
+    /** Resumen ya validado; `undefined` conserva el último recibido (agentes que no lo envían). */
+    readonly scanSummary?: unknown;
     readonly at: Date;
   }): Promise<boolean> {
+    const scan = input.scanSummary === undefined ? null : JSON.stringify(input.scanSummary);
     const count = await this.client.$executeRaw`
       UPDATE "dlp_endpoints"
          SET "applied_revision" = ${input.revision}, "policy_version" = ${input.policyVersion},
              "usb_control_status" = ${input.usbControlStatus}, "usb_control_code" = ${input.usbControlCode},
              "usb_control_checked_at" = ${input.at},
+             "last_scan" = COALESCE(${scan}::jsonb, "last_scan"),
+             "last_scan_reported_at" = CASE WHEN ${scan}::jsonb IS NULL THEN "last_scan_reported_at" ELSE ${input.at} END,
              "last_seen_at" = ${input.at}
        WHERE "id" = ${input.endpointId} AND "tenant_id" = ${input.tenantId}
          AND "revoked_at" IS NULL`;
@@ -205,6 +216,7 @@ export class PrismaDlpPolicyStore {
              "applied_revision" AS "appliedRevision", "credential_version" AS "credentialVersion", "policy_version" AS "policyVersion",
              "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
              "usb_control_checked_at" AS "usbControlCheckedAt",
+                 "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
              "enrollment_expires_at" AS "enrollmentExpiresAt"
         FROM "dlp_endpoints" WHERE "tenant_id" = ${tenantId} AND "enrolled_at" IS NOT NULL
        ORDER BY "hostname" ASC LIMIT 5000`;

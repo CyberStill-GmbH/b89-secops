@@ -13,6 +13,14 @@ La referencia de producto es el plugin Wazuh Dashboard en `8f12cc81`, accesible 
 | Cambiar política | `PUT /dlp/policy` incluye `expectedRevision`, reglas, huellas, opción de cuarentena y política USB. El administrador tiene `dlp.configure`. | Guardar confirma la publicación. El progreso cuenta cuántos equipos con credencial vigente han confirmado la revisión. |
 | Conectar o revocar | Descarga por plataforma y arquitectura, emisión de clave de uso único, consulta de estado de alta, cancelación de la clave y revocación del equipo. | «Descargado», «Conectado» y «Revisión aplicada» tienen evidencias distintas. Revocar la credencial corta la sincronización futura y el escaneo local puede continuar. |
 
+**Contratos añadidos para «Política al día», cobertura y cambios seguros.** La API ya ofrece los datos de las mejoras P0 y P1 de este capítulo. La pantalla todavía no los usa.
+
+| Contrato | Qué devuelve | Qué permite afirmar |
+| --- | --- | --- |
+| `GET /dlp/endpoints` → `items[].lastScan` | `null` hasta el primer resumen. Después: `source: endpoint-agent`, `reportedAt` (hora del servidor), `startedAt`, `completedAt`, `durationMs`, `trigger`, `policyRevision` usada, `coverage` (`complete`, `partial`, `none`), carpetas configuradas e inaccesibles, subcarpetas ilegibles, archivos revisados, omitidos por motivo, fallidos y aciertos de caché, y `storage` (`ok`, `degraded`, `unknown` con su código). | Que el equipo completó un ciclo y con qué cobertura. Es independiente de `status`, `currentRevision` y `lastSeenAt`. Un equipo puede figurar con la política al día y cobertura parcial. |
+| `PUT /dlp/policy` con `expectedRevision` desactualizada | 409 `STATE_CONFLICT` con `publishedRevision` y `published`, la política vigente completa. | El cliente conserva el borrador, muestra lo publicado y reintenta con `expectedRevision = publishedRevision`. |
+| `POST /dlp/policy/preview` (`dlp.configure`, CSRF, sin sesión reciente) | Diferencias con la publicada: reglas activadas y desactivadas, huellas añadidas y retiradas (conteo y hasta 100 por sentido), cuarentena, USB, `operations` y `requiresImpactReview`. Alcance: equipos inscritos, los que la recibirán, en línea y sin conexión, distribución de la última revisión confirmada. Recuperación: `republish-previous-values` y su texto. | Revisar el impacto antes de guardar. No guarda, no audita y no cambia la revisión. Con `expectedRevision` informa `stale` si otra persona publicó entretanto. |
+
 Las rutas `/dlp/…` son relativas al cliente de la API. Los hallazgos usan `/api/b89_ops/dlp/findings` en el servidor del plugin. [Cliente de política y equipos](https://github.com/CyberStill-GmbH/b89-secops/blob/8f12cc81/wazuh/dashboard/plugins/b89_ops/public/api/dlp.ts) · [Consulta y contrato de hallazgos](https://github.com/CyberStill-GmbH/b89-secops/blob/8f12cc81/wazuh/dashboard/plugins/b89_ops/common/dlp_findings.ts)
 
 ## Recorridos de trabajo

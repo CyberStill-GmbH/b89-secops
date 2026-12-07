@@ -1011,3 +1011,39 @@ Otros puntos: `GET /api/dlp/packages/release-manifest` y `/sbom` devuelven JSON 
 también auditados. La ruta de descarga `/dlp/installers/:platform` no cambia. Detalle en
 `docs/rabbit-dlp/distribucion.md` § «Contrato de paquete y catálogo». Spec: `apps/api/test/dlp-packages.spec.ts`.
 Codex debería revisar después el comando ARM64 de extremo a extremo con un ZIP descargado de la imagen candidata.
+
+### Claude · 2026-12-07 · RabbitDLP: `lastScan`, 409 con revisión publicada y vista previa de impacto (para Codex)
+
+Rama `claude/dlp-endpoint-ops` (sin push). Backend, agentes y reglas; ningún archivo de UI tocado.
+
+- **`GET /api/dlp/endpoints` → `items[].lastScan`** (`null` hasta el primer resumen):
+  `{ source: 'endpoint-agent', reportedAt, trigger: startup|periodic|policy-change|watcher-resync, startedAt,
+  completedAt, durationMs, policyRevision, coverage: complete|partial|none, roots: { configured, inaccessible },
+  directoriesInaccessible, files: { examined, skipped, failed, cacheHits }, skippedByReason: { symlink,
+  reparsePoint, notRegular, policyNotReady, vanished }, storage: { status: ok|degraded|unknown, code } }`.
+  Es independiente de `status`/`currentRevision`/`lastSeenAt`: usar «Política al día» para `status=current` y
+  mostrar la cobertura con su propia hora (`completedAt`, y `reportedAt` como frescura de la telemetría).
+  Sin resumen: «Cobertura sin datos», nunca «protegido». `storage.code`: `LOW_DISK_SPACE`,
+  `QUARANTINE_LIMIT_REACHED`, `EVENTS_ROTATION_FAILED`, `EVENTS_WRITE_FAILED`, `STATE_WRITE_FAILED`.
+- **`PUT /api/dlp/policy` 409**: cuerpo `STATE_CONFLICT` habitual más `publishedRevision` y `published` (la
+  política vigente, mismo formato que `GET /dlp/policy` sin `canManage`). `B89ApiError` en
+  `public/api/client.ts` hoy descarta esos campos: hay que conservarlos para mantener el borrador, mostrar
+  la diferencia y reintentar con `expectedRevision = publishedRevision`.
+- **`POST /api/dlp/policy/preview`** (`dlp.configure`, CSRF, sin sesión reciente, sin efectos ni auditoría).
+  Cuerpo = el de `PUT` con `expectedRevision` opcional. Respuesta: `published { revision, policyVersion,
+  updatedAt }`, `basedOnRevision`, `stale`, `hasChanges`, `requiresImpactReview`, `operations[]`
+  (`rules-enabled`, `rules-disabled`, `privacy-rules-enabled`, `fingerprints-added|removed`,
+  `quarantine-enabled|disabled`, `usb-enabled|disabled`, `usb-allowlist-changed`,
+  `usb-plan-confirmation-changed`, `policy-version-changed`), `rules { enabled, disabled }`,
+  `fingerprints { added, removed, addedSha256, removedSha256, truncated }` (hasta 100 por sentido),
+  `quarantine { from, to, changed }`, `usbControl { enabled, supportedPlanConfirmed, groupsAdded,
+  groupsRemoved, groupsChanged }`, `impact { enrolledEndpoints, affectedEndpoints, reEnrollmentRequired,
+  online, offline, pendingPublishedRevision, confirmedRevisions: [{ revision, endpoints }], usbControl }` y
+  `recovery { method: 'republish-previous-values', previousRevision, text }`. Sugerencia: llamarla al pulsar
+  «Revisar cambios» y exigir confirmación cuando `requiresImpactReview`.
+- **Agente**: `POST /api/dlp/agent/ack` acepta `scanSummary` opcional (contadores y horas, ≤ 2 KiB). Si es
+  inválido se descarta y el acuse sigue (`scanSummary: accepted|rejected|absent` en la respuesta).
+  Migración `20261207120000_dlp_endpoint_last_scan` (aditiva). Reglas nuevas 101123–101125 (resumen,
+  cobertura degradada, almacenamiento degradado); 101119–101122 quedan para la rama de USB.
+- **Pendiente de Codex**: cliente (`DlpEndpoint.lastScan`, payload del 409, `previewDlpPolicy`) y pantalla
+  según `docs/rabbit-dlp/consola.md`. Guía de alerta para 101123–101125 en `common/alert_guide.ts`.

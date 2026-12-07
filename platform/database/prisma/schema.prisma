@@ -1341,6 +1341,9 @@ model DlpEndpoint {
   usbControlStatus    String?   @map("usb_control_status") @db.Text
   usbControlCode      String?   @map("usb_control_code") @db.Text
   usbControlCheckedAt DateTime? @map("usb_control_checked_at") @db.Timestamptz(3)
+  // Último resumen de escaneo del agente (solo contadores y horas, sin rutas). Ver migración 20261207120000.
+  lastScan            Json?     @map("last_scan") @db.JsonB
+  lastScanReportedAt  DateTime? @map("last_scan_reported_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")

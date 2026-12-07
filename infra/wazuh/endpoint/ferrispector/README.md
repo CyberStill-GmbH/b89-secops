@@ -83,6 +83,14 @@ Después de aplicar la migración, los endpoints previos quedan en versión 0 y 
 La CLI interna del servicio no es un instalador: en Unix el servicio ejecuta ferrispector.py run --config <ruta>; en Windows la tarea programada ejecuta ferrispector.ps1 -Mode Watch -ConfigPath <ruta>. La operación enroll de Unix pide el token con entrada oculta y no acepta un argumento --token. No pases secretos como argumentos de proceso. Si el servidor completó el enrolamiento pero falló el guardado local, revoca el endpoint huérfano y solicita un token nuevo.
 El agente registra fallas puntuales de latido con la regla informativa 101117. Diez fallas del mismo agente en diez minutos activan 101118 y generan una alerta sostenida en la consola. Las reglas 101113/115/117 son diagnósticas; 101114/116/118 son las condiciones sostenidas para atención.
 
+## Telemetría de escaneo y límites locales
+
+Al final de cada ciclo, Ferrispector resume el escaneo con contadores agregados (`event_type: scan_summary`). En Unix el ciclo es cada recorrido de 30 segundos y en Windows cada pasada completa de reconciliación. El resumen incluye inicio, fin y duración, carpetas configuradas e inaccesibles, subcarpetas ilegibles, archivos revisados, omitidos por motivo (`skipped_symlink`, `skipped_reparse_point`, `skipped_not_regular`, `skipped_policy_not_ready`, `skipped_vanished`), fallidos, aciertos de caché, revisión de política usada y estado del almacenamiento. Nunca incluye rutas, nombres de archivo ni contenido. Se escribe en el SIEM al iniciar, tras un cambio de política o de estado y como mínimo cada hora (`scan_summary_interval_minutes`). La consola recibe el último ciclo en el acuse de política y lo muestra como `lastScan`.
+
+Reglas: 101123 (resumen), 101124 (cobertura degradada según los umbrales `coverage_*` del agente) y 101125 (`storage_health` degradado: disco bajo, cuarentena llena, rotación o escritura fallidas).
+
+`events.jsonl` rota por renombrado al llegar a `events_max_bytes` (10 MiB) y conserva `events_max_files` archivos (5). `diagnostics.log` rota igual (2 MiB, 3 archivos). La cuarentena tiene un tope de `quarantine_max_bytes` (1 GiB) y exige `min_free_bytes` (512 MiB) libres. Si no hay espacio, la acción se rechaza con `QUARANTINE_SPACE_LIMIT` y se informa. La evidencia en cuarentena nunca se borra automáticamente. Todas estas claves son opcionales en `config.json`. Pruebas locales: `python infra/wazuh/endpoint/tests/test_ferrispector_telemetry.py` y `infra/wazuh/endpoint/tests/test-ferrispector-telemetry.ps1`.
+
 ## Desinstalar RabbitDLP
 
 ```sh

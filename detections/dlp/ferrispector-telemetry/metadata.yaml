@@ -1,0 +1,45 @@
+# B89 SOC · metadatos de detección (estándar: docs/detection-engineering/01-ciclo-de-vida.md#metadatos)
+# Referencia: las reglas viven en su ruta canónica y no se mueven.
+id: B89-DET-DLP-004
+title: DLP de endpoints · cobertura de escaneo y almacenamiento local de Ferrispector
+source: dlp
+use_case: dlp-agent-telemetry
+status: experimental
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-07'
+updated: '2026-12-07'
+hypothesis: >-
+  Un equipo puede tener la política al día y aun así no revisar parte de sus carpetas aprobadas
+  (volumen desmontado, permisos, lecturas fallidas) o quedarse sin espacio para cuarentena y
+  registro. Sin un resumen agregado por ciclo, esa pérdida de cobertura pasa inadvertida.
+data_sources:
+- Ferrispector (eventos scan_summary y storage_health, solo contadores) vía agente Wazuh
+rules:
+  file: infra/wazuh/endpoint/rules/b89_endpoint_rules.xml
+  ids:
+  - 101123
+  - 101124
+  - 101125
+mitre: []
+severity:
+  levels: '3, 6, 7'
+  priority_hint: P4
+  rationale: Es salud de la plataforma; la cobertura degradada o el disco bajo requieren acción de TI, no respuesta a incidente.
+false_positives:
+- Un disco externo o una carpeta de red aprobada que se desconecta a propósito (portátil fuera de la oficina).
+- Archivos bloqueados por otro programa durante el ciclo; se revisan en el siguiente.
+escalate_when:
+- La cobertura degradada persiste más de un día en el mismo equipo o afecta a varios equipos a la vez.
+- El almacenamiento degradado impide una cuarentena aprobada (action_code QUARANTINE_SPACE_LIMIT en 101112).
+tuning:
+- Umbrales por equipo en config.json (coverage_failed_files_threshold, coverage_inaccessible_roots_threshold, coverage_inaccessible_dirs_threshold, min_free_bytes, quarantine_max_bytes).
+tests:
+  runner: validator
+  script: infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
+  fixtures: infra/wazuh/endpoint/tests/dlp-cases.jsonl
+  expected: infra/wazuh/endpoint/tests/dlp-expected-rules.txt
+runbook: docs/detection-engineering/runbooks/dlp-endpoint.md
+notes: 'Los umbrales los aplica el agente (Wazuh no compara números); la API calcula aparte la cobertura de lastScan.'

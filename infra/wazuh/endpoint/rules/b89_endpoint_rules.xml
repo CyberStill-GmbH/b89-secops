@@ -139,4 +139,36 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
   </rule>
+  <!--
+    Telemetría de operación (101123-101125). Una vez por ciclo (al iniciar, tras un cambio de
+    política o de estado, y como mínimo cada hora) Ferrispector resume el escaneo con contadores
+    agregados: carpetas configuradas e inaccesibles, archivos revisados, omitidos y fallidos,
+    aciertos de caché y la revisión usada. El agente compara con umbrales configurables y marca
+    coverage_status=degraded. storage_health avisa de disco bajo, cuarentena llena o fallos al
+    escribir el log local. Nunca rutas, nombres de archivo ni contenido.
+  -->
+  <rule id="101123" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^scan_summary$</field>
+    <description>B89 DLP: Ferrispector completó un ciclo de revisión en $(endpoint): $(files_examined) archivos revisados, $(files_failed) fallidos, $(roots_inaccessible) de $(roots_configured) carpetas inaccesibles.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_health,b89_dlp_telemetry,</group>
+  </rule>
+  <rule id="101124" level="6">
+    <if_sid>101123</if_sid>
+    <field name="coverage_status">^degraded$</field>
+    <description>B89 DLP: cobertura incompleta en $(endpoint) ($(coverage_reason)): parte de las carpetas aprobadas quedó sin revisar en el último ciclo.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_health,b89_dlp_telemetry,</group>
+  </rule>
+  <rule id="101125" level="7">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^storage_health$</field>
+    <field name="storage_status">^degraded$</field>
+    <description>B89 DLP: almacenamiento local degradado en $(endpoint) ($(storage_code)); la cuarentena o el registro de eventos pueden no completarse.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_health,b89_dlp_telemetry,</group>
+  </rule>
 </group>
