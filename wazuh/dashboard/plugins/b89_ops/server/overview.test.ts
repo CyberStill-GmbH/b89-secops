@@ -30,6 +30,8 @@ const INTEGRATIONS: IntegrationsConfig = {
   snyk: AUTO,
   cloudflare: AUTO,
   aws: AUTO,
+  bitbucket: AUTO,
+  jira: AUTO,
   respond: AUTO,
   bunny: AUTO,
   alertMail: { state: 'blocked', missingPermissions: ['Mail.Send'], note: '' },
@@ -64,6 +66,8 @@ const AGGREGATION = {
         buckets: {
           snyk: { doc_count: 5, levels: levels(1, 2, 2, 0) },
           cloudflare: { doc_count: 9, levels: levels(9, 0, 0, 0) },
+          bitbucket: { doc_count: 3, levels: levels(1, 0, 1, 1) },
+          jira: { doc_count: 2, levels: levels(1, 0, 1, 0) },
         },
       },
     },
@@ -88,6 +92,8 @@ const AGGREGATION = {
           infected: { endpoints: { value: 1 } },
         },
         cloudflare: { last: { value: Date.parse('2026-11-04T15:00:00Z') }, zones: { value: 1 } },
+        bitbucket: { last: { value: Date.parse('2026-11-04T15:10:00Z') } },
+        jira: { last: { value: Date.parse('2026-11-04T15:20:00Z') } },
       },
     },
   },
@@ -107,7 +113,13 @@ describe('overview: consultas', () => {
       'snyk',
       'cloudflare',
       'aws',
+      'bitbucket',
+      'jira',
     ]);
+    expect(query.aggs.providers.filters.filters).toMatchObject({
+      bitbucket: { term: { 'rule.groups': 'bitbucket' } },
+      jira: { term: { 'rule.groups': 'jira' } },
+    });
   });
 });
 
@@ -136,6 +148,16 @@ describe('overview: lectura', () => {
       metrics: { endpoints: 2, infected: 1 },
     });
     expect(providers.aws.events24h).toBe(0);
+    expect(providers.bitbucket).toMatchObject({
+      events24h: 3,
+      lastEventAt: '2026-11-04T15:10:00.000Z',
+      levels24h: { critical: 1 },
+    });
+    expect(providers.jira).toMatchObject({
+      events24h: 2,
+      lastEventAt: '2026-11-04T15:20:00.000Z',
+      levels24h: { high: 1 },
+    });
   });
 
   it('eventos relevantes: instante ISO en UTC y proveedor por grupo', () => {

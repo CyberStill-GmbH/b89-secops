@@ -168,11 +168,10 @@ Sophos y Cato no tienen latido: no son fuentes contratadas.
 
 ## Bitbucket y Jira (Atlassian)
 
-Pantalla: **Investigación → Bitbucket y Jira** (`/app/b89-atlassian`). Muestra el estado de los dos
-collectors, la postura del workspace, las políticas que dispararon, la actividad por día de los
-últimos 30 días, los repos y autores con más cambios y los últimos 25 eventos. Cada número enlaza a
-Explorar. Los collectors aparecen también en **Salud de fuentes** (`bitbucket`, `jira`) con su
-latido.
+El **Resumen del SOC** muestra tarjetas separadas para Bitbucket y Jira, con las señales recientes y
+la salud de cada colector cuando está disponible. **Investigación → Bitbucket y Jira**
+(`/app/b89-atlassian`) muestra la postura, las reglas que dispararon, la actividad de 30 días y los
+eventos recientes. Los colectores también publican su estado en **Salud de fuentes**.
 
 - **Bitbucket recoge** (solo lectura, `api.bitbucket.org/2.0`): repos del workspace (visibilidad,
   rama principal), restricciones de rama que la cubren, webhooks (solo el host), llaves de despliegue
@@ -206,8 +205,9 @@ latido.
   | 102054 / 102056 | 6 | Esquema de permisos / seguridad de incidencias |
   | 102059 | 12 | 10+ cambios de privilegio del mismo autor en 15 min |
 
-  Las de nivel ≥ 7 entran en la cola y las notificaciones como cualquier alerta B89. Monitor-only:
-  no hay respuesta automática.
+  Las reglas de nivel 7 o superior pasan por la cola y las políticas de notificación de B89. Cuando
+  el analista de IA está habilitado para una alerta, puede analizar la evidencia normalizada de
+  Jira o Bitbucket. Bunny puede filtrar ambos proveedores por separado.
 - **Secretos** (`/opt/b89/secrets/services.env`): `BITBUCKET_WORKSPACE`, `BITBUCKET_USERNAME` (o
   `BITBUCKET_EMAIL`), `BITBUCKET_API_TOKEN` (o `BITBUCKET_APP_PASSWORD`); `JIRA_BASE_URL`
   (`https://<sitio>.atlassian.net`), `JIRA_EMAIL`, `JIRA_API_TOKEN`. Con una sola cuenta

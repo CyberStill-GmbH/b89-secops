@@ -113,6 +113,43 @@ describe('C-12 normalización de alertas Wazuh', () => {
     }
   });
 
+  it.each([
+    { group: 'bitbucket', product: 'Bitbucket Cloud', ruleId: '102032' },
+    { group: 'jira', product: 'Jira Cloud', ruleId: '102052' },
+  ])('conserva el origen Atlassian en alertas de $product', ({ group, product, ruleId }) => {
+    const outcome = normalizeWazuhAlert(
+      alert({
+        rule: {
+          id: ruleId,
+          level: 12,
+          description: 'B89 proveedor sintético',
+          groups: ['b89_provider', group, 'b89_privilege_change'],
+        },
+        data:
+          group === 'jira'
+            ? { jira: { audit: { created: '2026-09-29T13:00:00Z', remote_ip: '192.0.2.5' } } }
+            : {},
+      }),
+      context,
+    );
+    expect(outcome.status).toBe('normalized');
+    if (outcome.status !== 'normalized') return;
+    expect(outcome.event.category).toEqual(['configuration', 'iam']);
+    expect(outcome.event.provenance.ingestionPath[0]).toMatchObject({
+      kind: 'origin',
+      vendor: 'Atlassian',
+      product,
+    });
+    if (group === 'jira') {
+      expect(outcome.event.occurredAt).toBe('2026-09-29T13:00:00.000Z');
+      expect(outcome.event.entities?.resources).toContainEqual({
+        kind: 'ip',
+        id: '192.0.2.5',
+        type: 'source',
+      });
+    }
+  });
+
   it('una alerta de agente no declara proveedor de origen', () => {
     const outcome = normalizeWazuhAlert(alert(), context);
     expect(outcome.status).toBe('normalized');

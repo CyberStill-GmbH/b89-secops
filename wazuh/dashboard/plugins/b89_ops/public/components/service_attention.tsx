@@ -3,20 +3,14 @@ import {
   discoverUrlForQuery,
   LEVEL_BAND_RANGES,
   LevelBand,
+  PROVIDER_GROUP,
   ServiceAttention,
   ServiceId,
   TopEvent,
 } from '../../common';
 import { DataZone, Timestamp } from './primitives';
 
-const GROUPS: Partial<Record<ServiceId, string>> = {
-  office365: 'office365',
-  sharepoint: 'b89_sharepoint',
-  aws: 'aws',
-  cloudflare: 'cloudflare',
-  bitdefender: 'bitdefender',
-  snyk: 'snyk',
-};
+const GROUPS: Partial<Record<ServiceId, string>> = PROVIDER_GROUP;
 
 function withGroup(range: string, service?: ServiceId): string {
   const group = service ? GROUPS[service] : undefined;

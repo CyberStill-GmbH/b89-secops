@@ -8,13 +8,12 @@ import {
   ALERTS_PATH,
   Alert,
   CAPABILITIES,
-  dashboardHref,
   integrationSpec,
   levelBand,
   Page,
   PRIORITIES,
   Priority,
-  PROVIDER_DASHBOARDS,
+  providerDashboardPath,
   TopEvent,
 } from '../../common';
 import { cleanAlertTitle, explainAlert } from '../../common/alert_why';
@@ -489,7 +488,7 @@ function TopEventItem({ event, basePath }: { event: TopEvent; basePath: string }
   const band = levelBand(event.level);
   const source = event.provider ? integrationSpec(event.provider).name : (event.agent ?? 'Wazuh');
   const href = event.provider
-    ? `${basePath}${dashboardHref(PROVIDER_DASHBOARDS[event.provider])}`
+    ? `${basePath}${providerDashboardPath(event.provider)}`
     : `${basePath}/app/threat-hunting`;
   return (
     <li>

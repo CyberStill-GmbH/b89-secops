@@ -118,6 +118,21 @@ export function detectorLabel(id: string | null): string {
 const HASH = /^[0-9a-f]{64}$/iu;
 
 /** Una huella SHA-256 por línea; `#` comenta. Devuelve los números de línea inválidos. */
+export async function fingerprintDocument(file: Pick<File, 'size' | 'arrayBuffer'>): Promise<string> {
+  if (file.size === 0 || file.size > 25 * 1024 * 1024) {
+    throw new Error('Selecciona un documento de entre 1 byte y 25 MiB.');
+  }
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Abre la consola por HTTPS para calcular la huella.');
+  }
+  try {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    throw new Error('No se pudo leer el documento o calcular su huella.');
+  }
+}
+
 export function parseFingerprints(text: string): { values: string[]; invalid: number[] } {
   const values: string[] = [];
   const invalid: number[] = [];

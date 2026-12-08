@@ -1086,3 +1086,11 @@ Detalle en `docs/rabbit-dlp/deteccion.md`. Las reglas 101110–101116 no cambiar
 `same_field agent.id`; el job `endpoint-logtest` la verifica con `dlp-logtest-cases.jsonl`. Revisión pedida
 a Codex: la vista con el contrato v2, con 27 equipos, un equipo con 101114 y 101116 y una sesión sin
 permiso de índice (`outcome: forbidden`).
+
+### 2026-12-07 · Codex · Resumen y alertas de Atlassian
+
+- La rama de release parte del main que ya contiene los colectores y la pantalla de Atlassian.
+- El Resumen presenta Bitbucket y Jira con los grupos Wazuh y el estado de sus colectores. La
+  adquisición de alertas conserva el flujo habitual hacia el SOC y el analista de IA.
+- Solicitud de revisión backend: comprobar la identidad de proveedor en evidencia normalizada
+  y los filtros de búsqueda de Bunny. Usar eventos sintéticos para la prueba de aceptación.

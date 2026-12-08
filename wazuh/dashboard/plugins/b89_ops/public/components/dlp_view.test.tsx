@@ -148,6 +148,8 @@ describe('DLP · qué detecta', () => {
         onToggle={noop}
         onFingerprintsChange={noop}
         onImport={noop}
+        onRegister={noop}
+        registering={false}
       />,
     );
 

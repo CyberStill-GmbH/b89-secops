@@ -11,7 +11,6 @@ import {
   NAV_HIDDEN,
   NAV_PLACEMENT,
   PROVIDER_DASHBOARDS,
-  ProviderId,
   VENDOR_ASSETS_PATH,
   VENDORS,
   vendorOfProvider,
@@ -27,7 +26,7 @@ const NAV_LINK_HIDDEN = 3;
  */
 export const PROVIDER_APPS: ReadonlyArray<{
   readonly id: string;
-  readonly provider: ProviderId;
+  readonly provider: keyof typeof PROVIDER_DASHBOARDS;
   readonly title: string;
   readonly order: number;
 }> = [

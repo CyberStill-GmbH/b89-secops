@@ -8,8 +8,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { InMemorySoc } from '@b89/soc';
+import { normalizeWazuhAlert } from '@b89/telemetry/wazuh';
 
 import { buildApi } from '../src/bootstrap.js';
+import { buildInvestigationTools } from '../src/assistant/investigation-tools.js';
 import { dispatchMcpRequest } from '../src/assistant/mcp-protocol.js';
 import { buildSocTools } from '../src/assistant/soc-tools.js';
 import type { SecOpsRuntime } from '../src/runtime/secops-runtime.js';
@@ -238,11 +240,97 @@ describe('Analista IA de punta a punta (memoria)', () => {
     // En modo asistido la alerta no cambió.
     const alert = [...(runtime.soc as InMemorySoc).alertRows.values()][0]!;
     expect(alert.status).toBe('new');
+
+    for (const { provider, ruleId, title } of [
+      { provider: 'jira', ruleId: '102059', title: 'B89 Jira: cambios administrativos repetidos' },
+      { provider: 'bitbucket', ruleId: '102032', title: 'B89 Bitbucket: repositorio expuesto' },
+    ]) {
+      const at = new Date().toISOString();
+      const result = normalizeWazuhAlert(
+        {
+          record: {
+            sourceRecordId: `synthetic-${provider}`,
+            dataset: 'alerts',
+            collectedAt: at,
+            raw: {
+              timestamp: at,
+              rule: {
+                id: ruleId,
+                level: 12,
+                description: title,
+                groups: ['b89_provider', provider],
+              },
+              data: { b89: { vendor: provider } },
+            },
+          },
+          raw: {
+            ref: `raw:synthetic-${provider}`,
+            sha256: 'a'.repeat(64),
+            mediaType: 'application/json',
+            sizeBytes: 1024,
+          },
+        },
+        {
+          tenantId: runtime.tenantId,
+          instanceId: 'siem-b89-lab',
+          connector: 'b89-wazuh-indexer',
+          connectorVersion: '1.0.0',
+          receivedAt: new Date(at),
+        },
+      );
+      expect(result.status).toBe('normalized');
+      if (result.status !== 'normalized') continue;
+      const response = await server().inject({
+        method: 'POST',
+        url: '/api/ingest/security-events',
+        payload: result.event,
+        remoteAddress: IP,
+      });
+      expect(response.statusCode, response.body).toBeLessThan(300);
+    }
+    await expect
+      .poll(async () => {
+        const response = await server().inject({
+          method: 'GET',
+          url: '/api/ai-investigations?pageSize=10',
+          headers: analyst.read,
+          remoteAddress: IP,
+        });
+        return JSON.parse(response.body).items.filter(
+          (item: { status: string }) => item.status === 'queued',
+        );
+      })
+      .toHaveLength(2);
+    expect([...(runtime.soc as InMemorySoc).alertRows.values()].map((item) => item.title)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('B89 Jira:'),
+        expect.stringContaining('B89 Bitbucket:'),
+      ]),
+    );
   });
 });
 
 describe('herramientas MCP del analista', () => {
   const get = async () => ({ status: 200, body: { items: [] } });
+
+  it.each([
+    ['jira', 'B89 Jira: acceso admin a Bitbucket', '102052'],
+    ['bitbucket', 'B89 Bitbucket: repositorio Jira expuesto', '102032'],
+  ])('Bunny encuentra alertas de %s por proveedor', async (provider, title, id) => {
+    const read = async () => ({
+      status: 200,
+      body: {
+        items: [{ id: 'atlassian-alert', title, priority: 'P1', status: 'new', ruleId: id }],
+      },
+    });
+    const tool = buildInvestigationTools(read, new Set(['alerts.read'])).find(
+      (item) => item.name === 'find_alerts',
+    );
+    expect(await tool?.run({ provider })).toMatchObject({
+      ok: true,
+      data: { matched: 1, byProvider: { [provider]: 1 }, items: [{ provider, title }] },
+    });
+  });
 
   it('se ofrecen según capacidad y start_investigation no es de solo lectura', async () => {
     const reader = buildSocTools(get, { roles: [], capabilities: ['investigations.read'] }, {
