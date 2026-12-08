@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { entityKeysOf } from '@b89/detection';
+import { hasPromptInjection } from '@b89/assistant';
 import { findEmittingCandidate, readCandidateMembers } from './candidate-members.js';
 
 import type {
@@ -97,12 +98,13 @@ const PROVIDER_LABEL: Readonly<Record<string, string>> = {
 };
 
 export interface AnalystEvidenceSources {
+  readonly governed?: boolean;
   readonly tenantId: string;
   readonly soc: Pick<SocReadModel, 'alertById' | 'listAlerts'> &
     Partial<
       Pick<
         SocReadModel,
-        'incidentById' | 'listIncidentTasks' | 'listIncidentNotes' | 'alertStats'
+        'incidentById' | 'listIncidentTasks' | 'listIncidentNotes' | 'alertStats' | 'listClosureMemory'
       >
     >;
   /** Conocimiento SOC versionado (reglas, MITRE, runbooks). */
@@ -131,6 +133,7 @@ function abortIf(signal: AbortSignal): void {
 
 export function toEvidenceAlert(alert: Alert): EvidenceAlert {
   return {
+    revision: alert.revision,
     id: alert.id,
     title: alert.title,
     priority: PRIORITIES.includes(alert.priority as InvestigationPriority)
@@ -221,7 +224,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
     const entityRef = primary?.entityRefs.find((ref) => ENTITY_REF.test(ref));
     if (primary && entityRef && primary.ruleId) {
       abortIf(signal);
-      const since = this.sources.now().getTime() - EVIDENCE_LIMITS.historyDays * 86_400_000;
+      const now = this.sources.now();
+      const since = now.getTime() - EVIDENCE_LIMITS.historyDays * 86_400_000;
       try {
         if (soc.alertStats) {
           // Conteo exacto en la base: sin tope de filas, el historial nunca queda truncado.
@@ -230,6 +234,7 @@ export class RuntimeEvidenceReader implements EvidenceReader {
             entityRef,
             ruleId: primary.ruleId,
             since: new Date(since),
+            now,
             excludeIds: [...ownIds],
           });
           alertsScanned += stats.total;
@@ -259,10 +264,20 @@ export class RuntimeEvidenceReader implements EvidenceReader {
           );
           history = {
             total: same.length,
-            falsePositive: same.filter((alert) => alert.verdict === 'false_positive').length,
+            falsePositive: 0, // El listado no acredita la última transición ni sus referencias.
             truePositive: same.filter((alert) => alert.verdict === 'true_positive').length,
             open: same.filter((alert) => alert.status !== 'closed').length,
           };
+        }
+        if (this.sources.governed && soc.listClosureMemory) {
+          const entries = await soc.listClosureMemory({
+            tenantId, ruleId: primary.ruleId, entityRef, now, excludeIds: [...ownIds],
+          });
+          history = { ...history, memory: entries.map((entry) => ({
+            closureId: entry.closureId, alertId: entry.alertId, revision: entry.revision,
+            origin: entry.origin, reason: entry.reason, closedAt: entry.closedAt.toISOString(),
+            expiresAt: entry.expiresAt.toISOString(), evidenceRefCount: entry.evidenceRefCount,
+          })) };
         }
       } catch {
         complete = false;
@@ -351,6 +366,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
           subject: null,
           eventsScanned: 0,
           incomplete: false,
+          severity: 'unknown' as const,
+          promptInjection: false,
           unmeasured: [] as string[],
         };
     if (extra.incomplete) complete = false;
@@ -400,6 +417,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
       events: extra.events,
       eventSummary: extra.eventSummary,
       subject: extra.subject,
+      severity: extra.severity,
+      promptInjection: extra.promptInjection,
       sourceHealth,
       context: extra.context,
       completeness: {
@@ -427,6 +446,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
     readonly subject: EvidenceSubject;
     readonly eventsScanned: number;
     readonly incomplete: boolean;
+    readonly severity: NonNullable<EvidenceBundle['severity']>;
+    readonly promptInjection: boolean;
     readonly unmeasured: string[];
   }> {
     const { tenantId, soc } = this.sources;
@@ -626,6 +647,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
       .slice(0, 10);
     const scoped = entityFilters.length > 0;
     let primaryRaw: JsonObject | null = null;
+    let severity: NonNullable<EvidenceBundle['severity']> = 'unknown';
+    let promptInjection = false;
     const scan = async (from: Date, to: Date, maxPages: number) => {
       const read: SecurityEvent[] = [];
       let cursor: string | undefined;
@@ -643,7 +666,14 @@ export class RuntimeEvidenceReader implements EvidenceReader {
         unparsed += result.unparsedCount;
         for (const item of result.items) {
           read.push(item.event);
-          if (item.event.recordId === primary.eventRecordId) primaryRaw = item.raw as JsonObject;
+          const isPrimary = item.event.recordId === primary.eventRecordId;
+          if (isPrimary) {
+            primaryRaw = item.raw as JsonObject;
+            severity = item.event.severity.normalized;
+          }
+          if (this.sources.governed && !promptInjection && (isPrimary || scoped || mentions(item.event))) {
+            promptInjection = hasPromptInjection(item.raw) || hasPromptInjection(item.event);
+          }
         }
         if (!result.nextCursor) return { read, unparsed, exhausted: true };
         if (seenCursors.has(result.nextCursor)) return { read, unparsed, exhausted: false };
@@ -843,7 +873,9 @@ export class RuntimeEvidenceReader implements EvidenceReader {
       )
       .map((item) => ({ ip: publicIp(item.key.slice(3)), ref: item.ref }))
       .filter((item): item is { ip: string; ref: string } => item.ip !== null);
-    if (ipTargets.length > 0 && !this.sources.ipReputation) {
+    if (ipTargets.length > 0 && this.sources.governed) {
+      gaps.push('Reputación previamente ingerida no disponible');
+    } else if (ipTargets.length > 0 && !this.sources.ipReputation) {
       gaps.push('Reputación de IP (AbuseIPDB) no configurada en este despliegue');
     } else if (ipTargets.length > 0 && this.sources.ipReputation) {
       if (ipTargets.length > EVIDENCE_LIMITS.maxIpReputation) {
@@ -903,6 +935,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
       events,
       eventSummary,
       subject: subjectFromRaw(primaryRaw, ruleGroups, primary.entityKeys.length > 0),
+      severity,
+      promptInjection,
       eventsScanned,
       incomplete,
       unmeasured,

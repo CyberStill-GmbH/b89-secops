@@ -26,6 +26,9 @@ import {
 import { incidentLink, investigationLink } from '@b89/soar';
 
 import { providerOf } from './investigation-tools.js';
+import { PRODUCT_KINDS, type ProductKind } from './report-projection.js';
+import { productReport } from './product-report.js';
+import { ReportAccessError, ReportInputError, type ReportSnapshots } from './report-snapshots.js';
 import {
   ReportsError,
   type ReportCell,
@@ -74,6 +77,7 @@ const LABELS: Readonly<Record<ArtifactFormat, string>> = {
   pdf: 'Generando informe PDF',
   xlsx: 'Generando informe Excel',
   csv: 'Generando informe CSV',
+  html: 'Generando informe HTML',
 };
 const KIND_FILE: Readonly<Record<string, string>> = {
   alerts: 'alertas',
@@ -884,6 +888,7 @@ export interface StoredReport {
 }
 
 export interface ReportToolDependencies {
+  readonly snapshots?: ReportSnapshots | undefined;
   readonly get: InternalGet;
   readonly capabilities: ReadonlySet<string>;
   readonly displayName: string;
@@ -913,19 +918,23 @@ function narrativeSections(input: ToolInput): ReportSection[] {
 }
 
 export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
+  const hasProducts = deps.snapshots !== undefined;
+  const kinds = hasProducts ? [...REPORT_KINDS, ...PRODUCT_KINDS] : [...REPORT_KINDS];
+  const formats = hasProducts ? [...REPORT_FORMATS, 'html', 'slides'] : [...REPORT_FORMATS];
   return {
     name: 'generate_report',
     label: 'Generando informe',
-    labelFor: (input) => reportActivityLabel(input['format']),
+    labelFor: (input) => input['format'] === 'slides' ? 'Generando presentación ejecutiva' : reportActivityLabel(input['format']),
     description:
       'Genera un informe descargable (PDF, Excel o CSV) con datos reales del SOC y lo adjunta a la conversación. ÚSALA cuando la persona pida un informe, reporte, PDF, Excel o CSV. La API obtiene las tablas, KPIs, gráficos y cronologías con los permisos de la persona; tú solo eliges formato, tipo y alcance, y redactas un título y una narrativa breve en markdown (sin HTML, sin cifras inventadas: solo lo que consultaste). Tipos: `alerts` (alertas de un periodo; scope: from/to ISO UTC —por defecto los últimos 7 días—, priorities, status open|all, source), `investigation` (una alerta con sus entidades, alertas y eventos relacionados; scope: alertId obligatorio y window 1h|24h|7d), `incident` (un incidente con sus alertas, tareas, notas y cronología; scope: incidentId obligatorio). Devuelve solo el id y el nombre del archivo; no pegues tablas en el chat.',
+    ...(hasProducts ? {description: 'Adjunta informes con datos autorizados. Elige daily (turno), weekly (detección), monthly (dirección), hot (incidente, scope.incidentId) o ai_quality (calidad IA). Ventanas cerradas de Lima por defecto. Formatos pdf, html, xlsx, csv y slides (mensual). Usa scope.reportId para reimprimir el mismo snapshot. Para una nueva extracción usa una revisión superior. Los productos usan texto y cifras de plantilla. También existen alerts, investigation e incident con los formatos históricos.'} : {}),
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['format', 'kind'],
       properties: {
-        format: { type: 'string', enum: [...REPORT_FORMATS], description: 'pdf por defecto.' },
-        kind: { type: 'string', enum: [...REPORT_KINDS] },
+        format: { type: 'string', enum: formats, description: 'pdf por defecto.' },
+        kind: { type: 'string', enum: kinds },
         title: { type: 'string', maxLength: REPORT_LIMITS.title },
         scope: {
           type: 'object',
@@ -945,6 +954,11 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
             alertId: { type: 'string' },
             window: { type: 'string', enum: ['1h', '24h', '7d'] },
             incidentId: { type: 'string' },
+            ...(hasProducts ? {
+              reportId: {type: 'string', description: 'Reimprimir la revisión materializada, sin otros parámetros.'},
+              revision: {type: 'integer', minimum: 1, maximum: 100000},
+              windowEnd: {type: 'string', description: 'Fin UTC exacto de una ventana de calendario cerrada de Lima.'},
+            } : {}),
           },
         },
         narrative: {
@@ -954,6 +968,7 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
             executiveSummary: { type: 'string', maxLength: REPORT_LIMITS.summary },
             findings: { type: 'string', maxLength: REPORT_LIMITS.findings },
             recommendations: { type: 'string', maxLength: REPORT_LIMITS.recommendations },
+            ...(hasProducts ? { messageIds: {type:'array', maxItems:12, items:{type:'string'}, description:'Orden opcional de mensajes autorizados de la conclusión.'} } : {}),
           },
         },
       },
@@ -962,6 +977,10 @@ export function buildReportTool(deps: ReportToolDependencies): AssistantTool {
       try {
         const format = input['format'];
         const kind = input['kind'];
+        if ((PRODUCT_KINDS as readonly unknown[]).includes(kind)) {
+          if (!formats.includes(String(format))) throw new InputError('Formato no habilitado.');
+          return await productReport(deps, input, kind as ProductKind, format as import('./reports-client.js').ReportFormat);
+        }
         if (!(REPORT_FORMATS as readonly unknown[]).includes(format)) {
           throw new InputError('«format» debe ser pdf, xlsx o csv.');
         }
@@ -1063,8 +1082,8 @@ function reportActivityLabel(format: unknown): string {
 }
 
 function failureOf(error: unknown): ToolOutcome {
-  if (error instanceof InputError) return { ok: false, error: error.message };
-  if (error instanceof ForbiddenError) {
+  if (error instanceof InputError || error instanceof ReportInputError) return { ok: false, error: error.message };
+  if (error instanceof ForbiddenError || error instanceof ReportAccessError) {
     return {
       ok: false,
       error: 'forbidden: el recurso no existe o tu rol no tiene permiso para generar este informe.',

@@ -38,6 +38,7 @@ function toMeta(row: AssistantArtifactMetaRow): ArtifactMeta {
   const format = row.format as ArtifactFormat;
   return {
     id: row.id,
+    ...(row.reportId ? { reportId: row.reportId } : {}),
     tenantId: row.tenantId,
     ownerId: row.ownerId,
     ...(row.conversationId ? { conversationId: row.conversationId } : {}),
@@ -68,6 +69,7 @@ export class PostgresArtifactStore implements ArtifactStore {
   public insert(artifact: StoredArtifact): Promise<void> {
     return this.store.insert({
       ...artifact,
+      reportId: artifact.reportId ?? null,
       conversationId: artifact.conversationId ?? null,
     });
   }

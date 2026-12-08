@@ -26,6 +26,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicBedrockMantle } from '@anthropic-ai/bedrock-sdk';
+import { isGovernedModelRequest } from '@b89/assistant';
 import type {
   AssistantModel,
   ConversationMessage,
@@ -126,16 +127,18 @@ export function createClaudeModel(
 ): AssistantModel {
   return {
     async complete(request: ModelRequest, signal?: AbortSignal): Promise<ModelResponse> {
+      const governed = isGovernedModelRequest(request);
+      const cache = governed ? {} : { cache_control: { type: 'ephemeral' as const } };
       const params = {
         model: config.model,
         max_tokens: request.maxTokens,
         // Caché automática del último bloque (historial del turno entre rondas de herramientas).
-        cache_control: { type: 'ephemeral' as const },
+        ...cache,
         system: [
           {
             type: 'text' as const,
             text: scrubCredentials(request.system),
-            cache_control: { type: 'ephemeral' as const },
+            ...cache,
           },
         ],
         messages: request.messages.map(toParam),
@@ -146,12 +149,12 @@ export function createClaudeModel(
         })),
         ...(request.allowTools ? {} : { tool_choice: { type: 'none' as const } }),
         // El proveedor puede incluir bloques internos; el dominio no los persiste ni los expone.
-        thinking: { type: 'adaptive' as const, display: 'summarized' as const },
+        ...(governed ? {} : { thinking: { type: 'adaptive' as const, display: 'summarized' as const } }),
         output_config: { effort: config.effort },
       };
       const options = signal ? { signal } : undefined;
       const response: Anthropic.Message | Anthropic.Beta.BetaMessage =
-        config.provider === 'anthropic' && client.beta
+        !governed && config.provider === 'anthropic' && client.beta
           ? await client.beta.messages.create(
               {
                 ...(params as unknown as Anthropic.Beta.MessageCreateParamsNonStreaming),

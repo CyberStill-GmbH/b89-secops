@@ -1,6 +1,6 @@
 /**
  * Aprendizaje SOC · etapa D — patrones de falso positivo (docs/soc-learning/01-diseno.md §2.4, §5;
- * regla de aprobación A / A+B del diseño original, elegida por el dueño el 2026-11-24).
+ * doble aprobación por ciclo conforme a docs/soc-learning/adr/001-gobierno-y-evaluacion.md).
  *
  * Funciones puras. La etapa D **no activa patrones por sí misma**: un patrón aprobado solo pasa
  * a `active` si las compuertas de preparación (`evaluateReadiness`) no tienen bloqueos. Esas
@@ -206,6 +206,7 @@ export interface ApprovalRecord {
   readonly id: string;
   readonly tenantId: string;
   readonly patternId: string;
+  /** Revisión de alcance certificada; ambas firmas del ciclo comparten el mismo valor. */
   readonly patternRevision: number;
   readonly stage: 'first' | 'second';
   readonly approverId: string;
@@ -220,21 +221,15 @@ export const APPROVAL_ERROR_CODES = [
   'APPROVER_IS_PROPOSER',
   'APPROVER_CLOSED_ORIGIN_ALERTS',
   'SAME_APPROVER_TWICE',
+  'FIRST_APPROVAL_MISSING',
   'NOT_AWAITING_APPROVAL',
   'COMMENT_REQUIRED',
 ] as const;
 export type ApprovalErrorCode = (typeof APPROVAL_ERROR_CODES)[number];
 
-/**
- * ¿Hace falta un segundo aprobador? Diseño original §5.3: sí si la prioridad más alta vista es
- * P1–P3, si el alcance es amplio (no aplica: hoy los patrones son exactos) o si la acción máxima
- * es autocerrar en la PRIMERA activación (el primer autocierre de un patrón es el de mayor riesgo).
- */
-export function requiresSecondApprover(pattern: LearningPattern): boolean {
-  return (
-    pattern.priorityCeiling !== 'P4' ||
-    (pattern.maxAction === 'auto_close' && pattern.renewalCount === 0)
-  );
+/** Cada ciclo exige dos titulares humanos, incluida la renovación y la reanudación. */
+export function requiresSecondApprover(_pattern: LearningPattern): boolean {
+  return true;
 }
 
 export type ApprovalCheck =
@@ -265,6 +260,7 @@ export function checkApproval(
     };
   }
   if (pattern.status === 'pending_second_approval') {
+    if (firstApproverId === null) return { ok: false, code: 'FIRST_APPROVAL_MISSING' };
     if (firstApproverId === approverId) return { ok: false, code: 'SAME_APPROVER_TWICE' };
     return { ok: true, stage: 'second', next: 'approved' };
   }

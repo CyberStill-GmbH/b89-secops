@@ -170,6 +170,23 @@ rule B89_PII_PERU_DNI_CONTEXTUAL
     $label and $number
 }
 
+rule B89_PII_EIGHT_DIGITS
+{
+  meta:
+    policy_id = "B89-DLP-PII-003"
+    policy_version = "1.1.0"
+    title = "Exactly eight contiguous ASCII digits"
+    category = "personal_identifier"
+    severity = "medium"
+    privacy = "opt-in; high false-positive rate; does not validate DNI"
+
+  strings:
+    $number = /(^|[^0-9])[0-9]{8}([^0-9]|$)/ ascii
+
+  condition:
+    $number
+}
+
 rule B89_PII_PERU_RUC_CONTEXTUAL
 {
   meta:

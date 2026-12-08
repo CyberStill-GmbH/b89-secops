@@ -1,0 +1,45 @@
+:root { color-scheme: light; font: 100%/1.5 system-ui, sans-serif; color: #20223a; background: white; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 59rem; margin-inline: auto; padding: 2rem clamp(1rem, 4vw, 3rem); }
+header { border-top: .32rem solid #33415b; margin-bottom: 2rem; padding-top: .75rem; }
+.brand { margin: 0; font-size: .86rem; font-weight: 750; letter-spacing: .08em; }
+h1 { margin: .65rem 0; font-size: clamp(1.7rem, 5vw, 2.7rem); line-height: 1.13; }
+h2 { color: #263e55; margin: 0 0 .7rem; line-height: 1.25; font-size: 1.45rem; }
+h3 { font-size: 1rem; margin-bottom: .2rem; }
+.meta, aside { font-size: .9rem; color: #40485a; }
+section { margin-bottom: 2rem; }
+section:focus-visible, a:focus-visible { outline: 3px solid #946000; outline-offset: 3px; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; overflow-wrap: anywhere; }
+thead th { color: #fff; background: #303b50; font-size: .9em; }
+th:first-child { width: 43%; }
+tbody th, td { border-bottom: 1px solid #aeb6c3; }
+tbody th { font-weight: 600; }
+tbody tr:nth-child(even) { background: #f1f3f6; }
+aside ul { margin-top: .2rem; padding-left: 1.4rem; }
+nav { display: flex; gap: 1rem; align-items: center; margin-top: 1.5rem; }
+nav a { padding: .45rem .7rem; color: #173f67; font-weight: 600; }
+nav span { margin-left: auto; }
+.slides section { min-height: 92vh; padding-top: .7rem; }
+@media screen {
+  .slides[data-active] section:not(.active) { display: none; }
+}
+@page { size: A4; margin: 16mm; }
+@page executive { size: A4 landscape; margin: 14mm 18mm; }
+@media print {
+  :root { font: 10pt/1.32 sans-serif; }
+  main { max-width: none; padding: 0; }
+  header { margin-bottom: 1rem; }
+  h1 { font-size: 20pt; }
+  h2 { font-size: 14pt; break-after: avoid; }
+  .slides section { page: executive; min-height: 0; margin: 0; padding: 0; }
+  .slides section + section { break-before: page; }
+  .slides nav { display: none; }
+  table { break-before: avoid; }
+  tr { break-inside: avoid; }
+  thead { display: table-header-group; }
+  th, td { padding: 4pt 6pt; }
+  thead th { color: #20223a; background: #e8ecf2; border-bottom: 1.5pt solid #303b50; }
+  section { margin-bottom: 1rem; }
+}

@@ -1,0 +1,1 @@
+pypdf==7.3.0 --hash=sha256:bbd889459bc177355eac656becfcfc17ea80f8e6f89d988326c9da360c1cd6eb

@@ -184,8 +184,8 @@ function Invoke-FerrispectorScan {
 
 function Set-FerrispectorPolicyState {
   param(
-    [Parameter(Mandatory = $true)][string[]] $EnabledRuleIds,
-    [Parameter(Mandatory = $true)][string[]] $Fingerprints,
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]] $EnabledRuleIds,
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]] $Fingerprints,
     [Parameter(Mandatory = $true)][int] $Revision,
     [Parameter(Mandatory = $true)][string] $Version
   )
@@ -196,7 +196,7 @@ function Set-FerrispectorPolicyState {
     'B89_CRED_GOOGLE_API_KEY', 'B89_CRED_AZURE_STORAGE_KEY', 'B89_CRED_OPENAI_API_KEY',
     'B89_CRED_AWS_ACCESS_KEY_PAIR', 'B89_SECRET_DATABASE_CONNECTION',
     'B89_SECRET_CREDENTIAL_ASSIGNMENT', 'B89_PII_PERU_DNI_CONTEXTUAL',
-    'B89_PII_PERU_RUC_CONTEXTUAL'
+    'B89_PII_PERU_RUC_CONTEXTUAL', 'B89_PII_EIGHT_DIGITS'
   )
   if ($EnabledRuleIds.Count -gt $knownRules.Count -or @($EnabledRuleIds | Where-Object { $_ -notin $knownRules }).Count -gt 0) {
     throw 'The DLP policy contains an unsupported rule ID.'
@@ -230,8 +230,18 @@ function Sync-FerrispectorPolicy {
         -not ($policy.enabledRuleIds -is [array]) -or -not ($policy.fingerprintsSha256 -is [array])) {
       throw 'DLP policy response has an unsupported format.'
     }
-    $policyChanged = $revision -ne $script:PolicyRevision
-    Set-FerrispectorPolicyState -EnabledRuleIds $policy.enabledRuleIds -Fingerprints $policy.fingerprintsSha256 `
+    $extended = @()
+    if ($policy.PSObject.Properties['extendedEnabledRuleIds']) {
+      if (-not ($policy.extendedEnabledRuleIds -is [array]) -or $policy.extendedEnabledRuleIds.Count -gt 1 -or
+          @($policy.extendedEnabledRuleIds | Where-Object { $_ -cne 'B89_PII_EIGHT_DIGITS' }).Count -gt 0) {
+        throw 'The DLP policy contains an unsupported extended rule ID.'
+      }
+      $extended = $policy.extendedEnabledRuleIds
+    }
+    $enabled = @($policy.enabledRuleIds) + $extended
+    $policyChanged = $revision -ne $script:PolicyRevision -or
+      (($script:EnabledRuleIds.Keys | Sort-Object) -join ',') -cne (($enabled | Sort-Object) -join ',')
+    Set-FerrispectorPolicyState -EnabledRuleIds $enabled -Fingerprints $policy.fingerprintsSha256 `
       -Revision $revision -Version $policy.policyVersion
 
     $fingerprintBody = @('# Managed by B89 DLP policy revision ' + $script:PolicyRevision) + @($policy.fingerprintsSha256 | ForEach-Object { $_.ToLowerInvariant() })
@@ -246,7 +256,11 @@ function Sync-FerrispectorPolicy {
     }
     $script:RemotePolicyReady = $true
     $ackUri = $script:ControlPlaneUrl.TrimEnd('/') + '/api/dlp/agent/ack'
-    $ackBody = @{ revision = $script:PolicyRevision; policyVersion = $script:PolicyVersion } | ConvertTo-Json -Compress
+    $ackBody = @{
+      revision = $script:PolicyRevision
+      policyVersion = $script:PolicyVersion
+      extendedAppliedRuleIds = @($extended)
+    } | ConvertTo-Json -Compress
     Invoke-RestMethod -Method Post -Uri $ackUri -Headers $headers -ContentType 'application/json' -Body $ackBody -TimeoutSec 20 | Out-Null
     $script:LastPolicySyncAt = [DateTime]::UtcNow
   }

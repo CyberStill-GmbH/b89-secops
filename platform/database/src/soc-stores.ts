@@ -394,6 +394,36 @@ export interface AlertGroupRow {
 export class PrismaAlertGroupStore {
   public constructor(private readonly tx: Tx) {}
 
+  /** Lee por ID y mantiene el bloqueo de la fila para serializar cierres e ingestas. */
+  public async byIdForUpdate(tenantId: string, groupId: string): Promise<AlertGroupRow | undefined> {
+    if (!UUID_PATTERN.test(groupId)) return undefined;
+    const rows = await this.tx.$queryRaw<AlertGroupRow[]>`
+      SELECT id, tenant_id AS "tenantId", fingerprint, rule_key AS "ruleKey", level, status,
+             first_seen_at AS "firstSeenAt", last_seen_at AS "lastSeenAt",
+             alert_count AS "alertCount", primary_alert_id AS "primaryAlertId",
+             highest_priority AS "highestPriority", revision
+        FROM soc_alert_groups
+       WHERE tenant_id = ${tenantId} AND id = ${groupId}
+       FOR UPDATE`;
+    return rows[0];
+  }
+
+  /** Lee miembros bajo el bloqueo del grupo que mantiene la unidad de trabajo. */
+  public async membersByGroup(
+    tenantId: string,
+    groupId: string,
+    limit: number,
+  ): Promise<readonly string[]> {
+    if (!UUID_PATTERN.test(groupId)) return [];
+    const rows = await this.tx.socAlertGroupMember.findMany({
+      where: { tenantId, groupId },
+      orderBy: [{ joinedAt: 'desc' }, { alertId: 'desc' }],
+      take: Math.min(Math.max(limit, 1), SOC_QUERY_LIMITS.maximumListRows),
+      select: { alertId: true },
+    });
+    return rows.map((row) => row.alertId);
+  }
+
   /**
    * Lee el grupo abierto **bloqueando su fila** hasta el fin de la transacción. En READ COMMITTED,
    * dos ingestas que lo leyeran sin bloqueo harían fallar el CAS de la segunda y su alerta quedaría
@@ -1038,8 +1068,55 @@ export interface IncidentWithAlertsRow extends IncidentRow {
   readonly alertIds: readonly string[];
 }
 
+interface ClosureMemoryRow {
+  readonly closureId: string;
+  readonly alertId: string;
+  readonly decisionId: string;
+  readonly revision: number;
+  readonly origin: 'human';
+  readonly reason: string;
+  readonly closedAt: Date;
+  readonly expiresAt: Date;
+  readonly evidenceRefCount: number;
+}
+
+const closureProjection = Prisma.sql`
+  closure_id AS "closureId", alert_id AS "alertId", decision_id AS "decisionId",
+  revision, origin, closure_reason AS reason, closed_at AS "closedAt",
+  closed_at + interval '720 hours' AS "expiresAt", evidence_ref_count AS "evidenceRefCount"`;
+
+function currentClosures(tenantId: string, now: Date) {
+  return Prisma.sql`FROM soc_learnable_closures WHERE tenant_id = ${tenantId}
+    AND closed_at <= ${now} AND closed_at > ${new Date(now.getTime() - 30 * 86_400_000)}`;
+}
+
 export class PrismaSocQueries {
   public constructor(private readonly client: PrismaClient) {}
+
+  public async currentClosureEvidence(tenantId: string, alertIds: readonly string[], now: Date) {
+    const ids = alertIds.filter((id) => UUID_PATTERN.test(id));
+    if (ids.length === 0) return [];
+    return this.client.$queryRaw<ClosureMemoryRow[]>`
+      SELECT ${closureProjection} ${currentClosures(tenantId, now)}
+        AND alert_id = ANY(${ids}::uuid[])`;
+  }
+
+  public async listClosureMemory(filter: {
+    readonly tenantId: string;
+    readonly ruleId: string;
+    readonly entityRef: string;
+    readonly now: Date;
+    readonly excludeIds?: readonly string[];
+  }) {
+    const excluded = (filter.excludeIds ?? []).filter((id) => UUID_PATTERN.test(id));
+    return this.client.$queryRaw<ClosureMemoryRow[]>`
+      SELECT * FROM (
+        SELECT DISTINCT ON (decision_id) ${closureProjection} ${currentClosures(filter.tenantId, filter.now)}
+          AND rule_id = ${filter.ruleId} AND entity_refs @> ARRAY[${filter.entityRef}]::text[]
+          AND alert_id <> ALL(${excluded}::uuid[])
+        ORDER BY decision_id, closed_at DESC, closure_id DESC
+      ) decisions ORDER BY "closedAt" DESC, "closureId" DESC LIMIT 8`;
+  }
 
   public async alertById(tenantId: string, alertId: string): Promise<AlertRow | undefined> {
     if (!UUID_PATTERN.test(alertId)) return undefined;
@@ -1320,6 +1397,7 @@ export class PrismaSocQueries {
    * de filas del listado: historial y actividad del Analista IA.
    */
   public async alertStats(filter: {
+    readonly now?: Date;
     readonly tenantId: string;
     readonly entityRef: string;
     readonly ruleId?: string;
@@ -1344,13 +1422,13 @@ export class PrismaSocQueries {
     };
     const [total, falsePositive, truePositive, open, incidents] = await Promise.all([
       this.client.socAlert.count({ where }),
-      this.client.socAlert.count({
-        where: {
-          ...where,
-          verdict: 'false_positive',
-          closureOrigin: { in: [...(filter.falsePositiveOrigins ?? ['human'])] },
-        },
-      }),
+      this.client.$queryRaw<{ count: number }[]>`
+        SELECT count(DISTINCT decision_id)::int AS count ${currentClosures(filter.tenantId, filter.now ?? new Date())}
+          AND ${filter.falsePositiveOrigins?.includes('human') ?? true}
+          AND entity_refs @> ARRAY[${filter.entityRef}]::text[]
+          ${filter.ruleId ? Prisma.sql`AND rule_id = ${filter.ruleId}` : Prisma.empty}
+          ${filter.since ? Prisma.sql`AND created_at >= ${filter.since}` : Prisma.empty}
+          AND alert_id <> ALL(${excluded}::uuid[])`,
       this.client.socAlert.count({ where: { ...where, verdict: 'true_positive' } }),
       this.client.socAlert.count({ where: { ...where, status: { not: 'closed' } } }),
       this.client.socAlert.findMany({
@@ -1362,7 +1440,7 @@ export class PrismaSocQueries {
     ]);
     return {
       total,
-      falsePositive,
+      falsePositive: falsePositive[0]!.count,
       truePositive,
       open,
       incidentIds: incidents

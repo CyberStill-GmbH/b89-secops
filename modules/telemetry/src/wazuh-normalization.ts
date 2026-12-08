@@ -53,10 +53,12 @@ import {
  * - 1.4.0: extensión `b89.observables` v1 (aprendizaje SOC · etapa B): proceso, proceso padre,
  *   línea de comando normalizada y redactada, hashes, destino y MITRE, solo si el decoder los
  *   trae. Aditivo dentro del contrato 1.0.0, como 1.1.0.
+ * - 1.5.0: grupos `remittance` y `b89_remittance_*` se clasifican como API; los rechazos
+ *   `b89_remittance_failed_call` normalizan el resultado como fallo. Aditivo al contrato.
  */
 
 export const WAZUH_MAPPING_ID = 'wazuh.alerts' as const;
-export const WAZUH_MAPPING_VERSION = '1.4.0' as const;
+export const WAZUH_MAPPING_VERSION = '1.5.0' as const;
 export const WAZUH_PARSER_VERSION = '1.4.0' as const;
 export const WAZUH_SEVERITY_MAPPING_ID = 'wazuh.alerts.severity' as const;
 export const WAZUH_SEVERITY_SCALE = 'provider-level-0-15' as const;
@@ -248,6 +250,9 @@ const CATEGORY_BY_GROUP: Readonly<Record<string, SecurityEventCategory>> = Objec
   b89_impact: 'configuration',
   aws: 'api',
   amazon: 'api',
+  remittance: 'api',
+  b89_remittance_api: 'api',
+  b89_remittance_failed_call: 'api',
 });
 
 /**
@@ -263,6 +268,7 @@ export const WAZUH_PROVIDER_ORIGINS: readonly {
   { group: 'bitdefender', vendor: 'Bitdefender', product: 'GravityZone' },
   { group: 'snyk', vendor: 'Snyk', product: 'Snyk' },
   { group: 'cloudflare', vendor: 'Cloudflare', product: 'Cloudflare' },
+  { group: 'remittance', vendor: 'Remittance Platform', product: 'remittance-api' },
   { group: 'aws', vendor: 'Amazon Web Services', product: 'AWS' },
   { group: 'amazon', vendor: 'Amazon Web Services', product: 'AWS' },
 ]);
@@ -285,6 +291,7 @@ const FAILURE_GROUPS = new Set([
   'authentication_failed',
   'authentication_failures',
   'invalid_login',
+  'b89_remittance_failed_call',
 ]);
 
 function reason(code: NormalizationErrorCode, message: string, path: string): NormalizationReason {

@@ -77,6 +77,7 @@ export class AnalystActionError extends Error {
 }
 
 export interface AnalystActionsOptions {
+  readonly governed?: boolean;
   readonly tenantId: string;
   readonly soc: () => SocDependencies;
   readonly read: Pick<SocReadModel, 'alertById'> &
@@ -244,6 +245,7 @@ export class RuntimeSocActions implements SocActions {
   }
 
   public async closeBenign(job: InvestigationJob, note: string): Promise<void> {
+    if (this.options.governed) throw new AnalystActionError('GOVERNED_SHADOW');
     let alert = await this.load(job);
     if (alert.status === 'closed') return;
     // Defensa en profundidad sobre las guardas del dominio.

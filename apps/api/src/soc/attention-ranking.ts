@@ -74,8 +74,17 @@ export function rankAttention(
   alerts: readonly Alert[],
   risk: EntityRiskSnapshot,
   limit: number,
+  injectionReviews: ReadonlySet<string> = new Set(),
 ): RankedAlert[] {
-  const ranked = alerts.map((alert) => ({ alert, attention: describeAttention(alert, risk) }));
+  const ranked = alerts.map((alert) => {
+    const attention = describeAttention(alert, risk);
+    if (!injectionReviews.has(alert.id)) return { alert, attention };
+    const increment = alert.priority === 'P1' ? 0 : 60;
+    return { alert, attention: {
+      ...attention, attentionScore: attention.attentionScore + increment,
+      why: ['Revisión humana por posible inyección', attention.why].filter(Boolean).join(' · '),
+    } };
+  });
   ranked.sort(
     (a, b) =>
       b.attention.attentionScore - a.attention.attentionScore ||

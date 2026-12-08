@@ -99,8 +99,14 @@ export {
   type SocEventType,
 } from './events.js';
 export {
+  ALERT_GROUP_CLOSE_LIMIT,
+  ALERT_GROUP_CLOSE_SKIP_REASONS,
   addIncidentNote,
   attachAlertToIncident,
+  closeAlertGroup,
+  type AlertGroupCloseSkipReason,
+  type CloseAlertGroupRequest,
+  type CloseAlertGroupResult,
   type AttachAlertRequest,
   createIncidentTask,
   executeAlertCommand,
@@ -236,6 +242,8 @@ export type {
   AlertQuery,
   AlertStats,
   AlertStatsQuery,
+  ClosureMemoryEntry,
+  ClosureMemoryQuery,
   AlertClosureStore,
   AlertFingerprintRecord,
   AlertFingerprintStore,

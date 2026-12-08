@@ -90,7 +90,7 @@ describe('DLP en el Resumen del SOC', () => {
   it('con hallazgos o fallas pide atención, y lo muestra con el enlace a DLP', () => {
     const model = dlpOverviewModel([endpoint('A', 'offline')], parseDlpFindings('24h', RESPONSE));
     expect(model.tone).toBe('warn');
-    expect(model.text).toBe('1 de 1 equipo necesita atención · 3 hallazgos en 24 h · 1 con fallas del agente');
+    expect(model.text).toBe('1 sin latido reciente · 3 hallazgos en 24 h · 1 equipo con eventos de salud en 24 h');
     const html = renderToStaticMarkup(<DlpOverviewLineView model={model} basePath="/base" />);
     expect(html).toContain('href="/base/app/b89-dlp"');
     expect(html).toContain('aria-label="Ferrispector"');

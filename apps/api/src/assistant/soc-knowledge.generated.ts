@@ -5,7 +5,7 @@ import type { SocKnowledge } from './soc-knowledge.js';
 
 export const SOC_KNOWLEDGE: SocKnowledge = {
  "attackVersion": "Enterprise v16",
- "runbookIndex": "# Runbooks de triage e investigación B89\n\nParte de [17 · Ingeniería de detección](../../17-ingenieria-de-deteccion.md). Cada runbook sigue el mismo\nesquema: **alcance** (reglas), **triage en 10 minutos**, **investigación**, **contención** (siempre por B89\nRespond con aprobación del Líder SOC), **recuperación**, **cierre y evidencia** y **consultas** (KQL para\nDiscover sobre `wazuh-alerts-*`).\n\n| Runbook | Casos de uso | Prioridad típica |\n| --- | --- | --- |\n| [Ataques de credenciales](credenciales.md) | M365 fuerza bruta/spray y cadena, BEC, Kerberos, consola AWS, SSH | P1–P2 |\n| [Escalada de privilegios](escalada-de-privilegios.md) | Roles de Entra y tier 0, IAM/Identity Center, grupos de AD, sudo/grupos y persistencia Linux | P1–P2 |\n| [Malware y EDR](malware-edr.md) | Bitdefender (malware, cuarentena, protección deshabilitada), Sophos, Outlook → proceso | P1–P2 |\n| [Vulnerabilidad expuesta](vulnerabilidad-expuesta.md) | Snyk crítica/alta con exploit maduro y expuesta, Wazuh VD | P1–P3 |\n| [Oleada en el WAF](oleada-waf.md) | Cloudflare 101513 y 101740, cambios de control | P2 |\n| [CloudTrail y auditoría](cloudtrail-y-auditoria.md) | CloudTrail/GuardDuty/Config apagados, auditoría de M365 desactivada | P1 |\n| [Exfiltración desde SharePoint](exfiltracion-sharepoint.md) | SharePoint/OneDrive: descarga masiva, borrado, uso compartido externo, política, etiquetas, postura | P1–P3 |\n| [Reglas estándar de Wazuh](reglas-estandar-wazuh.md) | Office 365 (MailItemsAccessed, envíos, descargas, admin), FIM, rootcheck, paquetes, SSH, SCA | P3–P4 |\n\nReglas comunes a todos:\n\n- **Evidencia primero:** antes de contener, exportar la alerta B89 (id, prioridad, razones) y los documentos\n  Wazuh (`_id`, índice). La auditoría B89 con cadena hash registra cada transición.\n- **Sin datos personales en canales abiertos:** en Teams/correo solo referencias; el detalle vive en B89 (N2).\n- **Nada se suprime sin registro:** un falso positivo se documenta en el incidente y se convierte en afinamiento\n  (lista CDB, ventana de mantenimiento en B89 o PR de la regla).\n- **Cierre:** clasificación VP/FP/benigno, causa raíz, acciones y lección para el backlog de detección.",
+ "runbookIndex": "# Runbooks de triage e investigación B89\n\nParte de [17 · Ingeniería de detección](../../17-ingenieria-de-deteccion.md). Cada runbook sigue el mismo\nesquema: **alcance** (reglas), **triage en 10 minutos**, **investigación**, **contención** (siempre por B89\nRespond con aprobación del Líder SOC), **recuperación**, **cierre y evidencia** y **consultas** (KQL para\nDiscover sobre `wazuh-alerts-*`).\n\n| Runbook | Casos de uso | Prioridad típica |\n| --- | --- | --- |\n| [Ataques de credenciales](credenciales.md) | M365 fuerza bruta/spray y cadena, BEC, Kerberos, consola AWS, SSH | P1–P2 |\n| [Escalada de privilegios](escalada-de-privilegios.md) | Roles de Entra y tier 0, IAM/Identity Center, grupos de AD, sudo/grupos y persistencia Linux | P1–P2 |\n| [Malware y EDR](malware-edr.md) | Bitdefender (malware, cuarentena, protección deshabilitada), Sophos, Outlook → proceso | P1–P2 |\n| [Vulnerabilidad expuesta](vulnerabilidad-expuesta.md) | Snyk crítica/alta con exploit maduro y expuesta, Wazuh VD | P1–P3 |\n| [Oleada en el WAF](oleada-waf.md) | Cloudflare 101513 y 101740, cambios de control | P2 |\n| [CloudTrail y auditoría](cloudtrail-y-auditoria.md) | CloudTrail/GuardDuty/Config apagados, auditoría de M365 desactivada | P1 |\n| [Endpoints críticos de remittance-api](remittance-api-endpoints-criticos.md) | Llamadas a endpoints sensibles de merchants/backoffice, incluidos 4xx de create/confirmation | Aviso inmediato; fuente y baseline pendientes |\n| [Exfiltración desde SharePoint](exfiltracion-sharepoint.md) | SharePoint/OneDrive: descarga masiva, borrado, uso compartido externo, política, etiquetas, postura | P1–P3 |\n| [Reglas estándar de Wazuh](reglas-estandar-wazuh.md) | Office 365 (MailItemsAccessed, envíos, descargas, admin), FIM, rootcheck, paquetes, SSH, SCA | P3–P4 |\n\nReglas comunes a todos:\n\n- **Evidencia primero:** antes de contener, exportar la alerta B89 (id, prioridad, razones) y los documentos\n  Wazuh (`_id`, índice). La auditoría B89 con cadena hash registra cada transición.\n- **Sin datos personales en canales abiertos:** en Teams/correo solo referencias; el detalle vive en B89 (N2).\n- **Nada se suprime sin registro:** un falso positivo se documenta en el incidente y se convierte en afinamiento\n  (lista CDB, ventana de mantenimiento en B89 o PR de la regla).\n- **Cierre:** clasificación VP/FP/benigno, causa raíz, acciones y lección para el backlog de detección.",
  "playbooks": "# 04 · Playbooks de B89 Respond\n\nParte de [17 · Ingeniería de detección](../17-ingenieria-de-deteccion.md). Archivos:\n[`b89-respond/playbooks/`](../../b89-respond/playbooks/) (exportables de Shuffle 2.3.0, el motor heredado que\ncorre hoy en AWS con la marca B89 Respond). Contrato verificado por `node --test b89-respond/playbooks/playbooks.test.mjs`.\n\n> **Requieren aprobación de B89.** Ninguno está importado en la instancia. Los de contención llevan la compuerta\n> `b89_contencion_habilitada = false`: encenderla es una decisión que se registra en\n> [10](../10-decisiones.md) (A13, N5) junto con los permisos de proveedor que exige. El destino de diseño sigue\n> siendo Step Functions ([13](../13-b89-respond.md)); estos flujos documentan la lógica para portarla.\n\n| Archivo | Catálogo | Riesgo | Aprobación | Efectos |\n| --- | --- | --- | --- | --- |\n| `b89-triage-enriquecimiento.json` | `b89.triage-enrichment` | Bajo | No (solo lectura) | Nota en el incidente B89 y aviso por correo |\n| `b89-contencion-identidad-aprobada.json` | `b89.identity-containment` | Alto | Líder SOC + step-up, SoD | Revocar sesiones y deshabilitar la cuenta de Entra |\n| `b89-contencion-endpoint-aprobada.json` | `b89.endpoint-containment` | Medio | Líder SOC, SoD | `firewall-drop` 600 s en el agente (Wazuh Active Response) |\n\n## Triage y enriquecimiento\n\nDisparo: webhook del adaptador `infra/wazuh/shuffle` (alertas nivel ≥ 12, payload v1 **sin** usuario, IP ni\n`full_log`). Pasos: `validar_y_deduplicar` (contrato v1, `executionKey = alert.id`, clasifica la fuente y elige\nel runbook) → `buscar_alerta_b89` (prioridad P1–P4 y razones, API B89 de solo lectura) y\n`contexto_agente_wazuh` (estado, SO y grupo) → `resumen_triage` (texto en español) → `nota_en_incidente_b89`\n(solo si la alerta ya está en un incidente) y `aviso_correo_b89`.\n\n**Correo:** usa el mismo contrato que el servicio de correo B89 (`wazuh/alert-mail`): Graph `sendMail` desde el\nbuzón del SOC, asunto `B89 SOC · <SEVERIDAD> · <título>`, contenido mínimo y enlace a la consola. Hoy la app no\ntiene `Mail.Send`; hasta concederlo (acotado al buzón con Application Access Policy), el paso falla cerrado y la\nnota en B89 se conserva. Que B89 Respond tenga esa credencial es una excepción a «Respond no guarda credenciales\nde proveedor» y debe aprobarse; la alternativa es encolar la intención de aviso en el outbox de B89 (contrato\npendiente en [14](../14-b89-respond-conexion-b89.md)).\n\n## Contención con aprobación\n\nDisparo: solicitud de B89 Core (`incidentRef`, `executionKey`, `requestedBy`, `targetRef`, `actionId`; nunca\ncontraseñas ni tokens). Flujo: `validar_solicitud` → `contexto_para_aprobar` → **User Input**\n`aprobacion_lider_soc` → `verificar_compuerta` (aprobador ≠ solicitante **y** `b89_contencion_habilitada = true`)\n→ acción → `resultado_en_incidente_b89` (ejecutada, rechazada o bloqueada; sin reintento ciego, ADR-028).\n\n| Playbook | Prerrequisitos antes de habilitar |\n| --- | --- |\n| Identidad (Entra) | Permisos Graph `User.RevokeSessions.All` y `User.EnableDisableAccount.All` en una app dedicada; step-up para aprobar (docs/07, gate 2); prueba sobre una cuenta sintética |\n| Endpoint (Wazuh AR) | Usuario de la API de Wazuh con solo `active-response:command` (docs/07, gate 3); `firewall-drop` solo existe en agentes Linux; allowlist de IPs administrativas (`B89_AR_WHITELIST`) |\n\nLas autenticaciones se referencian por nombre (`b89-api-lectura`, `b89-graph-contencion`,\n`wazuh-api-active-response`, …) y se crean en el almacén cifrado de B89 Respond; el JSON no contiene secretos\n(lo comprueba el test).",
  "runbooks": [
   {
@@ -351,6 +351,29 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "B89-STOCK-WAZUH-001"
    ],
    "markdown": "# Runbook · Reglas estándar de Wazuh con volumen en B89\n\nAlcance: reglas estándar de Wazuh 4.14.8 con volumen en B89: Office 365 (91578, 91707, 91708, 91702, 91703, 91712, 91713, 91548, 91533), integridad de archivos (550, 553, 554), rootcheck (510, 521), paquetes (2902, 2904), SSH (5710, 5762), SCA (19003, 19007) y agente (220).\n\nMetadatos y guía por regla: [`detections/wazuh-stock/stock-rules.yaml`](../../../detections/wazuh-stock/stock-rules.yaml).\n\nCasi todo este volumen es **actividad normal registrada**, no ataque. El trabajo es separar lo\nhabitual de lo que no encaja, con la entidad (usuario, IP, host) como eje.\n\n## Triage en 10 minutos\n\n1. **¿Quién y dónde?** Usuario, IP y host de la alerta. ¿Es el dueño del recurso? ¿Es su IP o su país habitual?\n2. **¿Hay contexto que la explique?** Despliegue, actualización de paquetes, alta de personal o ventana de cambios en la misma hora.\n3. **¿Se acompaña de otra señal?** Alertas B89 de la misma entidad (fuerza bruta, regla de bandeja, descarga masiva, cambio de rol) en ±24 h.\n4. **Volumen:** comparar con el historial de 30 días de la misma regla y entidad. Lo habitual y sin otra señal se cierra como benigno con la razón.\n\n## Buzones de Exchange Online\n\nCasos de uso `wazuh-stock/m365-mailbox-access` (91578 MailItemsAccessed, 91707 envío, 91708 envío con otros permisos).\n\n- MailItemsAccessed es auditoría de lectura del buzón: la sincronización de Outlook del propio dueño la genera sin parar. **Benigno** si el actor es el dueño (o un delegado conocido), desde su IP habitual y con un cliente conocido.\n- **Escalar** si accede alguien que no es el dueño ni delegado, una aplicación desconocida, desde IP o país inusual, con lectura masiva (Bind de muchos elementos) o `IsThrottled=true`; o si 91708 aparece sin delegación documentada o tras una regla de bandeja o reenvío (100510).\n- Siguiente paso de investigación: [credenciales](credenciales.md) (cadena M365 y BEC).\n\n## SharePoint y OneDrive\n\nCasos de uso `wazuh-stock/m365-sharepoint-files` (91702 descarga, 91703 nivel de permiso).\n\n- Descargas individuales son trabajo normal; el volumen lo vigilan las reglas B89 de [exfiltración](exfiltracion-sharepoint.md).\n- **Escalar** si descarga un invitado o anónimo, desde IP inusual, o si se añade un nivel de permiso de control total por alguien que no administra el sitio.\n\n## Administración de Entra ID, Exchange y cumplimiento\n\nCasos de uso `wazuh-stock/m365-directory-admin` (91712, 91713, 91548, 91533).\n\n- **Escalar** si el grupo es privilegiado o da acceso a datos sensibles, si el actor no es administrador o actúa fuera de horario, o si el cmdlet cambia protección, retención o auditoría (Set-/Remove-/New-).\n- Ver [escalada de privilegios](escalada-de-privilegios.md).\n\n## Integridad de archivos, paquetes y rootcheck\n\nCasos de uso `wazuh-stock/host-integrity-fim` (550, 553, 554), `wazuh-stock/host-packages` (2902, 2904) y `wazuh-stock/host-rootcheck` (510, 521).\n\n- Un cambio FIM en binarios o en /etc a la misma hora que 2902/2904 es una **actualización**: benigno.\n- 521 sobre /var/lib/docker o /var/lib/containerd es el **falso positivo conocido** de las capas overlay (la política linux-servers lo ignora; si aparece, el agente no tiene la política al día).\n- **Escalar** cambios en SSH, sudoers, cuentas, cron, systemd o authorized_keys sin despliegue; binarios cambiados sin paquete; borrado de logs; herramientas ofensivas instaladas; 521 fuera de Docker o repetido.\n\n## SSH, SCA y agente\n\nCasos de uso `wazuh-stock/host-ssh` (5710, 5762), `wazuh-stock/host-hardening-sca` (19003, 19007) y `wazuh-stock/wazuh-agent-config` (220).\n\n- 5710 desde Internet es ruido de escáneres; **escalar** si después hay un login válido desde esa IP o si apuntan a usuarios reales.\n- SCA es postura, no incidente: P4 al backlog de hardening, salvo regresión súbita de controles críticos.\n- 220: la política de grupo publicada tiene algo que el agente no acepta; revisar `verify-agent-conf` y la visibilidad perdida del host.\n\n## Cierre y evidencia\n\n- Benigno: anotar la razón concreta (dueño del buzón desde IP habitual, actualización de paquetes a la misma hora…).\n- Si una misma causa benigna se repite, proponer afinamiento (lista CDB, exclusión de ruta o ajuste de nivel) en vez de cerrar a mano cada vez.\n- Verdadero positivo: abrir incidente y seguir el runbook específico enlazado arriba.\n\n## Consultas\n\n- MailItemsAccessed de un usuario: `rule.id:91578 and data.office365.UserId:\"usuario@b89.io\"`\n- Accesos a buzón por alguien distinto del dueño: `rule.id:91578 and not data.office365.MailboxOwnerUPN:data.office365.UserId` (revisar en Discover, el campo cambia según la operación)\n- FIM con actualización en la misma hora: `rule.id:(550 or 553 or 554 or 2902 or 2904) and agent.name:\"host\"`"
+  },
+  {
+   "id": "remittance-api-endpoints-criticos",
+   "title": "endpoints críticos de remittance-api",
+   "path": "docs/detection-engineering/runbooks/remittance-api-endpoints-criticos.md",
+   "sections": [
+    "1. Propósito",
+    "2. Gate de frecuencia: baseline de 30 días",
+    "3. Confirmar el evento y el aviso",
+    "4. Triage por alerta",
+    "5. Activación y rollback"
+   ],
+   "ruleIds": [
+    "102030",
+    "102031",
+    "102032",
+    "102033",
+    "102034"
+   ],
+   "useCases": [
+    "B89-DET-REM-001"
+   ],
+   "markdown": "# Runbook · endpoints críticos de remittance-api\n\n**Estado:** preparado; no ejecutar alertas en producción hasta cerrar todos los gates.  \n**Detección:** [B89-DET-REM-001](../../../detections/remittance/rare-high-impact-api-endpoints/metadata.yaml) · IDs Wazuh 102030–102034.  \n**Especificación:** [30 · Alertas por llamadas a endpoints críticos](../../30-alertas-endpoints-criticos-remittance.md).\n\n## 1. Propósito\n\nUn aviso inmediato representa una invocación a un endpoint de remesas seleccionado, no una confirmación de fraude.\nCada evento debe llegar a una persona sin agruparse con otras llamadas. Operar el cambio legítimo mediante el\nprocedimiento habitual y conservar el acuse/la razón de negocio en B89.\n\nEn B89, las alertas Wazuh 102031–102034 se fuerzan a P1, no son suprimibles por mantenimiento/regla benigna y\ngeneran una tarjeta, un intento y un acuse separado por cada destinatario resuelto (analistas y líderes). La\nbandeja presenta filas distintas y solo permite acusar recibo a la persona asignada. Si el padrón no está\ndisponible o no devuelve destinatarios, el intento queda fallido y visible, el outbox conserva la llamada y la\nvuelve a intentar. Hace cinco intentos rápidos y luego aparca el outbox 30 minutos entre intentos, manteniendo\n`PAGING_ROUTING_RETRY_EXHAUSTED` visible sin crecer la evidencia a cada pasada. Cada reintento vuelve a resolver\nel padrón activo; una página pendiente de alguien que dejó de ser elegible queda fallida y auditada, y no se\nreenvía a una identidad revocada. Al recuperar el enrutamiento, se cierra el registro temporal sin destinatario.\nEsto implementa\nel fan-out individual dentro de B89, pero no equivale a un proveedor on-call: Teams usa un Workflow/canal\ncompartido y Graph puede enviar un correo individual; Web Push no se usa en este flujo porque no tiene acuse\nindividual durable. No hay rotación, escalamiento ni\nconfirmación externa de lectura. El productor remittance-api y el Workflow siguen sin estar conectados ni\nvalidados en este entorno. La tarjeta estándar no transporta IP/identidades por diseño; revisar privacidad y\ndefinir el detalle completo detrás del acceso B89 antes de habilitar.\n\nLa regla cubre `merchants.create`, `merchants.confirm`, las dos rutas de billetera, la línea de crédito, los\nproveedores de pago y MTC, las altas/bajas en las listas blancas y el alta de pagadores bloqueados. El método y\nla ruta completa por clave están en la especificación. La ruta de eliminación de pagador bloqueado falta en la\nrevisión fuente y debe agregarse al inventario antes de activar.\n\n## 2. Gate de frecuencia: baseline de 30 días\n\nEjecutar en la cuenta AWS de remittance con acceso de solo lectura al bucket/prefijo real de ALB o al log group\nCloudWatch real. Consultar el intervalo móvil `[hora_de_consulta - 30 días, hora_de_consulta)` en UTC. En Athena,\ncrear primero la tabla con la plantilla oficial de ALB y su ubicación real; si existe una partición de fecha,\nañadir también su predicado para limitar el escaneo. No pegar datos de producción en este repositorio.\n\nEsta consulta asume la tabla oficial llamada `alb_access_logs`. Produce conteos diarios por ruta canónica y por\nlos dos códigos de respuesta: `elb_status_code` (lo que vio el cliente) y `target_status_code` (lo que devolvió\nel target). Los valores de ruta son los relativos a `merchants`/`backoffice`.\n\n```sql\nWITH raw AS (\n  SELECT\n    from_iso8601_timestamp(time) AS event_time_utc,\n    request_verb AS method,\n    try_cast(elb_status_code AS integer) AS elb_status_code,\n    try_cast(target_status_code AS integer) AS target_status_code,\n    regexp_extract(request_url, '^https?://[^/]+([^? ]*)', 1) AS request_path\n  FROM alb_access_logs\n  WHERE from_iso8601_timestamp(time) >= current_timestamp - INTERVAL '30' DAY\n    AND from_iso8601_timestamp(time) < current_timestamp\n), classified AS (\n  SELECT\n    date(event_time_utc AT TIME ZONE 'UTC') AS day_utc,\n    method,\n    elb_status_code,\n    target_status_code,\n    CASE\n      WHEN method = 'POST' AND request_path = '/merchants/v1' THEN 'merchants.create'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/confirmation' THEN 'merchants.confirm'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/remittance/wallets' THEN 'merchants.wallet.create'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/remittance/wallets/confirm' THEN 'merchants.wallet.confirm'\n      WHEN method = 'PATCH' AND regexp_like(request_path, '^/merchants/v1/balances/[^/]+/credit-line$') THEN 'merchants.credit_line.update'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/remittance/create/provider' THEN 'merchants.payout_provider.create'\n      WHEN method = 'POST' AND request_path = '/backoffice/v2/remittance/create/provider' THEN 'backoffice.payout_provider.create'\n      WHEN method = 'POST' AND request_path = '/backoffice/v2/remittance/mtc/providers' THEN 'backoffice.mtc_provider.create'\n      WHEN method = 'PATCH' AND regexp_like(request_path, '^/backoffice/v2/remittance/mtc/providers/[^/]+$') THEN 'backoffice.mtc_provider.update'\n      WHEN method = 'POST' AND regexp_like(request_path, '^/backoffice/v2/whitelist/merchants/[^/]+$') THEN 'backoffice.merchant_whitelist.add'\n      WHEN method = 'DELETE' AND request_path = '/backoffice/v2/whitelist/merchants' THEN 'backoffice.merchant_whitelist.remove'\n      WHEN method = 'POST' AND regexp_like(request_path, '^/backoffice/v2/whitelist/payers/[^/]+$') THEN 'backoffice.payer_whitelist.add'\n      WHEN method = 'DELETE' AND request_path = '/backoffice/v2/whitelist/payers' THEN 'backoffice.payer_whitelist.remove'\n      WHEN method = 'POST' AND request_path = '/backoffice/v2/blocked-payers' THEN 'backoffice.blocked_payer.add'\n      ELSE NULL\n    END AS endpoint_key\n  FROM raw\n)\nSELECT\n  day_utc,\n  endpoint_key,\n  elb_status_code,\n  target_status_code,\n  count(*) AS calls\nFROM classified\nWHERE endpoint_key IS NOT NULL\nGROUP BY day_utc, endpoint_key, elb_status_code, target_status_code\nORDER BY day_utc, endpoint_key, elb_status_code, target_status_code;\n```\n\nNo asumir que una fila ausente significa cero llamadas: confirmar que el ALB y los logs estuvieron habilitados\ndurante los 30 días, revisar objetos/intervalos faltantes y comparar con logs de aplicación. AWS advierte que\nALB access logs tienen entrega *best effort*. Las respuestas WAF/ALB pueden aparecer con target status vacío;\nno confundir el status del target con el status del cliente.\n\nRegistrar para cada clave:\n\n- fecha inicio/fin UTC, cuenta/región, ALB/host y tabla/log group consultados;\n- objetos/horas con datos y periodos no cubiertos;\n- total de llamadas por método/ruta y conteo por `elb_status_code` / `target_status_code`;\n- fuentes de diferencias (reintentos, duplicados, rutas sin plantilla, rechazos del borde);\n- confirmación escrita del owner de producto de que la frecuencia observada es extraordinaria y la expectativa\n  legítima de onboarding/configuración.\n\nNo existe un umbral cuantitativo acordado para llamar “rara” a una ruta. El SOC no debe elegir uno a partir del\nconteo. Si una ruta no resulta rara, actualizar alcance o requerir validación del owner antes de conservarla.\n\n## 3. Confirmar el evento y el aviso\n\nAntes de instalar la regla, el owner de remittance debe entregar eventos sintéticos con datos ficticios para cada\n`endpoint_key`, éxito, 4xx, 401/403 y 5xx. Verificar que:\n\n1. El evento tiene `b89.vendor=remittance`, `b89.environment=production`, clave, método, ruta plantilla, status,\n   timestamp UTC/Lima, IP, user agent, identidad y request ID.\n2. No contiene cuerpos, API keys, tokens, cookies ni query strings. La clave identificadora (`api_key_id`) nunca\n   es la clave secreta.\n3. Una única solicitud produce una única alerta (regla 102031 para otras rutas; 102032 para 4xx no-401/403 de\n   create/confirmation; 102033 para 401/403 y 102034 para otros estados de esos dos endpoints). Las ramas son\n   disjuntas. La reentrega del mismo evento no duplica alertas; dos llamadas distintas\n   nunca se colapsan ni quedan bajo ventanas silenciosas o límites por hora.\n4. La notificación individual llega al canal/página de seguridad correcto con los campos del evento y el ID permite encontrar el\n   request en logs de Moleculer y auditoría de backoffice.\n5. Una detención del transporte o una entrega fallida eleva una alarma separada de salud/backlog y no pierde el\n   evento sin registro durable.\n\nEl ALB registra campos útiles para el baseline (método, URL, IP cliente, status de ALB/target, user agent y\ntrace ID), pero no la identidad de negocio. Además, esos logs son *best effort* y no equivalen a un aviso por\nllamada. La identidad debe venir del evento de aplicación; respuestas bloqueadas antes del handler requieren\ningesta del registro de ALB/WAF y pueden quedar con caller desconocido.\n\n## 4. Triage por alerta\n\n1. Leer `service`, método, ruta, status, caller, merchant, `api_key_id`, IP, UA, timestamp UTC/Lima y request ID.\n   Correlacionar el request ID en logs de Moleculer y en el registro de auditoría de backoffice.\n2. Para `merchants.create`/`merchants.confirm` con 401/403, comparar origen, frecuencia e identidad entre\n   eventos cercanos. Tratarlo como intento de adivinación de key hasta que el owner confirme otra causa; no\n   buscar ni pedir el valor de la clave.\n3. Para cambios exitosos, verificar ticket/aprobación de onboarding o cambio de configuración, actor esperado y\n   objeto afectado. Escalar si falta aprobación, el actor no coincide o cambia proveedor, línea de crédito o\n   lista de cumplimiento sin autorización.\n4. Registrar acuse, clasificación, motivo de benignidad o incidente y evidencia. No suprimir automáticamente\n   operaciones legítimas: el alertado por llamada es el control solicitado.\n5. Si falta un ID, timestamp, status o request ID, marcar la fuente como degradada y avisar al owner de\n   integración. Si el evento no llega al canal inmediato, pausar el despliegue/activación y revisar la cola/DLQ,\n   reintentos e idempotencia.\n\n## 5. Activación y rollback\n\n- Mantener `pending-provider-evidence` hasta confirmar los 30 días y la ruta de notificación.\n- Pasar a `testing` solo tras validar parser/regla con eventos sintéticos y una muestra autorizada de producción\n  redactada; completar revisión de una persona distinta del autor.\n- Desplegar por el flujo normal de detecciones con revisión del bundle exacto y rollback preparado. No ejecutar\n  `ship.sh` ni `deploy-host.sh` para este cambio.\n- Cambiar a `production` únicamente tras canario de extremo a extremo confirmado por el SOC y por el owner de\n  remittance.\n- Para rollback, retirar la regla/transportador del flujo de eventos con el procedimiento de detecciones,\n  conservar evidencia histórica y documentar la causa. No retirar ni borrar los logs del ALB."
   },
   {
    "id": "vulnerabilidad-expuesta",
@@ -867,6 +890,31 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "dataSources": [
     "Cloudflare firewall events y audit logs"
+   ]
+  },
+  {
+   "id": "B89-DET-CF-004",
+   "title": "API de pagos · peticiones desde IPs fuera de la lista blanca de clientes y proveedores",
+   "source": "cloudflare",
+   "useCase": "payments-api-allowlist",
+   "status": "experimental",
+   "ruleIds": [
+    "101546",
+    "101547",
+    "101548",
+    "101549"
+   ],
+   "mitre": [
+    "T1078"
+   ],
+   "priorityHint": "P1",
+   "falsePositives": [
+    "Un cliente cambió de IP o agregó un servidor y no lo avisó (agrega la IP en Cloudflare → Lista blanca).",
+    "IPs de monitoreo o pruebas de B89 que no están cargadas como «Infraestructura B89».",
+    "Un cliente «No requiere» que sí llama a la API sin identificador configurado."
+   ],
+   "dataSources": [
+    "Cloudflare Logpush (http_requests) enriquecido por el colector con la lista blanca de la consola"
    ]
   },
   {
@@ -1598,6 +1646,29 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "dataSources": [
     "Latido de wazuh/provider-ingestion/common/b89_collector.py (source_heartbeat, allowlist sin URLs ni secretos)"
+   ]
+  },
+  {
+   "id": "B89-DET-REM-001",
+   "title": "Llamada a endpoint crítico de remittance-api",
+   "source": "remittance",
+   "useCase": "rare-high-impact-api-endpoints",
+   "status": "pending-provider-evidence",
+   "ruleIds": [
+    "102030",
+    "102031",
+    "102032",
+    "102033",
+    "102034"
+   ],
+   "mitre": [],
+   "priorityHint": "P1 operativo por llamada",
+   "falsePositives": [
+    "Onboarding legítimo de un comercio o su billetera.",
+    "Cambio aprobado de proveedor, línea de crédito o lista de control."
+   ],
+   "dataSources": [
+    "Eventos JSON estructurados de remittance-api (Moleculer) y, para respuestas generadas antes de la aplicación, logs de ALB/WAF en AWS; las fuentes no están conectadas en este repositorio."
    ]
   },
   {
@@ -3892,6 +3963,68 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_credential_misuse"
    ],
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
+  },
+  "101546": {
+   "id": "101546",
+   "level": 0,
+   "description": "B89 Cloudflare: API de pagos, lista blanca: $(cloudflare.http.allowlist_verdict).",
+   "mitre": [],
+   "groups": [
+    "b89_http",
+    "b89_allowlist"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-004"
+   ]
+  },
+  "101547": {
+   "id": "101547",
+   "level": 13,
+   "description": "B89 Cloudflare: el cliente $(cloudflare.http.allowlist_client) llamó a la API de pagos desde una IP que no es suya ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path).",
+   "mitre": [
+    "T1078"
+   ],
+   "groups": [
+    "b89_http",
+    "b89_allowlist",
+    "b89_attack"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-004"
+   ]
+  },
+  "101548": {
+   "id": "101548",
+   "level": 12,
+   "description": "B89 Cloudflare: login o pago en la API de pagos desde una IP fuera de la lista blanca ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path).",
+   "mitre": [
+    "T1078"
+   ],
+   "groups": [
+    "b89_http",
+    "b89_allowlist",
+    "b89_attack"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-004"
+   ]
+  },
+  "101549": {
+   "id": "101549",
+   "level": 5,
+   "description": "B89 Cloudflare: petición a la API de pagos desde una IP fuera de la lista blanca ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path).",
+   "mitre": [],
+   "groups": [
+    "b89_http",
+    "b89_allowlist"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-004"
+   ]
   },
   "101600": {
    "id": "101600",

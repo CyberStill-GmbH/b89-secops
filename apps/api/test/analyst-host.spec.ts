@@ -178,7 +178,7 @@ describe('lector de evidencia', () => {
     expect(bundle.alerts.map((alert) => alert.id)).toEqual([own.id]);
     expect(bundle.completeness.complete).toBe(false);
     expect(bundle.completeness.gaps.join(' ')).toContain(foreign.id);
-    expect(bundle.history).toMatchObject({ total: 2, falsePositive: 2, truePositive: 0 });
+    expect(bundle.history).toMatchObject({ total: 2, falsePositive: 0, truePositive: 0 });
     expect(JSON.stringify(bundle)).not.toContain('jperez@b89.example');
     expect(bundle.alerts[0]!.entityRefs).toEqual([ENTITY]);
     await expect(
@@ -260,7 +260,7 @@ describe('acciones del analista sobre el SOC', () => {
     });
   });
 
-  it('autónomo cierra un benigno conocido con todas las guardas y lo deja en la nota (sin pedir revisión)', async () => {
+  it('no cierra con historial legacy sin motivo estructurado y deja la alerta abierta', async () => {
     benignHistory(5);
     const alert = putAlert({ priority: 'P4' });
     const { host, store } = await harness({
@@ -270,21 +270,11 @@ describe('acciones del analista sobre el SOC', () => {
     const { job } = await host.enqueueAlert(alert, { source: 'new_alert' });
     await host.runOnce();
     const closed = await soc.alertById(T, alert.id);
-    expect(closed).toMatchObject({ status: 'closed', verdict: 'false_positive' });
-    expect(closed?.triageNote).toContain(job.id);
+    expect(closed).toMatchObject({ status: 'new', verdict: null });
     const actions = await store.actions(T, job.id);
-    expect(actions.find((action) => action.kind === 'close_benign')?.state).toBe('executed');
-    expect(closed?.triageNote).toContain('Cierre automático del Analista IA');
+    expect(actions.find((action) => action.kind === 'close_benign')).toBeUndefined();
     expect(actions.find((action) => action.kind === 'request_review')).toBeUndefined();
-    // Cierre estructurado con origen de servicio: nunca alimenta el historial de FP.
-    expect(closed).toMatchObject({
-      closureReason: 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA',
-      closureOrigin: 'ai_analyst',
-    });
-    expect(soc.closureRows.at(-1)).toMatchObject({
-      origin: 'ai_analyst',
-      evidenceRefs: [{ kind: 'investigation', ref: job.id }],
-    });
+    expect(soc.closureRows).toHaveLength(0);
   });
 
   it('autónomo NO cierra sobre un historial que cerró el propio Analista IA (sin autorrefuerzo)', async () => {

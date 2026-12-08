@@ -22,6 +22,14 @@ archivo grande. La consola considera conectado al agente si lo recibió en los �
 Un error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del
 mismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC.
 
+## Registrar una copia exacta
+
+Abre **DLP de endpoints → Qué detecta → Documentos específicos → Registrar documento**.
+Selecciona un archivo de hasta 25 MiB y guarda la política revisionada. El navegador calcula el
+SHA-256 localmente y envía la huella al guardar. Comprueba que el equipo de prueba confirme la revisión
+y genera el hallazgo 101112 en una carpeta vigilada con una copia sintética renombrada. Para registrar
+una huella calculada por otro medio, pégala en el catálogo o impórtala desde texto.
+
 ## Triage de 10 minutos
 
 1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.

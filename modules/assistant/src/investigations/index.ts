@@ -3,6 +3,7 @@ export * from './analyst-output.js';
 export * from './assessment.js';
 export * from './domain.js';
 export * from './evidence-pack.js';
+export { GOVERNED_POLICY, GOVERNED_PROMPT_VERSION } from './governed-case.js';
 export * from './memory-store.js';
 export * from './policy.js';
 export * from './ports.js';

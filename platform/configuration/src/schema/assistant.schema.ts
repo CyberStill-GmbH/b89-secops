@@ -8,6 +8,7 @@ import type { ConfigurationProfile } from '../profiles/index.js';
  * inválido falle con `CONFIG_VALUE_INVALID` (sin exponer el valor) antes de servir tráfico.
  */
 export const ASSISTANT_VARIABLES = [
+  'B89_ASSISTANT_GOVERNED',
   'B89_BUNNY_ENABLED',
   'B89_BUNNY_PROVIDER',
   'B89_BUNNY_MODEL',
@@ -126,7 +127,7 @@ export function validateAssistantEnvironment(
     const raw = environment[name];
     return raw === undefined || raw === '' ? undefined : raw;
   };
-  for (const name of ['B89_BUNNY_ENABLED', 'B89_BUNNY_REDACT_PII', 'B89_BUNNY_HISTORY_ENABLED']) {
+  for (const name of ['B89_ASSISTANT_GOVERNED', 'B89_BUNNY_ENABLED', 'B89_BUNNY_REDACT_PII', 'B89_BUNNY_HISTORY_ENABLED']) {
     const raw = value(name);
     if (raw !== undefined && !FLAGS.includes(raw)) fail(name);
   }

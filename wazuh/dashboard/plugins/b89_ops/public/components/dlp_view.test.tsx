@@ -54,7 +54,7 @@ describe('DLP · estado de los equipos primero', () => {
     );
     expect(markup).toContain('1 de 2 equipos necesita atención');
     expect(markup).toContain('1 protegido');
-    expect(markup).toContain('1 sin conexión');
+    expect(markup).toContain('1 sin latido reciente');
     expect(markup).toContain('Política revisión 7');
     expect(markup).not.toContain('Versión 1.6.0');
     expect(markup).not.toContain('Sin dato');
@@ -117,7 +117,7 @@ describe('DLP · lista de equipos', () => {
     expect(markup).not.toContain('Conectar el primero');
   });
 
-  it('un equipo sin conexión también se puede revocar (portátil perdido)', () => {
+  it('un equipo sin latido reciente también se puede revocar (portátil perdido)', () => {
     const markup = renderToStaticMarkup(
       <EndpointList endpoints={[endpoint({ id: 'LOST', status: 'offline' })]} policyRevision={7} canConfigure onRevoke={noop} />,
     );
@@ -145,6 +145,9 @@ describe('DLP · qué detecta', () => {
         onToggle={noop}
         onFingerprintsChange={noop}
         onImport={noop}
+        onRegister={noop}
+        registering={false}
+        registrationStatus={null}
       />,
     );
 
@@ -152,22 +155,24 @@ describe('DLP · qué detecta', () => {
     const markup = render(true);
     expect(markup).toContain('Tokens de Slack');
     expect(markup).toContain('Tokens de GitHub');
-    expect(markup).toContain('6 de 11 reglas');
+    expect(markup).toContain('6 de 12 reglas');
+    expect(markup).toContain('Registrar documento');
     for (const rule of DLP_RULES) expect(markup).not.toContain(rule.id);
     expect(markup).not.toMatch(/holgura|Accede a|Reglas principales/iu);
   });
 
   it('avanzadas y huellas plegadas', () => {
     const markup = render(true);
-    expect(markup).toContain('<summary>Reglas avanzadas · 0 de 5 activas</summary>');
+    expect(markup).toContain('<summary>Reglas avanzadas · 0 de 6 activas</summary>');
     expect(markup).toContain('<summary>Documentos específicos · 0</summary>');
     expect(markup).not.toMatch(/<details[^>]*open/u);
     // Con una avanzada activa, su grupo se abre para que se vea.
-    expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(/<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 5/u);
+    expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(/<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 6/u);
   });
 
   it('solo lectura: interruptores deshabilitados y sin importar', () => {
     const markup = render(false);
+    expect(markup).not.toContain('Registrar documento');
     expect(markup).toContain('disabled=""');
     expect(markup).not.toContain('Importar');
   });

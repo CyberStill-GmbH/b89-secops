@@ -20,7 +20,7 @@ export function startInvestigationAction(
   via: 'mcp' | 'bunny',
 ): ((alertId: string) => Promise<ToolOutcome>) | undefined {
   const host = runtime.analyst;
-  if (!host || !actor.capabilities.has('investigations.run') || actor.tenantId !== runtime.tenantId) {
+  if (runtime.governedAssistant || !host || !actor.capabilities.has('investigations.run') || actor.tenantId !== runtime.tenantId) {
     return undefined;
   }
   return async (alertId) => {

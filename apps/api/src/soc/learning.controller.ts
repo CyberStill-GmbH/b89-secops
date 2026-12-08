@@ -32,6 +32,7 @@ import {
 import type { IncomingRequest } from '../http/http-contracts.js';
 import { ApiError, fromSocFailure } from '../http/api-error.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
+import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 
@@ -44,6 +45,7 @@ const EXPLAINED_REASONS = new Set([
   'APPROVER_IS_PROPOSER',
   'APPROVER_CLOSED_ORIGIN_ALERTS',
   'SAME_APPROVER_TWICE',
+  'FIRST_APPROVAL_MISSING',
   'NOT_AWAITING_APPROVAL',
   'COMMENT_REQUIRED',
   'INVALID_TRANSITION',
@@ -190,8 +192,15 @@ export class LearningController {
     id: string,
     body: DecisionBody,
     action: (request: PatternDecisionRequest) => Promise<SocResult<LearningPattern>>,
+    requireRecentAuth = true,
   ) {
-    const { actor, correlationId } = await mutatingActor(this.runtime, request);
+    const { actor, session, correlationId } = await mutatingActor(this.runtime, request);
+    if (!actor.capabilities.has('learning.patterns.approve')) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    if (requireRecentAuth && needsRecentAuth(actor, session, this.runtime.now())) {
+      throw new ApiError('STEP_UP_REQUIRED', correlationId);
+    }
     if (typeof body.expectedRevision !== 'number' || typeof body.comment !== 'string') {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['expectedRevision', 'comment']);
     }
@@ -224,8 +233,12 @@ export class LearningController {
     @Param('id') id: string,
     @Body() body: DecisionBody,
   ) {
-    return this.decide(request, id, body, (input) =>
-      rejectLearningPattern(this.runtime.socDependencies(), input),
+    return this.decide(
+      request,
+      id,
+      body,
+      (input) => rejectLearningPattern(this.runtime.socDependencies(), input),
+      false,
     );
   }
 
@@ -235,8 +248,12 @@ export class LearningController {
     @Param('id') id: string,
     @Body() body: DecisionBody,
   ) {
-    return this.decide(request, id, body, (input) =>
-      revokeLearningPattern(this.runtime.socDependencies(), input),
+    return this.decide(
+      request,
+      id,
+      body,
+      (input) => revokeLearningPattern(this.runtime.socDependencies(), input),
+      false,
     );
   }
 
@@ -285,6 +302,9 @@ export class LearningController {
     @Body() body: { readonly reason?: string },
   ) {
     const { actor, correlationId } = await mutatingActor(this.runtime, request);
+    if (!actor.capabilities.has('learning.reviews.resolve')) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
     if (typeof body.reason !== 'string')
       throw new ApiError('VALIDATION_FAILED', correlationId, ['reason']);
     const result = await revertLearningDecision(this.runtime.socDependencies(), {
@@ -325,6 +345,9 @@ export class LearningController {
     },
   ) {
     const { actor, correlationId } = await mutatingActor(this.runtime, request);
+    if (!actor.capabilities.has('learning.reviews.resolve')) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
     if (
       typeof body.expectedRevision !== 'number' ||
       (body.outcome !== 'agree' && body.outcome !== 'disagree') ||

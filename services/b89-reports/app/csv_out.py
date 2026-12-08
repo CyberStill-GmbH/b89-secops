@@ -5,7 +5,7 @@ import csv
 import io
 
 from .common import iso_in_tz
-from .spec import Spec
+from .spec import PRODUCT_KINDS, Spec
 
 DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -34,9 +34,17 @@ def render_csv(spec: Spec) -> bytes:
     buf = io.StringIO(newline="")
     w = csv.writer(buf, dialect="excel", delimiter=",", quotechar='"',
                    quoting=csv.QUOTE_MINIMAL, lineterminator="\r\n")
-    w.writerow([neutralize(c.label) for c in table.columns])
-    for row in table.rows:
-        w.writerow([_cell(row[c.key], c.kind, spec) for c in table.columns])
+    if spec.kind in PRODUCT_KINDS:
+        w.writerow(["Sección", "Indicador", "Resultado"])
+        for section in spec.sections:
+            for row in section.rows:
+                w.writerow([neutralize(section.heading), *[
+                    _cell(row[c.key], c.kind, spec) for c in section.columns
+                ]])
+    else:
+        w.writerow([neutralize(c.label) for c in table.columns])
+        for row in table.rows:
+            w.writerow([_cell(row[c.key], c.kind, spec) for c in table.columns])
     return b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
 

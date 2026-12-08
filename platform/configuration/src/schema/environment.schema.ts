@@ -56,6 +56,8 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_CORRELATOR_URL',
   'B89_CORRELATOR_READ_TOKEN_REF',
   'B89_CORRELATOR_READ_TOKEN',
+  // Token con el que el colector de Cloudflare lee la lista blanca (GET /api/cloudflare/allowlist/feed).
+  'B89_ALLOWLIST_FEED_TOKEN',
   'B89_SECRET_PROVIDER_TYPE',
   'B89_SECRET_PROVIDER_TIMEOUT',
   'B89_SECRET_PROVIDER_ENDPOINT',
@@ -93,6 +95,7 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_DETECTION_INTERNET_FACING_ASSETS',
   'B89_DETECTION_KNOWN_BENIGN_RULES',
   'B89_SOC_CLOSURE_REASON_REQUIRED',
+  'B89_SOC_CASE_FIELD_REVEAL',
   'B89_SOC_GROUPING_ENABLED',
   'B89_SOC_GROUPING_WINDOW_HOURS',
   'B89_SOC_GROUPING_MAX_SPAN_DAYS',
@@ -136,6 +139,7 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_VAPID_PRIVATE_KEY_REF',
   // Bunny (asistente IA); validación en assistant.schema.ts (la lista se repite literal: el
   // despliegue AWS la busca con grep antes de activar el asistente).
+  'B89_ASSISTANT_GOVERNED',
   'B89_BUNNY_ENABLED',
   'B89_BUNNY_PROVIDER',
   'B89_BUNNY_MODEL',

@@ -15,6 +15,8 @@ import type { IncomingRequest } from '../http/http-contracts.js';
 import { projectFields } from '@b89/access';
 import {
   ALERT_STATUSES,
+  ALERT_GROUP_CLOSE_LIMIT,
+  closeAlertGroup,
   executeAlertCommand,
   executeIncidentCommand,
   openIncidentFromAlert,
@@ -27,6 +29,7 @@ import {
   type AlertGroup,
   type ClosureInput,
   type TriageVerdict,
+  TRIAGE_VERDICTS,
 } from '@b89/soc';
 
 import { ApiError, fromSocFailure } from '../http/api-error.js';
@@ -57,7 +60,7 @@ export function alertGroupView(group: AlertGroup) {
 }
 
 /** Máximo de alertas de un grupo que devuelve `GET /api/alerts/:id/group`. */
-const GROUP_MEMBERS_LIMIT = 100;
+const GROUP_MEMBERS_LIMIT = ALERT_GROUP_CLOSE_LIMIT;
 
 export function alertView(alert: Alert, capabilities: ReadonlySet<string>) {
   return projectFields(
@@ -274,6 +277,66 @@ export class SocController {
     if (!result.ok) throw fromSocFailure(result.code, correlationId);
     this.runtime.dispatcher.kick();
     return { correlationId, alert: alertView(result.value, actor.capabilities) };
+  }
+
+  /** Cierre seguro de un grupo: límites, omisiones y auditoría se aplican en el caso de uso. */
+  @Post('alerts/:id/group/close')
+  public async closeAlertGroup(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      expectedAlertCount?: number;
+      verdict?: TriageVerdict;
+      closure?: unknown;
+      confirmCoarse?: boolean;
+    },
+  ) {
+    const { actor, correlationId } = await mutatingActor(this.runtime, request);
+    if (!actor.capabilities.has('alerts.read')) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+    }
+    if (
+      typeof body.expectedAlertCount !== 'number' ||
+      !Number.isSafeInteger(body.expectedAlertCount) ||
+      body.expectedAlertCount < 2 ||
+      body.expectedAlertCount > ALERT_GROUP_CLOSE_LIMIT ||
+      !body.verdict ||
+      !(TRIAGE_VERDICTS as readonly string[]).includes(body.verdict) ||
+      (body.confirmCoarse !== undefined && typeof body.confirmCoarse !== 'boolean')
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, [
+        'expectedAlertCount',
+        'verdict',
+      ]);
+    }
+    const alert = await this.runtime.soc.alertById(actor.tenantId, id);
+    if (!alert) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const group = await this.runtime.soc.alertGroupOf?.(actor.tenantId, alert.id);
+    if (!group) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+
+    const result = await closeAlertGroup(this.runtime.socDependencies(), {
+      actor,
+      alertId: alert.id,
+      groupId: group.id,
+      correlationId,
+      expectedAlertCount: body.expectedAlertCount,
+      verdict: body.verdict,
+      closure: body.closure,
+      ...(body.confirmCoarse === undefined ? {} : { confirmCoarse: body.confirmCoarse }),
+    });
+    if (
+      !result.ok &&
+      (result.reason.startsWith('CLOSURE_') || result.reason.startsWith('GROUP_'))
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['group', result.reason]);
+    }
+    if (!result.ok) throw fromSocFailure(result.code, correlationId);
+    if (result.value.closed > 0) this.runtime.dispatcher.kick();
+    return { correlationId, ...result.value };
   }
 
   @Post('incidents')

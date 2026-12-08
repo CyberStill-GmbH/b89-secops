@@ -32,6 +32,7 @@ import {
 import type { LearningPattern } from '../src/learning-pattern.js';
 import {
   LEARNING_SERVICE_ACTOR,
+  approveLearningPattern,
   refreshLearningPatterns,
   renewLearningPattern,
   resumeLearningPattern,
@@ -678,7 +679,7 @@ describe('etapa D · reanudar y renovar', () => {
     correlationId: 'c',
   });
 
-  it('reanudar: paused → approved; las compuertas lo reactivan conservando el vencimiento', async () => {
+  it('reanudar exige una segunda persona; las compuertas conservan el vencimiento', async () => {
     const paused = activePattern({ status: 'paused' });
     soc.patternRows.set(`${TENANT}|${PATTERN_ID}`, paused);
     // «ana» es aprobadora designada, pero cerró alertas de origen: separación de funciones.
@@ -691,7 +692,13 @@ describe('etapa D · reanudar y renovar', () => {
       ok: false,
       reason: 'APPROVER_CLOSED_ORIGIN_ALERTS',
     });
-    expect(await resumeLearningPattern(deps, request('lead-c', paused))).toMatchObject({
+    const resumed = await resumeLearningPattern(deps, request('lead-c', paused));
+    expect(resumed).toMatchObject({
+      ok: true,
+      value: { status: 'pending_second_approval' },
+    });
+    const pendingResume = resumed.ok ? resumed.value : paused;
+    expect(await approveLearningPattern(deps, request('lead-b', pendingResume))).toMatchObject({
       ok: true,
       value: { status: 'approved' },
     });
@@ -722,14 +729,18 @@ describe('etapa D · reanudar y renovar', () => {
     });
   });
 
-  it('renovar: expired → nuevo ciclo A+B (autocierre) con 90 días al activarse', async () => {
+  it('renovar exige dos personas y conserva la vigencia de 90 días al activarse', async () => {
     const expired = activePattern({ status: 'expired' });
     soc.patternRows.set(`${TENANT}|${PATTERN_ID}`, expired);
     const first = await renewLearningPattern(deps, request('lead-c', expired));
-    // P4 + autocierre en renovación: basta una firma (la regla A+B exige la segunda solo la 1.ª vez).
     expect(first).toMatchObject({
       ok: true,
-      value: { status: 'approved', renewalCount: 1, expiresAt: null },
+      value: { status: 'pending_second_approval', renewalCount: 1, expiresAt: null },
+    });
+    const pendingRenewal = first.ok ? first.value : expired;
+    expect(await approveLearningPattern(deps, request('lead-b', pendingRenewal))).toMatchObject({
+      ok: true,
+      value: { status: 'approved' },
     });
     await refreshLearningPatterns(deps, soc, {
       tenantId: TENANT,

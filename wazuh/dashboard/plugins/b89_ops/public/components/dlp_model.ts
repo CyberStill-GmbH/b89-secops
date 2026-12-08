@@ -36,6 +36,7 @@ export const DLP_RULES: readonly DlpRule[] = [
   { id: 'B89_SECRET_CREDENTIAL_ASSIGNMENT', label: 'Contraseñas escritas en archivos', hint: 'password, client_secret o api_key con un valor visible.', advanced: true },
   { id: 'B89_PII_PERU_DNI_CONTEXTUAL', label: 'Números de DNI', hint: 'Ocho dígitos junto a la palabra DNI. Dato personal: requiere aprobación de privacidad.', advanced: true },
   { id: 'B89_PII_PERU_RUC_CONTEXTUAL', label: 'Números de RUC', hint: 'Once dígitos junto a la palabra RUC.', advanced: true },
+  { id: 'B89_PII_EIGHT_DIGITS', label: 'Secuencias de ocho dígitos', hint: 'Detecta ocho dígitos seguidos en texto visible. Puede coincidir con fechas o códigos. Requiere aprobación de privacidad y un agente actualizado.', advanced: true },
 ];
 
 const RULE_LABEL = new Map(DLP_RULES.map((rule) => [rule.id, rule.label]));
@@ -54,6 +55,23 @@ export function detectorLabel(id: string | null): string {
 // ------------------------------------------------------------------ huellas
 
 const HASH = /^[0-9a-f]{64}$/iu;
+export const MAX_DOCUMENT_SIZE = 25 * 1024 * 1024;
+export const MAX_DOCUMENT_FINGERPRINTS = 10_000;
+
+export async function fingerprintDocument(file: Pick<File, 'size' | 'arrayBuffer'>): Promise<string> {
+  if (file.size === 0 || file.size > MAX_DOCUMENT_SIZE) {
+    throw new Error('Selecciona un documento de entre 1 byte y 25 MiB.');
+  }
+  if (!globalThis.crypto?.subtle || typeof file.arrayBuffer !== 'function') {
+    throw new Error('Abre la consola por HTTPS en un navegador compatible para calcular la huella.');
+  }
+  try {
+    const hash = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    throw new Error('No se pudo leer el documento o calcular su huella.');
+  }
+}
 
 /** Una huella SHA-256 por línea; `#` comenta. Devuelve los números de línea inválidos. */
 export function parseFingerprints(text: string): { values: string[]; invalid: number[] } {
@@ -152,8 +170,8 @@ export function endpointHealth(endpoint: DlpEndpoint): EndpointHealth {
 export const HEALTH_LABEL: Record<EndpointHealth, string> = {
   ok: 'Protegido',
   updating: 'Aplicando cambios',
-  offline: 'Sin conexión',
-  never: 'Nunca se conectó',
+  offline: 'Sin latido reciente',
+  never: 'Sin latido registrado',
   reinstall: 'Reinstalar',
   revoked: 'Revocado',
 };
@@ -171,8 +189,8 @@ export const HEALTH_TONE: Record<EndpointHealth, 'success' | 'primary' | 'warnin
 export const HEALTH_ACTION: Record<EndpointHealth, string | null> = {
   ok: null,
   updating: null,
-  offline: 'Revisa que el equipo esté encendido y con red.',
-  never: 'Revisa que el equipo esté encendido y con red.',
+  offline: 'B89 no recibió un latido reciente de Ferrispector. Esto no confirma si el proceso sigue activo; revisa el servicio y la conectividad.',
+  never: 'B89 aún no recibió un latido de este equipo. Confirma que Ferrispector terminó la instalación y puede conectarse al servidor.',
   reinstall: 'Revoca este equipo y vuelve a conectarlo con una clave nueva.',
   revoked: null,
 };

@@ -30,6 +30,7 @@ ALLOWED_RULES = DEFAULT_RULES | {
     "B89_SECRET_CREDENTIAL_ASSIGNMENT", "B89_PII_PERU_DNI_CONTEXTUAL",
     "B89_PII_PERU_RUC_CONTEXTUAL",
 }
+EXTENDED_RULES = {"B89_PII_EIGHT_DIGITS"}
 
 
 def utc_now():
@@ -116,15 +117,21 @@ def sync_policy(config, state):
         revision = policy.get("revision")
         version = policy.get("policyVersion")
         enabled = policy.get("enabledRuleIds")
+        extended = policy.get("extendedEnabledRuleIds", [])
         fingerprints = policy.get("fingerprintsSha256")
         if (not isinstance(revision, int) or revision < 0 or not isinstance(version, str) or len(version) > 64
                 or not isinstance(enabled, list) or not isinstance(fingerprints, list)
                 or len(enabled) > len(ALLOWED_RULES) or any(rule not in ALLOWED_RULES for rule in enabled)
+                or not isinstance(extended, list) or len(extended) > len(EXTENDED_RULES)
+                or any(not isinstance(rule, str) or rule not in EXTENDED_RULES for rule in extended)
                 or len(fingerprints) > 100000 or any(not isinstance(item, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", item) for item in fingerprints)):
             raise ValueError("policy invalid")
-        enabled = sorted(set(enabled))
+        enabled = sorted(set(enabled + extended))
         fingerprints = sorted(set(item.lower() for item in fingerprints))
-        changed = revision != state.get("revision") or version != state.get("policy_version")
+        changed = (
+            revision != state.get("revision") or version != state.get("policy_version")
+            or enabled != state.get("enabled_rule_ids")
+        )
         fingerprint_file = Path(config["fingerprints_path"])
         temp_path = str(fingerprint_file) + ".catalog"
         with open(temp_path, "w", encoding="ascii") as stream:
@@ -139,7 +146,7 @@ def sync_policy(config, state):
             state["files"] = {}
         state["remote_policy_ready"] = True
         request_json(url.rstrip("/") + "/api/dlp/agent/ack", method="POST", token=token,
-                     body={"revision": revision, "policyVersion": version})
+                     body={"revision": revision, "policyVersion": version, "extendedAppliedRuleIds": extended})
         return state
     except urllib.error.HTTPError as error:
         # Revoked/unknown credentials are expected after an operator revokes an endpoint;

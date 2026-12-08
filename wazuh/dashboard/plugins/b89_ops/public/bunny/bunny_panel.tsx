@@ -15,6 +15,7 @@ import type {
   BunnyConfig,
   BunnyConfigState,
   BunnyFeedback,
+  BunnyFeedbackReason,
   BunnyProgressEvent,
   BunnyStep,
   BunnyUsage,
@@ -88,6 +89,7 @@ interface Message {
   /** Id del mensaje guardado en el historial (necesario para la valoración). */
   readonly serverId?: string;
   readonly feedback?: BunnyFeedback;
+  readonly feedbackReason?: BunnyFeedbackReason;
   /** Segundos que tardó Bunny (solo respuestas de esta sesión). */
   readonly seconds?: number;
   /** Pregunta que falló: el mensaje de error ofrece «Reintentar» con ella. */
@@ -111,23 +113,53 @@ export function contextPage(context: BunnyAskDetail['context']): string | null {
 /** Valoración 👍/👎 de una respuesta guardada; se persiste con la conversación. */
 function Feedback({
   value,
+  savedReason,
+  structured,
   disabled,
   onRate,
 }: {
   value?: BunnyFeedback;
+  savedReason?: BunnyFeedbackReason;
+  structured: boolean;
   disabled: boolean;
-  onRate: (rating: BunnyFeedback | null) => void;
+  onRate: (rating: BunnyFeedback | null, reason?: BunnyFeedbackReason) => Promise<void>;
 }) {
+  const [reason, setReason] = useState<BunnyFeedbackReason | ''>(savedReason ?? '');
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const submit = async (rating: BunnyFeedback) => {
+    const next = rating === value && reason === (savedReason ?? '') ? null : rating;
+    if (structured && next && !reason) {
+      setNotice('Elige un motivo para registrar la valoración.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await onRate(next, next && reason ? reason : undefined);
+      if (!next) setReason('');
+      setNotice(next ? 'Valoración registrada.' : 'Valoración retirada.');
+    } catch {
+      setNotice('No se pudo guardar la valoración. Vuelve a intentarlo.');
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <span className="b89Bunny__feedback" role="group" aria-label="Valora esta respuesta">
+      {structured && <label>Motivo <select value={reason} disabled={disabled || saving}
+        onChange={(event) => setReason(event.target.value as BunnyFeedbackReason | '')}>
+        <option value="">Elegir motivo</option>
+        <option value="citation">Cita incorrecta</option><option value="verdict">Veredicto</option>
+        <option value="omission">Omisión</option><option value="clarity">Claridad</option><option value="other">Otro</option>
+      </select></label>}
       <button
         type="button"
         className={`b89Bunny__action${value === 'up' ? ' is-active' : ''}`}
         aria-pressed={value === 'up'}
         aria-label="Respuesta útil"
         title="Respuesta útil"
-        disabled={disabled}
-        onClick={() => onRate(value === 'up' ? null : 'up')}
+        disabled={disabled || saving}
+        onClick={() => void submit('up')}
       >
         <Icon name="up" size={15} />
       </button>
@@ -137,11 +169,12 @@ function Feedback({
         aria-pressed={value === 'down'}
         aria-label="Respuesta incorrecta o poco útil"
         title="Respuesta incorrecta o poco útil"
-        disabled={disabled}
-        onClick={() => onRate(value === 'down' ? null : 'down')}
+        disabled={disabled || saving}
+        onClick={() => void submit('down')}
       >
         <Icon name="down" size={15} />
       </button>
+      <span role="status">{notice}</span>
     </span>
   );
 }
@@ -927,6 +960,7 @@ export function BunnyPanel({
             ...(message.tone ? { tone: message.tone } : {}),
             ...(message.role === 'assistant' ? { serverId: String(message.id) } : {}),
             ...(message.feedback ? { feedback: message.feedback } : {}),
+            ...(message.feedbackReason ? { feedbackReason: message.feedbackReason } : {}),
           })),
         );
         setConversationId(stored.id);
@@ -1062,23 +1096,16 @@ export function BunnyPanel({
   }, [state]);
 
   const rate = useCallback(
-    async (message: Message, rating: BunnyFeedback | null) => {
+    async (message: Message, rating: BunnyFeedback | null, reason?: BunnyFeedbackReason) => {
       if (!conversationId || !message.serverId) return;
-      const previous = message.feedback;
-      const patch = (feedback: BunnyFeedback | undefined) =>
-        setMessages((current) =>
+      await rateMessage(api, conversationId, message.serverId, rating, reason);
+      setMessages((current) =>
           current.map((item) => {
             if (item.id !== message.id) return item;
-            const { feedback: _old, ...rest } = item;
-            return feedback ? { ...rest, feedback } : rest;
+            const { feedback: _old, feedbackReason: _reason, ...rest } = item;
+            return rating ? { ...rest, feedback: rating, feedbackReason: reason } : rest;
           }),
         );
-      patch(rating ?? undefined);
-      try {
-        await rateMessage(api, conversationId, message.serverId, rating);
-      } catch {
-        patch(previous);
-      }
     },
     [api, conversationId],
   );
@@ -1386,8 +1413,10 @@ export function BunnyPanel({
                           {conversationId && message.serverId && (
                             <Feedback
                               value={message.feedback}
+                              savedReason={message.feedbackReason}
+                              structured={configState.status === 'ready' && configState.config.structuredFeedback === true}
                               disabled={pending}
-                              onRate={(rating) => void rate(message, rating)}
+                              onRate={(rating, reason) => rate(message, rating, reason)}
                             />
                           )}
                           <details className="b89Bunny__moreActions">

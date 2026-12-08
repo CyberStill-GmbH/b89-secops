@@ -19,7 +19,7 @@ from .spec import ChartSection, MarkdownSection, Spec, TableSection, TimelineSec
 _BAD_SHEET = re.compile(r"[\[\]:*?/\\]")
 DT_FORMAT = "yyyy-mm-dd hh:mm"
 MAX_EXCEL_URL = 2079
-RESERVED = {"resumen", "cronología", "cronologia"}
+TIMELINE_SHEET_NAMES = {"cronología", "cronologia"}
 
 
 def _naive(dt: datetime, spec: Spec) -> datetime:
@@ -27,11 +27,12 @@ def _naive(dt: datetime, spec: Spec) -> datetime:
     return to_tz(dt, spec.tz).replace(tzinfo=None)
 
 
-def _sheet_name(base: str, used: set[str], fallback: str) -> str:
+def _sheet_name(base: str, used: set[str], fallback: str,
+                reserved: set[str] | None = None) -> str:
     name = _BAD_SHEET.sub(" ", base or "").strip().strip("'") or fallback
     name = name[:31].strip()
     cand, n = name, 2
-    while cand.lower() in used or cand.lower() in RESERVED:
+    while cand.lower() in used or cand.lower() in (reserved or set()):
         suffix = f" ({n})"
         cand = name[: 31 - len(suffix)] + suffix
         n += 1
@@ -87,6 +88,8 @@ def render_xlsx(spec: Spec) -> bytes:
         "foot": wb.add_format({**base, "font_color": "#777790", "font_size": 9, "text_wrap": True}),
     }
 
+    timelines = [s for s in spec.sections if isinstance(s, TimelineSection)]
+    reserved = TIMELINE_SHEET_NAMES if timelines else set()
     used: set[str] = set()
     ws = wb.add_worksheet("Resumen")
     used.add("resumen")
@@ -94,13 +97,12 @@ def render_xlsx(spec: Spec) -> bytes:
 
     for n, sec in enumerate(spec.sections, 1):
         if isinstance(sec, TableSection):
-            name = _sheet_name(sec.heading, used, f"Tabla {n}")
+            name = _sheet_name(sec.heading, used, f"Tabla {n}", reserved)
             _table_sheet(wb, wb.add_worksheet(name), sec, spec, F)
         elif isinstance(sec, ChartSection):
-            name = _sheet_name(sec.heading, used, f"Gráfico {n}")
+            name = _sheet_name(sec.heading, used, f"Gráfico {n}", reserved)
             _chart_sheet(wb, wb.add_worksheet(name), sec, F)
 
-    timelines = [s for s in spec.sections if isinstance(s, TimelineSection)]
     if timelines:
         _timeline_sheet(wb.add_worksheet("Cronología"), timelines, spec, F)
 

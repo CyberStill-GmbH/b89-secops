@@ -210,7 +210,11 @@ export class RiskController {
     }
     const open = await this.runtime.soc.listAlerts({ tenantId: actor.tenantId, status: 'open' });
     const risk = await this.lookup().snapshot();
-    const ranked = rankAttention(open.items, risk, limit);
+    const reviews = this.runtime.governedAssistant
+      ? await this.runtime.analyst?.store.injectionAlerts(actor.tenantId, open.items.map(alert => alert.id))
+      : [];
+    const reviewIds = new Set(reviews);
+    const ranked = rankAttention(open.items, risk, limit, reviewIds);
     return {
       correlationId,
       riskAvailable: risk.available,
@@ -221,6 +225,7 @@ export class RiskController {
           score: attention.attentionScore,
           why: attention.why,
           entityRisk: attention.entityRisk,
+          ...(reviewIds.has(alert.id) ? { reviewReason: 'PROMPT_INJECTION', humanReviewRequired: true } : {}),
         },
       })),
     };

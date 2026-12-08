@@ -49,3 +49,13 @@ jobs:
           test "$ready" = true
           docker exec b89-wazuh-endpoint-test /var/ossec/bin/wazuh-analysisd -t
           python infra/wazuh/endpoint/tests/validate-fixtures.py
+          python infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
+      - name: Verify RabbitDLP fingerprints and detection policy
+        run: |
+          python -m venv "${RUNNER_TEMP}/rabbitdlp-tests"
+          python_bin="${RUNNER_TEMP}/rabbitdlp-tests/bin/python"
+          fingerprint_dir=infra/wazuh/endpoint/ferrispector/document_fingerprint
+          "$python_bin" -m pip install --require-hashes -r "$fingerprint_dir/requirements.txt"
+          "$python_bin" -m unittest discover -s "$fingerprint_dir"
+          "$python_bin" -m pip install --require-hashes -r infra/wazuh/endpoint/tests/requirements-yara-x.txt
+          "$python_bin" -B infra/wazuh/endpoint/tests/test-eight-digit-rule.py

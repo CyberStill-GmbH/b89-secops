@@ -7,6 +7,7 @@
  */
 
 import type { Citation } from '../ports.js';
+import type { CaseDecisionV1 } from '../case-decision.js';
 
 export const INVESTIGATION_PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type InvestigationPriority = (typeof INVESTIGATION_PRIORITIES)[number];
@@ -78,6 +79,10 @@ export interface InvestigationSubject {
 
 /** Resumen de la evidencia leída (conteos y cobertura; nunca contenido). */
 export interface InvestigationEvidenceSummary {
+  readonly manifest?: readonly InvestigationEvidenceRef[];
+  readonly originalPriority?: InvestigationPriority;
+  readonly originalSeverity?: NonNullable<EvidenceBundle['severity']>;
+  readonly promptHash?: string;
   readonly candidateId?: string;
   readonly alertCount: number;
   readonly relatedAlertCount: number;
@@ -240,6 +245,7 @@ export interface CitedStatement {
 
 /** Expediente. Es una recomendación para revisión humana: no autoriza cierre ni supresión. */
 export interface InvestigationResult {
+  readonly caseDecision?: CaseDecisionV1;
   readonly summary: string;
   readonly verdict: InvestigationVerdict;
   readonly confidence: InvestigationConfidence;
@@ -259,6 +265,7 @@ export interface InvestigationResult {
 // ── Evidencia de entrada (la produce otra capa: `EvidenceReader`) ────────────────────────────
 
 export interface EvidenceAlert {
+  readonly revision?: number;
   readonly id: string;
   readonly title: string;
   readonly priority: InvestigationPriority;
@@ -293,6 +300,16 @@ export interface EvidenceCandidate {
 
 /** Historial de la misma regla y entidad en 30 días. */
 export interface EvidenceHistory {
+  readonly memory?: readonly {
+    readonly alertId: string;
+    readonly closureId: string;
+    readonly revision: number;
+    readonly origin: 'human';
+    readonly reason: string;
+    readonly closedAt: string;
+    readonly expiresAt: string;
+    readonly evidenceRefCount: number;
+  }[];
   readonly total: number;
   readonly falsePositive: number;
   readonly truePositive: number;
@@ -494,6 +511,9 @@ export interface EvidenceSubject {
 }
 
 export interface EvidenceBundle {
+  /** Señal del lector local antes de descartar campos crudos de los eventos pertinentes. */
+  readonly promptInjection?: boolean;
+  readonly severity?: 'informational' | 'low' | 'medium' | 'high' | 'critical' | 'unknown';
   readonly alerts: readonly EvidenceAlert[];
   readonly relatedAlerts: readonly EvidenceAlert[];
   /** Detalles del evento de la alerta principal; opcional para adaptadores antiguos. */
@@ -510,6 +530,15 @@ export interface EvidenceBundle {
   readonly completeness: EvidenceCompleteness;
   /** Marca estable del estado de origen leído; cambia solo si cambia la evidencia. */
   readonly watermark: string;
+}
+
+export interface InvestigationEvidenceRef {
+  readonly id: string;
+  readonly kind: Citation['kind'];
+  readonly source: string;
+  readonly observedAt: string | null;
+  readonly coverage: 'complete' | 'partial';
+  readonly resourceId?: string;
 }
 
 // ── Saneamiento compartido por los adaptadores ───────────────────────────────────────────────

@@ -55,6 +55,7 @@ export interface AnalystProviderConfig {
 }
 
 export interface AnalystConfig {
+  readonly governed?: boolean;
   /** Bucle activo en este proceso. */
   readonly enabled: boolean;
   /** Proveedor (solo si `enabled`; sin él no hay modelos y todo queda determinista). */
@@ -133,6 +134,7 @@ export function loadAnalystConfig(environment: Environment): AnalystConfig {
   }
   return {
     enabled,
+    governed: flag(environment, 'B89_ASSISTANT_GOVERNED', false),
     provider: providerConfig,
     models,
     dailyCeilingMicroUsd,

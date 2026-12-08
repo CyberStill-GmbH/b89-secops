@@ -101,6 +101,14 @@ export class PostgresNotificationAttemptStore implements AttemptStore {
     return toAttempt(await this.store.byId(tenantId, attemptId));
   }
 
+  public async byMessage(
+    tenantId: string,
+    messageId: string,
+  ): Promise<readonly NotificationAttempt[]> {
+    const rows = await this.store.byMessage(tenantId, messageId);
+    return rows.map((row) => toAttempt(row)!);
+  }
+
   public save(attempt: NotificationAttempt): Promise<void> {
     return this.store.save(attempt);
   }

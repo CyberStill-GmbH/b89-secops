@@ -730,8 +730,8 @@ D7 de ese texto («guarda → persona, sin bajar prioridad») anula `DEMOTE` com
 aprobadores siempre» sustituye la regla A/A+B; la vigencia se comprueba con reloj del servidor en la decisión
 y en la escritura del efecto. Lo implementado en A–C no contradice nada de eso.
 
-**Traspaso a Codex (consola).** Contratos y criterios verificables. Las rutas backend las implementa Claude
-cuando Codex confirme el diseño de pantalla (son `/api/alerts/...` para no tocar los edges).
+**Consola y rutas de la etapa C.** La cola agrupada y el detalle están en la consola; sus endpoints SOC
+se implementan en la API B89 y se declaran en KrakenD (`/api/alerts/...`, sin tocar los edges).
 
 1. **Filas agrupadas en la cola** (Codex). Fuente: `GET /api/alerts` ya devuelve por item
    `"group": { "id": "0199…", "alertCount": 37, "coarse": true, "collapsible": true } | null`.
@@ -749,14 +749,15 @@ cuando Codex confirme el diseño de pantalla (son `/api/alerts/...` para no toca
    → `{ "items": [<group>], "totalCount": 12 }`, orden `lastSeenAt` desc. Requiere declarar la ruta en
    KrakenD **antes** de `/api/alerts/{id}` y probar que no choca (contrato del gateway). Criterio: misma
    capacidad `alerts.read`, sin datos de entidad en la URL.
-4. **Cierre en bloque como una sola decisión** (backend Claude, consola Codex). Propuesta:
-   `POST /api/alerts/:id/group/close` con `{ "expectedAlertCount": 37, "verdict": "false_positive",
-   "closure": { "reason": "FP_ACTIVIDAD_LEGITIMA_CONOCIDA", "justification": {…}, "evidenceRefs": [ … ] } }`
-   → `{ "decisionGroupId": "…", "closed": 35, "skipped": [{ "alertId": "…", "reason": "PRIORITY_P1" }] }`.
-   Reglas: nunca cierra P1/P2 (van en `skipped`), ni alertas vinculadas a incidente, ni si `alertCount`
-   cambió (`409` con el conteo nuevo); cada alerta pasa por los comandos normales; todas comparten
-   `decisionGroupId` y cuentan **como una** confirmación. Criterio: prueba backend con 1 P1 + 3 P4 → 3
-   cerradas, 1 omitida, 3 filas en `soc_alert_closures` con el mismo `decisionGroupId`.
+4. **Cierre en bloque como una sola decisión**. `POST /api/alerts/:id/group/close` recibe
+   `{ "expectedAlertCount": 37, "verdict": "false_positive", "closure": {…}, "confirmCoarse": true }`
+   (la confirmación solo hace falta en grupos gruesos). Devuelve `groupId`, `decisionGroupId`, `closed`,
+   `closedAlertIds` y `skipped: [{alertId, reason}]`. Admite hasta 100 miembros; bloquea el grupo y lee
+   todos los miembros en una transacción. Un cambio de conteo devuelve `409` sin cerrar nada.
+   Omite P1/P2, alertas con incidente, ya cerradas, asignadas a otra persona/sin asignación cuando haga
+   falta triaje, con veredicto distinto o estado no compatible. Cada alerta elegible pasa por acknowledge,
+   triaje si corresponde y cierre estructurado; CAS, bitácora, auditoría y outbox se confirman juntos.
+   Todas las filas de `soc_alert_closures` comparten `decisionGroupId` y cuentan como una decisión.
 
 **Verificación:** ver la tabla final del reporte al dueño. Lo de PostgreSQL real (migraciones, concurrencia de
 50 ingestas, rollback) queda **NO VERIFICADO** hasta que corra el job `soc-learning-postgres` en CI; en local
@@ -811,14 +812,74 @@ Commits `8321dcd` `4a07555` `dd3b574` `f1070e7` `5eb844c` `112d6f8`.
   migraciones, 17/17 comprobaciones D+E; contrato del gateway 14/14. **NO VERIFICADO** en PostgreSQL
   real (stores Prisma, concurrencia) ni en sombra.
 
+## 2026-12-04 · Codex · Detección de endpoints críticos de remittance-api
+
+- Preparadas en `detections/remittance/rare-high-impact-api-endpoints/` las reglas Wazuh 102030–102034
+  y el contrato de evento en [docs/30](docs/30-alertas-endpoints-criticos-remittance.md). Estado:
+  `pending-provider-evidence`; solo cubre B89, no instala ni activa nada.
+- El workspace no contiene el repositorio Moleculer ni el ALB/log group de remittance. El baseline de
+  30 días, el transporte del evento y el canal humano por evento no se han consultado ni conectado.
+  La ruta para retirar pagadores de `blocked-payers` tampoco apareció en la revisión recibida; confirmar
+  con el propietario.
+- La integración AWS actual de B89 solo recibe eventos de gestión CloudTrail, y `/api/ingest/wazuh`
+  acepta hints firmados de alertas Wazuh, no eventos remittance arbitrarios. Acordar el origen,
+  autenticación, entrega durable/idempotencia y canal humano con los propietarios antes de desplegar.
+- El runtime B89 prioriza estas reglas alertables como P1 no suprimible y crea una tarjeta/intento/acuse
+  por combinación de alerta y destinatario (reglas 102031–102034); el mapeo Wazuh avanza a 1.5.0 para categoría API y
+  resultados 4xx. La tarjeta Teams estándar sigue enmascarando IP/identidad y truncando el título;
+  la integración de origen, contenido completo autorizado, baseline y canal dedicado están pendientes.
+
+### 2026-12-04 · Codex · Despacho individual por destinatario
+
+- El fan-out genera un intento/grupo por llamada y por persona activa con rol SOC analyst o lead; la bandeja
+  separa esas filas y muestra su destinatario. El acuse compara el Object ID de Entra de la página con
+  `session.oid`; si falta ese claim, admite solo la coincidencia exacta entre el UPN dirigido y `session.email`.
+  Se mantiene `subjectId` para la identidad/auditoría habitual de B89.
+- Sin directorio o sin destinatarios, el aviso queda fallido/visible: hace cinco reintentos rápidos y luego queda
+  aparcado cada 30 minutos bajo `PAGING_ROUTING_RETRY_EXHAUSTED`, sin crecer evidencia duplicada. En cada intento
+  se vuelve a consultar el padrón activo; una página pendiente de quien perdió elegibilidad se registra como fallo
+  y no se reenvía a su identidad revocada. Si el ruteo se recupera y llega a una persona, el marcador sin
+  destinatario se sustituye.
+- Teams sigue siendo un Workflow/canal compartido con una sola mención por mensaje; correo Graph, si está
+  habilitado, se envía al destinatario. Web Push no participa en este flujo. Esto no aporta rotación on-call ni
+  lectura confirmada. La cuenta AWS de
+  remittance está fuera del checkout y la sesión local de AWS CLI expiró; por ello no se desplegó ni cambió AWS.
 
 ### 2026-12-04 · Codex · Monitoreo SOC de DLP, FIM y latidos
 
 - La ruta `/api/b89_ops/dlp/findings` conserva `asCurrentUser` sobre `wazuh-alerts-*`; acepta solo periodo,
   IDs de agente y nombres de host acotados. La consulta se construye en servidor con reglas fijas DLP/FIM,
-  y FIM se correlaciona con hasta 200 agentes enrolados.
-- La tarjeta SOC separa hallazgos DLP (101110–101112), diagnósticos (101113/115/117), alertas sostenidas
-  de salud (101114/116/118) y cambios FIM (550/553/554); mantiene enlaces a Discover y al monitor FIM nativo.
+  y FIM se correlaciona con hasta 200 agentes enrolados no revocados.
+- La tarjeta SOC separa hallazgos DLP (101110–101112), alertas sostenidas de salud (101114/116/118) y cambios
+  FIM (550/553/554); mantiene enlaces a Discover y al monitor FIM nativo. El runbook documenta diferencias y límites.
 - El API de Ferrispector añade `POST /api/dlp/agent/heartbeat`; los agentes envían latidos cada 30 s. La regla
   base 101117 es diagnóstico y 101118 alerta tras diez fallos en diez minutos del mismo agente.
 - No se amplían permisos del SIEM ni se devuelven eventos o DSL arbitrarios al navegador.
+
+### 2026-12-05 · Codex · Claridad DLP y presentación de grupos
+
+- La pantalla DLP ahora pone primero el estado de la flota y los equipos; distingue «sin latido reciente»
+  de «sin primer latido», muestra el umbral real de 2 min y aclara que la falta de señal no prueba que
+  Ferrispector esté apagado. Los eventos de salud de Wazuh se rotulan como históricos del periodo.
+- La cola consume `group` en `GET /api/alerts`, colapsa solo miembros P3/P4 que coinciden en la página y
+  consulta `GET /api/alerts/:id/group` para mostrar el intervalo y el alcance de la agrupación. P1/P2
+  siguen como filas separadas y los totales del servidor no cambian.
+- El cierre grupal se conecta mediante `POST /api/alerts/:id/group/close`, declarado también en KrakenD.
+  Requiere el conteo esperado y verifica bajo bloqueo el grupo completo (hasta 100 miembros); si cambió,
+  responde conflicto sin cierre parcial. P1/P2, alertas con incidente, alertas cerradas, estados no
+  compatibles, otra asignación y veredictos distintos se devuelven como omisiones explícitas. La
+  clasificación, justificación y evidencia se validan en servidor; los grupos gruesos exigen confirmación.
+  Cada alerta elegible sigue acknowledge → triage (cuando corresponde) → close, con CAS, bitácora,
+  auditoría y outbox en la misma transacción. Todos los registros comparten un `decisionGroupId`.
+
+
+### 2026-12-07 · Codex · RabbitDLP: registro de documentos y detección de ocho dígitos
+
+- La consola calcula SHA-256 al seleccionar un documento y agrega la huella al borrador revisionado. El
+  registro usa el permiso existente y publica solo la huella al guardar.
+- La política del agente distribuye la regla optativa de ocho dígitos ASCII en `extendedEnabledRuleIds`.
+  Solicitud de revisión backend: verificar el acuse `extendedAppliedRuleIds` y que los agentes anteriores
+  conserven su política heredada mientras su revisión figura pendiente.
+- Hay un extractor local PDF textual/DOCX con pruebas sintéticas. Su integración con el catálogo y el agente
+  sigue pendiente. El plan documenta el aislamiento de grupos, controles por canal y excepción de admin.
+  [Plan RabbitDLP](docs/31-rabbitdlp-plan-prevencion.md)

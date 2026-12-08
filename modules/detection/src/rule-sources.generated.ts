@@ -26,4 +26,5 @@ export const RULE_SOURCE_RANGES: readonly RuleSourceRange[] = Object.freeze([
   { from: 101900, to: 101979, source: 'sharepoint' },
   { from: 101980, to: 101989, source: 'platform' },
   { from: 102000, to: 102029, source: 'cloudflare' },
+  { from: 102030, to: 102039, source: 'remittance' },
 ]);

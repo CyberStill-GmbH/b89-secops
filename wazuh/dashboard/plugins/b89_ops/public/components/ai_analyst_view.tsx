@@ -66,6 +66,7 @@ import { AiReportsTab } from './ai_analyst_reports';
 import { AiRunFiltersBar, AiRunList, RunStatusMark, RunTime } from './ai_analyst_runs';
 import { AiSettingsTab } from './ai_analyst_settings';
 import { B89Page, useConsole } from './console_context';
+import { CasePrivateFields } from './case_private_fields';
 import { ErrorCallout, Mono, PriorityMark, useAsync } from './primitives';
 
 /** Refresco en vivo: solo con investigaciones activas a la vista y la pestaña visible. */
@@ -949,6 +950,7 @@ function RunDocument({
           />
         )}
       </div>
+      {visible && run?.id === runId && !loaded.error && <CasePrivateFields caseId={runId} />}
       {confirm === 'cancel' && (
         <EuiConfirmModal
           title="Detener la investigación"

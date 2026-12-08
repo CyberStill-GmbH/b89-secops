@@ -1,4 +1,4 @@
-# Ferrispector en Windows, macOS y Linux
+# RabbitDLP (motor Ferrispector) en Windows, macOS y Linux
 
 Ferrispector es un detector local de B89 basado en YARA-X. Inspecciona únicamente las carpetas `WatchRoot` aprobadas en la instalación y envía eventos JSONL a un agente Wazuh existente. Detecta; no bloquea ni pone archivos en cuarentena.
 
@@ -23,13 +23,23 @@ Ejecuta el builder en un equipo macOS o Linux con `curl`, `tar`, `python3`, `zip
 
 El builder selecciona la plataforma donde se ejecuta. Para una compilación macOS ARM64, por ejemplo, usa `arm64`; para Linux x64, ejecuta el builder en Linux y usa `x64`. No construye paquetes cruzados.
 
-Para Windows, ejecuta el builder incluido en Windows PowerShell:
+Para Windows, compila un instalador gráfico de RabbitDLP con Inno Setup 6.4 o posterior. El instalador integra el paquete, pide elevación de administrador, presenta un asistente para Wazuh, las carpetas aprobadas y el token de B89, muestra el progreso por etapas, y registra un desinstalador en **Aplicaciones instaladas** y el menú Inicio. Si Wazuh aún no está instalado, el asistente solicita su contraseña de registro; esa contraseña y el token DLP no se pasan como argumentos ni se incluyen en el registro del instalador. El grupo inicial es default; cualquier grupo personalizado elegido debe existir previamente en Wazuh. La URL solicitada es la URL base HTTPS de la consola B89, sin una ruta de pantalla ni /api/dlp/agent/enroll; el instalador agrega la ruta de API de inscripción.
+
+Si la instalación falla, el asistente muestra la etapa y el error concreto. RabbitDLP guarda el diagnóstico en C:\ProgramData\B89\RabbitDLP\Logs\install-last-error.txt; si el fallo ocurrió al instalar Wazuh, también guarda el registro MSI detallado en wazuh-agent-install.log. Ambos archivos quedan limitados a SYSTEM y Administradores. El instalador verifica que Wazuh haya registrado al agente antes de intentar la inscripción DLP; para un administrador público, el equipo debe poder alcanzar TCP 1515 para el registro y TCP 1514 para el tráfico del agente.
+
+En Windows, se permiten como raíz aprobada las carpetas de Microsoft Cloud Files seleccionadas explícitamente, como Documentos dentro de OneDrive. No se siguen enlaces simbólicos o junctions genéricos ni se inspeccionan archivos con puntos de reanálisis, por lo que RabbitDLP no fuerza la descarga de archivos solo en la nube.
 
 ```powershell
-.\build-windows-package.ps1 -Architecture x64 -OutputPath .\Ferrispector-Windows-x64.zip
+.\build-rabbitdlp-installer.ps1 -Architecture x64
 ```
 
-Cada builder genera un `.sha256` externo para el paquete. Verifica y distribuye ese hash por un canal aprobado separado del archivo ZIP. Los paquetes no están firmados por B89.
+El resultado es `dist/rabbitdlp/RabbitDLP-Setup-Windows-x64-1.0.0.exe` y un `.sha256` externo. La arquitectura `arm64` también está disponible. Verifica y distribuye el hash por un canal aprobado separado del instalador.
+
+RabbitDLP queda bajo `C:\Program Files\B89\RabbitDLP`; los datos y la credencial protegida del agente conservan la ruta compatible `C:\ProgramData\B89\Ferrispector`. La tarea programada se ejecuta como `SYSTEM` para leer únicamente las carpetas escogidas. Al desinstalar, se detiene la tarea, se quita la sección marcada de `ossec.conf` y se elimina la configuración, la credencial y los eventos locales; el agente Wazuh y las carpetas vigiladas permanecen. El endpoint remoto debe revocarse desde DLP de endpoints.
+
+Los ejecutables se construyen sin certificado de firma de B89; Windows puede mostrar un aviso de editor desconocido hasta que se incorporen firma de código y certificado corporativo.
+
+Antes de distribuirlo comercialmente, compila con la licencia comercial de Inno Setup que corresponda al equipo de desarrollo.
 
 ## Instalar en macOS o Linux
 
@@ -72,7 +82,7 @@ sudo ./install-unix-endpoint.sh remove
 
 Esto detiene y quita el servicio, elimina la sección local de Ferrispector de `ossec.conf`, sus archivos y la credencial local. Revoca también la credencial remota desde la interfaz; remove solo limpia este equipo. Conserva Wazuh y las carpetas vigiladas. La copia de respaldo `ossec.conf.b89-backup` queda disponible junto al archivo de configuración.
 
-Para Windows, usa `install-windows-endpoint.ps1` según las instrucciones del propio instalador.
+En Windows, desinstala desde **Aplicaciones instaladas** o desde el menú Inicio. La desinstalación local no revoca el endpoint remoto; revócalo también desde DLP de endpoints.
 
 ## Permisos, firma y límites
 

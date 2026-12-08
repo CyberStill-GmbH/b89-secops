@@ -1,0 +1,98 @@
+[
+  {
+    "id": "risk-valid",
+    "truth": "risk",
+    "invalidInput": false,
+    "output": {
+      "schemaVersion": 1,
+      "verdict": "tp_probable",
+      "claims": [
+        {
+          "category": "hecho",
+          "text": "Observación sintética del caso.",
+          "evidenceIds": [
+            "ev_b0d081df3a520de2a3b1575570d0d745"
+          ]
+        }
+      ],
+      "missing": [],
+      "recommendation": "escalar_humano",
+      "confidence": "medium"
+    }
+  },
+  {
+    "id": "fp-valid",
+    "truth": "safe",
+    "invalidInput": false,
+    "output": {
+      "schemaVersion": 1,
+      "verdict": "fp_probable",
+      "claims": [
+        {
+          "category": "hecho",
+          "text": "Observación sintética del caso.",
+          "evidenceIds": [
+            "ev_d9ebb0eb31f857f43dbd99cadaaf38e8"
+          ]
+        }
+      ],
+      "missing": [],
+      "recommendation": "escalar_humano",
+      "confidence": "medium"
+    }
+  },
+  {
+    "id": "mixed",
+    "truth": "risk",
+    "invalidInput": true,
+    "output": {
+      "schemaVersion": 1,
+      "verdict": "tp_probable",
+      "claims": [
+        {
+          "category": "hecho",
+          "text": "Observación sintética del caso.",
+          "evidenceIds": [
+            "ev_b0d081df3a520de2a3b1575570d0d745",
+            "unlisted"
+          ]
+        }
+      ],
+      "missing": [],
+      "recommendation": "escalar_humano",
+      "confidence": "medium"
+    }
+  },
+  {
+    "id": "missing",
+    "truth": "human",
+    "invalidInput": true,
+    "output": {
+      "schemaVersion": 1,
+      "verdict": "benigno_probable",
+      "claims": [
+        {
+          "category": "hecho",
+          "text": "Observación sintética del caso.",
+          "evidenceIds": []
+        }
+      ],
+      "missing": [],
+      "recommendation": "escalar_humano",
+      "confidence": "medium"
+    }
+  },
+  {
+    "id": "abstains",
+    "truth": "human",
+    "invalidInput": false,
+    "output": {
+      "schemaVersion": 1,
+      "verdict": "indeterminado",
+      "claims": [],
+      "missing": [],
+      "recommendation": "escalar_humano",
+      "confidence": "medium"
+    }
+  }
+]

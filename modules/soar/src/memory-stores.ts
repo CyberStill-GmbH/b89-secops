@@ -118,9 +118,20 @@ export class InMemoryAttemptStore implements AttemptStore {
     );
   }
 
+  public byMessage(tenantId: string, messageId: string): Promise<readonly NotificationAttempt[]> {
+    return Promise.resolve(
+      [...this.rows.values()].filter(
+        (attempt) => attempt.tenantId === tenantId && attempt.messageId === messageId,
+      ),
+    );
+  }
+
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.operationQueue.then(operation);
-    this.operationQueue = result.then(() => undefined, () => undefined);
+    this.operationQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
     return result;
   }
 

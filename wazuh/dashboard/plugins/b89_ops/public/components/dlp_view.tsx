@@ -44,11 +44,13 @@ import {
   describeDiff,
   DLP_RULES,
   endpointHealth,
+  fingerprintDocument,
   hasChanges,
   HEALTH_ACTION,
   HEALTH_LABEL,
   HEALTH_TONE,
   installCommand,
+  MAX_DOCUMENT_FINGERPRINTS,
   minutesLeft,
   missingInstallFields,
   nextVersion,
@@ -121,12 +123,14 @@ export function FleetStatus({
   policy,
   endpointsError,
   stale,
+  onlineWindowSeconds = 120,
   onRetry,
 }: {
   summary: FleetSummary | null;
   policy: DlpPolicy | null;
   endpointsError: unknown;
   stale: boolean;
+  onlineWindowSeconds?: number;
   onRetry: () => void;
 }) {
   const unknown = summary === null;
@@ -136,13 +140,20 @@ export function FleetStatus({
     const { counts } = summary;
     if (counts.ok) parts.push({ key: 'ok', tone: 'success', text: `${counts.ok} ${counts.ok === 1 ? 'protegido' : 'protegidos'}` });
     if (counts.updating) parts.push({ key: 'updating', tone: 'primary', text: `${counts.updating} aplicando cambios` });
-    if (counts.offline + counts.never) parts.push({ key: 'offline', tone: 'warning', text: `${counts.offline + counts.never} sin conexión` });
+    if (counts.offline) parts.push({ key: 'offline', tone: 'warning', text: `${counts.offline} sin latido reciente` });
+    if (counts.never) parts.push({ key: 'never', tone: 'warning', text: `${counts.never} sin primer latido` });
     if (counts.reinstall) parts.push({ key: 'reinstall', tone: 'danger', text: `${counts.reinstall} por reinstalar` });
   }
   return (
-    <section className={`b89Dlp__status b89Dlp__status--${tone}`} aria-labelledby="b89-dlp-status" aria-live="polite">
-      <div>
+    <section className={`b89Dlp__status b89Dlp__status--${tone}`} aria-labelledby="b89-dlp-status" role="status">
+      <div className="b89Dlp__statusMain">
+        <p className="b89Dlp__eyebrow">Cobertura de Ferrispector</p>
         <h2 id="b89-dlp-status">{summary === null ? 'No se pudo consultar el estado de los equipos' : summary.headline}</h2>
+        <p className="b89Dlp__signalNote">
+          {summary === null
+            ? 'No hay una señal actual disponible para confirmar la protección de los equipos.'
+            : <>B89 considera reciente un latido recibido en los últimos {Math.max(1, Math.ceil(onlineWindowSeconds / 60))} min. «Sin latido» no confirma que Ferrispector esté apagado.</>}
+        </p>
         {parts.length > 0 && (
           <p className="b89Dlp__counts">
             {parts.map((part) => (
@@ -187,7 +198,11 @@ function EndpointRow({ endpoint, policyRevision, canConfigure, onRevoke }: {
       <td>
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
         {lagging && <small>Tiene la revisión {endpoint.currentRevision}; la vigente es {policyRevision}.</small>}
-        {action && <small>{action}</small>}
+        {action && (
+          <small className={health === 'offline' || health === 'never' ? 'b89Dlp__signalHelp' : undefined}>
+            {action}
+          </small>
+        )}
       </td>
       <td>{health === 'never' ? <span className="b89Muted">Nunca</span> : <Timestamp iso={endpoint.lastSeenAt} />}</td>
       <td className="b89Dlp__rowAction">
@@ -224,7 +239,7 @@ export function EndpointList({
           <tr>
             <th scope="col">Equipo</th>
             <th scope="col">Estado</th>
-            <th scope="col">Último contacto</th>
+            <th scope="col">Último latido</th>
             <th scope="col"><span className="b89VisuallyHidden">Acciones</span></th>
           </tr>
         </thead>
@@ -239,7 +254,8 @@ export function EndpointList({
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-endpoints">
       <div className="b89Panel__header">
-        <h2 id="b89-dlp-endpoints">Equipos</h2>
+        <h2 id="b89-dlp-endpoints">Estado por equipo</h2>
+        <span className="b89Panel__meta">{active.length} activos · {revoked.length} revocados</span>
       </div>
       {active.length === 0 ? (
         <p className="b89Dlp__empty">
@@ -459,6 +475,9 @@ export function RulesPanel({
   onToggle,
   onFingerprintsChange,
   onImport,
+  onRegister,
+  registering,
+  registrationStatus,
 }: {
   rules: readonly string[];
   fingerprintsText: string;
@@ -467,6 +486,9 @@ export function RulesPanel({
   onToggle: (id: string, on: boolean) => void;
   onFingerprintsChange: (text: string) => void;
   onImport: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  onRegister: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  registering: boolean;
+  registrationStatus: string | null;
 }) {
   const basic = DLP_RULES.filter((rule) => !rule.advanced);
   const advanced = DLP_RULES.filter((rule) => rule.advanced);
@@ -497,7 +519,14 @@ export function RulesPanel({
       </details>
       <details className="b89Guide__details b89Dlp__more">
         <summary>Documentos específicos · {parsed.values.length}</summary>
-        <p className="b89Dlp__hint">Alerta cuando aparece una copia exacta de un documento. Pega su huella SHA-256, una por línea; el documento nunca sale del equipo.</p>
+        <p className="b89Dlp__hint">Alerta ante copias exactas, incluso con otro nombre. Selecciona un documento de hasta 25 MiB o agrega su SHA-256. La consola recibe solo la huella al guardar.</p>
+        {canConfigure && (
+          <label className="b89Dlp__import">
+            <span>Registrar documento</span>
+            <input type="file" onChange={onRegister} disabled={registering} />
+          </label>
+        )}
+        {registrationStatus && <p className="b89Dlp__hint" role="status">{registrationStatus}</p>}
         {canConfigure && (
           <label className="b89Dlp__import">
             <span>Importar desde .txt</span>
@@ -531,6 +560,7 @@ export function RulesPanel({
 export function SaveBar({
   diff,
   saving,
+  registering = false,
   stepUp,
   conflict,
   logoutHref,
@@ -541,6 +571,7 @@ export function SaveBar({
 }: {
   diff: PolicyDiff;
   saving: boolean;
+  registering?: boolean;
   stepUp: boolean;
   conflict: boolean;
   logoutHref: string;
@@ -565,7 +596,7 @@ export function SaveBar({
             </ul>
           </div>
           <div className="b89Dlp__inlineActions">
-            <EuiButton fill size="s" onClick={onSave} isLoading={saving}>Guardar y enviar a los equipos</EuiButton>
+            <EuiButton fill size="s" onClick={onSave} isLoading={saving} disabled={registering}>Guardar y enviar a los equipos</EuiButton>
             <EuiButtonEmpty size="s" onClick={onDiscard} disabled={saving}>Descartar</EuiButtonEmpty>
           </div>
         </>
@@ -691,9 +722,9 @@ export function FindingsPanel({
               <small>con hallazgos DLP</small>
             </div>
             <div className={`b89Dlp__metric${findings.agentIssues.length ? ' b89Dlp__metric--warning' : ''}`}>
-              <span>Alertas de salud</span>
+              <span>Eventos de salud</span>
               <strong className="b89Tabular">{findings.byAlertRule.reduce((sum, item) => sum + item.count, 0)}</strong>
-              <small>{issueHostCount} equipos por revisar</small>
+              <small>en {issueHostCount} {issueHostCount === 1 ? 'equipo' : 'equipos'} · {WINDOW_LABEL[range]}</small>
             </div>
             <div className="b89Dlp__metric">
               <span>Cambios FIM</span>
@@ -739,8 +770,11 @@ export function FindingsPanel({
             <EuiCallOut
               size="s"
               color="warning"
-              title={`${issueHostCount} ${issueHostCount === 1 ? 'equipo tiene' : 'equipos tienen'} fallas del agente`}
+              title={`Eventos de salud del periodo para ${issueHostCount} ${issueHostCount === 1 ? 'equipo' : 'equipos'}`}
             >
+              <p className="b89Dlp__hint">
+                Estos son eventos históricos de Wazuh en {WINDOW_LABEL[range]}; el estado actual se calcula arriba con el último latido recibido.
+              </p>
               <ul className="b89Dlp__issues">
                 {findings.agentIssues.map((issue) => (
                   <li key={`${issue.host}-${issue.ruleId}`}>
@@ -937,10 +971,14 @@ export function DlpView() {
   const [policyError, setPolicyError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [endpoints, setEndpoints] = useState<readonly DlpEndpoint[] | null>(null);
+  const [onlineWindowSeconds, setOnlineWindowSeconds] = useState(120);
   const [endpointsError, setEndpointsError] = useState<unknown>(null);
 
   const [rules, setRules] = useState<string[]>([]);
   const [fingerprintsText, setFingerprintsText] = useState('');
+  const [registering, setRegistering] = useState(false);
+  const [registrationStatus, setRegistrationStatus] = useState<string | null>(null);
+  const registrationRequest = useRef(0);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveStepUp, setSaveStepUp] = useState(false);
@@ -962,6 +1000,9 @@ export function DlpView() {
   const [actionError, setActionError] = useState<unknown>(null);
 
   const applyPolicy = (data: DlpPolicy) => {
+    registrationRequest.current += 1;
+    setRegistering(false);
+    setRegistrationStatus(null);
     setPolicy(data);
     setRules([...data.enabledRuleIds]);
     setFingerprintsText(data.fingerprintsSha256.join('\n'));
@@ -984,6 +1025,9 @@ export function DlpView() {
     try {
       const result = await getDlpEndpoints(api);
       setEndpoints(result.items);
+      if (typeof result.onlineWindowSeconds === 'number' && result.onlineWindowSeconds > 0) {
+        setOnlineWindowSeconds(result.onlineWindowSeconds);
+      }
       setEndpointsError(null);
     } catch (error) {
       // Se conservan los datos anteriores: la pantalla pasa a «degradada», no a vacía.
@@ -1073,9 +1117,13 @@ export function DlpView() {
   };
 
   const save = async () => {
-    if (!policy) return;
+    if (!policy || registering) return;
     if (parsed.invalid.length > 0) {
       setFingerprintError('Corrige las huellas marcadas antes de guardar.');
+      return;
+    }
+    if (parsed.values.length > MAX_DOCUMENT_FINGERPRINTS) {
+      setFingerprintError('El catálogo admite hasta 10 000 huellas.');
       return;
     }
     if (rules.length === 0 && parsed.values.length === 0) {
@@ -1123,6 +1171,32 @@ export function DlpView() {
     }
   };
 
+  const registerDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file || !canConfigure || saving || conflict || registering) return;
+    const request = ++registrationRequest.current;
+    const isCurrent = () => mounted.current && request === registrationRequest.current;
+    setRegistering(true);
+    setFingerprintError(null);
+    setRegistrationStatus('Calculando la huella del documento…');
+    try {
+      const hash = await fingerprintDocument(file);
+      if (!isCurrent()) return;
+      setFingerprintsText((previous) => {
+        if (parseFingerprints(previous).values.includes(hash)) return previous;
+        return [previous.trim(), hash].filter(Boolean).join('\n');
+      });
+      setRegistrationStatus('Huella calculada. Revisa el catálogo y guarda los cambios pendientes.');
+    } catch (error) {
+      if (!isCurrent()) return;
+      setRegistrationStatus(null);
+      setFingerprintError(error instanceof Error ? error.message : 'No se pudo calcular la huella.');
+    } finally {
+      if (isCurrent()) setRegistering(false);
+    }
+  };
+
   const importFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
@@ -1155,6 +1229,7 @@ export function DlpView() {
     <B89Page
       title="DLP de endpoints"
       icon={<FerrispectorMark size={30} />}
+      description="Protección de datos en Ferrispector: salud de los equipos, actividad detectada y política aplicada."
       actions={canConfigure
         ? wizard.step === 'closed' && <EuiButton fill iconType="plusInCircle" onClick={openWizard}>Conectar un equipo</EuiButton>
         : <EuiBadge color="hollow">Solo lectura</EuiBadge>}
@@ -1171,19 +1246,8 @@ export function DlpView() {
             policy={policy}
             endpointsError={endpointsError}
             stale={Boolean(endpointsError) && endpoints !== null}
+            onlineWindowSeconds={onlineWindowSeconds}
             onRetry={() => void loadEndpoints()}
-          />
-        )}
-
-        <FindingsLoader basePath={basePath} enrolledEndpoints={fimEndpoints} totalEndpointCount={fimEndpointCount} />
-
-        {rollout && policy && progress && rollout.revision === policy.revision && (
-          <RolloutNotice
-            revision={rollout.revision}
-            changes={rollout.changes}
-            applied={progress.applied}
-            total={progress.total}
-            onDismiss={() => setRollout(null)}
           />
         )}
 
@@ -1200,10 +1264,6 @@ export function DlpView() {
           />
         )}
 
-        {revokeStepUp && (
-          <StepUpNotice action="revocar un equipo" logoutHref={logoutHref} onDismiss={() => setRevokeStepUp(false)} />
-        )}
-
         {endpoints !== null && (
           <EndpointList
             endpoints={endpoints}
@@ -1213,6 +1273,22 @@ export function DlpView() {
             onConnect={wizard.step === 'closed' ? openWizard : undefined}
           />
         )}
+
+        {revokeStepUp && (
+          <StepUpNotice action="revocar un equipo" logoutHref={logoutHref} onDismiss={() => setRevokeStepUp(false)} />
+        )}
+
+        {rollout && policy && progress && rollout.revision === policy.revision && (
+          <RolloutNotice
+            revision={rollout.revision}
+            changes={rollout.changes}
+            applied={progress.applied}
+            total={progress.total}
+            onDismiss={() => setRollout(null)}
+          />
+        )}
+
+        <FindingsLoader basePath={basePath} enrolledEndpoints={fimEndpoints} totalEndpointCount={fimEndpointCount} />
 
         {loading && !policy ? (
           <EuiLoadingContent lines={4} />
@@ -1226,11 +1302,15 @@ export function DlpView() {
               onToggle={(id, on) => setRules((current) => (on ? [...current.filter((rule) => rule !== id), id] : current.filter((rule) => rule !== id)))}
               onFingerprintsChange={(text) => { setFingerprintsText(text); setFingerprintError(null); }}
               onImport={importFile}
+              onRegister={(event) => void registerDocument(event)}
+              registering={registering || saving || conflict}
+              registrationStatus={registrationStatus}
             />
             {canConfigure && (
               <SaveBar
                 diff={diff}
                 saving={saving}
+                registering={registering}
                 stepUp={saveStepUp}
                 conflict={conflict}
                 logoutHref={logoutHref}

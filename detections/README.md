@@ -33,9 +33,12 @@ de casos de uso sin romper despliegues.
 | snyk | vulnerabilities, **exposed-critical-exploit** | 101451–101458, **101730–101731** |
 | cloudflare | audit-and-waf, **waf-attack-surge** | 101501–101513, **101740** |
 | linux | **ssh-bruteforce-success**, **privileged-group-membership**, **persistence-fim** | **101750–101760** |
+| remittance | **rare-high-impact-api-endpoints** | **102030–102034** (pendiente de integrar la fuente) |
 | windows / ad / launch | outlook-child-process, privileged-groups-and-policy, kerberos-attacks, normalized-provider-pack | 101100, 101300–101307, 101201–101215 |
 
-En negrita, lo nuevo del programa (24 reglas). Todas las descripciones empiezan por `B89 <Fuente>:`.
+En negrita, lo nuevo del programa existente (24 reglas). Remittance añade cuatro reglas alertables y un selector
+de nivel 0; fuente pendiente, no se cuentan como desplegadas ni verificadas. Todas las descripciones empiezan por
+`B89 <Fuente>:`.
 
 ```bash
 python3 detections/tools/b89_detections.py lint

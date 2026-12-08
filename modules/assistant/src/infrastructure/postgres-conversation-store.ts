@@ -22,7 +22,9 @@ import {
   CONVERSATION_LIMITS,
   ConversationError,
   normalizeConversationTitle,
+  isFeedbackReason,
   withFeedback,
+  type FeedbackReason,
   type MessageFeedback,
   type ConversationCursor,
   type ConversationOwner,
@@ -35,6 +37,7 @@ import {
 } from '../conversations.js';
 import { ARTIFACT_FORMATS, type ArtifactFormat, type ArtifactRef } from '../artifacts.js';
 import type { Citation } from '../ports.js';
+import { readCaseDecision, type CaseDecisionV1 } from '../case-decision.js';
 import type { AssistantStep } from '../run.js';
 
 export class ConversationIntegrityError extends Error {
@@ -45,6 +48,8 @@ export class ConversationIntegrityError extends Error {
 }
 
 interface MessageJson {
+  readonly caseDecision?: CaseDecisionV1;
+  readonly governedScope?: string;
   readonly id: string;
   readonly role: 'user' | 'assistant';
   readonly text: string;
@@ -57,6 +62,8 @@ interface MessageJson {
 
 function toJson(message: StoredMessage): MessageJson {
   return {
+    ...(message.caseDecision ? {caseDecision:message.caseDecision} : {}),
+    ...(message.governedScope ? {governedScope:message.governedScope} : {}),
     id: message.id,
     role: message.role,
     text: message.text,
@@ -66,6 +73,7 @@ function toJson(message: StoredMessage): MessageJson {
     ...(message.artifacts ? { artifacts: message.artifacts } : {}),
     ...(message.tone ? { tone: message.tone } : {}),
     ...(message.feedback ? { feedback: message.feedback } : {}),
+    ...(message.feedbackReason ? { feedbackReason: message.feedbackReason } : {}),
   };
 }
 
@@ -146,6 +154,7 @@ function fromJson(value: unknown): StoredMessage {
   if (Number.isNaN(createdAt.getTime())) throw new ConversationIntegrityError();
   const steps = stepsOf(value['steps']);
   const citations = citationsOf(value['citations']);
+  const caseDecision = readCaseDecision(value['caseDecision'], new Set(citations?.map(c=>c.id)));
   const artifacts = artifactsOf(value['artifacts']);
   const tone = value['tone'] === 'error' || value['tone'] === 'notice' ? value['tone'] : undefined;
   const feedback =
@@ -157,9 +166,12 @@ function fromJson(value: unknown): StoredMessage {
     createdAt,
     ...(steps ? { steps } : {}),
     ...(citations ? { citations } : {}),
+    ...(caseDecision ? {caseDecision} : {}),
+    ...(typeof value['governedScope'] === 'string' ? {governedScope:value['governedScope']} : {}),
     ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
     ...(tone ? { tone } : {}),
     ...(feedback ? { feedback } : {}),
+    ...(feedback && isFeedbackReason(value['feedbackReason']) ? { feedbackReason: value['feedbackReason'] } : {}),
   };
 }
 
@@ -268,6 +280,7 @@ export class PostgresConversationStore implements ConversationStore {
         next.map(toJson),
         next.length,
         at,
+        row.messages,
       );
       if (written) return { ...toConversation(row), updatedAt: at, messages: next };
     }
@@ -284,13 +297,18 @@ export class PostgresConversationStore implements ConversationStore {
     id: string,
     messageId: string,
     feedback: MessageFeedback | null,
+    reason?: FeedbackReason,
+    at = new Date(),
   ): Promise<boolean> {
     if (!UUID.test(id)) return false;
     for (let attempt = 0; attempt < APPEND_ATTEMPTS; attempt += 1) {
       const row = await this.store.get(owner, id);
       if (!row) return false;
-      const next = withFeedback(messagesOf(row), messageId, feedback);
+      const messages = messagesOf(row);
+      const next = withFeedback(messages, messageId, feedback, reason);
       if (!next) return false;
+      const previous = messages.find((message) => message.id === messageId)!;
+      if ((previous.feedback ?? null) === feedback && previous.feedbackReason === reason) return true;
       // Mismo conteo y misma fecha: la valoración no reordena el historial.
       const written = await this.store.replaceMessages(
         owner,
@@ -299,6 +317,8 @@ export class PostgresConversationStore implements ConversationStore {
         next.map(toJson),
         next.length,
         row.updatedAt,
+        row.messages,
+        { messageId, rating: feedback, reason: reason ?? null, at },
       );
       if (written) return true;
     }

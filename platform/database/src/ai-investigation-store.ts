@@ -243,6 +243,20 @@ const json = (value: unknown): string | null =>
   value === null || value === undefined ? null : JSON.stringify(value);
 
 export class PrismaAiInvestigationStore {
+  public async recordInjection(review: { tenantId: string; alertId: string; revision: number; priority: string; at: Date }): Promise<void> {
+    await this.client.$executeRaw`
+      INSERT INTO assistant_injection_reviews (tenant_id, alert_id, revision, original_priority, observed_at)
+      VALUES (${review.tenantId}, ${review.alertId}, ${review.revision}, ${review.priority}, ${review.at})
+      ON CONFLICT (tenant_id, alert_id, revision) DO NOTHING`;
+  }
+
+  public async injectionAlerts(tenantId: string, ids: readonly string[]): Promise<readonly string[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.client.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT alert_id AS id FROM assistant_injection_reviews
+      WHERE tenant_id = ${tenantId} AND alert_id IN (${Prisma.join([...ids])})`;
+    return rows.map(row => row.id);
+  }
   public constructor(private readonly client: PrismaClient) {}
 
   /** Falla si la migración `ai_investigations` no está aplicada. */

@@ -65,7 +65,6 @@ def _cell_html(v, col) -> str:
         return f'<a href="{e(v)}">{e(col.label)}</a>'
     return ""
 
-
 def _table_html(sec: TableSection, spec: Spec, budget: list[int]) -> str:
     tz = spec.tz
     cols = sec.columns
@@ -208,7 +207,11 @@ def build_html(spec: Spec) -> str:
 
 
 def render_pdf(spec: Spec) -> tuple[bytes, int]:
-    doc = HTML(string=build_html(spec), url_fetcher=asset_fetcher).render()
+    from .product_out import product_html
+    from .spec import PRODUCT_KINDS
+
+    html = product_html(spec) if spec.kind in PRODUCT_KINDS else build_html(spec)
+    doc = HTML(string=html, url_fetcher=asset_fetcher).render()
     pages = len(doc.pages)
     return doc.write_pdf(), pages
 

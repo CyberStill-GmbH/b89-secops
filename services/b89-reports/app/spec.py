@@ -23,8 +23,9 @@ MAX_POINTS = 2_000
 MAX_TIMELINE = 2_000
 MAX_SOURCES = 50
 
-FORMATS = ("pdf", "xlsx", "csv")
-KINDS = ("alerts", "investigation", "incident", "custom")
+FORMATS = ("pdf", "xlsx", "csv", "html", "slides")
+PRODUCT_KINDS = ("daily", "weekly", "monthly", "hot", "ai_quality")
+KINDS = ("alerts", "investigation", "incident", "custom", *PRODUCT_KINDS)
 COLUMN_KINDS = ("text", "datetime", "priority", "number", "link")
 CHARTS = ("bar", "line", "donut")
 PRIORITIES = ("P1", "P2", "P3", "P4")
@@ -197,10 +198,14 @@ def validate(raw: Any) -> Spec:
         raise SpecError("version", "debe ser 1")
     fmt = d.get("format")
     if fmt not in FORMATS:
-        raise SpecError("format", "pdf | xlsx | csv")
+        raise SpecError("format", " | ".join(FORMATS))
     kind = d.get("kind")
     if kind not in KINDS:
-        raise SpecError("kind", "alerts | investigation | incident | custom")
+        raise SpecError("kind", " | ".join(KINDS))
+    if fmt == "slides" and kind != "monthly":
+        raise SpecError("format", "la presentación requiere el informe mensual")
+    if fmt == "html" and kind not in PRODUCT_KINDS:
+        raise SpecError("format", "el HTML requiere una proyección por audiencia")
     title = _str(d.get("title"), "title", maximum=160)
     subtitle = _str(d.get("subtitle"), "subtitle", maximum=240, required=False)
     generated_at = parse_iso(d.get("generatedAt"), "generatedAt")
@@ -320,9 +325,28 @@ def validate(raw: Any) -> Spec:
 
     spec = Spec(fmt, kind, title, subtitle, generated_at, generated_by, tz, classification,
                 period, kpis, sections, sources)
+    if kind in PRODUCT_KINDS:
+        _validate_projection(spec)
     if fmt == "csv" and spec.primary_table() is None:
         raise SpecError("sections", "el formato csv requiere al menos una tabla")
     return spec
+
+
+def _validate_projection(spec: Spec) -> None:
+    """El colector envía una sola proyección tabular, idéntica en todos los formatos."""
+    if not spec.period or spec.period[0] >= spec.period[1] or spec.period[1] > spec.generated_at:
+        raise SpecError("period", "se requiere una ventana cerrada al corte")
+    if spec.kpis:
+        raise SpecError("kpis", "las métricas pertenecen a las secciones")
+    if (len(spec.sections) < 2 or spec.sections[0].heading != "Conclusión e incertidumbre"
+            or spec.sections[-1].heading != "Glosario"):
+        raise SpecError("sections", "se requiere conclusión, incertidumbre y glosario")
+    if spec.kind == "monthly" and len(spec.sections) > 5:
+        raise SpecError("sections", "máximo cinco secciones para dirección")
+    for index, section in enumerate(spec.sections):
+        if (not isinstance(section, TableSection) or not section.heading or section.note
+                or [(c.key, c.kind) for c in section.columns] != [("metric", "text"), ("value", "text")]):
+            raise SpecError(f"sections[{index}]", "se requiere una tabla de indicadores y resultados")
 
 
 def _cell(v: Any, kind: str, path: str) -> Any:

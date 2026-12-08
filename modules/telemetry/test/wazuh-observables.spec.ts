@@ -53,7 +53,7 @@ function observablesOf(input: WazuhAlertInput) {
   };
 }
 
-describe('mapping 1.4.0 · extensión b89.observables', () => {
+describe('mapping 1.5.0 · extensión b89.observables', () => {
   it('Sysmon: proceso, padre, hash, destino y MITRE, con la línea redactada', () => {
     const { event, observables } = observablesOf(
       alert({
@@ -72,7 +72,7 @@ describe('mapping 1.4.0 · extensión b89.observables', () => {
         },
       }),
     );
-    expect(event.provenance.mappingVersion).toBe('1.4.0');
+    expect(event.provenance.mappingVersion).toBe('1.5.0');
     expect(observables).toMatchObject({
       v: 1,
       agentId: '017',

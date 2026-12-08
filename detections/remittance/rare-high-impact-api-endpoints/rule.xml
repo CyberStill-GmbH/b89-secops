@@ -1,0 +1,57 @@
+<!--
+  B89 SOC · remittance-api: llamadas a endpoints sensibles.
+  Evento canónico: b89.vendor=remittance, b89.event_type=http_route_completed,
+  remittance.endpoint_key de la allowlist versionada en docs/30-alertas-endpoints-criticos-remittance.md.
+  Sin `frequency`, `timeframe` ni `ignore`: cada registro genera su propia alerta.
+  Las ramas alertables son disjuntas para evitar más de una tarjeta por solicitud.
+  Rango reservado: 102030-102039; instalación diferida hasta cerrar los gates de fuente y baseline.
+-->
+<group name="b89_provider,remittance,b89_sensitive_operation,">
+  <rule id="102030" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="b89.vendor">^remittance$</field>
+    <field name="b89.event_type">^http_route_completed$</field>
+    <field name="b89.environment">^production$</field>
+    <field name="remittance.endpoint_key" type="pcre2">^(merchants\.create|merchants\.confirm|merchants\.wallet\.create|merchants\.wallet\.confirm|merchants\.credit_line\.update|merchants\.payout_provider\.create|backoffice\.payout_provider\.create|backoffice\.mtc_provider\.create|backoffice\.mtc_provider\.update|backoffice\.merchant_whitelist\.add|backoffice\.merchant_whitelist\.remove|backoffice\.payer_whitelist\.add|backoffice\.payer_whitelist\.remove|backoffice\.blocked_payer\.add)$</field>
+    <description>B89 Remittance: evento de ruta crítica de producción.</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Cada 401/403 de create o confirmation se pagina individualmente; no se infiere quién lo causó. -->
+  <rule id="102033" level="13">
+    <if_sid>102030</if_sid>
+    <field name="remittance.endpoint_key" type="pcre2">^merchants\.(create|confirm)$</field>
+    <field name="remittance.status_code" type="pcre2">^40[13]$</field>
+    <description>B89 Remittance: rechazo de autenticación en $(remittance.service) $(remittance.method) $(remittance.route), HTTP $(remittance.status_code); actor=$(remittance.actor_type)/$(remittance.backoffice_user_id), merchant=$(remittance.merchant_id)/$(remittance.merchant_code), api_key_id=$(remittance.api_key_id), IP=$(remittance.source_ip), UA=$(remittance.user_agent), UTC=$(b89.occurred_at_utc), Lima=$(b89.occurred_at_lima), request_id=$(remittance.request_id).</description>
+    <options>no_full_log</options>
+    <group>authentication_failed,b89_remittance_auth_rejection,</group>
+  </rule>
+
+  <!-- Cada 4xx de create o confirmation también alerta, incluso cuando no es 401/403. -->
+  <rule id="102032" level="12">
+    <if_sid>102030</if_sid>
+    <field name="remittance.endpoint_key" type="pcre2">^merchants\.(create|confirm)$</field>
+    <field name="remittance.status_code" type="pcre2">^4\d{2}$</field>
+    <field name="remittance.status_code" type="pcre2" negate="yes">^40[13]$</field>
+    <description>B89 Remittance: fallo en $(remittance.service) $(remittance.method) $(remittance.route), HTTP $(remittance.status_code); actor=$(remittance.actor_type)/$(remittance.backoffice_user_id), merchant=$(remittance.merchant_id)/$(remittance.merchant_code), api_key_id=$(remittance.api_key_id), IP=$(remittance.source_ip), UA=$(remittance.user_agent), UTC=$(b89.occurred_at_utc), Lima=$(b89.occurred_at_lima), request_id=$(remittance.request_id).</description>
+    <options>no_full_log</options>
+    <group>b89_remittance_failed_call,</group>
+  </rule>
+
+  <!-- Altas/confirmaciones en otros estados; mantiene separadas las ramas de fallo 4xx. -->
+  <rule id="102034" level="12">
+    <if_sid>102030</if_sid>
+    <field name="remittance.endpoint_key" type="pcre2">^merchants\.(create|confirm)$</field>
+    <field name="remittance.status_code" type="pcre2" negate="yes">^4\d{2}$</field>
+    <description>B89 Remittance: endpoint sensible $(remittance.service) $(remittance.method) $(remittance.route), HTTP $(remittance.status_code); actor=$(remittance.actor_type)/$(remittance.backoffice_user_id), merchant=$(remittance.merchant_id)/$(remittance.merchant_code), api_key_id=$(remittance.api_key_id), IP=$(remittance.source_ip), UA=$(remittance.user_agent), UTC=$(b89.occurred_at_utc), Lima=$(b89.occurred_at_lima), request_id=$(remittance.request_id).</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Todas las demás rutas y estados de la allowlist, sin solapar create/confirmation. -->
+  <rule id="102031" level="12">
+    <if_sid>102030</if_sid>
+    <field name="remittance.endpoint_key" type="pcre2" negate="yes">^merchants\.(create|confirm)$</field>
+    <description>B89 Remittance: endpoint sensible $(remittance.service) $(remittance.method) $(remittance.route), HTTP $(remittance.status_code); actor=$(remittance.actor_type)/$(remittance.backoffice_user_id), merchant=$(remittance.merchant_id)/$(remittance.merchant_code), api_key_id=$(remittance.api_key_id), IP=$(remittance.source_ip), UA=$(remittance.user_agent), UTC=$(b89.occurred_at_utc), Lima=$(b89.occurred_at_lima), request_id=$(remittance.request_id).</description>
+    <options>no_full_log</options>
+  </rule>
+</group>

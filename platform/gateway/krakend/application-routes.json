@@ -173,6 +173,15 @@
       "owner": "application-platform"
     },
     {
+      "path": "/api/alerts/{id}/group/close",
+      "method": "POST",
+      "upstream": "/api/alerts/{id}/group/close",
+      "query_parameters": [],
+      "auth": "api-session",
+      "encoding": "no-op",
+      "owner": "application-platform"
+    },
+    {
       "path": "/api/learning/readiness",
       "method": "GET",
       "upstream": "/api/learning/readiness",

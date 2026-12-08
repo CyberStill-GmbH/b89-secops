@@ -48,6 +48,9 @@ nodo), [AGENTS.md](../infra/aws-poweruser/AGENTS.md) (enrolar agentes), [infra/l
 
 ## Ingeniería de detección y Blue Team
 
+- [31 · RabbitDLP y prevención de transferencias](31-rabbitdlp-plan-prevencion.md) · brechas, sesiones de implementación y criterios de aceptación por canal.
+- [30 · Alertas de rutas críticas de remittance-api](30-alertas-endpoints-criticos-remittance.md): contrato de eventos, detecciones B89, baseline AWS de 30 días y gates de activación.
+
 - [Ciclo de vida, ramas/PR y estándar de metadatos](detection-engineering/01-ciclo-de-vida.md) · contenido en [`detections/`](../detections/README.md)
 - [Cobertura MITRE ATT&CK y brechas](detection-engineering/02-cobertura-mitre.md) · [informe generado](../detections/reports/mitre-coverage.md)
 - [Modelo operativo: turnos, SLA P1–P4, escalamiento y métricas](detection-engineering/03-modelo-operativo.md)

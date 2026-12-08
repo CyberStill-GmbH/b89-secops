@@ -1,0 +1,46 @@
+# B89 SOC · alertas operativas para rutas de alto impacto de remittance-api.
+id: B89-DET-REM-001
+title: Llamada a endpoint crítico de remittance-api
+source: remittance
+use_case: rare-high-impact-api-endpoints
+status: pending-provider-evidence
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-04'
+updated: '2026-12-04'
+hypothesis: Cada invocación de una ruta de remesas que crea cuentas, cambia exposición financiera, enruta pagos o modifica listas de cumplimiento debe generar una alerta humana individual, incluidos sus rechazos.
+data_sources:
+- Eventos JSON estructurados de remittance-api (Moleculer) y, para respuestas generadas antes de la aplicación, logs de ALB/WAF en AWS; las fuentes no están conectadas en este repositorio.
+rules:
+  file: detections/remittance/rare-high-impact-api-endpoints/rule.xml
+  ids:
+  - 102030
+  - 102031
+  - 102032
+  - 102033
+  - 102034
+  installed_as: etc/rules/b89_soc_remittance_rare_high_impact_api_endpoints.xml
+mitre: []
+severity:
+  levels: '12-13'
+  priority_hint: P1 operativo por llamada
+  rationale: Las reglas 102031–102034 se priorizan como P1 y no se suprimen por mantenimiento o reglas benignas. SOAR crea un intento por llamada y destinatario SOC; la bandeja separa cada destinatario y limita su acuse a la sesión correspondiente. La entrega externa real sigue pendiente de conectar y validar la fuente/canal.
+false_positives:
+- Onboarding legítimo de un comercio o su billetera.
+- Cambio aprobado de proveedor, línea de crédito o lista de control.
+tuning:
+- No deduplicar ni silenciar llamadas: el requisito es una alerta por evento.
+- No habilitar hasta que el responsable del producto confirme rareza con el baseline por ruta de 30 días y esté listo el canal P1.
+- Los rechazos 4xx de create/confirmation se conservan individualmente; cualquier regla agregada de repetición requiere volumen medido y un umbral aprobado.
+tests:
+  runner: live
+  live:
+    status: blocked
+    reason: No hay logs de remittance-api ni acceso a su cuenta AWS en este workspace; completar la validación descrita en docs/detection-engineering/runbooks/remittance-api-endpoints-criticos.md.
+runbook: docs/detection-engineering/runbooks/remittance-api-endpoints-criticos.md
+depends_on:
+- Emisor remittance-api que cumple el contrato JSON y captura respuestas de aplicación y de rechazo del borde.
+- Baseline real de ALB/CloudWatch de 30 días, revisado por el responsable de remittance.
+- Ruta de entrega probada a Wazuh/B89 y canal humano P1 confirmado.

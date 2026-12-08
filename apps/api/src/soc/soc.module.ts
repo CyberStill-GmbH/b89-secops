@@ -18,6 +18,7 @@ import { AuthController } from './auth.controller.js';
 import { AssistantController } from '../assistant/assistant.controller.js';
 import { AssistantMcpController } from '../assistant/mcp.controller.js';
 import { AiInvestigationsController } from '../assistant/ai-investigations.controller.js';
+import { CaseFieldsController } from '../assistant/case-fields.controller.js';
 import { CorrelatorController } from './correlator.controller.js';
 import { LearningController } from './learning.controller.js';
 import { RiskController } from './risk.controller.js';
@@ -56,6 +57,7 @@ export class SocModule {
         AssistantController,
         AssistantMcpController,
         AiInvestigationsController,
+        CaseFieldsController,
         CorrelatorController,
         LearningController,
         RiskController,

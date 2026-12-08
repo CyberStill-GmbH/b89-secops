@@ -872,7 +872,7 @@ describe('C-19/C-20 · auditoría y notificación sobre HTTP', () => {
     const lead = await signIn('lider@b89.example');
     const response = await server().inject({
       method: 'GET',
-      url: '/api/audit/events?from=2026-10-01T00:00:00.000Z&to=2026-12-01T00:00:00.000Z',
+      url: `/api/audit/events?from=2026-10-01T00:00:00.000Z&to=${new Date(Date.now() + 86_400_000).toISOString()}`,
       headers: { cookie: lead.cookie },
       remoteAddress: OFFICE_IP,
     });
@@ -889,7 +889,7 @@ describe('C-19/C-20 · auditoría y notificación sobre HTTP', () => {
     const auditor = await signIn('auditor@b89.example');
     const events = await server().inject({
       method: 'GET',
-      url: '/api/audit/events?from=2026-10-01T00:00:00.000Z&to=2026-12-01T00:00:00.000Z',
+      url: `/api/audit/events?from=2026-10-01T00:00:00.000Z&to=${new Date(Date.now() + 86_400_000).toISOString()}`,
       headers: { cookie: auditor.cookie },
       remoteAddress: OFFICE_IP,
     });
@@ -908,7 +908,7 @@ describe('C-19/C-20 · auditoría y notificación sobre HTTP', () => {
     const analyst = await signIn('analista@b89.example');
     const response = await server().inject({
       method: 'GET',
-      url: '/api/audit/events?from=2026-10-01T00:00:00.000Z&to=2026-12-01T00:00:00.000Z',
+      url: `/api/audit/events?from=2026-10-01T00:00:00.000Z&to=${new Date(Date.now() + 86_400_000).toISOString()}`,
       headers: { cookie: analyst.cookie },
       remoteAddress: OFFICE_IP,
     });

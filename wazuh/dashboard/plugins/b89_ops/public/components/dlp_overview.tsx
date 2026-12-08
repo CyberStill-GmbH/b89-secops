@@ -29,14 +29,21 @@ export function dlpOverviewModel(
   const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
   const parts: string[] = [];
   if (fleet.total === 0) parts.push('Ningún equipo conectado todavía');
-  else if (fleet.attention > 0) parts.push(fleet.headline);
-  else parts.push(`${fleet.counts.ok + fleet.counts.updating} de ${fleet.total} ${fleet.total === 1 ? 'equipo protegido' : 'equipos protegidos'}`);
+  else if (fleet.attention > 0) {
+    if (fleet.counts.offline) parts.push(`${fleet.counts.offline} sin latido reciente`);
+    if (fleet.counts.never) parts.push(`${fleet.counts.never} sin primer latido`);
+    if (fleet.counts.reinstall) {
+      parts.push(`${fleet.counts.reinstall} ${fleet.counts.reinstall === 1 ? 'requiere' : 'requieren'} reinscripción`);
+    }
+  } else {
+    parts.push(`${fleet.counts.ok + fleet.counts.updating} de ${fleet.total} ${fleet.total === 1 ? 'equipo protegido' : 'equipos protegidos'}`);
+  }
   let found = 0;
   if (findings && findings.readable === 'ok') {
     found = findings.total;
     parts.push(found === 0 ? 'sin hallazgos en 24 h' : `${found} ${found === 1 ? 'hallazgo' : 'hallazgos'} en 24 h`);
     if (issueHostCount) {
-      parts.push(`${issueHostCount} con fallas del agente`);
+      parts.push(`${issueHostCount} ${issueHostCount === 1 ? 'equipo con eventos' : 'equipos con eventos'} de salud en 24 h`);
     }
     if (findings.fim.total > 0) {
       parts.push(`${findings.fim.total} cambios FIM`);
