@@ -36,10 +36,10 @@ export function dlpOverviewModel(
     found = findings.total;
     parts.push(found === 0 ? 'sin hallazgos en 24 h' : `${found} ${found === 1 ? 'hallazgo' : 'hallazgos'} en 24 h`);
     if (issueHostCount) {
-      parts.push(`${issueHostCount} con fallas del agente`);
+      parts.push(`${issueHostCount} ${issueHostCount === 1 ? 'equipo' : 'equipos'} con fallas del agente`);
     }
     if (findings.fim.total > 0) {
-      parts.push(`${findings.fim.total} cambios FIM`);
+      parts.push(`${findings.fim.total} ${findings.fim.total === 1 ? 'cambio FIM' : 'cambios FIM'}`);
     }
   }
   const warn = fleet.attention > 0 || found > 0 || issueHostCount > 0;

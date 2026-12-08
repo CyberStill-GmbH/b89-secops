@@ -129,8 +129,16 @@ export async function cancelDlpEnrollmentToken(api: B89ApiClient, id: string): P
   await api.post(`/dlp/enrollment-tokens/${encodeURIComponent(id)}/cancel`, {});
 }
 
-export async function revokeDlpEndpoint(api: B89ApiClient, id: string): Promise<void> {
-  await api.post(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, {});
+/**
+ * `confirmHostname` es el nombre que la persona escribió en la confirmación; la API lo compara con
+ * el del equipo y rechaza la revocación si no coincide (p. ej., la fila cambió mientras escribía).
+ */
+export async function revokeDlpEndpoint(
+  api: B89ApiClient,
+  id: string,
+  confirmHostname: string,
+): Promise<void> {
+  await api.post(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, { confirmHostname });
 }
 
 /**

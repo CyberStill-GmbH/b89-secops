@@ -85,6 +85,31 @@ describe('conexión de equipos DLP', () => {
     expect(await failure(() => controller.cancelEnrollmentToken(console(), issued.id))).toBeGreaterThanOrEqual(400);
   });
 
+  it('revocar con confirmación exige el nombre exacto del equipo; sin él sigue funcionando', async () => {
+    const { controller, auditActions } = harness();
+    const first = await controller.createEnrollmentToken(console());
+    const { endpointCredential } = await controller.enrollAgent(agent(first.token), { hostname: 'PC-FINANZAS-01', agentId: 'a1' });
+
+    // Otro nombre, otra capitalización o un valor que no es un nombre de equipo: 422 y no se revoca.
+    expect(await failure(() => controller.revokeEndpoint(console(), first.id, { confirmHostname: 'PC-FINANZAS-02' }))).toBe(422);
+    expect(await failure(() => controller.revokeEndpoint(console(), first.id, { confirmHostname: 'pc-finanzas-01' }))).toBe(422);
+    expect(await failure(() => controller.revokeEndpoint(console(), first.id, { confirmHostname: 42 }))).toBe(422);
+    expect(await failure(() => controller.revokeEndpoint(console(), first.id, { confirmHostname: '' }))).toBe(422);
+    expect((await controller.listEndpoints(console())).items[0]!.status).not.toBe('revoked');
+    expect(await controller.getAgentPolicy(agent(endpointCredential))).toBeTruthy();
+    expect(auditActions).not.toContain('dlp.endpoint.revoked');
+
+    expect(await controller.revokeEndpoint(console(), first.id, { confirmHostname: 'PC-FINANZAS-01' })).toMatchObject({ revoked: true });
+    expect(await failure(() => controller.getAgentPolicy(agent(endpointCredential)))).toBeGreaterThanOrEqual(400);
+    // Revocar dos veces no se confirma como éxito.
+    expect(await failure(() => controller.revokeEndpoint(console(), first.id, { confirmHostname: 'PC-FINANZAS-01' }))).toBeGreaterThanOrEqual(400);
+
+    // Compatibilidad: un cliente anterior que no envía el nombre todavía puede revocar.
+    const second = await controller.createEnrollmentToken(console());
+    await controller.enrollAgent(agent(second.token), { hostname: 'PC-2', agentId: 'a2' });
+    expect(await controller.revokeEndpoint(console(), second.id, {})).toMatchObject({ revoked: true });
+  });
+
   const USB_DISABLED = { status: 'disabled', code: 'POLICY_DISABLED' } as const;
 
   it('distribuye la regla de ocho dígitos como extensión y solo confirma su acuse si se aplicó', async () => {

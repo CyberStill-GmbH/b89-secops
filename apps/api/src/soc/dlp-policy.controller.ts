@@ -701,10 +701,32 @@ export class DlpPolicyController {
     return { correlationId, id, cancelled: true };
   }
 
+  /**
+   * Revokes an endpoint credential. `confirmHostname` (optional) is the hostname the admin typed in
+   * the console's confirmation dialog: when present it must equal the stored hostname exactly, so a
+   * stale row or a mistyped id cannot revoke a different machine. It stays optional so an older
+   * dashboard plugin (deployed separately from the API) and scripted callers keep working during a
+   * rolling upgrade; the audit records whether the hostname was confirmed.
+   */
   @Post('endpoints/:id/revoke')
-  public async revokeEndpoint(@Req() request: IncomingRequest, @Param('id') id: string) {
+  public async revokeEndpoint(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body?: unknown,
+  ) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
     if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const confirmHostname = isRecord(body) ? body['confirmHostname'] : undefined;
+    if (confirmHostname !== undefined) {
+      if (typeof confirmHostname !== 'string' || !MAX_HOSTNAME.test(confirmHostname)) {
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
+      }
+      const row = await this.store(correlationId).enrollment({ tenantId: actor.tenantId, id });
+      if (!row || !row.enrolledAt || row.revokedAt) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+      if (row.hostname !== confirmHostname) {
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
+      }
+    }
     const revoked = await this.store(correlationId).revokeEndpoint({
       tenantId: actor.tenantId,
       id,
@@ -716,7 +738,7 @@ export class DlpPolicyController {
       correlationId,
       'dlp.endpoint.revoked',
       { type: 'dlp_endpoint', id },
-      {},
+      { hostnameConfirmed: confirmHostname !== undefined },
     );
     return { correlationId, id, revoked: true };
   }

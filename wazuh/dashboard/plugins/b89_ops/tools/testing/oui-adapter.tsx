@@ -145,3 +145,16 @@ export function EuiBasicTable<T extends Record<string, unknown>>(
     React.createElement('tbody', null, ...rows),
   );
 }
+
+// Modal: el foco atrapado y Escape son de EUI; aquí basta el marcado (rol, rótulo y contenido).
+export function EuiModal(props: Props) {
+  return React.createElement(
+    'div',
+    { ...domProps(props), role: 'dialog', 'aria-modal': 'true' },
+    props.children,
+  );
+}
+export const EuiModalHeader = container('div');
+export const EuiModalHeaderTitle = container('div');
+export const EuiModalBody = container('div');
+export const EuiModalFooter = container('div');
