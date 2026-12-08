@@ -15,7 +15,7 @@ import {
   PROMOTION_CONTEXT_REASONS,
   type PrioritizationContext,
 } from '../src/prioritization.js';
-import { withSeverity } from './support/events.js';
+import { securityEvent, withSeverity } from './support/events.js';
 
 const NOW = new Date('2026-10-07T15:31:00.000Z');
 
@@ -260,5 +260,62 @@ describe('C-16 · promoción 1.2.0: media o menor solo con contexto', () => {
     expect(isPromotable('medium', evaluation)).toBe(false);
     expect(isPromotable('high', prioritize(withSeverity('high'), NO_CONTEXT))).toBe(true);
     expect(PROMOTION_CONTEXT_REASONS.has('REPEATED_ACTIVITY')).toBe(false);
+  });
+});
+
+describe('C-16 · promoción 1.3.0: hallazgos DLP de endpoint', () => {
+  const NO_CONTEXT: PrioritizationContext = {
+    privilegedIdentities: new Set(),
+    criticalAssets: new Set(),
+  };
+  const dlpEvent = (ruleId: string, severity: 'medium' | 'high') => {
+    const base = withSeverity(severity);
+    return securityEvent({
+      severity: base.severity,
+      category: ['file', 'host'],
+      entities: {
+        identities: [],
+        resources: [{ kind: 'host', id: 'agent-007', name: 'ADRIAN', type: 'endpoint' }],
+      },
+      detection: {
+        rule: {
+          id: ruleId,
+          name: 'B89 DLP',
+          version: '1',
+          provider: 'wazuh',
+          groups: ['b89_dlp', 'b89_endpoint'],
+        },
+      },
+    });
+  };
+
+  it.each([
+    ['101110', 'medium', 'P3'],
+    ['101111', 'high', 'P2'],
+    ['101112', 'high', 'P2'],
+  ] as const)('la regla %s (%s) abre alerta %s sin otro contexto', (ruleId, severity, priority) => {
+    const decision = decidePromotion(dlpEvent(ruleId, severity), NO_CONTEXT, undefined, NOW);
+
+    expect(decision.evaluation.reasons.map((r) => r.code)).toContain('DATA_EXPOSURE');
+    expect(decision.outcome).toBe('promoted');
+    expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe(priority);
+  });
+
+  it('la salud del agente DLP no se trata como exposición de datos', () => {
+    const decision = decidePromotion(dlpEvent('101122', 'medium'), NO_CONTEXT, undefined, NOW);
+
+    expect(decision.evaluation.reasons.map((r) => r.code)).not.toContain('DATA_EXPOSURE');
+    expect(decision.outcome).toBe('not_promoted');
+  });
+
+  it('una regla benigna acordada sigue suprimiendo el hallazgo', () => {
+    const decision = decidePromotion(
+      dlpEvent('101110', 'medium'),
+      { ...NO_CONTEXT, knownBenignRuleIds: new Set(['101110']) },
+      undefined,
+      NOW,
+    );
+
+    expect(decision).toMatchObject({ outcome: 'not_promoted', reasonCode: 'SUPPRESSED' });
   });
 });

@@ -89,6 +89,7 @@ export const EVIDENCE_LIMITS = Object.freeze({
 /** Proveedores que pueden originar una alerta; los no medidos se nombran como vacío. */
 const PROVIDER_LABEL: Readonly<Record<string, string>> = {
   wazuh: 'Wazuh',
+  dlp: 'DLP de endpoints (RabbitDLP)',
   m365: 'Microsoft 365 / Entra / SharePoint',
   aws: 'AWS',
   cloudflare: 'Cloudflare',
@@ -887,7 +888,8 @@ export class RuntimeEvidenceReader implements EvidenceReader {
     }
 
     // Fuentes involucradas sin medición de salud propia.
-    const measured = new Set(['wazuh']);
+    // DLP de endpoints llega por Wazuh: comparte su medición de salud.
+    const measured = new Set(['wazuh', 'dlp']);
     const unmeasured = [
       ...new Set(alerts.map((alert) => providerOf(alert.title)).filter((id) => !measured.has(id))),
     ].map((id) => PROVIDER_LABEL[id] ?? id);

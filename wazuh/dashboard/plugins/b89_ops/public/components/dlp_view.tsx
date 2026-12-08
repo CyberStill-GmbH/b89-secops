@@ -26,7 +26,7 @@ import {
   EuiTextArea,
   EuiToolTip,
 } from '@elastic/eui';
-import { LOGOUT_PATH } from '../../common';
+import { ALERTS_PATH, LOGOUT_PATH } from '../../common';
 import { B89ApiError } from '../api/client';
 import type {
   DlpEndpoint,
@@ -1139,6 +1139,11 @@ const FIM_CHANGE_LABEL: Readonly<Record<string, string>> = {
   '554': 'Agregado',
 };
 
+/** Cola de alertas del SOC filtrada por los títulos de las reglas DLP («B89 DLP: …»). */
+export function dlpAlertsHref(basePath: string): string {
+  return `${basePath}${ALERTS_PATH}?${new URLSearchParams({ q: 'B89 DLP' }).toString()}`;
+}
+
 /** Enlace a Discover con una consulta KQL y el periodo elegido. */
 function discoverHref(basePath: string, range: DlpWindow, query: string): string {
   const kql = query.replace(/'/gu, "!'");
@@ -1227,7 +1232,14 @@ export function FindingsPanel({
                 <h3 id="b89-dlp-rules-live">Reglas establecidas</h3>
                 <p>Conteos por periodo · nivel SIEM Wazuh, separado de la prioridad SOC B89.</p>
               </div>
+              <a href={dlpAlertsHref(basePath)}>
+                Ver alertas DLP en la cola del SOC
+              </a>
             </div>
+            <p className="b89Muted">
+              Cada hallazgo abre una alerta: dato sensible como P3, credencial o copia exacta de un
+              documento protegido como P2. El Analista IA y Bunny las investigan desde la cola.
+            </p>
             <ul className="b89Dlp__ruleMonitorGrid">
               {SOC_RULES.map((rule) => {
                 const count = rule.source === 'finding'
