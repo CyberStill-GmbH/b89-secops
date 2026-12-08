@@ -294,6 +294,25 @@ describe('WazuhSecurityEventProvider', () => {
     expect(retryClient.search).toHaveBeenCalledTimes(2);
   });
 
+  // El API firma los cursores con una clave efímera por proceso: tras un reinicio, un
+  // checkpoint guardado llega como inválido (no caducado). La pasada de ingesta lo descarta.
+  it('rejects a cursor signed by another process as invalid, not expired', async () => {
+    const first = await instance.readPage(QUERY);
+    const restarted = new WazuhSecurityEventProvider({
+      sourceId: 'lab',
+      allowedDatasets: ['wazuh-alerts'],
+      maximumPageSize: 10,
+      maximumResponseBytes: 1_000_000,
+      retryLimit: 0,
+      cursorSecret: `${SECRET}-restarted`,
+      client,
+      now: () => Date.parse('2026-09-25T02:00:00.000Z'),
+    });
+    await expect(restarted.readPage({ ...QUERY, cursor: first.nextCursor! })).rejects.toMatchObject(
+      { code: 'PROVIDER_CURSOR_INVALID', retryable: false },
+    );
+  });
+
   it('rejects altered cursors without making a request', async () => {
     const first = await instance.readPage(QUERY);
     const cursor = `${first.nextCursor}x`;
