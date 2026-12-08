@@ -45,7 +45,9 @@ SetupIconFile=branding\rabbitdlp.ico
 UninstallDisplayName=RabbitDLP
 UninstallDisplayIcon={app}\rabbitdlp.ico
 UninstallLogging=yes
-Compression=lzma2/ultra64
+; ultra64 needs about 1 GB for the match finder and ISCC (32-bit, under Wine in the API image)
+; aborts with «Out of memory». max keeps the installer within a few percent of the size.
+Compression=lzma2/max
 SolidCompression=yes
 OutputDir={#OutputDirectory}
 OutputBaseFilename=RabbitDLP-Setup-Windows-{#Architecture}-{#AppVersion}

@@ -286,6 +286,11 @@ class DiagnosticTests(unittest.TestCase):
         setup = (self.ferrispector / "rabbitdlp-setup.iss").read_text(encoding="utf-8")
         self.assertRegex(setup, r'Diagnosticar RabbitDLP.*diagnose-windows-endpoint\.ps1"" -Gui')
 
+    def test_windows_installer_compression_fits_iscc_under_wine(self):
+        # Regresión: lzma2/ultra64 abortaba la imagen del API con «Out of memory» en ISCC.
+        setup = (self.ferrispector / "rabbitdlp-setup.iss").read_text(encoding="utf-8")
+        self.assertRegex(setup, r"(?m)^Compression=lzma2/max\s*$")
+
     def test_windows_installer_checks_the_agent_before_starting_the_task(self):
         # Regresión: la tarea terminaba y el instalador solo decía «task result 0».
         script = (self.ferrispector / "install-windows-endpoint.ps1").read_text(encoding="utf-8-sig")
