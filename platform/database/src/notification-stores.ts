@@ -82,6 +82,13 @@ export class PrismaNotificationAttemptStore {
     return row ?? undefined;
   }
 
+  public byMessage(tenantId: string, messageId: string): Promise<NotificationAttemptRow[]> {
+    return this.client.notificationAttempt.findMany({
+      where: { tenantId, messageId },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
   /** Conteo por estado en la ventana `[since, ahora]`, agregado en la base. */
   public async countByStatusSince(
     tenantId: string,
@@ -670,7 +677,11 @@ export class PrismaNotificationChannelStore {
     expectedRevision?: number,
   ): Promise<boolean> {
     const changed = await this.client.notificationChannel.updateMany({
-      where: { tenantId, channelId, ...(expectedRevision === undefined ? {} : { revision: expectedRevision }) },
+      where: {
+        tenantId,
+        channelId,
+        ...(expectedRevision === undefined ? {} : { revision: expectedRevision }),
+      },
       data: {
         lastSuccessAt: health.lastSuccessAt,
         lastFailureAt: health.lastFailureAt,

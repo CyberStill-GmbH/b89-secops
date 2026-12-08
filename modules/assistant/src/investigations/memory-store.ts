@@ -26,6 +26,7 @@ import {
   type InvestigationPage,
   type InvestigationRetryRelease,
   type InvestigationStore,
+  type InjectionReview,
   type InvocationReservation,
   type InvocationReservationRequest,
   type InvocationSettlement,
@@ -54,6 +55,19 @@ export function clampPageSize(pageSize: number | undefined): number {
 }
 
 export class InMemoryInvestigationStore implements InvestigationStore {
+  private readonly injectionReviews = new Map<string, InjectionReview>();
+
+  public async recordInjection(review: InjectionReview): Promise<void> {
+    const key = JSON.stringify([review.tenantId, review.alertId, review.revision]);
+    if (!this.injectionReviews.has(key)) this.injectionReviews.set(key, { ...review });
+  }
+
+  public async injectionAlerts(tenantId: string, alertIds: readonly string[]): Promise<readonly string[]> {
+    const requested = new Set(alertIds);
+    const matches = [...this.injectionReviews.values()].filter(row =>
+      row.tenantId === tenantId && requested.has(row.alertId));
+    return [...new Set(matches.map(row => row.alertId))];
+  }
   private readonly jobs = new Map<string, InvestigationJob>();
   private readonly eventLog = new Map<string, InvestigationEvent[]>();
   private readonly ledger = new Map<string, InvestigationInvocation>();

@@ -1,5 +1,5 @@
 /**
- * Aprendizaje SOC · etapa D — patrones de FP con aprobación A / A+B y compuertas de preparación.
+ * Aprendizaje SOC · etapa D — patrones de FP con aprobación doble y compuertas de preparación.
  *
  * Lo que se fija aquí: la etapa D nunca activa un patrón por sí misma. Un patrón aprobado solo
  * pasa a `active` cuando todas las precondiciones verificables en ejecución se cumplen, y vuelve
@@ -150,18 +150,18 @@ describe('etapa D · elegibilidad', () => {
   });
 });
 
-describe('etapa D · aprobación A / A+B y separación de funciones', () => {
-  it('P4 con acción demote: basta una firma (A)', () => {
+describe('etapa D · aprobación A+B y separación de funciones', () => {
+  it('P4 con acción demote también requiere dos firmas humanas', () => {
     const p = pattern({ maxAction: 'demote' });
-    expect(requiresSecondApprover(p)).toBe(false);
+    expect(requiresSecondApprover(p)).toBe(true);
     expect(checkApproval(p, 'lead-a', APPROVERS, null)).toEqual({
       ok: true,
       stage: 'first',
-      next: 'approved',
+      next: 'pending_second_approval',
     });
   });
 
-  it('primera activación de autocierre o prioridad P1–P3: exige segunda firma (A+B)', () => {
+  it('autocierre o prioridad P1–P3: la primera firma deja pendiente la segunda', () => {
     expect(requiresSecondApprover(pattern())).toBe(true);
     expect(requiresSecondApprover(pattern({ maxAction: 'demote', priorityCeiling: 'P3' }))).toBe(
       true,
@@ -459,10 +459,12 @@ describe('etapa D · ciclo completo en memoria', () => {
       'approved>active',
       'active>paused',
     ]);
-    expect(soc.approvalRows.map((row) => [row.stage, row.approverId])).toEqual([
-      ['first', 'lead-a'],
-      ['second', 'lead-b'],
-    ]);
+    expect(soc.approvalRows.map((row) => [row.stage, row.approverId, row.patternRevision])).toEqual(
+      [
+        ['first', 'lead-a', 1],
+        ['second', 'lead-b', 1],
+      ],
+    );
   });
 
   it('los cierres de IA o de scripts no proponen patrones', async () => {

@@ -27,6 +27,8 @@
  *   contenido, no ruido del SIEM. Suma `DATA_EXPOSURE` (+15), que cuenta como contexto de
  *   promoción: un dato sensible (medio) abre P3 y una credencial o copia exacta (alta) abre P2,
  *   que recibe análisis con modelo y aviso inmediato. La salud del agente no cambia.
+ * - 1.4.0 (2026-12-08): operaciones críticas de remittance (reglas 102071–102074) son P1 y no se silencian
+ *   por ventanas de mantenimiento o reglas benignas: cada llamada exige atención humana.
  */
 
 import type { SecurityEvent } from '@b89/contracts';
@@ -34,7 +36,7 @@ import type { SecurityEvent } from '@b89/contracts';
 import type { CorrelationSignal } from './correlation.js';
 
 export const PRIORITIZATION_RULESET_ID = 'b89.detection.prioritization' as const;
-export const PRIORITIZATION_RULESET_VERSION = '1.3.0' as const;
+export const PRIORITIZATION_RULESET_VERSION = '1.4.0' as const;
 
 export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type Priority = (typeof PRIORITIES)[number];
@@ -50,6 +52,7 @@ export const REASON_CODES = [
   'ATTACK_CHAIN',
   'DATA_EXPOSURE',
   'EXTERNAL_EXPOSURE',
+  'HIGH_IMPACT_API_OPERATION',
   'MAINTENANCE_WINDOW',
   'KNOWN_BENIGN',
   'INFORMATIONAL_ONLY',
@@ -135,7 +138,7 @@ export const PROMOTION_CONTEXT_REASONS: ReadonlySet<ReasonCode> = new Set<Reason
 ]);
 
 /**
- * Reglas Wazuh de hallazgos DLP de endpoint (Ferrispector, `detections/dlp/ferrispector-findings`).
+ * Reglas de hallazgos DLP de endpoint (Ferrispector, `detections/dlp/ferrispector-findings`).
  * Solo hallazgos de contenido: las reglas de salud del agente (101113 en adelante) siguen el camino
  * normal y necesitan su propio contexto para abrir alerta.
  */
@@ -160,6 +163,7 @@ export function isPromotable(
 }
 
 const REPEAT_THRESHOLD = 5;
+const PER_CALL_HIGH_IMPACT_RULE_IDS = new Set(['102071', '102072', '102073', '102074']);
 /** Alertas distintas sobre la misma entidad que justifican subir la atención. */
 const CORRELATION_THRESHOLD = 3;
 
@@ -203,11 +207,21 @@ export function prioritize(
 ): PrioritizationOutcome {
   const reasons: Reason[] = [];
   const base = BASE_SCORE[event.severity.normalized];
+  const ruleId = event.detection?.rule?.id;
+  const perCallHighImpact = ruleId !== undefined && PER_CALL_HIGH_IMPACT_RULE_IDS.has(ruleId);
   reasons.push({
     code: 'BASE_SEVERITY',
     delta: base,
     detail: `Severidad normalizada ${event.severity.normalized} (origen ${event.severity.originalLabel}).`,
   });
+  if (perCallHighImpact) {
+    reasons.push({
+      code: 'HIGH_IMPACT_API_OPERATION',
+      // El score se limita a 100; este ajuste lleva cualquier severidad normalizada a P1.
+      delta: 100,
+      detail: `La regla ${ruleId} identifica una llamada a un endpoint crítico de remittance que requiere revisión individual.`,
+    });
+  }
 
   const identities = identityKeys(event);
   const resources = resourceKeys(event);
@@ -283,7 +297,6 @@ export function prioritize(
     });
   }
 
-  const ruleId = event.detection?.rule?.id;
   if (ruleId && DLP_FINDING_RULE_IDS.has(ruleId)) {
     reasons.push({
       code: 'DATA_EXPOSURE',
@@ -294,8 +307,9 @@ export function prioritize(
 
   let suppressed = false;
   // Ni una regla benigna ni una ventana de mantenimiento silencian una cuenta break-glass
-  // ni una cadena de compromiso: son justamente lo que un atacante haría coincidir.
-  const suppressible = !breakGlass && !correlation?.chain;
+  // ni una cadena de compromiso: son justamente lo que un atacante haría coincidir. Las
+  // operaciones de remittance también son no suprimibles por requisito de una alerta por llamada.
+  const suppressible = !breakGlass && !correlation?.chain && !perCallHighImpact;
   if (suppressible && ruleId && context.knownBenignRuleIds?.has(ruleId)) {
     suppressed = true;
     reasons.push({

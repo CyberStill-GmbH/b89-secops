@@ -13,6 +13,7 @@ Discover sobre `wazuh-alerts-*`).
 | [Vulnerabilidad expuesta](vulnerabilidad-expuesta.md) | Snyk crítica/alta con exploit maduro y expuesta, Wazuh VD | P1–P3 |
 | [Oleada en el WAF](oleada-waf.md) | Cloudflare 101513 y 101740, cambios de control | P2 |
 | [CloudTrail y auditoría](cloudtrail-y-auditoria.md) | CloudTrail/GuardDuty/Config apagados, auditoría de M365 desactivada | P1 |
+| [Endpoints críticos de remittance-api](remittance-api-endpoints-criticos.md) | Llamadas a endpoints sensibles de merchants/backoffice, incluidos 4xx de create/confirmation | Aviso inmediato; fuente y baseline pendientes |
 | [Exfiltración desde SharePoint](exfiltracion-sharepoint.md) | SharePoint/OneDrive: descarga masiva, borrado, uso compartido externo, política, etiquetas, postura | P1–P3 |
 | [DLP de endpoints (RabbitDLP)](dlp-endpoint.md) | Funciones y límites, latido, hallazgos, cuarentena y control USB | P2–P4 |
 | [Reglas estándar de Wazuh](reglas-estandar-wazuh.md) | Office 365 (MailItemsAccessed, envíos, descargas, admin), FIM, rootcheck, paquetes, SSH, SCA | P3–P4 |

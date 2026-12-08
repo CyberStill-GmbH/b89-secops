@@ -9,6 +9,7 @@ import type { ArtifactRef } from './chat_client';
 export const FORMAT_LABEL: Readonly<Record<ArtifactRef['format'], string>> = {
   pdf: 'PDF',
   xlsx: 'Excel',
+  html: 'HTML',
   csv: 'CSV',
 };
 
@@ -16,6 +17,7 @@ export const FORMAT_LABEL: Readonly<Record<ArtifactRef['format'], string>> = {
 export const FORMAT_GLYPH: Readonly<Record<ArtifactRef['format'], string>> = {
   pdf: 'PDF',
   xlsx: 'XLS',
+  html: 'HTML',
   csv: 'CSV',
 };
 

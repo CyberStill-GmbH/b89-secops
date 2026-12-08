@@ -8,8 +8,8 @@
  * costoso y la persona puede pedirlo de nuevo).
  */
 
-export type ReportFormat = 'pdf' | 'xlsx' | 'csv';
-export type ReportKind = 'alerts' | 'investigation' | 'incident' | 'custom';
+export type ReportFormat = 'pdf' | 'xlsx' | 'csv' | 'html' | 'slides';
+export type ReportKind = 'alerts' | 'investigation' | 'incident' | 'custom' | import('./report-projection.js').ProductKind;
 
 export type ReportColumnKind = 'text' | 'datetime' | 'number' | 'priority' | 'link';
 

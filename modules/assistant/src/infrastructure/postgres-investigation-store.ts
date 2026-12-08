@@ -271,6 +271,13 @@ class PostgresAnalystSettingsStore implements AnalystSettingsStore {
 }
 
 export class PostgresInvestigationStore implements InvestigationStore {
+  public recordInjection(review: Parameters<InvestigationStore['recordInjection']>[0]): Promise<void> {
+    return this.store.recordInjection(review);
+  }
+
+  public injectionAlerts(tenantId: string, alertIds: readonly string[]): Promise<readonly string[]> {
+    return this.store.injectionAlerts(tenantId, alertIds);
+  }
   /** Ajustes del analista sobre la misma conexión. */
   public readonly settings: AnalystSettingsStore;
 

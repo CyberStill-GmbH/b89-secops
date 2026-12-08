@@ -23,6 +23,7 @@ import {
 import { createClaudeModel } from './claude-model.js';
 import { ConversationHistory } from './conversation-history.js';
 import { createReportsClient, type ReportsClient } from './reports-client.js';
+import { configuredSnapshots, type ReportSnapshots } from './report-snapshots.js';
 
 type EnabledConfig = Extract<AssistantConfig, { enabled: true }>;
 
@@ -53,6 +54,7 @@ export class SlidingWindowLimiter {
 }
 
 export interface AssistantService {
+  readonly snapshots?: ReportSnapshots;
   readonly config: EnabledConfig;
   readonly model: AssistantModel;
   readonly limits: AssistantLimits;
@@ -77,6 +79,7 @@ export function createAssistantService(
   const config = loadAssistantConfig(environment);
   if (!config.enabled) return undefined;
   const history = loadAssistantHistoryConfig(environment);
+  const snapshots = configuredSnapshots(environment);
   return {
     config,
     model: modelFactory(config),
@@ -86,6 +89,7 @@ export function createAssistantService(
     limiter: new SlidingWindowLimiter(config.rateLimit.max, config.rateLimit.windowMs),
     ...(artifacts ? { artifacts: new ArtifactVault(artifacts) } : {}),
     ...(reports ? { reports } : {}),
+    ...(snapshots ? { snapshots } : {}),
     ...(history.enabled && conversations
       ? { history: new ConversationHistory(conversations, history.retentionDays) }
       : {}),

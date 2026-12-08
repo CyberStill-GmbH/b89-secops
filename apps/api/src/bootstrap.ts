@@ -777,6 +777,7 @@ export async function buildApi(
           : undefined;
   let runtime!: SecOpsRuntime;
   runtime = new SecOpsRuntime({
+    caseFieldReveal: environment['B89_SOC_CASE_FIELD_REVEAL'] === 'true',
     access,
     ...(demoMfaExceptionUntil ? { demoMfaExceptionUntil } : {}),
     ...mfaRelaxedFrom(environment),
@@ -784,6 +785,7 @@ export async function buildApi(
     profile: config.profile,
     detectionContext: detectionContextFrom(detection),
     closureReasonRequired: loadSocClosurePolicy(environment).reasonRequired,
+    governedAssistant: environment['B89_ASSISTANT_GOVERNED'] === 'true',
     ...alertGroupingFrom(loadSocGrouping(environment)),
     ...learningFrom(environment),
     ...(entityRefSecret

@@ -42,6 +42,8 @@ import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 
+const DLP_EIGHT_DIGITS_RULE_ID = 'B89_PII_EIGHT_DIGITS';
+
 export const DLP_RULE_IDS = Object.freeze([
   'B89_CRED_PRIVATE_KEY_PEM',
   'B89_CRED_GITHUB_TOKEN',
@@ -54,6 +56,7 @@ export const DLP_RULE_IDS = Object.freeze([
   'B89_SECRET_CREDENTIAL_ASSIGNMENT',
   'B89_PII_PERU_DNI_CONTEXTUAL',
   'B89_PII_PERU_RUC_CONTEXTUAL',
+  DLP_EIGHT_DIGITS_RULE_ID,
 ] as const);
 
 /** This rule is always applied by the endpoint and is deliberately not user-toggleable. */
@@ -762,7 +765,14 @@ export class DlpPolicyController {
     const { correlationId } = await this.agent(request);
     const row = await this.store(correlationId).policy(this.runtime.tenantId);
     const policy = currentPolicy(row, correlationId);
-    return { correlationId, ...policy };
+    // Agents issued before this rule was introduced reject any unknown ID in enabledRuleIds.
+    const enabledRuleIds = policy.enabledRuleIds.filter((id) => id !== DLP_EIGHT_DIGITS_RULE_ID);
+    return {
+      correlationId,
+      ...policy,
+      enabledRuleIds,
+      extendedEnabledRuleIds: policy.enabledRuleIds.filter((id) => id === DLP_EIGHT_DIGITS_RULE_ID),
+    };
   }
 
   /**
@@ -844,6 +854,17 @@ export class DlpPolicyController {
     );
     if (body['revision'] !== policy.revision || body['policyVersion'] !== policy.policyVersion) {
       throw new ApiError('STATE_CONFLICT', correlationId);
+    }
+    if (policy.enabledRuleIds.includes(DLP_EIGHT_DIGITS_RULE_ID)) {
+      const applied = body['extendedAppliedRuleIds'];
+      if (!Array.isArray(applied) || applied.length !== 1 || applied[0] !== DLP_EIGHT_DIGITS_RULE_ID) {
+        return {
+          correlationId,
+          appliedRevision: endpoint.appliedRevision,
+          policyVersion: endpoint.policyVersion,
+          pendingRuleIds: [DLP_EIGHT_DIGITS_RULE_ID],
+        };
+      }
     }
     const saved = await this.store(correlationId).acknowledgePolicy({
       endpointId: endpoint.id,

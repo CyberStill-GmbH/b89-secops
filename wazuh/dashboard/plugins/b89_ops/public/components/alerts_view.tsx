@@ -9,6 +9,8 @@ import {
   EuiBasicTableColumn,
   EuiButton,
   EuiButtonEmpty,
+  EuiCallOut,
+  EuiCheckbox,
   EuiFieldSearch,
   EuiFieldText,
   EuiFlexGroup,
@@ -18,6 +20,7 @@ import {
   EuiFlyoutFooter,
   EuiFlyoutHeader,
   EuiFormRow,
+  EuiLoadingContent,
   EuiSelect,
   EuiSpacer,
   EuiTab,
@@ -66,6 +69,101 @@ import {
 import { AlertGuidePanel } from './alert_guide_panel';
 import { ALERT_ACTION_DONE, alertActionPlan } from './alert_actions';
 import type { AlertActionId } from './alert_actions';
+
+interface AlertGroupView {
+  readonly id: string;
+  readonly status: 'open' | 'closed';
+  readonly level: 'fine' | 'coarse';
+  readonly coarse: boolean;
+  readonly ruleKey: string | null;
+  readonly alertCount: number;
+  readonly firstSeenAt: string;
+  readonly lastSeenAt: string;
+  readonly highestPriority: Priority;
+  readonly primaryAlertId: string;
+}
+
+type GroupClosureReason =
+  | 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA'
+  | 'FP_REGLA_MAL_AFINADA'
+  | 'FP_DATOS_ERRONEOS'
+  | 'TP_BENIGNO_PRUEBA_O_PENTEST'
+  | 'TP_RIESGO_ACEPTADO'
+  | 'DUPLICADA'
+  | 'TP_REAL';
+type GroupEvidenceType =
+  | 'change_ticket'
+  | 'owner_confirmation'
+  | 'signed_known_binary'
+  | 'documented_service_account'
+  | 'vendor_documentation'
+  | 'log_correlation'
+  | 'scheduled_job'
+  | 'other';
+type GroupEvidenceKind = 'ticket' | 'url' | 'alert' | 'incident' | 'attachment' | 'investigation';
+
+const GROUP_CLOSE_LIMIT = 100;
+const GROUP_CLOSURE_REASONS: ReadonlyArray<{ value: GroupClosureReason; text: string }> = [
+  { value: 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA', text: 'Actividad legítima conocida' },
+  { value: 'FP_REGLA_MAL_AFINADA', text: 'Regla mal afinada' },
+  { value: 'FP_DATOS_ERRONEOS', text: 'Datos erróneos' },
+  { value: 'TP_BENIGNO_PRUEBA_O_PENTEST', text: 'Prueba o pentest autorizado' },
+  { value: 'TP_RIESGO_ACEPTADO', text: 'Riesgo aceptado' },
+  { value: 'DUPLICADA', text: 'Duplicada' },
+  { value: 'TP_REAL', text: 'Amenaza real' },
+];
+const GROUP_REASON_VERDICTS: Readonly<Record<GroupClosureReason, readonly AlertVerdict[]>> = {
+  FP_ACTIVIDAD_LEGITIMA_CONOCIDA: ['false_positive', 'benign'],
+  FP_REGLA_MAL_AFINADA: ['false_positive'],
+  FP_DATOS_ERRONEOS: ['false_positive'],
+  TP_BENIGNO_PRUEBA_O_PENTEST: ['benign'],
+  TP_RIESGO_ACEPTADO: ['benign'],
+  DUPLICADA: ['duplicate'],
+  TP_REAL: ['true_positive'],
+};
+const GROUP_EVIDENCE_TYPES: ReadonlyArray<{ value: GroupEvidenceType; text: string }> = [
+  { value: 'change_ticket', text: 'Ticket de cambio' },
+  { value: 'owner_confirmation', text: 'Confirmación del responsable' },
+  { value: 'signed_known_binary', text: 'Binario conocido y firmado' },
+  { value: 'documented_service_account', text: 'Cuenta de servicio documentada' },
+  { value: 'vendor_documentation', text: 'Documentación del proveedor' },
+  { value: 'log_correlation', text: 'Correlación de registros' },
+  { value: 'scheduled_job', text: 'Trabajo programado' },
+  { value: 'other', text: 'Otra evidencia' },
+];
+const GROUP_EVIDENCE_KINDS: ReadonlyArray<{ value: GroupEvidenceKind; text: string }> = [
+  { value: 'ticket', text: 'Ticket' },
+  { value: 'url', text: 'URL o documento' },
+  { value: 'alert', text: 'Alerta original' },
+  { value: 'incident', text: 'Incidente original' },
+  { value: 'attachment', text: 'Adjunto' },
+  { value: 'investigation', text: 'Investigación' },
+];
+
+type AlertQueueRow = Alert & { readonly groupVisibleCount: number };
+
+/** Agrupa alertas con huella compartida en esta página; conserva el total remoto original. */
+function collapseVisibleGroups(alerts: readonly Alert[]): AlertQueueRow[] {
+  const visibleCounts = new Map<string, number>();
+  for (const alert of alerts) {
+    if (alert.group?.collapsible && alert.group.alertCount > 1) {
+      visibleCounts.set(alert.group.id, (visibleCounts.get(alert.group.id) ?? 0) + 1);
+    }
+  }
+  const seen = new Set<string>();
+  const rows: AlertQueueRow[] = [];
+  for (const alert of alerts) {
+    const group = alert.group;
+    if (!group?.collapsible || group.alertCount < 2) {
+      rows.push({ ...alert, groupVisibleCount: 1 });
+      continue;
+    }
+    if (seen.has(group.id)) continue;
+    seen.add(group.id);
+    rows.push({ ...alert, groupVisibleCount: visibleCounts.get(group.id) ?? 1 });
+  }
+  return rows;
+}
 
 type StatusFilter = 'open' | AlertStatus;
 
@@ -145,10 +243,16 @@ export function AlertQueueTitle({
   alert,
   basePath,
   onOpen,
+  onShowGroup,
+  groupVisibleCount = 1,
+  expandedGroupId,
 }: {
-  alert: Pick<Alert, 'id' | 'title' | 'priority' | 'reasons' | 'entities' | 'ruleId'>;
+  alert: Pick<Alert, 'id' | 'title' | 'priority' | 'reasons' | 'entities' | 'ruleId' | 'group'>;
   basePath: string;
   onOpen: (id: string) => void;
+  onShowGroup?: (alert: Pick<Alert, 'id' | 'group'>) => void;
+  groupVisibleCount?: number;
+  expandedGroupId?: string | null;
 }) {
   const why = explainAlert(alert);
   const meta = why.detailLine;
@@ -174,6 +278,30 @@ export function AlertQueueTitle({
           {meta}
         </span>
       )}
+      {alert.group?.collapsible && alert.group.alertCount > 1 && (
+        <span className="b89AlertGroupInline">
+          <span className="b89AlertGroupInline__count">
+            {alert.group.alertCount} alertas en el grupo
+            {groupVisibleCount > 1 ? ` · ${groupVisibleCount} juntas en esta página` : ''}
+          </span>
+          {onShowGroup && (
+            <button
+              type="button"
+              className="b89LinkButton b89AlertGroupInline__button"
+              aria-expanded={expandedGroupId === alert.id}
+              aria-controls="b89AlertGroupPanel"
+              onClick={(event) => {
+                event.stopPropagation();
+                onShowGroup(alert);
+              }}
+              aria-label={`Ver periodo y detalles del grupo de ${alert.group.alertCount} alertas`}
+            >
+              Ver grupo
+            </button>
+          )}
+          {alert.group.coarse && <span className="b89AlertGroupInline__coarse">Coincidencia amplia</span>}
+        </span>
+      )}
     </span>
   );
 }
@@ -196,7 +324,7 @@ export function AlertsView({
   /** `?q=` (pivote desde una entidad de la investigación). */
   initialQuery?: string | null;
 }) {
-  const { api, session } = useConsole();
+  const { api, session, can } = useConsole();
   const [status, setStatus] = useState<StatusFilter>('open');
   const urlPriority = priorityFromParam(initialPriority);
   const [localPriority, setLocalPriority] = useState<Priority | ''>(urlPriority);
@@ -211,6 +339,11 @@ export function AlertsView({
   const [search, setSearch] = useState((initialQuery ?? '').slice(0, 120));
   const [query, setQuery] = useState((initialQuery ?? '').trim().slice(0, 120));
   const [items, setItems] = useState<readonly Alert[]>([]);
+  const [groupAlert, setGroupAlert] = useState<Pick<Alert, 'id' | 'group'> | null>(null);
+  const [groupDetails, setGroupDetails] = useState<{ group: AlertGroupView; alertIds: readonly string[] } | null>(null);
+  const [groupLoading, setGroupLoading] = useState(false);
+  const [groupError, setGroupError] = useState<unknown>(null);
+  const [groupRefresh, setGroupRefresh] = useState(0);
   const [cursor, setCursor] = useState<string | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
@@ -237,6 +370,29 @@ export function AlertsView({
   // En vivo: una alerta nueva o cambiada recarga la primera página de la cola.
   useChanges(['alert'], () => page.reload());
 
+  useEffect(() => {
+    if (!groupAlert) return undefined;
+    let cancelled = false;
+    setGroupLoading(true);
+    setGroupError(null);
+    setGroupDetails(null);
+    void api.get<{ group: AlertGroupView | null; alertIds: readonly string[] }>(
+      `/alerts/${encodeURIComponent(groupAlert.id)}/group`,
+    ).then((result) => {
+      if (cancelled) return;
+      if (!result.group) {
+        setGroupError(new Error('El grupo ya no está disponible. Actualiza la cola e inténtalo de nuevo.'));
+      } else {
+        setGroupDetails({ group: result.group, alertIds: result.alertIds });
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled) setGroupError(error);
+    }).finally(() => {
+      if (!cancelled) setGroupLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [api, groupAlert, groupRefresh]);
+
   const loadMore = async () => {
     if (!cursor || moreBusy) return;
     setMoreBusy(true);
@@ -258,7 +414,9 @@ export function AlertsView({
     }
   };
 
-  const columns: Array<EuiBasicTableColumn<Alert>> = [
+  const queueRows = useMemo(() => collapseVisibleGroups(items), [items]);
+
+  const columns: Array<EuiBasicTableColumn<AlertQueueRow>> = [
     {
       field: 'priority',
       name: 'Prioridad',
@@ -270,8 +428,15 @@ export function AlertsView({
       field: 'title',
       name: 'Alerta y por qué saltó',
       truncateText: false,
-      render: (_value: string, alert: Alert) => (
-        <AlertQueueTitle alert={alert} basePath={basePath} onOpen={onSelect} />
+      render: (_value: string, alert: AlertQueueRow) => (
+        <AlertQueueTitle
+          alert={alert}
+          basePath={basePath}
+          onOpen={onSelect}
+          onShowGroup={(group) => setGroupAlert(group)}
+          groupVisibleCount={alert.groupVisibleCount}
+          expandedGroupId={groupAlert?.id}
+        />
       ),
       mobileOptions: { header: false },
     },
@@ -339,8 +504,57 @@ export function AlertsView({
         <ErrorCallout error={page.error} onRetry={page.reload} />
       ) : (
         <DataZone>
-          <EuiBasicTable<Alert>
-            items={items as Alert[]}
+          {items.length > queueRows.length && (
+            <p className="b89AlertQueueMeta" role="status">
+              {items.length} alertas cargadas · {queueRows.length} filas visibles. Las alertas agrupables se muestran juntas; P1 y P2 conservan filas separadas.
+            </p>
+          )}
+          {groupAlert && (
+            <section id="b89AlertGroupPanel" className="b89AlertGroupPanel" aria-labelledby="b89AlertGroupTitle">
+              <div className="b89AlertGroupPanel__header">
+                <h2 id="b89AlertGroupTitle">Grupo de alertas</h2>
+                <EuiButtonEmpty size="xs" onClick={() => setGroupAlert(null)}>Cerrar detalle</EuiButtonEmpty>
+              </div>
+              {groupLoading && <EuiLoadingContent lines={1} />}
+              {groupError && <ErrorCallout error={groupError} />}
+              {groupDetails && (
+                <>
+                  <p>
+                    <strong>{groupDetails.group.alertCount} alertas</strong>
+                    {' · '}desde <Timestamp iso={groupDetails.group.firstSeenAt} focusable={false} />
+                    {' · '}última <Timestamp iso={groupDetails.group.lastSeenAt} focusable={false} />
+                  </p>
+                  <p className="b89Muted">
+                    {groupDetails.group.coarse
+                      ? 'Coinciden por regla y entidad; esta agrupación es amplia y no confirma por sí sola que los eventos sean duplicados.'
+                      : 'Comparten la misma huella de señal. La agrupación organiza la cola y no descarta eventos.'}
+                    {['P1', 'P2'].includes(groupDetails.group.highestPriority)
+                      ? ' Las alertas P1/P2 se conservan como filas independientes.'
+                      : ''}
+                  </p>
+                  {groupDetails.group.alertCount > groupDetails.alertIds.length && (
+                    <p className="b89Muted">
+                      El detalle devuelve {groupDetails.alertIds.length} de {groupDetails.group.alertCount} miembros como máximo.
+                    </p>
+                  )}
+                  {can(CAPABILITIES.alertsTriage) && groupDetails.group.alertCount > 1 && (
+                    <GroupCloseControls
+                      anchorAlertId={groupAlert.id}
+                      group={groupDetails.group}
+                      membersLoaded={groupDetails.alertIds.length === groupDetails.group.alertCount}
+                      onClosed={() => page.reload()}
+                      onConflict={() => {
+                        page.reload();
+                        setGroupRefresh((value) => value + 1);
+                      }}
+                    />
+                  )}
+                </>
+              )}
+            </section>
+          )}
+          <EuiBasicTable<AlertQueueRow>
+            items={queueRows}
             columns={columns}
             loading={page.loading}
             responsive
@@ -387,6 +601,339 @@ export function AlertsView({
         />
       )}
     </B89Page>
+  );
+}
+
+interface GroupCloseResult {
+  readonly groupId: string;
+  readonly decisionGroupId: string | null;
+  readonly closed: number;
+  readonly closedAlertIds: readonly string[];
+  readonly skipped: readonly { readonly alertId: string; readonly reason: string }[];
+}
+
+function GroupCloseControls({
+  anchorAlertId,
+  group,
+  membersLoaded,
+  onClosed,
+  onConflict,
+}: {
+  anchorAlertId: string;
+  group: AlertGroupView;
+  membersLoaded: boolean;
+  onClosed: () => void;
+  onConflict: () => void;
+}) {
+  const { api, notifications } = useConsole();
+  const [expanded, setExpanded] = useState(false);
+  const [verdict, setVerdict] = useState<AlertVerdict | ''>('');
+  const [reason, setReason] = useState<GroupClosureReason | ''>('');
+  const [evidenceType, setEvidenceType] = useState<GroupEvidenceType | ''>('');
+  const [statement, setStatement] = useState('');
+  const [legitimacyField, setLegitimacyField] = useState('');
+  const [legitimacyValue, setLegitimacyValue] = useState('');
+  const [evidenceKind, setEvidenceKind] = useState<GroupEvidenceKind | ''>('');
+  const [evidenceRef, setEvidenceRef] = useState('');
+  const [confirmCoarse, setConfirmCoarse] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [result, setResult] = useState<GroupCloseResult | null>(null);
+
+  const allowedReasons = verdict
+    ? GROUP_CLOSURE_REASONS.filter((option) =>
+        GROUP_REASON_VERDICTS[option.value].includes(verdict),
+      )
+    : [];
+  const statementLength = statement.trim().length;
+  const referenceRuleMatches =
+    (reason !== 'DUPLICADA' || evidenceKind === 'alert' || evidenceKind === 'incident') &&
+    ((reason !== 'TP_BENIGNO_PRUEBA_O_PENTEST' && reason !== 'TP_RIESGO_ACEPTADO') ||
+      evidenceKind === 'ticket' ||
+      evidenceKind === 'url');
+  const evidenceComplete = Boolean(evidenceKind && evidenceRef.trim() && referenceRuleMatches);
+  const legitimacyComplete =
+    reason !== 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA' || Boolean(legitimacyField.trim());
+  const formDisabled = busy || !membersLoaded || group.alertCount > GROUP_CLOSE_LIMIT;
+  const canSubmit =
+    membersLoaded &&
+    group.alertCount >= 2 &&
+    group.alertCount <= GROUP_CLOSE_LIMIT &&
+    Boolean(verdict && reason && evidenceType) &&
+    statementLength >= 20 &&
+    statement.length <= 2000 &&
+    evidenceComplete &&
+    legitimacyComplete &&
+    (!group.coarse || confirmCoarse) &&
+    !result &&
+    !busy;
+
+  const changeVerdict = (next: AlertVerdict | '') => {
+    setVerdict(next);
+    setReason((current) =>
+      current && next && GROUP_REASON_VERDICTS[current].includes(next)
+        ? current
+        : '',
+    );
+  };
+
+  const submit = async () => {
+    if (!canSubmit || !verdict || !reason || !evidenceType || !evidenceKind) return;
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const response = await api.post<GroupCloseResult>(
+        `/alerts/${encodeURIComponent(anchorAlertId)}/group/close`,
+        {
+          expectedAlertCount: group.alertCount,
+          verdict,
+          confirmCoarse: group.coarse ? confirmCoarse : undefined,
+          closure: {
+            reason,
+            justification: {
+              evidenceType,
+              statement: statement.trim(),
+              ...(legitimacyField.trim() ? { legitimacyField: legitimacyField.trim() } : {}),
+              ...(legitimacyValue.trim() ? { legitimacyValue: legitimacyValue.trim() } : {}),
+            },
+            evidenceRefs: [{ kind: evidenceKind, ref: evidenceRef.trim() }],
+          },
+        },
+      );
+      setResult(response);
+      if (response.closed > 0) {
+        notifications.toasts.addSuccess({
+          title: 'Cierre grupal procesado',
+          text: `${response.closed} ${response.closed === 1 ? 'alerta cerrada' : 'alertas cerradas'}; ${response.skipped.length} omitidas por seguridad.`,
+        });
+      }
+      onClosed();
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const skipLabels: Readonly<Record<string, string>> = {
+    P1_P2: 'Prioridad P1/P2',
+    INCIDENT_LINKED: 'Vinculada a un incidente',
+    ALREADY_CLOSED: 'Ya cerrada',
+    ASSIGNED_TO_OTHER: 'Asignada a otra persona',
+    NOT_ASSIGNED: 'Sin asignar a esta persona',
+    VERDICT_MISMATCH: 'Conclusión distinta',
+    UNSUPPORTED_STATUS: 'Estado no compatible',
+  };
+  const skipCounts = (result?.skipped ?? []).reduce<Record<string, number>>((counts, item) => {
+    counts[item.reason] = (counts[item.reason] ?? 0) + 1;
+    return counts;
+  }, {});
+
+  return (
+    <div className="b89AlertGroupForm">
+      <EuiSpacer size="s" />
+      {!expanded ? (
+        <EuiButton
+          size="s"
+          iconType="check"
+          isDisabled={group.alertCount < 2}
+          onClick={() => setExpanded(true)}
+        >
+          Preparar cierre grupal
+        </EuiButton>
+      ) : (
+        <>
+          <EuiFlexGroup alignItems="center" justifyContent="spaceBetween" gutterSize="s" responsive>
+            <EuiFlexItem>
+              <EuiTitle size="xxs"><h3>Cerrar alertas elegibles</h3></EuiTitle>
+            </EuiFlexItem>
+            <EuiFlexItem grow={false}>
+              <EuiButtonEmpty
+                size="xs"
+                onClick={() => setExpanded(false)}
+                disabled={busy}
+              >
+                Cancelar
+              </EuiButtonEmpty>
+            </EuiFlexItem>
+          </EuiFlexGroup>
+          <EuiText size="s" color="subdued">
+            <p>
+              Se revisará todo el grupo, aunque parte no aparezca en los filtros actuales. La misma
+              conclusión y evidencia se aplicará a las alertas elegibles. P1/P2, alertas de
+              incidentes y alertas asignadas a otra persona se conservarán y aparecerán como
+              omitidas.
+            </p>
+          </EuiText>
+          {group.alertCount > GROUP_CLOSE_LIMIT && (
+            <EuiCallOut color="warning" title="Grupo demasiado grande">
+              El cierre grupal admite hasta {GROUP_CLOSE_LIMIT} alertas por operación. Las alertas no se han modificado.
+            </EuiCallOut>
+          )}
+          {!membersLoaded && group.alertCount <= GROUP_CLOSE_LIMIT && (
+            <EuiCallOut color="warning" title="No se cargó el grupo completo">
+              Actualiza la cola antes de cerrar. La operación requiere confirmar todos los miembros del grupo.
+            </EuiCallOut>
+          )}
+          {group.coarse && (
+            <EuiCallOut color="warning" title="Coincidencia amplia">
+              El grupo solo coincide por regla y entidad; puede incluir actividad distinta. Revisa el alcance antes de continuar.
+            </EuiCallOut>
+          )}
+          <EuiFlexGroup gutterSize="m" responsive>
+            <EuiFlexItem>
+              <EuiFormRow label="Conclusión" fullWidth>
+                <EuiSelect
+                  fullWidth
+                  value={verdict}
+                  onChange={(event) => changeVerdict(event.target.value as AlertVerdict | '')}
+                  options={[
+                    { value: '', text: 'Elige una conclusión…' },
+                    ...ALERT_VERDICTS.map((value) => ({ value, text: VERDICT_LABEL[value] })),
+                  ]}
+                  disabled={formDisabled}
+                />
+              </EuiFormRow>
+            </EuiFlexItem>
+            <EuiFlexItem>
+              <EuiFormRow label="Motivo de cierre" fullWidth>
+                <EuiSelect
+                  fullWidth
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value as GroupClosureReason | '')}
+                  options={[
+                    { value: '', text: verdict ? 'Elige un motivo compatible…' : 'Elige primero una conclusión…' },
+                    ...allowedReasons,
+                  ]}
+                  disabled={formDisabled || !verdict}
+                />
+              </EuiFormRow>
+            </EuiFlexItem>
+          </EuiFlexGroup>
+          <EuiFormRow label="Tipo de evidencia" fullWidth>
+            <EuiSelect
+              fullWidth
+              value={evidenceType}
+              onChange={(event) => setEvidenceType(event.target.value as GroupEvidenceType | '')}
+              options={[
+                { value: '', text: 'Elige el tipo de evidencia…' },
+                ...GROUP_EVIDENCE_TYPES,
+              ]}
+              disabled={formDisabled}
+            />
+          </EuiFormRow>
+          <EuiFormRow
+            label="Qué demuestra la decisión"
+            helpText={`${statementLength}/2000 · mínimo 20 caracteres`}
+            fullWidth
+          >
+            <EuiTextArea
+              fullWidth
+              rows={3}
+              maxLength={2000}
+              value={statement}
+              onChange={(event) => setStatement(event.target.value)}
+              disabled={formDisabled}
+            />
+          </EuiFormRow>
+          {reason === 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA' && (
+            <EuiFlexGroup gutterSize="m" responsive>
+              <EuiFlexItem>
+                <EuiFormRow label="Dato observable" helpText="Obligatorio para actividad legítima conocida" fullWidth>
+                  <EuiFieldText fullWidth maxLength={128} placeholder="process.sha256" value={legitimacyField} onChange={(event) => setLegitimacyField(event.target.value)} disabled={formDisabled} />
+                </EuiFormRow>
+              </EuiFlexItem>
+              <EuiFlexItem>
+                <EuiFormRow label="Valor observado" fullWidth>
+                  <EuiFieldText fullWidth maxLength={256} placeholder="Valor observado" value={legitimacyValue} onChange={(event) => setLegitimacyValue(event.target.value)} disabled={formDisabled} />
+                </EuiFormRow>
+              </EuiFlexItem>
+            </EuiFlexGroup>
+          )}
+          <EuiFlexGroup gutterSize="m" responsive>
+            <EuiFlexItem grow={1}>
+              <EuiFormRow label="Referencia de evidencia" fullWidth>
+                <EuiSelect
+                  fullWidth
+                  value={evidenceKind}
+                  onChange={(event) => setEvidenceKind(event.target.value as GroupEvidenceKind | '')}
+                  options={[
+                    { value: '', text: 'Tipo de referencia…' },
+                    ...GROUP_EVIDENCE_KINDS,
+                  ]}
+                  disabled={formDisabled}
+                />
+              </EuiFormRow>
+            </EuiFlexItem>
+            <EuiFlexItem grow={2}>
+              <EuiFormRow
+                label="Identificador o URL"
+                helpText={!referenceRuleMatches ? 'Este motivo exige una alerta/incidente o un ticket/URL.' : undefined}
+                fullWidth
+              >
+                <EuiFieldText fullWidth maxLength={512} value={evidenceRef} onChange={(event) => setEvidenceRef(event.target.value)} disabled={formDisabled} />
+              </EuiFormRow>
+            </EuiFlexItem>
+          </EuiFlexGroup>
+          {group.coarse && (
+            <EuiCheckbox
+              id="b89ConfirmCoarseGroupClose"
+              checked={confirmCoarse}
+              onChange={(event) => setConfirmCoarse(event.target.checked)}
+              label="Confirmo que revisé la coincidencia amplia y deseo cerrar las alertas elegibles."
+              disabled={formDisabled}
+            />
+          )}
+          {error && (
+            <>
+              <ErrorCallout error={error} />
+              {error instanceof B89ApiError && error.code === 'STATE_CONFLICT' && (
+                <EuiButtonEmpty
+                  size="s"
+                  iconType="refresh"
+                  onClick={() => {
+                    setError(null);
+                    onConflict();
+                  }}
+                >
+                  Actualizar el grupo
+                </EuiButtonEmpty>
+              )}
+            </>
+          )}
+          {result && (
+            <EuiCallOut
+              color={result.closed > 0 ? 'success' : 'warning'}
+              title={result.closed > 0
+                ? `${result.closed} ${result.closed === 1 ? 'alerta cerrada' : 'alertas cerradas'}`
+                : 'No hubo alertas elegibles para cerrar'}
+            >
+              {result.skipped.length === 0 ? (
+                <p>No se omitió ninguna alerta.</p>
+              ) : (
+                <p>
+                  {result.skipped.length} omitidas: {Object.entries(skipCounts)
+                    .map(([key, count]) => `${skipLabels[key] ?? key}: ${count}`)
+                    .join(' · ')}
+                </p>
+              )}
+            </EuiCallOut>
+          )}
+          <EuiSpacer size="s" />
+          <EuiButton
+            fill
+            size="s"
+            iconType="check"
+            isLoading={busy}
+            isDisabled={!canSubmit}
+            onClick={() => void submit()}
+          >
+            Aplicar cierre al grupo
+          </EuiButton>
+        </>
+      )}
+    </div>
   );
 }
 

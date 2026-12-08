@@ -157,17 +157,19 @@ export interface NotificationGroup {
 
 const newestFirst = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
 
-/** Agrupa avisos repetidos de la misma alerta, incidente o mensaje (más reciente primero). */
+/** Agrupa avisos generales; las páginas individuales conservan una fila por intento/destinatario. */
 export function groupNotifications(items: readonly NotificationAttempt[]): NotificationGroup[] {
   const groups = new Map<string, NotificationAttempt[]>();
   for (const item of items) {
-    const key = item.alertId
-      ? `alert:${item.alertId}`
-      : item.incidentId
-        ? `incident:${item.incidentId}`
-        : item.messageId
-          ? `message:${item.messageId}`
-          : `attempt:${item.id}`;
+    const key = item.individualPage
+      ? `individual-page:${item.id}`
+      : item.alertId
+        ? `alert:${item.alertId}`
+        : item.incidentId
+          ? `incident:${item.incidentId}`
+          : item.messageId
+            ? `message:${item.messageId}`
+            : `attempt:${item.id}`;
     const list = groups.get(key) ?? [];
     list.push(item);
     groups.set(key, list);

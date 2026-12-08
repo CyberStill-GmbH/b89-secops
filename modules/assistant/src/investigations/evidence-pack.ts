@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 
 import type { Citation } from '../ports.js';
 import { Pseudonymizer } from '../pseudonymizer.js';
-import type { EvidenceAlert, EvidenceBundle } from './types.js';
+import type { EvidenceAlert, EvidenceBundle, InvestigationEvidenceRef } from './types.js';
 
 export interface EvidencePackConfig {
   /** Presupuesto de tokens estimados para el texto del paquete. */
@@ -40,6 +40,7 @@ export const EVIDENCE_PACK_DEFAULTS: EvidencePackConfig = Object.freeze({
 });
 
 export interface EvidencePack {
+  readonly manifest: readonly InvestigationEvidenceRef[];
   /** JSON compacto y seudonimizado. */
   readonly text: string;
   /** IDs citables tal como aparecen en `text`. */
@@ -107,6 +108,7 @@ function alertView(alert: EvidenceAlert, config: EvidencePackConfig, withTitle: 
 export function buildEvidencePack(
   bundle: EvidenceBundle,
   options: {
+    readonly governed?: boolean;
     readonly pseudonymizer?: Pseudonymizer;
     readonly config?: Partial<EvidencePackConfig>;
   } = {},
@@ -173,6 +175,16 @@ export function buildEvidencePack(
         falsePositive: bundle.history.falsePositive,
         truePositive: bundle.history.truePositive,
         open: bundle.history.open,
+        ...(options.governed ? { memory: (bundle.history.memory ?? []).slice(0, config.maxListItems).map((entry) => ({
+          id: entry.alertId,
+          revision: entry.revision,
+          closureId: entry.closureId,
+          origin: entry.origin,
+          reason: entry.reason,
+          at: entry.closedAt,
+          expiresAt: entry.expiresAt,
+          evidenceRefs: entry.evidenceRefCount,
+        })) } : {}),
       },
       events: events.map((event) => ({
         id: clean(event.id, ID_MAX),
@@ -292,6 +304,31 @@ export function buildEvidencePack(
       omitted,
       truncated,
     };
+    const manifest: InvestigationEvidenceRef[] = [];
+    const coverage = bundle.completeness.complete && !bundle.completeness.truncated ? 'complete' : 'partial';
+    // En el perfil gobernado solamente las claves emitidas aquí son referencias citables.
+    const reference = (kind: Citation['kind'], id: string, source: string, observedAt: string | null): string => {
+      if (!options.governed) return id;
+      const alias = 'ev_' + createHash('sha256').update(JSON.stringify([kind, id])).digest('hex').slice(0, 32);
+      if (!manifest.some((entry) => entry.id === alias)) {
+        manifest.push({ id: alias, kind, source, observedAt, coverage,
+          // IDs internos navegables. Las claves que contienen valores de entidad permanecen privadas.
+          ...(/^[a-zA-Z0-9_-]{1,128}$/u.test(id) ? { resourceId: id } : {}),
+        });
+      }
+      return alias;
+    };
+    if (options.governed) {
+      for (const row of [...pack.alerts, ...pack.relatedAlerts]) {
+        row.id = reference('alert', row.id, 'soc', row.at);
+        if (row.incidentId) row.incidentId = reference('incident', row.incidentId, 'soc', null);
+      }
+      for (const row of pack.events) row.id = reference('event', row.id, 'events', row.at);
+      for (const row of pack.sources) row.id = reference('source', row.id, 'source_health', null);
+      for (const row of pack.context?.incidents ?? []) row.id = reference('incident', row.id, 'soc', row.openedAt);
+      for (const row of pack.history30d.memory ?? []) row.id = reference('alert', row.id, 'human_closure', row.at);
+      if (pack.candidate) pack.candidate.id = reference('alert', pack.candidate.id, 'correlator', null);
+    }
     const masked = pseudonymizer.maskJson(pack) as typeof pack;
     const citations = new Map<string, Citation>();
     const add = (kind: Citation['kind'], shown: string, real: string, label: string) => {
@@ -314,6 +351,10 @@ export function buildEvidencePack(
     masked.events.forEach((view, index) =>
       add('event', view.id, events[index]!.id, `Evento ${events[index]!.source}`),
     );
+    masked.history30d.memory?.forEach((view, index) => {
+      const entry = bundle.history.memory?.[index];
+      if (entry) add('alert', view.id, entry.alertId, 'Cierre humano documentado');
+    });
     masked.sources.forEach((view, index) =>
       add('source', view.id, sources[index]!.id, clean(sources[index]!.label, 80)),
     );
@@ -324,7 +365,7 @@ export function buildEvidencePack(
       });
     }
     const text = JSON.stringify(masked);
-    return { text, citations, omitted, truncated };
+    return { text, citations, omitted, truncated, manifest };
   };
 
   let current = render();
@@ -341,6 +382,7 @@ export function buildEvidencePack(
   }
 
   return {
+    manifest: current.manifest,
     text: current.text,
     citableIds: new Set(current.citations.keys()),
     citations: current.citations,

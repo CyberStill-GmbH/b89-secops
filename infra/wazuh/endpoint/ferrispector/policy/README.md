@@ -20,10 +20,13 @@ Los seis detectores de credenciales de alta confianza quedan activos por defecto
 | B89-DLP-CRED-008 | `B89_SECRET_DATABASE_CONNECTION` | Alta | URI PostgreSQL, MySQL o MongoDB con usuario y clave | Apagada |
 | B89-DLP-CRED-009 | `B89_SECRET_CREDENTIAL_ASSIGNMENT` | Media | Valor largo junto a un nombre de campo de secreto | Apagada |
 | B89-DLP-PII-001 | `B89_PII_PERU_DNI_CONTEXTUAL` | Media | Ocho dígitos cerca de una etiqueta DNI | Apagada |
+| B89-DLP-PII-003 | `B89_PII_EIGHT_DIGITS` | Media | Exactamente ocho dígitos ASCII seguidos, con o sin etiqueta | Apagada |
 | B89-DLP-PII-002 | `B89_PII_PERU_RUC_CONTEXTUAL` | Media | Once dígitos cerca de una etiqueta RUC | Apagada |
 | B89-DLP-FP-001 | `B89_DLP_EXACT_FILE_FINGERPRINT` | Alta | SHA-256 exacto presente en el catálogo corporativo | Siempre disponible |
 
 Una severidad alta significa que se encontró un formato parecido a una credencial; no confirma que siga activa, pertenezca a B89 o se haya filtrado. El analista valida contexto y rota/revoca por el procedimiento del proveedor. Reglas de DNI/RUC solo coinciden cuando también aparece una etiqueta cercana; aun así pueden existir falsos positivos.
+
+La regla de ocho dígitos puede coincidir con fechas, códigos o partes de identificadores alfanuméricos. Úsala como detector de posibles DNI previa aprobación de Privacidad. Analiza bytes visibles a YARA-X. Los datos comprimidos en celdas XLSX requieren extracción adicional. Distribuye el paquete de agente actualizado antes de habilitar la regla. Un agente anterior conserva las reglas compatibles, pero la consola muestra la revisión pendiente hasta que el agente confirme el detector nuevo.
 
 ## Fingerprints de documentos
 

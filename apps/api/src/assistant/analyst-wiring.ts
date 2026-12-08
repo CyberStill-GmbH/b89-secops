@@ -114,6 +114,7 @@ export async function composeAnalyst(input: {
     store,
     settings,
     evidence: new RuntimeEvidenceReader({
+      governed: config.governed === true,
       tenantId: runtime.tenantId,
       soc: runtime.soc,
       knowledge: SOC_KNOWLEDGE,
@@ -122,10 +123,11 @@ export async function composeAnalyst(input: {
       notifications: runtime.notifications,
       ...(link ? { correlator: (path: string) => correlatorGet(link, path) } : {}),
       ...(sourceHealth ? { sourceHealth } : {}),
-      ...(runtime.ipReputation ? { ipReputation: runtime.ipReputation } : {}),
+      ...(!config.governed && runtime.ipReputation ? { ipReputation: runtime.ipReputation } : {}),
       now: () => runtime.now(),
     }),
     actions: new RuntimeSocActions({
+      governed: config.governed === true,
       tenantId: runtime.tenantId,
       soc: () => runtime.socDependencies(),
       read: runtime.soc,

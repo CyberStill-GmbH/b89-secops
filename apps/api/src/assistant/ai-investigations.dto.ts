@@ -206,6 +206,10 @@ export function runDetailView(
     })),
     evidence: evidence
       ? {
+          ...(evidence.manifest ? {
+            manifest: evidence.manifest, originalPriority: evidence.originalPriority,
+            originalSeverity: evidence.originalSeverity, promptHash: evidence.promptHash,
+          } : {}),
           complete: evidence.complete,
           truncated: evidence.truncated || evidence.packTruncated,
           alertsScanned: evidence.alertCount + evidence.relatedAlertCount,
@@ -237,6 +241,8 @@ export function runDetailView(
       : null,
     result: result
       ? {
+          caseDecision: result.caseDecision ?? null,
+          verificationStatus: result.caseDecision ? (result.caseDecision.verified ? 'verified' : 'abstained') : 'legacy_unverified',
           summary: result.summary,
           verdict: result.verdict,
           confidence: result.confidence,

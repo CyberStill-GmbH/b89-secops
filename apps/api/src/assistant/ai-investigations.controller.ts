@@ -418,6 +418,15 @@ export class AiInvestigationsController {
     if (!alert || alert.tenantId !== actor.tenantId) {
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     }
+    if (this.runtime.governedAssistant) {
+      this.allowed(actor, 'alerts.read', correlationId);
+      if (!isRecord(body) || body['confirmed'] !== true) {
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmed']);
+      }
+      if (expectedRevisionOf(body, correlationId) !== alert.revision) {
+        throw new ApiError('STATE_CONFLICT', correlationId, ['expectedRevision']);
+      }
+    }
     if (!host.enabled) {
       await this.audit(actor, correlationId, 'ai.analyst.investigation.request_rejected', {
         type: 'alert',

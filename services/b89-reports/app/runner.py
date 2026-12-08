@@ -11,8 +11,9 @@ import threading
 RENDER_TIMEOUT = float(os.environ.get("B89_REPORTS_RENDER_TIMEOUT", "60"))
 MAX_CONCURRENT = int(os.environ.get("B89_REPORTS_MAX_CONCURRENT", "2"))
 
-_ctx = mp.get_context("forkserver")
-_ctx.set_forkserver_preload(["app.renderers"])
+_ctx = mp.get_context("forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn")
+if _ctx.get_start_method() == "forkserver":
+    _ctx.set_forkserver_preload(["app.renderers"])
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 
 

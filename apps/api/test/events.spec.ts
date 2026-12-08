@@ -40,7 +40,7 @@ describe('compilador de filtros para el Indexer', () => {
     expect(category).toEqual({ terms: { 'rule.groups': ['exchange', 'mail', 'postfix'] } });
     expect(outcome).toEqual({
       terms: {
-        'rule.groups': ['authentication_failed', 'authentication_failures', 'invalid_login'],
+        'rule.groups': ['authentication_failed', 'authentication_failures', 'b89_remittance_failed_call', 'invalid_login'],
       },
     });
   });

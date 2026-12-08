@@ -298,6 +298,7 @@ export interface LearningConfigFingerprint {
 const LEARNING_COVERAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface RuntimeOptions {
+  readonly caseFieldReveal?: boolean;
   readonly access: AccessConfig;
   /** Clave CSRF compartida entre réplicas; solo efímera en perfiles de memoria/tests. */
   readonly csrfKey?: Buffer;
@@ -346,6 +347,7 @@ export interface RuntimeOptions {
   /** Aprendizaje SOC · etapas D y E: refresco de patrones y motor de decisión. */
   readonly learning?: LearningRuntimeOptions;
   readonly learningConfig?: LearningConfigFingerprint;
+  readonly governedAssistant?: boolean;
   /** Aprendizaje SOC · etapa C: ventana y tramo de la agrupación por huella; sin ella no se agrupa. */
   readonly alertGrouping?: {
     readonly windowMs: number;
@@ -486,6 +488,9 @@ export class SecOpsRuntime {
   public readonly attempts = new InMemoryAttemptStore();
   public readonly rateLimits = new InMemoryRateLimitStore();
   public readonly soc: SocPersistence;
+  public get governedAssistant(): boolean {
+    return this.options.governedAssistant === true;
+  }
   public readonly notifications: AttemptStore;
   public readonly dispatcher: NotificationDispatcher;
   private readonly urgentDispatcher: NotificationDispatcher;
@@ -814,6 +819,10 @@ export class SecOpsRuntime {
 
   public get tenantId(): string {
     return this.options.access.tenantId;
+  }
+
+  public get caseFieldReveal(): boolean {
+    return this.options.caseFieldReveal === true;
   }
 
   public socDependencies(): SocDependencies {
@@ -1995,6 +2004,7 @@ export class SecOpsRuntime {
     tools: readonly string[],
     usage?: {
       readonly provider: string;
+      readonly securityCode?: 'PROMPT_INJECTION' | 'PROMPT_LEAK';
       readonly model: string;
       readonly usage: {
         readonly inputTokens: number;
@@ -2018,6 +2028,7 @@ export class SecOpsRuntime {
         ? {
             metadata: {
               provider: usage.provider,
+              ...(usage.securityCode ? {securityCode:usage.securityCode} : {}),
               model: usage.model,
               usage: {
                 inputTokens: usage.usage.inputTokens,

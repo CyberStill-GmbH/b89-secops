@@ -12,6 +12,7 @@ import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { createInternalGet } from './internal-client.js';
 import { dispatchMcpRequest } from './mcp-protocol.js';
 import { buildSocTools } from './soc-tools.js';
+import { governedTools } from './governed-tools.js';
 import { startInvestigationAction } from './analyst-tools.js';
 import { buildReportTool } from './report-tool.js';
 
@@ -87,49 +88,53 @@ export class AssistantMcpController {
     );
     const service = this.runtime.assistant;
     const canReadReports = actor.capabilities.has('alerts.read') || actor.capabilities.has('incidents.read');
-    const reportTools = service?.artifacts && service.reports && canReadReports
-      ? [
-          withArtifactDownload(
-            buildReportTool({
-              get,
-              capabilities: actor.capabilities,
-              ...(this.runtime.cloudflareTraffic
-                ? { cloudflareTraffic: this.runtime.cloudflareTraffic }
-                : {}),
-              displayName: session.displayName ?? actor.subjectId,
-              consoleBaseUrl: this.runtime.consoleBaseUrl,
-              now: () => this.runtime.now(),
-              reports: service.reports,
-              vault: service.artifacts,
-              owner: { tenantId: actor.tenantId, ownerId: actor.subjectId },
-              onStored: async (report) => {
-                await recordAudit(this.runtime.audit, {
-                  id: randomUUID(),
-                  tenantId: actor.tenantId,
-                  occurredAt: this.runtime.now(),
-                  actor: { id: actor.subjectId, type: 'user' },
-                  action: 'assistant.artifact.create',
-                  resource: { type: 'assistant_artifact', id: report.artifact.id },
-                  outcome: 'succeeded',
-                  correlationId,
-                  metadata: {
-                    kind: report.kind,
-                    format: report.format,
-                    size: report.size,
-                    sha256: report.sha256,
-                    rows: report.rows,
-                    ...(report.pages ? { pages: report.pages } : {}),
-                    via: 'mcp',
-                  },
-                }).catch(() => undefined);
-              },
-            }),
-            this.runtime.consoleBaseUrl,
-          ),
-        ]
-      : [];
+    const reportTools =
+      !this.runtime.governedAssistant &&
+      service !== undefined &&
+      service.artifacts !== undefined &&
+      service.reports !== undefined &&
+      canReadReports
+        ? [
+            withArtifactDownload(
+              buildReportTool({
+                get,
+                capabilities: actor.capabilities,
+                displayName: session.displayName ?? actor.subjectId,
+                consoleBaseUrl: this.runtime.consoleBaseUrl,
+                now: () => this.runtime.now(),
+                reports: service.reports,
+                snapshots: service.snapshots,
+                vault: service.artifacts,
+                owner: { tenantId: actor.tenantId, ownerId: actor.subjectId },
+                onStored: async (report) => {
+                  await recordAudit(this.runtime.audit, {
+                    id: randomUUID(),
+                    tenantId: actor.tenantId,
+                    occurredAt: this.runtime.now(),
+                    actor: { id: actor.subjectId, type: 'user' },
+                    action: 'assistant.artifact.create',
+                    resource: { type: 'assistant_artifact', id: report.artifact.id },
+                    outcome: 'succeeded',
+                    correlationId,
+                    metadata: {
+                      kind: report.kind,
+                      format: report.format,
+                      size: report.size,
+                      sha256: report.sha256,
+                      rows: report.rows,
+                      ...(report.pages ? { pages: report.pages } : {}),
+                      via: 'mcp',
+                    },
+                  }).catch(() => undefined);
+                },
+              }),
+              this.runtime.consoleBaseUrl,
+            ),
+          ]
+        : [];
     const tools = [...socTools, ...reportTools];
-    const result = await dispatchMcpRequest(body, tools);
+    const result = await dispatchMcpRequest(body, this.runtime.governedAssistant ? governedTools(tools) : tools,
+      { governed: this.runtime.governedAssistant });
     if (result === null) {
       response.status(202).send();
       return;

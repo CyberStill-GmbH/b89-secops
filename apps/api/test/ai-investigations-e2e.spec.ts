@@ -4,7 +4,7 @@
  * informe. Más el listado MCP de las herramientas del analista.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { InMemorySoc } from '@b89/soc';
@@ -119,7 +119,8 @@ function securityEvent(recordId: string) {
 beforeAll(async () => {
   // Analista activo sin techo diario: todo se resuelve sin modelo (no hay llamadas al proveedor).
   const built = await buildApi(
-    { B89_PROFILE: 'test', B89_ANALYST_ENABLED: 'true', AWS_REGION: 'us-east-1' },
+    { B89_PROFILE: 'test', B89_ANALYST_ENABLED: 'true', AWS_REGION: 'us-east-1',
+      B89_SOC_CASE_FIELD_REVEAL: 'true', B89_ENTITY_REF_KEY: 'synthetic-entity-reference-for-test-suite' },
     () => {},
   );
   application = built.application;
@@ -211,6 +212,32 @@ describe('Analista IA de punta a punta (memoria)', () => {
     expect(run.invocations).toEqual([]);
     expect(run.events.length).toBeGreaterThan(3);
     expect(JSON.stringify(run)).not.toContain('jperez@b89.example');
+
+    const fieldsPath = '/api/ai-investigations/' + run.id + '/private-fields';
+    const manifest = await server().inject({ method: 'GET', url: fieldsPath, headers: admin.read, remoteAddress: IP });
+    expect(manifest.statusCode, manifest.body).toBe(200);
+    expect(manifest.body).not.toContain('jperez');
+    const { refs, revision } = JSON.parse(manifest.body);
+    expect(refs[0]).toMatch(/^ent_/);
+    const payload = { ref: refs[0], reason: 'verify_identity', expectedRevision: revision };
+    const reveal = (headers: Record<string, string>, changes = {}) => server().inject({
+      method: 'POST', url: fieldsPath + '/reveal', headers, remoteAddress: IP, payload: { ...payload, ...changes },
+    });
+    expect((await reveal(analyst.write)).statusCode).toBe(404);
+    expect((await reveal(admin.read)).statusCode).toBe(403);
+    expect((await reveal(admin.write, { reason: '' })).statusCode).toBe(422);
+    expect((await reveal(admin.write, { expectedRevision: revision + 1 })).statusCode).toBe(409);
+    expect((await reveal(admin.write, { ref: 'ent_other' })).statusCode).toBe(404);
+    const failedWrite = vi.spyOn(runtime.audit, 'append').mockRejectedValueOnce(new Error('synthetic audit outage'));
+    try {
+      const deniedField = await reveal(admin.write);
+      expect(deniedField.statusCode).toBeGreaterThanOrEqual(500);
+      expect(deniedField.body).not.toContain('jperez');
+    } finally { failedWrite.mockRestore(); }
+    const field = await reveal(admin.write);
+    expect(field.statusCode, field.body).toBe(200);
+    expect(JSON.parse(field.body).value).toBe('jperez@b89.example');
+    expect(field.headers['cache-control']).toContain('no-store');
 
     const report = await server().inject({
       method: 'GET',

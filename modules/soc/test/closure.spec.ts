@@ -327,6 +327,7 @@ describe('Aprendizaje SOC · etapa A · bitácora y estadísticas', () => {
       entityRef: ref,
       falsePositiveOrigins: ['human', 'ai_analyst'],
     });
-    expect(withAi.falsePositive).toBe(1);
+    // El filtro solicitado nunca puede ampliar la fuente aprendible más allá de cierres humanos.
+    expect(withAi.falsePositive).toBe(0);
   });
 });

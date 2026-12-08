@@ -116,12 +116,27 @@ export class PrismaAssistantConversationStore {
     messages: unknown,
     messageCount: number,
     updatedAt: Date,
+    previousMessages: unknown,
+    change?: { messageId: string; rating: string | null; reason: string | null; at: Date },
   ): Promise<boolean> {
-    const updated = await this.client.assistantConversation.updateMany({
-      where: { id, tenantId: owner.tenantId, ownerId: owner.ownerId, messageCount: expectedCount },
-      data: { messages: messages as Prisma.InputJsonValue, messageCount, updatedAt },
+    return this.client.$transaction(async (tx) => {
+      const updated = await tx.assistantConversation.updateMany({
+        where: {
+          id, tenantId: owner.tenantId, ownerId: owner.ownerId, messageCount: expectedCount,
+          messages: { equals: previousMessages as Prisma.InputJsonValue },
+        },
+        data: { messages: messages as Prisma.InputJsonValue, messageCount, updatedAt },
+      });
+      if (updated.count !== 1) return false;
+      if (change) {
+        await tx.$executeRaw`
+          INSERT INTO assistant_feedback_changes
+            (tenant_id, owner_id, conversation_id, message_id, rating, reason, occurred_at)
+          VALUES (${owner.tenantId}, ${owner.ownerId}, ${id}::uuid, ${change.messageId}::uuid,
+                  ${change.rating}, ${change.reason}, ${change.at})`;
+      }
+      return true;
     });
-    return updated.count === 1;
   }
 
   public async rename(

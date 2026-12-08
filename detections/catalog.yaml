@@ -34,6 +34,7 @@ sources:
   dlp:         {name: "DLP de endpoints (Ferrispector)", prefix: "B89 DLP:"}
   bitbucket:   {name: "Bitbucket Cloud (postura del workspace)", prefix: "B89 Bitbucket:"}
   jira:        {name: "Jira Cloud (auditoría)", prefix: "B89 Jira:"}
+  remittance:  {name: "API de remesas (Moleculer)", prefix: "B89 Remittance:"}
 
 # Rangos reservados. Un ID no se reutiliza: una regla retirada deja su ID documentado en su metadata.
 id_ranges:
@@ -67,6 +68,7 @@ id_ranges:
   # rango network (Wazuh se queda con la primera definición: las de b89_soc_*); se renumeró +300 con los mismos offsets.
   - {from: 102100, to: 102149, source: platform,    owner: platform-monitoring,       note: "Salud de la plataforma (102100-102129) y canarios (102130-102149): b89_watch_platform_rules.xml"}
   - {from: 102150, to: 102179, source: vulnerability, owner: platform-monitoring,     note: "Priorización KEV/EPSS: hijas Snyk, eventos b89-vulnprio y detector de Wazuh: b89_watch_vulnprio_rules.xml"}
+  - {from: 102070, to: 102079, source: remittance, owner: soc-detection-engineering, note: "API remittance: operaciones de alto impacto; entrada de eventos pendiente de integrar"}
 
 # Archivos de reglas B89 existentes (ruta canónica, no se mueven) y su suite de wazuh-logtest.
 rule_files:

@@ -1,0 +1,33 @@
+{
+  "daily": [
+    ["Conclusión e incertidumbre", "Cola WARM", "Sin dato de banda"],
+    ["Cambios del turno", "Alertas creadas", "18"],
+    ["Cambios del turno", "Muestra pendiente", "Sin muestra"],
+    ["Glosario", "Ventana", "Día cerrado en Lima"]
+  ],
+  "weekly": [
+    ["Conclusión e incertidumbre", "Revisiones", "Sin muestra"],
+    ["Volumen por regla", "Regla sintética", "27"],
+    ["Volumen por regla", "FP con evidencia", "6"],
+    ["Glosario", "Cobertura", "Revisadas sobre autocerradas"]
+  ],
+  "monthly": [
+    ["Conclusión e incertidumbre", "Incidentes de alto impacto", "7"],
+    ["Tendencia", "Incidentes en el mes previo", "9"],
+    ["Duraciones", "MTTR", "72 minutos"],
+    ["Cobertura", "Tiempo ahorrado", "Sin estimación"],
+    ["Glosario", "MTTR", "Duración media hasta el cierre"]
+  ],
+  "hot": [
+    ["Conclusión e incertidumbre", "Estado", "Abierto"],
+    ["Cronología", "Reapertura", "2026-11-10 09:30"],
+    ["Cronología", "Acciones confirmadas", "2"],
+    ["Glosario", "Corte", "Hora de extracción"]
+  ],
+  "ai_quality": [
+    ["Conclusión e incertidumbre", "Adjudicación", "Sin muestra"],
+    ["Calidad por versión", "Latencia p95", "325 ms"],
+    ["Calidad por versión", "Costo incierto", "Sin liquidación"],
+    ["Glosario", "p95", "Percentil de latencia"]
+  ]
+}

@@ -15,6 +15,7 @@ export interface BunnyConfig {
   readonly effort?: string;
   readonly rateLimit?: number;
   readonly history?: boolean;
+  readonly structuredFeedback?: boolean;
   readonly retentionDays?: number;
 }
 
@@ -64,7 +65,7 @@ export interface BunnyCitation {
 export interface ArtifactRef {
   readonly id: string;
   readonly filename: string;
-  readonly format: 'pdf' | 'xlsx' | 'csv';
+  readonly format: 'pdf' | 'xlsx' | 'csv' | 'html';
   readonly title: string;
   readonly size: number;
   readonly createdAt: string;
@@ -73,7 +74,7 @@ export interface ArtifactRef {
   readonly url: string;
 }
 
-const ARTIFACT_FORMATS: readonly string[] = ['pdf', 'xlsx', 'csv'];
+const ARTIFACT_FORMATS: readonly string[] = ['pdf', 'xlsx', 'csv', 'html'];
 const ARTIFACT_ID = /^[A-Za-z0-9-]{1,64}$/u;
 
 /** Valida un artefacto recibido de la API (SSE o JSON); lo que no cumple el contrato se descarta. */
@@ -354,6 +355,7 @@ export interface StoredMessage {
   readonly artifacts?: readonly ArtifactRef[];
   readonly tone?: 'error' | 'notice';
   readonly feedback?: BunnyFeedback;
+  readonly feedbackReason?: BunnyFeedbackReason;
   readonly createdAt?: string;
 }
 
@@ -397,6 +399,7 @@ export async function deleteConversation(api: B89ApiClient, id: string): Promise
 }
 
 export type BunnyFeedback = 'up' | 'down';
+export type BunnyFeedbackReason = 'citation' | 'verdict' | 'omission' | 'clarity' | 'other';
 
 /** Guarda (o quita, con `null`) la valoración 👍/👎 de una respuesta, con la conversación. */
 export function rateMessage(
@@ -404,10 +407,12 @@ export function rateMessage(
   conversationId: string,
   messageId: string,
   rating: BunnyFeedback | null,
+  reason?: BunnyFeedbackReason,
 ): Promise<void> {
   if (!ID.test(messageId)) return Promise.reject(new Error('Identificador de mensaje no válido'));
   return api.put<void>(`${conversationPath(conversationId)}/messages/${messageId}/feedback`, {
     rating,
+    ...(reason && rating ? { reason } : {}),
   });
 }
 

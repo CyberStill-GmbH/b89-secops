@@ -1,6 +1,6 @@
 # SOC que aprende de su histórico · Fase 2: diseño
 
-Estado: **propuesta para aprobación** (2026-11-24, `main` @ 548f395). No hay código.
+Estado: diseño para implementación local. La rama `feat/soc-learning-stage-a` contiene las etapas A–C de cierre estructurado, huella y agrupación. El contrato de esta página incorpora los desvíos registrados en la coordinación a partir de `b9d4b12`. Su despliegue sigue sin verificar. Las decisiones de gobierno y promoción se detallan en el [ADR 001](adr/001-gobierno-y-evaluacion.md).
 Base: [00-diagnostico.md](00-diagnostico.md) y las decisiones del dueño del 2026-11-24.
 Nombre interno del componente: **Motor de aprendizaje SOC** (`@b89/soc-learning`).
 
@@ -18,11 +18,11 @@ Nombre interno del componente: **Motor de aprendizaje SOC** (`@b89/soc-learning`
 |---|---|
 | D1 | El motor es el **único** punto de decisión y la única fuente de verdad de patrones. El Analista IA y el correlador pasan a *proponer*. Las reglas benignas fijas se migran a patrones granulares; nada se borra sin aprobación. |
 | D2 | Backtesting con volcado que extrae y anonimiza el dueño (HMAC, clave fuera del repo). El motor no pasa de sombra a activo sin 2–4 semanas reales en sombra. Gold set de 200–300 alertas etiquetadas a mano. |
-| D3 | Extensión del evento solo aditiva y versionada. Línea de comando normalizada + hash del original, con secretos redactados. Sin esos campos la huella es **gruesa** y nunca autocierra. |
+| D3 | Extensión aditiva y versionada. A–C normaliza y redacta la línea de comando. El HMAC del original queda diferido. Una huella que dependa de ese dato ausente para distinguir actividad legítima requiere revisión humana. Los demás perfiles usan los componentes de identidad y comportamiento de §4. |
 | D4 | Regla de dos personas; IA y scripts nunca aprueban. Caducidad 30 d en la primera activación y 90 d al renovar; renovar exige nueva aprobación. |
 | D5 | El contador de FP solo cuenta cierres humanos, con motivo estructurado, sobre alertas distintas y en M días distintos. Se agrega `origen_cierre`. |
 | D6 | No se avisa por cada autocierre. A cambio: resumen diario, muestreo del 10 % y reporte semanal de precisión. |
-| D7 | Fail-closed: sin contexto de negocio poblado, el motor solo agrupa o baja prioridad. |
+| D7 | Contexto requerido ausente, vencido o ilegible: mantener prioridad y visibilidad, registrar la guarda y pasar a una persona. |
 | D8 | Toda clave de regla es `fuente:rule_id`. |
 
 ### 0.2 Supuestos conservadores (preguntas sin respuesta)
@@ -35,7 +35,7 @@ Nombre interno del componente: **Motor de aprendizaje SOC** (`@b89/soc-learning`
 | #8 Inventario externo | No existe. Las listas de contexto se gestionan en B89 (tabla nueva, API con auditoría). Las listas CDB y variables actuales sirven de semilla. |
 | #9 Aviso de autocierres | Resuelto por D6. |
 | #10 Dueño de la UI | La consola (`wazuh/dashboard/plugins/b89_ops`) es de Codex. El backend publica primero los contratos y los registra en `COORDINACION-CLAUDE-CODEX.md`. No se toca la UI sin ese registro. |
-| Aprobadores A/B | Los nombres quedaron como marcador. Se crea la capacidad `learning.patterns.approve`, que se otorga **por persona** (no por rol completo) a los aprobadores designados. Por defecto la tiene `b89.soc.lead`. El aprobador B es un segundo titular distinto del A. **Necesito los nombres antes de la etapa D**; no bloquea el diseño. |
+| Aprobadores A/B | Dos titulares humanos designados individualmente, distintos del proponente y de los autores de los cierres de origen. La configuración vacía mantiene el patrón pendiente. Un analista puede resolver un caso ordinario. |
 
 ---
 
@@ -79,7 +79,7 @@ flowchart TB
     KB[B89_DETECTION_KNOWN_BENIGN_RULES] -->|migración| CAND
   end
   CAND --> PS
-  APR[Aprobación A / A+B<br/>learning.patterns.approve] --> PS
+  APR[Dos aprobadores humanos por revisión] --> PS
 
   LOG & EFF & APR --> AUD[(audit_events<br/>cadena hash)]
   LOG --> REP[Digest diario · reporte semanal<br/>sombra vs analista · tuning]
@@ -91,7 +91,10 @@ flowchart TB
 |---|---|
 | `modules/detection` | Sin cambios de comportamiento. Aporta el `SecurityEvent` para la huella en el momento de promover. |
 | `modules/soc` (`alert.ts`, `use-cases.ts`) | Cierre con motivo estructurado y `closure_origin`. Nuevos eventos de dominio. |
-| Nuevo `modules/soc-learning` | Huella, normalización, ciclo de vida de patrones, `decide`, salvaguardas y reportes. Todo puro, con puertos para los stores. Sigue el patrón de `modules/assistant/src/investigations`. |
+| `@b89/contracts` (`src/observables`) | Contrato `b89.observables` v1: normalización y redacción, con SHA-256 inyectado por quien llama (el contrato no depende de Node). |
+| `@b89/detection` (`fingerprint.ts`, `rule-key.ts`) | Huella v1 y clave `fuente:rule_id`, puras. Rangos generados desde el catálogo (`rule-sources.generated.ts`). |
+| `modules/soc` (`closure.ts`, `alert-group.ts`) | Cierre estructurado y agrupación. |
+| Nuevo `modules/soc-learning` (etapas D–F) | Ciclo de vida de patrones, `decide`, salvaguardas y reportes. Todo puro, con puertos para los stores. Sigue el patrón de `modules/assistant/src/investigations`. Se crea cuando haya pnpm para enlazar el workspace; las etapas A–C viven en los paquetes de arriba. |
 | `platform/database` | Migraciones aditivas y stores Prisma. |
 | `platform/audit` | Toda acción del motor y toda aprobación quedan en `audit_events`. |
 | Outbox SOC | Dispara el worker. En la etapa E se verifica el tipo de mensaje exacto de «alerta creada»; si no existe, se agrega uno aditivo. |
@@ -111,11 +114,9 @@ Todas las migraciones son **aditivas**: columnas nulas o con valor por defecto y
 | Columna | Tipo | Uso |
 |---|---|---|
 | `closure_reason` | text | Código del catálogo (§3.1). |
-| `closure_origin` | text | `human`, `ai_analyst`, `bulk_script`, `learning_engine`, `legacy_unknown`. |
+| `closure_origin` | text | `human`, `ai_analyst`, `bulk_script`, `learning_engine`, `service_other` (identidad `svc:` desconocida), `legacy_unknown`. |
 | `closed_by` | text | Actor del último cierre (copia de la auditoría para consultar sin join). |
 | `closed_at` | timestamptz | Fecha del último cierre. |
-| `rule_key` | text | `fuente:rule_id` (§4.1). Índice `(tenant_id, rule_key, created_at)`. |
-| `group_id` | uuid | FK a `soc_alert_groups`. |
 
 **`soc_alert_closures` (nueva, append-only)**
 
@@ -137,7 +138,14 @@ Una fila por cada cierre y por cada reapertura, para que la historia sobreviva a
 
 ### 2.3 Agrupación (etapa C)
 
-**`soc_alert_groups`**: `id, tenant_id, fingerprint, rule_key, level, status (open|closed), first_seen_at, last_seen_at, alert_count, primary_alert_id, highest_priority, window_ends_at, revision`.
+**`soc_alert_groups`**: `id, tenant_id, fingerprint, rule_key, level, status (open|closed), first_seen_at, last_seen_at, alert_count, primary_alert_id, highest_priority, revision`.
+
+- Un solo grupo abierto por `(tenant, huella)`: índice único parcial `WHERE status = 'open'`.
+- La pertenencia va en **`soc_alert_group_members`** (`alert_id` PK, `group_id`, append-only), no en una columna de `soc_alerts`: agrupar no cambia la revisión de la alerta.
+- La `rule_key` vive en `soc_alert_fingerprints` y en el grupo, no como columna de `soc_alerts`.
+- La agrupación corre **al ingerir**, en la misma transacción que crea la alerta, con la fila del grupo bloqueada (`FOR UPDATE`) e independiente del modo del motor: solo anota.
+- Tope de alertas por grupo (`B89_SOC_GROUPING_MAX_ALERTS`, por defecto 500): uno lleno se sella y la siguiente abre otro.
+- El resumen expone `coarse` (huella gruesa) y cada fila del listado `collapsible`; P1/P2 son siempre `collapsible: false`.
 
 ### 2.4 Patrones (etapa D)
 
@@ -174,7 +182,7 @@ Una fila por cada cierre y por cada reapertura, para que la historia sobreviva a
 - Índice único parcial `(tenant_id, rule_key, fingerprint) WHERE status IN ('active','paused','pending_second_approval')`.
 - `expires_at` es **obligatorio** cuando `status='active'` (CHECK).
 
-**`learning_pattern_approvals`** (append-only): `id, pattern_id, tenant_id, stage (1|2|renewal|revocation), approver_id, decision (approve|reject), comment, at`.
+**`learning_pattern_approvals`** (append-only): `id, pattern_id, tenant_id, pattern_revision, evidence_digest, stage, approver_id, decision, comment, at`. Unicidad por tenant, patrón, revisión y actor para aprobaciones. Renovación y reanudación abren una revisión nueva.
 
 **`learning_pattern_events`** (append-only): transiciones de estado con motivo, por ejemplo `RATE_LIMIT_PAUSE`, `EXPIRED` o `REVOKED_BY_REVIEW`.
 
@@ -249,7 +257,10 @@ Un script idempotente de solo escritura aditiva rellena `closure_origin`, `close
 `rule_key = <fuente>:<rule_id>`
 
 - `fuente` sale de `detections/catalog.yaml#id_ranges` según el rango del ID (`ad`, `cloudflare`, `dlp`, `m365`, …).
-- Si el rango no está catalogado, se usa el producto del primer salto `origin` de `provenance` en minúsculas y con guiones. Si tampoco hay, `wazuh`.
+- Los rangos se **generan** desde el catálogo (`scripts/soc-learning/generate-rule-sources.mjs` → `rule-sources.generated.ts`); una spec falla si se desalinean o se solapan.
+- Los rangos aplican solo si la regla la evaluó el SIEM colector (proveedor de la regla = producto del salto `collector`); el dominio no nombra al proveedor (C-23).
+- Si el rango no está catalogado, se usa el producto del primer salto `origin` de `provenance` en minúsculas y con guiones; si tampoco hay, `<proveedor>-custom`.
+- Deuda conocida: `wazuh/platform-monitoring` reutiliza 42 IDs del rango `network` (1018xx); hasta renumerarlos, esas alertas reciben `network:` y solo el nombre de la regla las distingue en la huella.
 - Las reglas del correlador usan `b89-correlator:<pattern_id>`.
 - La huella incluye además `rule_name_norm`: si una regla cambia de significado manteniendo el ID, la huella cambia y el patrón deja de aplicar.
 
@@ -261,11 +272,12 @@ Se usa el mismo patrón que `microsoft.office365`: un **namespace dentro de `ext
 "extensions": { "b89.observables": {
   "v": 1,
   "agentId": "017",
-  "process":  { "image": "c:\\windows\\system32\\svchost.exe", "cmdlineNorm": "...", "cmdlineHmac": "h1_…", "sha256": "…" },
+  "normalizer": "1",
+  "process":  { "image": "c:\\windows\\system32\\svchost.exe", "commandLine": "…normalizada y redactada…", "sha256": "…" },
   "parent":   { "image": "…" },
   "file":     { "path": "…", "sha256": "…" },
   "destination": { "ip": "…", "port": 443, "domain": "api.example.com" },
-  "mitre": [{ "technique": "T1558.003", "tactic": "credential-access", "from": "rule|catalog" }]
+  "mitre": { "techniques": ["T1558.003"], "tactics": ["credential-access"] }
 }}
 ```
 
@@ -293,7 +305,7 @@ Se usa el mismo patrón que `microsoft.office365`: un **namespace dentro de `ext
 | Mayúsculas | Rutas e imágenes de Windows en minúsculas; dominios en minúsculas y sin punto final; UPN en minúsculas. |
 | Espacios y comillas en la línea de comando | Espacios colapsados; comillas redundantes fuera. Se mantiene el orden de los argumentos. |
 | **Secretos** | `password=`, `-p <x>`, `--token`, `Authorization: Bearer`, JWT (`eyJ…`), `AKIA…`, cadenas de conexión con `pwd=`, base64 de 40 o más en `-enc`/`-EncodedCommand` → `{REDACTED}`. Se redacta **antes** de persistir y antes del HMAC de la normalizada. |
-| Línea de comando original | Nunca se guarda. Solo `cmdlineHmac = HMAC-SHA256(clave del tenant, original)`. Es un HMAC y no un SHA-256 simple para que no se pueda adivinar por fuerza bruta un secreto corto. La clave vive en el gestor de secretos: `B89_LEARNING_FINGERPRINT_KEY_REF`. |
+| Línea de comando original | Nunca se guarda en B89 (queda en el crudo del Indexer bajo su retención). El `cmdlineHmac` del original se **pospone**: sin la línea original persistida no aporta minimización; se retoma si una etapa necesita comparar originales. |
 
 La normalización tiene una versión propia (`normalizerVersion`) y cada regla se prueba con fixtures. Si cambia la versión, cambia la huella: los patrones de la versión anterior pasan a `superseded` y hay que volver a validarlos. Nunca se migran en silencio.
 
@@ -340,15 +352,15 @@ fingerprint = "fp1_" + hex(SHA-256(canonicalJSON({
 ```mermaid
 stateDiagram-v2
   [*] --> candidate: N cierres humanos FP con motivo<br/>o propuesta IA / correlador / migración
-  candidate --> active: aprobador A (≠ proponente y ≠ quien cerró)<br/>exacto, P4, fine
-  candidate --> pending_second_approval: P3+ o alcance broad
+  candidate --> pending_second_approval: primera firma válida
+  pending_second_approval --> candidate: cambio de alcance o evidencia
   pending_second_approval --> active: aprobador B (≠ A)
   candidate --> revoked: rechazo o TP_REAL en la huella
   pending_second_approval --> revoked: rechazo
   active --> paused: límite de volumen · TP_REAL · muestreo en desacuerdo
-  paused --> active: reaprobación humana
+  paused --> pending_second_approval: reanudación · primera firma
   active --> expired: expires_at (30 d / 90 d)
-  expired --> active: renovación con nueva aprobación
+  expired --> pending_second_approval: renovación · primera firma
   active --> revoked: revocación manual (reabre opcionalmente)
   active --> superseded: cambio de versión de huella/normalizador
   revoked --> [*]
@@ -379,11 +391,11 @@ Valores por defecto, configurables solo hacia más estricto:
 ### 5.3 Validación, dueño y caducidad
 
 - **Aprobador A**: tiene `learning.patterns.approve`, es distinto de `proposed_by` y distinto de todo `actor_id` que cerró alguna de las `origin_alert_ids`. Se valida en el backend con el mismo patrón que `NOT_DISTINCT` de `role-requests.ts`.
-- **Aprobador B**: obligatorio si `priority_ceiling ∈ {P1,P2,P3}`, `scope_breadth='broad'` o `max_action='auto_close'` en la primera activación. Distinto de A. Este último caso es más estricto de lo pedido; lo propongo porque el primer autocierre de cada patrón es el de mayor riesgo.
-- **Prohibido**: actores `svc:*` y sesiones sin step-up reciente. El step-up se reutiliza de `allowlist.manage`.
+- **Aprobador B**: obligatorio en toda activación, renovación y reanudación de un patrón reutilizable. Cumple la misma separación de funciones que A y es una persona distinta. Las dos firmas corresponden a una única revisión y al mismo conjunto de evidencia.
+- **Prohibido**: actores `svc:*` y firmantes cuya sesión no cumpla la regla de vigencia de `allowlist.manage` (menos de 30 minutos, con la excepción existente para plataforma). La API aplica esa misma regla al aprobar, reanudar y renovar. Rechazar y revocar conservan la vía rápida de contención.
 - **Dueño**: obligatorio. Por defecto es el aprobador A, y puede cambiarse a otra persona con la capacidad.
 - **Evidencia obligatoria**: ids de las alertas de origen, las justificaciones y los conteos de §5.1. Se congela en el momento de aprobar.
-- **Caducidad**: 30 días en la primera activación y 90 al renovar. Siete días antes, el patrón aparece en el reporte semanal y en el digest. Al vencer deja de aplicar de inmediato: `decide` compara `expires_at` con la hora de la alerta y no depende de un job.
+- **Caducidad**: 30 días en la primera activación y 90 al renovar. Avisar una semana antes. Comprobar vigencia con el reloj del servidor al decidir y otra vez al escribir el efecto, incluso si la alerta se originó antes de vencer el patrón.
 - **Revocación automática**: cualquier cierre `TP_REAL` sobre la misma huella, o sobre el mismo `rule_key` y sujeto, pasa el patrón a `paused` y avisa al dueño.
 
 ---
@@ -432,7 +444,7 @@ El documento se valida en forma cerrada: un campo desconocido o un valor fuera d
 
 ### 6.2 Fail-closed por contexto vacío
 
-`contextReadiness` se calcula por tenant. Si **cualquiera** de estas listas está vacía o vencida, `max_action` global = `demote` y la razón queda escrita en cada decisión:
+`contextReadiness` se calcula por tenant. Si alguna lista requerida carece de cobertura vigente, registrar la razón, conservar prioridad/visibilidad y crear una revisión humana idempotente. Comprobar estas entradas:
 - `critical_asset`
 - `privileged_identity`
 - `change_window`: basta con un calendario *configurado*, aunque hoy no tenga ventanas. Se marca con una entrada `change_calendar_ack` con caducidad de 30 días.
@@ -443,7 +455,7 @@ El documento se valida en forma cerrada: un campo desconocido o un valor fuera d
 |---|---|
 | Activos críticos | Controladores de dominio; servidores y bases de pagos (`apipayments.b89.io` y su backend), KYC y onboarding; bastiones y VPN; hosts del SOC (Wazuh manager, indexer, API B89); IdP/Entra Connect; backups; CI/CD con credenciales de producción; cuentas cloud de producción. |
 | Identidades privilegiadas | Administradores de dominio y de Entra (Global, Privileged Role, Security, Exchange Admin); IAM admin de AWS; cuentas de servicio con permisos de escritura en producción; break-glass; cuentas de los sistemas de pago. |
-| Ventanas de cambio | Calendario de cambios aprobados con activo, desde/hasta y ticket. Durante una ventana que afecte al activo, `max_action = demote` y la alerta se anota con el ticket. |
+| Ventanas de cambio | Calendario aprobado con activo, intervalo y ticket. Una ventana que afecta al activo genera revisión humana y conserva la prioridad. |
 
 Semilla: `B89_DETECTION_*` y las listas CDB `b89-admin-accounts`, `b89-service-accounts`, `b89-critical-zones` y `b89-break-glass`. Se importan como entradas con `reason='seed:<origen>'` y caducidad de 30 días, para obligar a revisarlas.
 
@@ -457,10 +469,10 @@ La primera condición que corta fija el techo de la acción:
 
 1. **Modo efectivo** = `min(B89_LEARNING_MAX_MODE, settings.mode, ruleModes[rule_key])`. Si es `off` o hay kill switch → sin acción, solo se registra.
 2. **Huella**: se calcula o se lee de `soc_alert_fingerprints`. Si falla → `ESCALATE(FINGERPRINT_ERROR)`.
-3. **Agrupación**: si hay un grupo abierto con la misma huella dentro de la ventana, se suma al grupo. Esto ocurre en cualquier prioridad y no oculta nada para P1/P2.
-4. **Patrón**: búsqueda exacta `(tenant, rule_key, fingerprint)` con `status='active'` y `expires_at > occurredAt`, y luego comparación de `components` campo por campo.
+3. **Agrupación**: ya ocurrió al ingerir (§2.3); el motor solo la lee. Ocurre en cualquier prioridad y no oculta nada para P1/P2.
+4. **Patrón**: búsqueda exacta por tenant, regla y huella. Comprobar revisión aprobada y vigencia, comparar componentes y repetir la comprobación de revisión, vigencia y paro en la transacción que aplica el efecto.
 5. **Casi coincidencia (deriva)**: si no hay patrón exacto pero sí uno activo con el mismo `rule_key` y el mismo sujeto, y algún componente de comportamiento distinto → `ESCALATE(DRIFT)`. La decisión muestra el detalle, p. ej. `process.sha256: a1…→9f…`. Lo mismo si coinciden la regla y el comportamiento pero **cambia el sujeto**: una cuenta o un equipo no heredan el patrón.
-6. **Salvaguardas** (§6.1 exclusiones, §6.2 contexto). Cada una baja el techo y queda en `checks`:
+6. **Salvaguardas** (§6.1 y §6.2). Ante una guarda activa o indeterminada, registrar `checks` y devolver `ESCALATE` a revisión humana. Evaluar:
    - severidad y prioridad
    - activo crítico e identidad privilegiada o break-glass, con el contexto **actual**, no el del momento de aprobar
    - táctica MITRE y `signal`
@@ -478,7 +490,7 @@ La primera condición que corta fija el techo de la acción:
 
 | Acción | Efecto (modo activo) | Permitido para |
 |---|---|---|
-| `AUTO_CLOSE` | `acknowledge → triage(verdict del motivo) → close` como `svc:b89-soc-learning`, con `closure_reason` del patrón y `justification.statement` = «Patrón <id> aprobado por <A>[, <B>]; vence <fecha>». | P4, severidad low/informational, huella fine, patrón activo y `contextReadiness` OK, sin salvaguarda activada |
+| `AUTO_CLOSE` | Comandos ordinarios de acuse, triaje y cierre como `svc:b89-soc-learning`, con motivo, identificadores de ambas aprobaciones y vencimiento. | Solo P4, severidad low/informational, huella fine, contexto vigente y ninguna guarda activa. |
 | `DEMOTE` | Prioridad P3→P4 (campo nuevo `effective_priority`; `priority` original intacta). Se va al digest en vez de aviso inmediato. | P3 sin salvaguarda; patrón fine o coarse |
 | `GROUP` | `group_id` y contador. La consola muestra una fila por grupo. | Cualquier prioridad; P1/P2 nunca se colapsan |
 | `ESCALATE` | Sin cambio de estado. Se marca `attention: learning.<motivo>` (deriva, colisión, límite de volumen, TP previo) y la alerta sube en la cola de atención (`attention-ranking.ts`). | Siempre que algo no cuadre |
@@ -530,12 +542,12 @@ Es la defensa contra un atacante que imite un FP conocido a gran volumen.
 
 Hay que cumplir **todos**:
 
-1. **Tiempo**: ≥ **21 días** en sombra con tráfico real (el mínimo configurable es 14). El reloj se reinicia si cambia la versión de la huella o del motor.
-2. **Gold set** (§12):
+1. **Tiempo**: al menos 21 días en sombra por versión y regla. Reiniciar la observación cuando cambie la huella, política o modelo pertinente.
+2. **Conjunto global y cohorte prospectiva independiente por regla** ([evaluación](07-plan-evaluacion.md)):
    - **0** TP etiquetados que el motor habría cerrado.
    - Precisión de lo que habría autocerrado **≥ 99 %**.
    - Cota inferior de Wilson al 95 % **≥ 97 %**.
-   - Si en el gold set hay menos de 30 alertas de esa regla que el motor habría cerrado, no se evalúa: falta evidencia y la regla no avanza.
+   - El conjunto global congelado detecta regresiones. Para promover cada regla aplicar los umbrales a todas sus propuestas adjudicadas de una cohorte prospectiva independiente con al menos 30 propuestas. Esta segunda colección carece del máximo global de 25 por regla.
 3. **Sombra vs analista**:
    - **0** alertas que el motor habría cerrado y un humano cerró como `TP_REAL` o escaló a incidente.
    - Coincidencia ≥ 99 % con los cierres humanos de la misma huella.
@@ -543,7 +555,7 @@ Hay que cumplir **todos**:
 5. **Contexto**: `contextReadiness` OK.
 6. **Aprobación**: el dueño del producto y el líder SOC lo aprueban en el registro de cambios (`docs/22`). El techo global `B89_LEARNING_MAX_MODE=active` se sube por cambio de configuración auditado.
 
-> Nota estadística: con 300 alertas sin errores, la cota superior del error al 95 % es ≈ 1 % (regla de tres). Por eso «≥ 99 %» exige un gold set del tamaño acordado y no se aplica a reglas con pocas muestras.
+> Con 125/125 propuestas correctas la cota inferior bilateral de Wilson al 95 % supera el 97 %. Un conjunto global de 250 alertas por sí solo no acredita la precisión de cada regla.
 
 **Vuelta atrás**: `TP_REAL` sobre una alerta autocerrada, un desacuerdo del muestreo con motivo `TP_REAL` o una precisión semanal < 99 % → la regla vuelve a `shadow` automáticamente y se avisa.
 
@@ -583,7 +595,7 @@ El dueño decide regla por regla.
 - **Revocar un patrón**: `POST /api/learning/patterns/:id/revoke {reason, reopenAffected: bool, since?}`.
   - Reabre de forma idempotente las alertas cerradas por ese patrón, en lotes con tope.
   - Las alertas ya vinculadas a un incidente no se tocan; se listan.
-- **Kill switch**: `PUT /api/learning/settings` (global o por regla, con step-up). El cambio se aplica en la siguiente decisión, porque `decide` lee la revisión de la configuración en cada alerta y no la guarda en caché más de 30 s.
+- **Kill switch**: pausa global o por regla con step-up y auditoría. La comprobación vinculante ocurre en la transacción final, leyendo configuración vigente y la misma revisión del patrón. Una pantalla puede usar caché para mostrar el estado.
 - **Capacidades nuevas**:
 
 | Capacidad | Roles |
@@ -609,10 +621,10 @@ Incluye evidencia: conteos, días, analistas, intervalo de confianza de la tasa 
 |---|---|
 | Tasa de FP por regla | Cierres humanos FP / cierres humanos totales, por `rule_key`, semanal |
 | % autocerrado | `learning_engine` / alertas creadas |
-| Precisión | 1 − (reversiones + desacuerdos de muestreo) / autocierres revisados; con IC de Wilson |
+| Precisión | Cierres adjudicados correctos / cierres adjudicados, con una observación por decisión e intervalo de Wilson. Mostrar cobertura y procedencia de la muestra. |
 | Alertas por analista | Cierres humanos por actor y día |
 | MTTA / MTTR | Ya definidos en `docs/detection-engineering/03`; se calculan desde `soc_alert_closures` y la auditoría |
-| Horas ahorradas | Autocierres × mediana de MTTR humano de la misma `rule_key` (estimación declarada) |
+| Horas ahorradas | Autocierres × mediana de tiempo de trabajo humano medido de casos comparables por regla. Sin medida de trabajo, informar duración de ciclo o «sin estimación». |
 
 Salidas:
 - digest diario por el canal SOAR
@@ -656,7 +668,7 @@ Script `scripts/soc-learning/anonymize_dump.py` (Python 3, solo biblioteca está
   - 150 entre las que el motor **habría cerrado o bajado** en sombra, para medir precisión donde importa
   - 60 aleatorias del resto, para medir lo que se le escapa
   - 40 «difíciles»: misma regla y sujeto que un patrón con comportamiento distinto, alertas cerca de activos críticos y casos adversariales sintéticos marcados como tales
-  - Como máximo 25 por `rule_key`, para que una regla ruidosa no domine.
+  - Máximo 25 por regla en el conjunto global. Para promoción individual, recoger otra cohorte prospectiva, temporalmente separada; evaluar sus propias propuestas adjudicadas y cobertura.
 - **Etiquetado**: dos analistas por alerta, a ciegas (sin ver la decisión del motor ni el cierre original), con las etiquetas `FP | TP | benigno` más un motivo del catálogo. El líder SOC resuelve los desacuerdos. Se reporta el kappa de Cohen; si es < 0,8, el gold set no sirve para el paso a activo hasta revisar el criterio.
 - **Almacenamiento**: `learning_gold_labels` en el ambiente o, para el volcado, CSV en `.local/soc-learning/gold/`.
 - **Congelado**: el gold set se versiona y no se usa para ajustar umbrales. Para ajustar se usa una partición distinta (holdout temporal), como pide `docs/29`.

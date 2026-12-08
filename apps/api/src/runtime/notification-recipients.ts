@@ -6,8 +6,9 @@
  * app role observado en su última sesión. Quien queda «sin acceso asignado», está dado de baja
  * o tiene la cuenta deshabilitada no recibe nada. La mención usa el UPN del padrón.
  *
- * Sin padrón (sincronización deshabilitada o sin resolver) no hay UPN que mencionar: devuelve
- * vacío y la tarjeta sale al canal sin menciones.
+ * Sin padrón (sincronización deshabilitada o sin resolver) no hay UPN que mencionar y devuelve
+ * vacío. Las notificaciones generales aún pueden salir al canal; los eventos con paging
+ * individual fallan de forma visible y mantienen el outbox en reintento hasta resolver personas.
  */
 
 import type { DirectoryPerson, SessionStore } from '@b89/access';

@@ -114,6 +114,7 @@ import type {
   AlertQuery,
   AlertStats,
   AlertStatsQuery,
+  ClosureMemoryQuery,
   AlertClosureStore,
   AlertFingerprintStore,
   AlertGroupQuery,
@@ -618,6 +619,12 @@ export class PostgresSocPersistence implements SocPersistence {
           stores.fingerprints.insertIfAbsent({ ...record, components: { ...record.components } }),
       };
       const groups: AlertGroupStore = {
+        byIdForUpdate: async (tenantId, groupId) => {
+          const row = await stores.groups.byIdForUpdate(tenantId, groupId);
+          return row ? toAlertGroup(row) : undefined;
+        },
+        membersByGroup: (tenantId, groupId, limit) =>
+          stores.groups.membersByGroup(tenantId, groupId, limit),
         openByFingerprint: async (tenantId, fingerprint) => {
           const row = await stores.groups.openByFingerprint(tenantId, fingerprint);
           return row ? toAlertGroup(row) : undefined;
@@ -953,6 +960,14 @@ export class PostgresSocPersistence implements SocPersistence {
 
   public alertStats(query: AlertStatsQuery): Promise<AlertStats> {
     return this.queries.alertStats(query);
+  }
+
+  public listClosureMemory(query: ClosureMemoryQuery) {
+    return this.queries.listClosureMemory(query);
+  }
+
+  public currentClosureEvidence(tenantId: string, alertIds: readonly string[], now: Date) {
+    return this.queries.currentClosureEvidence(tenantId, alertIds, now);
   }
 
   public async incidentById(tenantId: string, incidentId: string): Promise<Incident | undefined> {

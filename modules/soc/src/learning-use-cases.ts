@@ -5,7 +5,7 @@
  *   evidencia y aplica transiciones automáticas (TP visto, normalizador viejo, vencimiento y
  *   activación de un aprobado **solo si las compuertas de preparación no tienen bloqueos**).
  * - `approveLearningPattern` / `rejectLearningPattern` / `revokeLearningPattern`: firmas humanas
- *   con la regla A / A+B del diseño original y separación de funciones.
+ *   con dos firmas humanas por ciclo y separación de funciones.
  *
  * La etapa D nunca cierra alertas: un patrón `active` solo tendrá efecto cuando exista el motor
  * (etapa E). Todo deja evento append-only y auditoría con cadena hash.
@@ -374,7 +374,12 @@ export async function approveLearningPattern(
     const pattern = loaded.value;
     const approvals = await context.patterns.approvals(pattern.tenantId, pattern.id);
     // La primera firma del ciclo vigente (una renovación abre un ciclo nuevo).
-    const first = approvals.findLast((row) => row.decision === 'approve' && row.stage === 'first');
+    const first = approvals.findLast(
+      (row) =>
+        row.decision === 'approve' &&
+        row.stage === 'first' &&
+        row.patternRevision === pattern.revision - 1,
+    );
     const check = checkApproval(
       pattern,
       request.actor.subjectId,
@@ -426,7 +431,9 @@ export async function approveLearningPattern(
       id: dependencies.ids.next(),
       tenantId: pattern.tenantId,
       patternId: pattern.id,
-      patternRevision: pattern.revision,
+      // Las dos filas certifican la misma revisión de alcance, aunque el estado/revision CAS
+      // avance después de la primera firma para serializar la concurrencia.
+      patternRevision: check.stage === 'second' && first ? first.patternRevision : pattern.revision,
       stage: check.stage,
       approverId: request.actor.subjectId,
       decision: 'approve',
@@ -567,8 +574,7 @@ async function signAndMove(
     }
     let next: LearningPattern;
     if (action === 'resume') {
-      // Reanudar vuelve a `approved`: las compuertas deciden la activación y el vencimiento se
-      // conserva. Un patrón vencido no se reanuda: se renueva.
+      // Reanudar abre un ciclo de firmas y conserva el vencimiento.
       if (pattern.status !== 'paused') {
         return socFailure(
           'INVALID_COMMAND',
@@ -579,9 +585,14 @@ async function signAndMove(
       if (!pattern.expiresAt || pattern.expiresAt.getTime() <= now.getTime()) {
         return socFailure('INVALID_COMMAND', 'PATTERN_EXPIRED', 'El patrón venció; renuévelo.');
       }
-      next = { ...pattern, status: 'approved', updatedAt: now, revision: pattern.revision + 1 };
+      next = {
+        ...pattern,
+        status: 'pending_second_approval',
+        updatedAt: now,
+        revision: pattern.revision + 1,
+      };
     } else {
-      // Renovar abre un ciclo de firmas nuevo (A o A+B) con vigencia de renovación (90 días).
+      // Renovar abre un ciclo de dos firmas con vigencia de renovación (90 días).
       if (pattern.status !== 'expired') {
         return socFailure(
           'INVALID_COMMAND',
@@ -635,7 +646,7 @@ async function signAndMove(
   });
 }
 
-/** Reanuda un patrón en pausa (una firma de un aprobador designado). */
+/** Registra la primera firma de reanudación; queda pendiente una segunda persona. */
 export const resumeLearningPattern = (
   dependencies: SocDependencies,
   request: PatternDecisionRequest,

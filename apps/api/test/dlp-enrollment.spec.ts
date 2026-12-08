@@ -85,6 +85,47 @@ describe('conexión de equipos DLP', () => {
     expect(await failure(() => controller.cancelEnrollmentToken(console(), issued.id))).toBeGreaterThanOrEqual(400);
   });
 
+  const USB_DISABLED = { status: 'disabled', code: 'POLICY_DISABLED' } as const;
+
+  it('distribuye la regla de ocho dígitos como extensión y solo confirma su acuse si se aplicó', async () => {
+    const { controller } = harness();
+    const enrollment = await controller.createEnrollmentToken(console());
+    const enrolled = await controller.enrollAgent(agent(enrollment.token), { hostname: 'PC-FINANZAS', agentId: '008' });
+    const endpoint = agent(enrolled.endpointCredential);
+    const base = await controller.getAgentPolicy(endpoint);
+    const ruleId = 'B89_PII_EIGHT_DIGITS';
+    expect(base.extendedEnabledRuleIds).toEqual([]);
+    expect(base.enabledRuleIds).not.toContain(ruleId);
+    await controller.acknowledgePolicy(endpoint, { revision: base.revision, policyVersion: base.policyVersion, usbControl: USB_DISABLED });
+
+    await controller.putPolicy(console(), {
+      expectedRevision: base.revision,
+      policyVersion: '1.1.0',
+      enabledRuleIds: [...base.enabledRuleIds, ruleId],
+      fingerprintsSha256: [],
+      quarantineExactFingerprints: false,
+      usbControl: { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
+    });
+    const published = await controller.getAgentPolicy(endpoint);
+    expect(published.enabledRuleIds).toEqual([...base.enabledRuleIds].sort());
+    expect(published.extendedEnabledRuleIds).toEqual([ruleId]);
+    expect((await controller.getPolicy(console())).enabledRuleIds).toContain(ruleId);
+
+    const ack = { revision: published.revision, policyVersion: published.policyVersion, usbControl: USB_DISABLED };
+    expect(await controller.acknowledgePolicy(endpoint, ack)).toMatchObject({
+      appliedRevision: base.revision,
+      pendingRuleIds: [ruleId],
+    });
+    expect((await controller.listEndpoints(console())).items[0]?.status).toBe('updating');
+    expect(await controller.heartbeatAgent(endpoint)).toMatchObject({ endpointId: enrolled.endpointId });
+
+    expect(await controller.acknowledgePolicy(endpoint, { ...ack, extendedAppliedRuleIds: [ruleId] })).toMatchObject({
+      appliedRevision: published.revision,
+      policyVersion: published.policyVersion,
+    });
+    expect((await controller.listEndpoints(console())).items[0]?.status).toBe('current');
+  });
+
   it('latido, acuse de revisión y revocación', async () => {
     const { controller, advance } = harness();
     const issued = await controller.createEnrollmentToken(console());

@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 
 import type { OutboxMessageDraft } from '@b89/soc';
+import { isIndividualPagingRule } from './notification-routing.js';
 
 export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type NotificationPriority = (typeof PRIORITIES)[number];
@@ -81,6 +82,7 @@ const VENDORS: Readonly<Record<string, string>> = Object.freeze({
   platform: 'Plataforma B89 (monitor)',
   correlador: 'Correlador B89',
   'b89-correlator': 'Correlador B89',
+  remittance: 'Remittance Platform · remittance-api',
   wazuh: 'Wazuh',
   red: 'Red (Wazuh)',
   network: 'Red (Wazuh)',
@@ -95,15 +97,12 @@ export function sourceFromTitle(
   title: string,
   ruleId: string | null,
 ): { readonly id: string; readonly vendor: string } | null {
-  if (ruleId?.startsWith('b89-correlator:')) return { id: 'b89-correlator', vendor: vendorFor('b89-correlator') };
+  if (ruleId?.startsWith('b89-correlator:'))
+    return { id: 'b89-correlator', vendor: vendorFor('b89-correlator') };
   const match = /^B89\s+([A-Za-zÁÉÍÓÚáéíóú0-9 ._-]{2,40}?):/u.exec(title.trim());
   if (!match) return null;
   const raw = match[1]!.trim();
-  const key = raw
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/gu, '')
-    .split(/\s+/u)[0]!;
+  const key = raw.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/gu, '').split(/\s+/u)[0]!;
   return { id: key, vendor: VENDORS[key] ?? raw };
 }
 
@@ -144,7 +143,6 @@ export const ENTITY_LABELS: Readonly<Record<NotificationEntity['kind'], string>>
 
 /** Entidad que «hace» la actividad: usuario, equipo, servicio o recurso cloud (nunca solo IP). */
 const ACTOR_KINDS = ['user', 'host', 'service', 'cloud'] as const;
-
 export function actorKeyOf(entityKeys: readonly string[] | undefined): string | null {
   const keys = (entityKeys ?? []).map((key) => key.trim().toLowerCase()).filter(Boolean);
   for (const kind of ACTOR_KINDS) {
@@ -155,10 +153,10 @@ export function actorKeyOf(entityKeys: readonly string[] | undefined): string | 
 }
 
 /**
- * Clave de agrupación de ruido. Orden de preferencia: escalada humana → incidente → cadena del
- * correlador + entidades → **actividad** (actor + fuente + nivel de prioridad) → regla +
- * entidades → título (plataforma sin regla). Se guarda como hash: la clave no debe llevar UPN
- * ni IP a la base de avisos.
+ * Clave de agrupación de ruido. Orden de preferencia: escalada humana → operación remittance por
+ * alerta → incidente → cadena del correlador + entidades → **actividad** (actor + fuente + nivel
+ * de prioridad) → regla + entidades → título (plataforma sin regla). Se guarda como hash: la clave
+ * no debe llevar UPN ni IP a la base de avisos.
  *
  * Actividad (incidente 2026-11-13): una sola acción genera varias reglas a la vez (un
  * consentimiento en Entra registra «Consent to application», «Add app role» y «Add delegated
@@ -179,11 +177,16 @@ export function groupKeyFor(input: {
   /** Fuente normalizada (`sourceFromTitle(...).id`): entra, m365, aws, b89-platform… */
   readonly sourceId?: string | null;
   readonly priority?: string | null;
+  /** Recipient subject key: makes a Remittance page unique per person as well as per alert. */
+  readonly recipientKey?: string | null;
 }): string {
   let raw: string;
   const actor = actorKeyOf(input.entityKeys);
+  // Keep retries idempotent while separating each Remittance call and each addressed person.
   if (input.messageType === 'soc.alert.escalated') raw = `escalated:${input.aggregateId}`;
-  else if (input.aggregateType === 'incident') raw = `incident:${input.aggregateId}`;
+  else if (isIndividualPagingRule(input.ruleId)) {
+    raw = `per-call:${input.aggregateId}|recipient:${input.recipientKey ?? 'all'}`;
+  } else if (input.aggregateType === 'incident') raw = `incident:${input.aggregateId}`;
   else if (input.incidentId) raw = `incident:${input.incidentId}`;
   else if (input.ruleId && !input.ruleId.startsWith('corr:') && actor) {
     const tier = input.priority === 'P1' ? 'P1' : 'P2+';

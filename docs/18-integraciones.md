@@ -256,6 +256,11 @@ eventos recientes. Los colectores también publican su estado en **Salud de fuen
   aws_events_receiver_env` a `infra/aws-poweruser/host/aws-events.env`, `sudo bash
   wazuh/aws-events/install-aws-events.sh` y recrear `aws-events`. Las suscripciones se confirman solas.
 
+La plataforma remittance-api es otra fuente AWS, independiente de la cuenta y del colector CloudTrail
+de B89. Sus llamadas HTTP, logs ALB/CloudWatch y eventos de aplicación **no** llegan por esta integración.
+La fuente, el contrato de evento, el baseline de 30 días y los gates de activación están definidos en
+[30 · Alertas de rutas críticas de remittance](30-alertas-endpoints-criticos-remittance.md).
+
 ## AbuseIPDB · reputación de IP
 
 Enriquecimiento externo, no una fuente de eventos. El API consulta AbuseIPDB (reportes de 90 días)

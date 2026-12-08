@@ -43,6 +43,7 @@ export const ACTION_REASON_CODES = [
   'REVIEW_ESCALATION_RECOMMENDED',
   'REVIEW_ESCALATION_NOT_VERIFIED',
   'REVIEW_REQUIRES_REVIEW',
+  'REVIEW_BENIGN_NOT_CLOSEABLE',
   'REVIEW_PARTIAL',
   'REVIEW_BUDGET_EXHAUSTED',
   'REVIEW_USAGE_UNRECONCILED',
@@ -188,7 +189,8 @@ export function closeBenignAllowed(
   // El patrón benigno conocido exige cierres manuales previos; la valoración por reglas ya
   // exige cero señales de riesgo y no tiene historial que exigir (ver closeRuleAssessmentReason).
   const historyOk = knownPattern
-    ? evidence.history.falsePositive >= Math.max(guards.closeMinHistory, settings.closeBenign.minHistory)
+    ? evidence.history.falsePositive >=
+      Math.max(guards.closeMinHistory, settings.closeBenign.minHistory)
     : ruleAssessment;
   return (
     context.inference === 'none' &&
@@ -276,15 +278,20 @@ export function planActions(
 
   // ── Cierre benigno (solo determinista) ─────────────────────────────────────────────────────
   const escalating = plan.some((action) => action.kind === 'escalate');
-  if (
+  const closeCandidate =
     !escalating &&
     mayChangeState &&
     settings.actions.closeBenign &&
-    closeBenignAllowed(job, result, evidence, settings, context)
-  ) {
-    plan.push({ kind: 'close_benign', reason: 'CLOSE_KNOWN_BENIGN' });
-    if (ACTION_HARD_GUARDS.stateChangeRequiresReviewNotice) {
-      reviewReason ??= 'REVIEW_STATE_CHANGE_NOTICE';
+    result?.verdict === 'likely_false_positive';
+  if (closeCandidate) {
+    if (closeBenignAllowed(job, result, evidence, settings, context)) {
+      plan.push({ kind: 'close_benign', reason: 'CLOSE_KNOWN_BENIGN' });
+      if (ACTION_HARD_GUARDS.stateChangeRequiresReviewNotice) {
+        reviewReason ??= 'REVIEW_STATE_CHANGE_NOTICE';
+      }
+    } else {
+      // Una candidatura que no satisface el contrato de cierre no se pierde: pasa a una persona.
+      reviewReason ??= 'REVIEW_BENIGN_NOT_CLOSEABLE';
     }
   }
 

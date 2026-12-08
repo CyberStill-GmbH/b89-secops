@@ -21,6 +21,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicBedrockMantle } from '@anthropic-ai/bedrock-sdk';
 import {
   InferenceNotSentError,
+  isGovernedModelRequest,
   type AssistantModel,
   type InferenceTier,
   type ModelBlock,
@@ -129,7 +130,7 @@ export function createAnalystModel(
           {
             type: 'text' as const,
             text: scrubCredentials(request.system),
-            cache_control: { type: 'ephemeral' as const },
+            ...(isGovernedModelRequest(request) ? {} : { cache_control: { type: 'ephemeral' as const } }),
           },
         ],
         messages: request.messages.map(

@@ -35,6 +35,7 @@ const REASON_LABELS: Readonly<Record<string, string>> = Object.freeze({
   ATTACK_CHAIN: 'cadena de ataque',
   DATA_EXPOSURE: 'exposición de datos (DLP)',
   EXTERNAL_EXPOSURE: 'exposición externa',
+  HIGH_IMPACT_API_OPERATION: 'operación API de alto impacto',
   MAINTENANCE_WINDOW: 'ventana de mantenimiento',
   KNOWN_BENIGN: 'regla benigna conocida',
   INFORMATIONAL_ONLY: 'solo informativo',

@@ -25,6 +25,8 @@ export interface AttemptStore {
     idempotencyKey: string,
   ): Promise<NotificationAttempt | undefined>;
   byId(tenantId: string, attemptId: string): Promise<NotificationAttempt | undefined>;
+  /** Intentos de un mensaje lógico; recupera las páginas ya enrutadas al reintentar el outbox. */
+  byMessage(tenantId: string, messageId: string): Promise<readonly NotificationAttempt[]>;
   save(attempt: NotificationAttempt): Promise<void>;
   /** Actualiza el acuse y agrega su evento en una sola unidad atómica. */
   acknowledgeWithAudit(
@@ -142,6 +144,8 @@ export interface FallbackNotification {
   readonly link?: string;
   /** Correo explicativo ya renderizado (asunto, HTML y texto). */
   readonly email?: RenderedEmail;
+  /** Idempotency/correlation identifier scoped to the individual notification when present. */
+  readonly clientRequestId?: string;
 }
 
 export interface FallbackChannel {

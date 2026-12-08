@@ -115,6 +115,8 @@ export {
   MAXIMUM_MENTIONS,
   NOTIFICATION_ROUTES,
   NOTIFIED_ROLES,
+  isIndividualPagingRule,
+  requiresIndividualPaging,
   rolesToNotify,
   type NotificationRecipient,
   type NotifiedRole,

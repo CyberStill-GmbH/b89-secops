@@ -142,7 +142,8 @@ export class GraphMailFallbackChannel implements FallbackChannel, MailChannel {
     const evidence = await this.send({
       recipients,
       email: notification.email ?? plainEmail(notification),
-      clientRequestId: `${notification.tenantId}:${notification.aggregateId}`.slice(0, 64),
+      clientRequestId:
+        notification.clientRequestId ?? `${notification.tenantId}:${notification.aggregateId}`.slice(0, 64),
     });
     if (evidence.outcome !== 'accepted') {
       const next = await this.options.next.notify(notification);

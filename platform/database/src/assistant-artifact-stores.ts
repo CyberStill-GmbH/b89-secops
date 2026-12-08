@@ -7,6 +7,7 @@
 import type { PrismaClient } from '../generated/client/client.js';
 
 export interface AssistantArtifactMetaRow {
+  readonly reportId: string | null;
   readonly id: string;
   readonly tenantId: string;
   readonly ownerId: string;
@@ -31,6 +32,7 @@ export interface AssistantArtifactOwnerKey {
 }
 
 const META_SELECT = {
+  reportId: true,
   id: true,
   tenantId: true,
   ownerId: true,

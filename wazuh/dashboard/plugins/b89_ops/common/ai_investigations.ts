@@ -46,7 +46,11 @@ export type AiRunStage = (typeof AI_RUN_STAGES)[number];
 export const AI_INFERENCE_TIERS = ['none', 'economy', 'advanced'] as const;
 export type AiInference = (typeof AI_INFERENCE_TIERS)[number];
 
-export const AI_VERDICTS = ['likely_true_positive', 'likely_false_positive', 'inconclusive'] as const;
+export const AI_VERDICTS = [
+  'likely_true_positive',
+  'likely_false_positive',
+  'inconclusive',
+] as const;
 export type AiVerdict = (typeof AI_VERDICTS)[number];
 
 export const AI_CONFIDENCES = ['low', 'medium', 'high'] as const;
@@ -308,7 +312,10 @@ function oneOf<T extends string>(allowed: readonly T[], value: unknown): T | nul
 }
 
 /** `null` se conserva; un valor presente pero desconocido queda como `unknown`. */
-function enumOrUnknown<T extends string>(allowed: readonly T[], value: unknown): T | 'unknown' | null {
+function enumOrUnknown<T extends string>(
+  allowed: readonly T[],
+  value: unknown,
+): T | 'unknown' | null {
   if (value === null || value === undefined) return null;
   return oneOf(allowed, value) ?? 'unknown';
 }
@@ -742,7 +749,12 @@ export function evidenceSourceStateLabel(state: string): string | null {
 // ------------------------------------------------------------------ Reglas puras
 
 const ACTIVE: readonly AiRunStatusView[] = ['queued', 'running'];
-const RETRIABLE: readonly AiRunStatusView[] = ['failed', 'partial', 'budget_exhausted', 'cancelled'];
+const RETRIABLE: readonly AiRunStatusView[] = [
+  'failed',
+  'partial',
+  'budget_exhausted',
+  'cancelled',
+];
 
 /** En cola o en curso: lo único que justifica refrescar en vivo. */
 export function isActive(status: AiRunStatusView): boolean {
@@ -754,7 +766,9 @@ export function isTerminal(status: AiRunStatusView): boolean {
   return status !== 'unknown' && !isActive(status);
 }
 
-type Actionable = Pick<AiRunSummary, 'status' | 'revision'> & { readonly cancelRequested?: boolean };
+type Actionable = Pick<AiRunSummary, 'status' | 'revision'> & {
+  readonly cancelRequested?: boolean;
+};
 
 export function canCancel(run: Actionable): boolean {
   return isActive(run.status) && run.revision !== null && run.cancelRequested !== true;
@@ -852,7 +866,8 @@ export function inferenceOff(budget: AiBudget): boolean {
 
 // ------------------------------------------------------------------ Línea de progreso
 
-export type AiStepStatus = 'running' | 'completed' | 'skipped' | 'failed' | 'interrupted' | 'unknown';
+export type AiStepStatus =
+  'running' | 'completed' | 'skipped' | 'failed' | 'interrupted' | 'unknown';
 
 export interface AiProgressStep {
   readonly key: string;
@@ -954,7 +969,8 @@ export const AI_MODE_NAME: Record<AiMode, string> = {
 export const AI_MODE_SUMMARY: Record<AiMode, string> = {
   shadow: 'solo recomienda; no cambia alertas ni notifica',
   assisted: 'recomienda y pide revisión humana por notificación; no cambia alertas',
-  autonomous: 'ejecuta las acciones permitidas, cierra lo benigno con una nota y solo avisa a una persona ante peligro',
+  autonomous:
+    'ejecuta las acciones permitidas, cierra lo benigno con una nota y solo avisa a una persona ante peligro',
 };
 
 export function parseMode(value: unknown): AiMode | null {
@@ -1007,7 +1023,9 @@ function normalizeActions(raw: unknown): AiRunAction[] {
       at: isoOrNull(value.at),
       executedAt: isoOrNull(value.executedAt),
       ref:
-        ref && refId ? { kind: oneOf(AI_ACTION_REF_KINDS, ref.kind) ?? 'unknown', id: refId } : null,
+        ref && refId
+          ? { kind: oneOf(AI_ACTION_REF_KINDS, ref.kind) ?? 'unknown', id: refId }
+          : null,
       errorCode: text(value.errorCode, 128),
     });
   });
@@ -1083,6 +1101,8 @@ export const AI_ACTION_REASON_LABEL: Record<string, string> = {
   REVIEW_ESCALATION_RECOMMENDED: 'Se recomienda escalar; decide una persona',
   REVIEW_ESCALATION_NOT_VERIFIED: 'Posible verdadero positivo sin verificación suficiente',
   REVIEW_REQUIRES_REVIEW: 'El resultado requiere revisión humana',
+  REVIEW_BENIGN_NOT_CLOSEABLE:
+    'La actividad parece benigna, pero no cumple todas las guardas de cierre',
   REVIEW_PARTIAL: 'La evidencia quedó incompleta',
   REVIEW_BUDGET_EXHAUSTED: 'Se agotó el presupuesto diario de IA',
   REVIEW_USAGE_UNRECONCILED: 'Hay una llamada al modelo cuyo uso no se confirmó',

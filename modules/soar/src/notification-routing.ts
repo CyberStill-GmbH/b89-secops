@@ -13,14 +13,28 @@
  * | `soc.incident.opened` crítico         | lead, admin de plataforma   | conducción del caso |
  * | `soc.alert.review_requested`          | analista, lead              | revisión pedida (IA) |
  *
- * Cualquier otro evento no se notifica. El canal sigue siendo uno solo (el Teams Workflow del
- * SOC): los destinatarios llegan como menciones y Teams avisa a cada uno.
+ * Cualquier otro evento no se notifica. Los avisos generales van al canal Teams con menciones;
+ * las reglas de Remittance se separan en una tarjeta y un acuse por destinatario.
  */
 
 import type { OutboxMessageDraft } from '@b89/soc';
 
 export const NOTIFIED_ROLES = ['b89.soc.analyst', 'b89.soc.lead', 'b89.platform.admin'] as const;
 export type NotifiedRole = (typeof NOTIFIED_ROLES)[number];
+
+const INDIVIDUAL_PAGE_RULE_IDS = new Set(['102071', '102072', '102073', '102074']);
+
+export function isIndividualPagingRule(ruleId: unknown): boolean {
+  return typeof ruleId === 'string' && INDIVIDUAL_PAGE_RULE_IDS.has(ruleId);
+}
+
+/** Remittance high-impact calls fan out to one addressed notification per SOC person. */
+export function requiresIndividualPaging(
+  message: Pick<OutboxMessageDraft, 'messageType' | 'payload'>,
+): boolean {
+  const ruleId = message.payload['ruleId'];
+  return message.messageType === 'soc.alert.created' && isIndividualPagingRule(ruleId);
+}
 
 interface Route {
   readonly messageType: OutboxMessageDraft['messageType'];

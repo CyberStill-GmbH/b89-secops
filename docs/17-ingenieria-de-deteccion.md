@@ -14,7 +14,8 @@ detección, quién opera las alertas y con qué tiempos, y qué falta para cerra
 | Pieza | Dónde | Estado |
 | --- | --- | --- |
 | Ciclo de vida, flujo de ramas/PR y estándar de metadatos | [detection-engineering/01](detection-engineering/01-ciclo-de-vida.md) | Vigente |
-| Contenido como código: `detections/<fuente>/<caso-de-uso>/` | [`detections/`](../detections/README.md) | 23 casos de uso, 71 reglas del SOC, 24 nuevas **[verificado]** |
+| Contenido como código: `detections/<fuente>/<caso-de-uso>/` | [`detections/`](../detections/README.md) | 24 casos; las 4 reglas remittance están pendientes de fuente y no cuentan como desplegadas |
+| Alertas por llamadas a rutas críticas de remittance-api | [30 · Especificación y gate](30-alertas-endpoints-criticos-remittance.md), [regla](../detections/remittance/rare-high-impact-api-endpoints/) | Preparada en el repositorio; fuente, baseline y paging **pendientes** |
 | Cobertura MITRE ATT&CK generada desde el XML + brechas | [detection-engineering/02](detection-engineering/02-cobertura-mitre.md), [`detections/reports/mitre-coverage.md`](../detections/reports/mitre-coverage.md) | 49 → 60 técnicas, 12 → 13 tácticas **[verificado]** |
 | Runbooks de triage e investigación | [detection-engineering/runbooks](detection-engineering/runbooks/README.md) | Vigente |
 | Modelo operativo del Blue Team (turnos, SLA, escalamiento, métricas) | [detection-engineering/03](detection-engineering/03-modelo-operativo.md) | Propuesto; objetivos sin publicar hasta medir (N8) |
@@ -113,9 +114,11 @@ de comparación, por lo que no se afirma reducción real de falsos positivos.
    `experimental`; la cobertura MITRE cuenta reglas, el dashboard de cobertura muestra lo que **dispara**.
 3. **Wazuh detecta, B89 prioriza, una persona decide:** las reglas no ejecutan nada (Active Response apagado,
    docs/16); toda acción con efectos pasa por B89 Respond con aprobación del Líder SOC (N5, A13).
+   **Excepción operativa:** la regla de rutas críticas de remittance solicita un aviso humano inmediato por cada llamada,
+   aunque sea legítima; no es una conclusión automática de compromiso ni autoriza una respuesta automatizada.
 4. **Los IDs no se reutilizan** y cada fuente tiene un rango (`detections/catalog.yaml`).
 5. **Toda descripción empieza por `B89 <Fuente>:`** (M365, Entra, AWS, Linux, Windows, AD, Bitdefender, Snyk,
-   Cloudflare, Sophos, Cato). El lint lo exige en las reglas del SOC.
+   Cloudflare, Sophos, Cato y Remittance. El lint lo exige en las reglas del SOC.
 
 ## Ajuste y reducción de falsos positivos
 

@@ -278,6 +278,10 @@ export interface ReadinessMetrics {
  * La pertenencia es append-only: una alerta entra a un grupo una sola vez.
  */
 export interface AlertGroupStore {
+  /** Grupo por ID con bloqueo de fila hasta terminar la transacción. */
+  byIdForUpdate(tenantId: string, groupId: string): Promise<AlertGroup | undefined>;
+  /** Miembros del grupo dentro de la misma transacción, ordenados del más reciente al más antiguo. */
+  membersByGroup(tenantId: string, groupId: string, limit: number): Promise<readonly string[]>;
   /**
    * Grupo abierto de la huella. Un adapter durable **debe bloquear la fila** hasta el fin de la
    * transacción (`FOR UPDATE`): así ingestas concurrentes se suman en orden en vez de perder el CAS.
@@ -374,6 +378,8 @@ export interface QueryResult<T> {
 
 /** Conteo exacto (sin tope de filas) de las alertas de una entidad para el Analista IA. */
 export interface AlertStatsQuery {
+  /** Reloj del servidor para la vigencia del cierre; el adaptador usa su reloj si se omite. */
+  readonly now?: Date;
   readonly tenantId: string;
   readonly entityRef: string;
   /** Solo alertas de esta regla; sin el campo, todas las reglas. */
@@ -383,14 +389,33 @@ export interface AlertStatsQuery {
   /** Alertas que no cuentan (las del propio trabajo). */
   readonly excludeIds?: readonly string[];
   /**
-   * Orígenes de cierre que cuentan como falso positivo (aprendizaje SOC · etapa A). Por defecto
-   * solo `human`: los cierres del Analista IA, de scripts o del motor no se refuerzan a sí mismos.
+   * Filtro adicional para lectores de etapa A. Nunca amplía el conjunto aprendible humano.
    */
   readonly falsePositiveOrigins?: readonly ClosureOrigin[];
 }
 
 /** Por defecto solo cuentan los cierres humanos como historial de falso positivo. */
 export const DEFAULT_FALSE_POSITIVE_ORIGINS: readonly ClosureOrigin[] = Object.freeze(['human']);
+
+export interface ClosureMemoryQuery {
+  readonly tenantId: string;
+  readonly ruleId: string;
+  readonly entityRef: string;
+  readonly now: Date;
+  readonly excludeIds?: readonly string[];
+}
+
+export interface ClosureMemoryEntry {
+  readonly closureId: string;
+  readonly alertId: string;
+  readonly decisionId: string;
+  readonly revision: number;
+  readonly origin: 'human';
+  readonly reason: string;
+  readonly closedAt: Date;
+  readonly expiresAt: Date;
+  readonly evidenceRefCount: number;
+}
 
 export interface AlertStats {
   readonly total: number;
@@ -410,6 +435,14 @@ export interface AlertGroupQuery {
 }
 
 export interface SocReadModel {
+  /** Hasta ocho decisiones independientes de la misma regla y entidad. */
+  listClosureMemory?(query: ClosureMemoryQuery): Promise<readonly ClosureMemoryEntry[]>;
+  /** Certifica el cierre de las alertas concretas del feed interno del correlador en lote. */
+  currentClosureEvidence?(
+    tenantId: string,
+    alertIds: readonly string[],
+    now: Date,
+  ): Promise<readonly ClosureMemoryEntry[]>;
   alertById(tenantId: string, alertId: string): Promise<Alert | undefined>;
   /** Aprendizaje SOC · etapa C. Opcionales: un adapter sin grupos devuelve `undefined`/vacío. */
   alertGroupById?(tenantId: string, groupId: string): Promise<AlertGroup | undefined>;

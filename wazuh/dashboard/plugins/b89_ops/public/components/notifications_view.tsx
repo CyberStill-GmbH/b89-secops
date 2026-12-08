@@ -113,7 +113,13 @@ function NotificationsContent() {
 
   const groups = useMemo(() => groupNotifications(items), [items]);
   const visible = onlyPending
-    ? groups.filter((group) => group.items.some((item) => ACKNOWLEDGEABLE.includes(item.status)))
+    ? groups.filter((group) =>
+        group.items.some(
+          (item) =>
+            ACKNOWLEDGEABLE.includes(item.status) ||
+            (item.individualPage && ['pending', 'sending', 'failed'].includes(item.status)),
+        ),
+      )
     : groups;
   const visibleKey = visible.map((group) => group.key).join('|');
 
@@ -240,10 +246,15 @@ function NotificationsContent() {
             </EmptyLine>
           ) : (
             <DataZone>
-              <ul className="b89NotifList" aria-label="Notificaciones agrupadas por alerta">
+              <ul className="b89NotifList" aria-label="Notificaciones por alerta y destinatario">
                 {visible.map((group) => {
                   const info = describeGroup(group, group.alertId ? alerts[group.alertId] : null);
-                  const pending = group.items.some((item) => ACKNOWLEDGEABLE.includes(item.status));
+                  const pending = group.items.some(
+                    (item) =>
+                      ACKNOWLEDGEABLE.includes(item.status) ||
+                      (item.individualPage &&
+                        ['pending', 'sending', 'failed'].includes(item.status)),
+                  );
                   return (
                     <li key={group.key}>
                       <button
@@ -271,6 +282,9 @@ function NotificationsContent() {
                           <span className="b89CellMeta">
                             {[
                               info.summary,
+                              group.latest.individualPage && group.latest.recipientDisplayName
+                                ? `Para: ${group.latest.recipientDisplayName}`
+                                : null,
                               info.entity,
                               info.ruleId ? `regla ${info.ruleId}` : null,
                             ]
@@ -369,7 +383,9 @@ function NotificationFlyout({
   );
   const mitre = source.data?.event?.mitre;
   const incidentId = group.incidentId ?? alert?.incidentId ?? null;
-  const acknowledgeable = group.items.filter((item) => ACKNOWLEDGEABLE.includes(item.status));
+  const acknowledgeable = group.items.filter(
+    (item) => ACKNOWLEDGEABLE.includes(item.status) && item.canAcknowledge !== false,
+  );
   const acknowledged = group.items.filter((item) => item.acknowledgedAt);
   const lines = group.items
     .flatMap((item) => deliveryLines(item))
@@ -404,6 +420,9 @@ function NotificationFlyout({
           <p>
             {group.items.length} {group.items.length === 1 ? 'aviso' : 'avisos agrupados'}
             {info.source ? ` · ${info.source}` : ''}
+            {group.latest.individualPage && group.latest.recipientDisplayName
+              ? ` · para ${group.latest.recipientDisplayName}`
+              : ''}
             {info.entity ? ` · ${info.entity}` : ''}
             {info.ruleId ? ` · regla ${info.ruleId}` : ''}
           </p>
@@ -415,12 +434,22 @@ function NotificationFlyout({
             <h3>{group.incidentId ? 'Contexto del aviso' : 'Resumen de la alerta'}</h3>
           </EuiTitle>
           <EuiSpacer size="s" />
-          {(info.summary || info.whyItMatters || info.nextStep || info.occurredAt) && (
+          {(info.summary ||
+            info.whyItMatters ||
+            info.nextStep ||
+            info.occurredAt ||
+            group.latest.individualPage) && (
             <dl className="b89KeyValues">
               {info.summary && (
                 <>
                   <dt>Qué ocurrió</dt>
                   <dd>{info.summary}</dd>
+                </>
+              )}
+              {group.latest.individualPage && (
+                <>
+                  <dt>Destinatario</dt>
+                  <dd>{group.latest.recipientDisplayName ?? 'No resuelto'}</dd>
                 </>
               )}
               {info.whyItMatters && (
@@ -583,8 +612,8 @@ function NotificationFlyout({
             </ul>
           ) : (
             <EmptyLine>
-              Nadie lo marcó como visto todavía. Que el canal lo reciba no significa que alguien
-              del SOC lo vio.
+              Nadie lo marcó como visto todavía. Que el canal lo reciba no significa que alguien del
+              SOC lo vio.
             </EmptyLine>
           )}
         </DataZone>
@@ -597,6 +626,16 @@ function NotificationFlyout({
           </>
         )}
         <EuiFlexGroup gutterSize="s" justifyContent="flexEnd" wrap responsive={false}>
+          {group.latest.individualPage &&
+            group.latest.canAcknowledge === false &&
+            group.items.some((item) => ACKNOWLEDGEABLE.includes(item.status)) && (
+              <EuiFlexItem grow={false}>
+                <EuiText size="xs" color="subdued">
+                  Esta página corresponde a {group.latest.recipientDisplayName ?? 'otra persona'};
+                  solo esa persona puede acusar recibo.
+                </EuiText>
+              </EuiFlexItem>
+            )}
           {acknowledgeable.length > 0 && (
             <EuiFlexItem grow={false}>
               <EuiButton

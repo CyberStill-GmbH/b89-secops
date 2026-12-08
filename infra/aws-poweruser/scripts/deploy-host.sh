@@ -128,6 +128,15 @@ chown 1000:1000 config/wazuh_dashboard/wazuh.yml; chmod 0600 config/wazuh_dashbo
 # --- 4. Config del dashboard y del API ------------------------------------------
 # Sin los plugins B89 (login b89_ops) no hay proxy auth posible: se aborta en vez de exponer el
 # formulario del Security plugin.
+# Si el envío no trae los zips (estación sin Docker), se compilan aquí con el Docker del nodo; el árbol
+# de OSD queda en caché en el volumen b89-osd-build, así que solo la primera vez es lenta.
+if ! compgen -G "$SRC/infra/local/wazuh-dashboard/plugins-dist/b89Ops-*.zip" >/dev/null; then
+  log 'compilando los plugins B89 en el nodo (build-plugins.sh)'
+  # El contenedor de compilación corre como 1000:1000 y copia los zips a /out (plugins-dist).
+  install -d -o 1000 -g 1000 "$SRC/infra/local/wazuh-dashboard/plugins-dist"
+  chown 1000:1000 "$SRC/infra/local/wazuh-dashboard/plugins-dist"
+  bash "$SRC/infra/local/wazuh-dashboard/build-plugins.sh"
+fi
 compgen -G "$SRC/infra/local/wazuh-dashboard/plugins-dist/b89Ops-*.zip" >/dev/null \
   || { echo 'faltan los plugins B89 en infra/local/wazuh-dashboard/plugins-dist (build-plugins.sh)' >&2; exit 1; }
 cp "$HOST_DIR/opensearch_dashboards.yml" "$ROOT/config/opensearch_dashboards.yml"

@@ -91,7 +91,9 @@ DROP TABLE soc_alert_groups;
 DROP TABLE soc_alert_fingerprints;
 DROP FUNCTION soc_alert_fingerprints_append_only();
 -- Etapa A
+DROP VIEW IF EXISTS soc_learnable_closures;
 DROP TABLE soc_alert_closures;
+DROP FUNCTION IF EXISTS soc_closure_revision();
 DROP FUNCTION soc_alert_closures_append_only();
 DROP INDEX soc_alerts_closure_idx;
 ALTER TABLE soc_alerts
@@ -109,6 +111,7 @@ DELETE FROM _prisma_migrations
     '20261124130000_soc_learning_fingerprint',
     '20261124140000_soc_learning_alert_groups',
     '20261124150000_soc_learning_patterns',
+    '20261124150100_soc_learning_memory',
     '20261124160000_soc_learning_engine',
     '20261124161000_soc_learning_engine_guards',
     '20261124162000_soc_learning_queue',

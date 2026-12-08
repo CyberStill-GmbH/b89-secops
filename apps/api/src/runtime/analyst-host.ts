@@ -19,7 +19,7 @@
  * lista, el presupuesto y los ajustes a la consola.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   buildDigest,
@@ -29,6 +29,8 @@ import {
   InvestigationRunner,
   POLICY_VERSION,
   worstCaseMicroUsd,
+  GOVERNED_POLICY,
+  Pseudonymizer,
   utcDayStart,
   type AnalystSettings,
   type AnalystSettingsStore,
@@ -218,6 +220,7 @@ export class AnalystHost {
     this.settingsStore = options.settings;
     const intervals = { ...ANALYST_HOST_DEFAULTS, ...options.intervals };
     this.runner = new InvestigationRunner({
+      governed: options.config.governed === true,
       store: options.store,
       evidence: options.evidence,
       models: options.models,
@@ -344,10 +347,20 @@ export class AnalystHost {
   ): Promise<{ readonly job: InvestigationJob; readonly created: boolean }> {
     if (alert.tenantId !== this.options.tenantId) throw new Error('ANALYST_TENANT_MISMATCH');
     const manual = input.source === 'manual';
+    const governed = this.config.governed === true;
+    const policyVersion = governed ? GOVERNED_POLICY : POLICY_VERSION;
+    const manualOwner = governed && manual
+      ? createHash('sha256').update(input.initiatedBy ?? '').digest('hex').slice(0, 32) + ':'
+      : '';
+    const key = input.idempotencyKey ?? (manual
+      ? input.allowBudgetOverrun === true
+        ? `manual:budget-override:${manualOwner}${alert.id}:${alert.revision}`
+        : `manual:${manualOwner}${alert.id}:${alert.revision}`
+      : `alert:${alert.id}:${policyVersion}`);
     const result = await this.store.enqueue({
       id: randomUUID(),
       tenantId: alert.tenantId,
-      subject: { kind: 'alert', id: alert.id, title: alert.title, ruleId: alert.ruleId },
+      subject: { kind: 'alert', id: alert.id, title: governed ? new Pseudonymizer(true, true).mask(alert.title) : alert.title, ruleId: alert.ruleId },
       alertIds: [alert.id],
       priority: PRIORITY_ORDER.includes(alert.priority as InvestigationPriority)
         ? (alert.priority as InvestigationPriority)
@@ -358,20 +371,14 @@ export class AnalystHost {
       // Sistema: un trabajo por alerta y versión de la política (una política mejor reinvestiga
       // lo que sigue abierto). Persona: uno por revisión de la alerta (repetir el pedido sobre la
       // misma alerta sin cambios reutiliza el trabajo).
-      idempotencyKey:
-        input.idempotencyKey ??
-        (manual
-          ? input.allowBudgetOverrun === true
-            ? `manual:budget-override:${alert.id}:${alert.revision}`
-            : `manual:${alert.id}:${alert.revision}`
-          : `alert:${alert.id}:${POLICY_VERSION}`),
+      idempotencyKey: governed && input.idempotencyKey ? `governed:${key}` : key,
       fingerprint: fingerprintOf(
         alert.tenantId,
         [alert.id],
         `${alert.id}:${alert.revision}:${alert.updatedAt.toISOString()}`,
-        POLICY_VERSION,
+        policyVersion,
       ),
-      policyVersion: POLICY_VERSION,
+      policyVersion,
       createdAt: this.options.clock(),
     });
     if (!manual && input.idempotencyKey === undefined) this.known.add(alert.id);
@@ -539,7 +546,7 @@ export class AnalystHost {
 
   /** Resumen diario a la hora de Lima configurada; una vez por día (idempotente por fecha). */
   public async runDailyDigest(): Promise<boolean> {
-    if (!this.enabled || !this.options.sendDigest) return false;
+    if (!this.enabled || this.config.governed || !this.options.sendDigest) return false;
     const { settings } = await this.currentSettings();
     if (!settings.enabled || settings.reports.digest !== 'daily') return false;
     const now = this.options.clock();
@@ -644,7 +651,7 @@ export class AnalystHost {
     if (items.length === 0) return 0;
     // Clave del sistema con la versión vigente: una alerta investigada con una política anterior
     // cuenta como pendiente (el barrido la reinvestiga).
-    const keyOf = (alert: Alert) => `alert:${alert.id}:${POLICY_VERSION}`;
+    const keyOf = (alert: Alert) => `alert:${alert.id}:${this.config.governed ? GOVERNED_POLICY : POLICY_VERSION}`;
     const found = await this.store.existingKeys(this.options.tenantId, items.map(keyOf));
     return items.filter((alert) => !found.has(keyOf(alert))).length;
   }

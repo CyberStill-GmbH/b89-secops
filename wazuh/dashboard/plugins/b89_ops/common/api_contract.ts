@@ -41,6 +41,13 @@ export interface Alert {
   readonly entities: readonly AlertEntity[];
   readonly signal?: unknown;
   readonly relatedAlertIds?: readonly string[];
+  /** Metadatos de agrupación para reducir ruido visual. P1/P2 llegan con `collapsible: false`. */
+  readonly group?: {
+    readonly id: string;
+    readonly alertCount: number;
+    readonly coarse: boolean;
+    readonly collapsible: boolean;
+  } | null;
   readonly rawRef?: string;
   /** Regla del SIEM (APIs anteriores la dejaban solo en el título como «(wazuh N)»). */
   readonly ruleId?: string | null;
@@ -55,7 +62,11 @@ export interface AlertExplanation {
   readonly falsePositives: readonly string[];
   readonly escalateWhen: readonly string[];
   readonly mitre: ReadonlyArray<{ readonly id: string; readonly name: string | null }>;
-  readonly runbook: { readonly title: string; readonly path: string; readonly firstStep: string | null } | null;
+  readonly runbook: {
+    readonly title: string;
+    readonly path: string;
+    readonly firstStep: string | null;
+  } | null;
 }
 
 export const INCIDENT_STATUSES = ['open', 'contained', 'eradicated', 'resolved', 'closed'] as const;
@@ -424,6 +435,12 @@ export interface NotificationAttempt {
   readonly statusLabel?: string;
   readonly deliveryState?: string;
   readonly createdAt?: string;
+  /** Nombre del destinatario SOC para páginas individuales; nunca incluye el UPN. */
+  readonly recipientDisplayName?: string | null;
+  /** Esta fila representa una página separada para una persona concreta. */
+  readonly individualPage?: boolean;
+  /** El API lo calcula con la sesión actual; el servidor vuelve a validar al acusar recibo. */
+  readonly canAcknowledge?: boolean;
   readonly title?: string | null;
   readonly priority?: Priority | null;
   readonly severity?: string | null;
@@ -673,7 +690,11 @@ export interface OperationsHealth {
       readonly measuredAt: string | null;
       readonly counts: Readonly<Record<string, number>>;
       readonly issues: readonly { readonly code: string; readonly sourceId: string }[];
-      readonly sources: readonly { readonly id: string; readonly verdict: string; readonly reasons: readonly string[] }[];
+      readonly sources: readonly {
+        readonly id: string;
+        readonly verdict: string;
+        readonly reasons: readonly string[];
+      }[];
     };
   };
 }

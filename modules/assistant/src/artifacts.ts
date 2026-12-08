@@ -11,7 +11,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-export const ARTIFACT_FORMATS = ['pdf', 'xlsx', 'csv'] as const;
+export const ARTIFACT_FORMATS = ['pdf', 'xlsx', 'csv', 'html'] as const;
 export type ArtifactFormat = (typeof ARTIFACT_FORMATS)[number];
 
 export const ARTIFACT_LIMITS = Object.freeze({
@@ -29,6 +29,7 @@ export const ARTIFACT_CONTENT_TYPES: Readonly<Record<ArtifactFormat, string>> = 
   pdf: 'application/pdf',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv; charset=utf-8',
+  html: 'text/html; charset=utf-8',
 });
 
 export interface ArtifactOwner {
@@ -39,6 +40,7 @@ export interface ArtifactOwner {
 
 export interface ArtifactMeta {
   readonly id: string;
+  readonly reportId?: string;
   readonly tenantId: string;
   readonly ownerId: string;
   readonly conversationId?: string | undefined;
@@ -108,6 +110,8 @@ export interface ArtifactStore {
 }
 
 export interface NewArtifact {
+  /** En informes con snapshot, la descarga vuelve a autorizar esta revisión. */
+  readonly reportId?: string;
   readonly filename: string;
   readonly format: ArtifactFormat;
   readonly title: string;
@@ -151,6 +155,7 @@ export class ArtifactVault {
     }
     const meta: ArtifactMeta = {
       id: randomUUID(),
+      ...(draft.reportId ? { reportId: draft.reportId } : {}),
       tenantId: owner.tenantId,
       ownerId: owner.ownerId,
       ...(draft.conversationId ? { conversationId: draft.conversationId } : {}),

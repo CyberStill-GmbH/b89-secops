@@ -16,6 +16,7 @@
 
 import type { ArtifactRef } from './artifacts.js';
 import type { Citation } from './ports.js';
+import type { CaseDecisionV1 } from './case-decision.js';
 import type { AssistantStep } from './run.js';
 
 export const CONVERSATION_LIMITS = Object.freeze({
@@ -32,6 +33,18 @@ export type MessageTone = 'error' | 'notice';
 /** Valoración de la persona sobre una respuesta de Bunny (👍/👎). */
 export type MessageFeedback = 'up' | 'down';
 export const MESSAGE_FEEDBACK: readonly MessageFeedback[] = ['up', 'down'];
+export const FEEDBACK_REASONS = ['citation', 'verdict', 'omission', 'clarity', 'other'] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+export function isFeedbackReason(value: unknown): value is FeedbackReason {
+  return FEEDBACK_REASONS.some((reason) => value === reason);
+}
+
+export interface FeedbackChange {
+  readonly rating: MessageFeedback | null;
+  readonly reason: FeedbackReason | null;
+  readonly at: Date;
+}
 
 export interface ConversationOwner {
   readonly tenantId: string;
@@ -40,6 +53,8 @@ export interface ConversationOwner {
 }
 
 export interface StoredMessage {
+  readonly caseDecision?: CaseDecisionV1;
+  readonly governedScope?: string;
   readonly id: string;
   readonly role: 'user' | 'assistant';
   readonly text: string;
@@ -50,6 +65,7 @@ export interface StoredMessage {
   readonly tone?: MessageTone;
   /** Valoración de la respuesta (solo mensajes de Bunny). */
   readonly feedback?: MessageFeedback;
+  readonly feedbackReason?: FeedbackReason;
   readonly createdAt: Date;
 }
 
@@ -136,6 +152,8 @@ export interface ConversationStore {
     id: string,
     messageId: string,
     feedback: MessageFeedback | null,
+    reason?: FeedbackReason,
+    at?: Date,
   ): Promise<boolean>;
   delete(owner: ConversationOwner, id: string): Promise<boolean>;
   deleteAllByOwner(owner: ConversationOwner): Promise<number>;
@@ -228,17 +246,19 @@ export function withFeedback(
   messages: readonly StoredMessage[],
   messageId: string,
   feedback: MessageFeedback | null,
+  reason?: FeedbackReason,
 ): StoredMessage[] | undefined {
   const index = messages.findIndex((message) => message.id === messageId);
   const target = messages[index];
   if (!target || target.role !== 'assistant') return undefined;
-  const { feedback: _previous, ...rest } = target;
+  const { feedback: _previous, feedbackReason: _reason, ...rest } = target;
   const next = [...messages];
-  next[index] = feedback ? { ...rest, feedback } : rest;
+  next[index] = feedback ? { ...rest, feedback, ...(reason ? { feedbackReason: reason } : {}) } : rest;
   return next;
 }
 
 export class InMemoryConversationStore implements ConversationStore {
+  public readonly feedbackChanges: (FeedbackChange & ConversationOwner & { id: string; messageId: string })[] = [];
   private readonly rows = new Map<string, StoredConversation>();
 
   private owned(owner: ConversationOwner, id: string): StoredConversation | undefined {
@@ -336,11 +356,16 @@ export class InMemoryConversationStore implements ConversationStore {
     id: string,
     messageId: string,
     feedback: MessageFeedback | null,
+    reason?: FeedbackReason,
+    at = new Date(),
   ): Promise<boolean> {
     const row = this.owned(owner, id);
     if (!row) return false;
-    const next = withFeedback(row.messages, messageId, feedback);
+    const next = withFeedback(row.messages, messageId, feedback, reason);
     if (!next) return false;
+    const previous = row.messages.find((message) => message.id === messageId)!;
+    if ((previous.feedback ?? null) === feedback && previous.feedbackReason === reason) return true;
+    this.feedbackChanges.push({ ...owner, id, messageId, rating: feedback, reason: reason ?? null, at });
     this.rows.set(id, { ...row, messages: next });
     return true;
   }
