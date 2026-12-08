@@ -50,6 +50,8 @@ if [ "$ACTION" = remove ]; then
     rm -f /etc/systemd/system/b89-ferrispector.service
     systemctl daemon-reload
   fi
+  rm -f "$DIAG_DESKTOP"
+  rm -rf "$DIAG_APP"
   remove_localfile
   restart_wazuh
   quarantine_root="$DATA/quarantine"
@@ -110,6 +112,35 @@ install_release_files() {
   install -m 0644 "$SCRIPT_DIR/THIRD-PARTY-NOTICES.txt" "$DEST/THIRD-PARTY-NOTICES.txt"
   install -m 0644 "$SCRIPT_DIR/manifest.json" "$DEST/manifest.json"
   install -m 0755 "$SCRIPT_DIR/ferrispector.py" "$DEST/ferrispector.py"
+  if [ -f "$SCRIPT_DIR/diagnose-unix-endpoint.py" ]; then
+    install -m 0755 "$SCRIPT_DIR/diagnose-unix-endpoint.py" "$DEST/diagnose-unix-endpoint.py"
+    install_diagnostic_launcher
+  fi
+}
+
+# Acceso gráfico al diagnóstico: entrada de menú en Linux y una app en /Applications en macOS.
+# La ventana corre como la persona y pide permisos de administrador solo para leer el estado.
+DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
+DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
+install_diagnostic_launcher() {
+  if [ "$OS" = macos ]; then
+    command -v osacompile >/dev/null 2>&1 || return 0
+    rm -rf "$DIAG_APP"
+    osacompile -o "$DIAG_APP" -e "do shell script \"'$PYTHON' '$DEST/diagnose-unix-endpoint.py' --gui >/dev/null 2>&1\"" >/dev/null 2>&1 || true
+  else
+    [ -d /usr/share/applications ] || return 0
+    cat > "$DIAG_DESKTOP" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Diagnóstico de RabbitDLP
+Comment=Comprueba si RabbitDLP protege este equipo y cómo resolver problemas
+Exec=$PYTHON $DEST/diagnose-unix-endpoint.py --gui
+Icon=dialog-information
+Terminal=false
+Categories=System;Monitor;
+DESKTOP
+    chmod 0644 "$DIAG_DESKTOP"
+  fi
 }
 
 stop_service() {

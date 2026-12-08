@@ -303,7 +303,10 @@ def load_json(path):
 
 def request_json(url, method="GET", token=None, body=None):
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
-    headers = {"Accept": "application/json"}
+    # The console load balancer rejects requests without a product User-Agent (seen on Windows as
+    # 403 DLP_CREDENTIAL_REJECTED); the urllib default looks like an anonymous script.
+    headers = {"Accept": "application/json",
+               "User-Agent": "RabbitDLP-Agent/1.2 (%s; agent)" % ("macOS" if sys.platform == "darwin" else "Linux")}
     if data is not None:
         headers["Content-Type"] = "application/json"
     if token:

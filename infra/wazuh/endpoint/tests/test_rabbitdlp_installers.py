@@ -237,5 +237,63 @@ class UnixInstallerScriptTests(unittest.TestCase):
         self.assertIn('add_argument("--enrollment-token-file")', agent)
 
 
+class DiagnosticTests(unittest.TestCase):
+    ferrispector = pathlib.Path(installers.__file__).resolve().parent
+
+    def load_unix_diagnostic(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rabbitdlp_diagnose", self.ferrispector / "diagnose-unix-endpoint.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_unix_packages_ship_the_graphical_diagnostic(self):
+        self.assertIn("diagnose-unix-endpoint.py", builder.UNIX_FILES)
+        self.assertIn("diagnose-unix-endpoint.py", builder.EXECUTABLE_ENTRIES)
+        self.assertIn("diagnose-unix-endpoint.py", installers.EXECUTABLE_NAMES)
+        script = (self.ferrispector / "install-unix-endpoint.sh").read_text(encoding="utf-8")
+        self.assertIn('diagnose-unix-endpoint.py --gui', script)
+        self.assertIn('rm -f "$DIAG_DESKTOP"', script)
+
+    def test_unix_agent_sends_a_user_agent(self):
+        agent = (self.ferrispector / "ferrispector.py").read_text(encoding="utf-8")
+        self.assertIn('"User-Agent": "RabbitDLP-Agent/', agent)
+
+    def test_unix_startup_check_reports_a_bad_catalog_and_orders_problems_first(self):
+        diagnose = self.load_unix_diagnostic()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            (root / "rules.yarc").write_bytes(b"rules")
+            (root / "catalog").write_text("# header\nnot-a-hash\n", encoding="utf-8")
+            config = {"rules_path": str(root / "rules.yarc"), "fingerprints_path": str(root / "catalog"),
+                      "events_path": str(root / "events.jsonl")}
+            result = diagnose.startup_check(config)
+            self.assertEqual("fail", result["status"])
+            self.assertIn("huella inválida", result["summary"])
+            (root / "catalog").write_text("a" * 64 + "\n", encoding="utf-8")
+            self.assertEqual("ok", diagnose.startup_check(config)["status"])
+        results = [diagnose.check("B", "ok", "bien"), diagnose.check("A", "fail", "mal", "arreglo")]
+        lines = diagnose.report_lines(sorted(results, key=lambda item: diagnose.ORDER[item["status"]]))
+        self.assertTrue(lines[3].startswith("[PROBLEMA] A: mal"))
+        self.assertIn("Cómo resolverlo: arreglo", lines[4])
+        self.assertEqual("fail", diagnose.summary_line(results)[0])
+
+    def test_windows_diagnostic_has_a_window_and_the_start_menu_opens_it(self):
+        diagnostic = (self.ferrispector / "diagnose-windows-endpoint.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("[switch] $Gui", diagnostic)
+        self.assertIn("System.Windows.Forms", diagnostic)
+        self.assertIn("-Mode Check", diagnostic)
+        setup = (self.ferrispector / "rabbitdlp-setup.iss").read_text(encoding="utf-8")
+        self.assertRegex(setup, r'Diagnosticar RabbitDLP.*diagnose-windows-endpoint\.ps1"" -Gui')
+
+    def test_windows_installer_checks_the_agent_before_starting_the_task(self):
+        # Regresión: la tarea terminaba y el instalador solo decía «task result 0».
+        script = (self.ferrispector / "install-windows-endpoint.ps1").read_text(encoding="utf-8-sig")
+        self.assertLess(script.index("-Mode Check"), script.index("Start-ScheduledTask -TaskName 'RabbitDLP'"))
+        agent = (self.ferrispector / "ferrispector.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("[ValidateSet('Watch', 'Scan', 'Check')]", agent)
+        self.assertIn("RABBITDLP_CHECK_OK", agent)
+
+
 if __name__ == "__main__":
     unittest.main()

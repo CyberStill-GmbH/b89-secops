@@ -72,7 +72,7 @@ Source: "README-Windows.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Abrir DLP de endpoints"; Filename: "{code:GetDlpControlPlaneUrl}"; IconFilename: "{app}\rabbitdlp.ico"
-Name: "{group}\Diagnosticar RabbitDLP"; Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\diagnose-windows-endpoint.ps1"""; IconFilename: "{app}\rabbitdlp.ico"
+Name: "{group}\Diagnosticar RabbitDLP"; Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\diagnose-windows-endpoint.ps1"" -Gui"; IconFilename: "{app}\rabbitdlp.ico"
 Name: "{group}\Desinstalar RabbitDLP"; Filename: "{uninstallexe}"; IconFilename: "{app}\rabbitdlp.ico"
 
 [UninstallRun]

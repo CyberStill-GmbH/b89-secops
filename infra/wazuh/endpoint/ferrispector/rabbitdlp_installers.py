@@ -39,7 +39,8 @@ UNIX_DIR = ROOT / "installers" / "unix"
 MACOS_DIR = ROOT / "installers" / "macos"
 FIXED_MTIME = 315532800  # 1980-01-01T00:00:00Z, same epoch as the ZIP entries.
 PKG_IDENTIFIER = "io.b89.rabbitdlp.setup"
-EXECUTABLE_NAMES = {"bin/yr", "install-unix-endpoint.sh", "rabbitdlp-setup-wizard.sh", "rabbitdlp-setup-root.sh", "postinstall"}
+EXECUTABLE_NAMES = {"bin/yr", "install-unix-endpoint.sh", "rabbitdlp-setup-wizard.sh", "rabbitdlp-setup-root.sh", "postinstall",
+                    "diagnose-unix-endpoint.py"}
 
 INSTALLER_KIND = {"windows": "exe", "macos": "pkg", "linux": "run"}
 INSTALLER_MEDIA_TYPE = {

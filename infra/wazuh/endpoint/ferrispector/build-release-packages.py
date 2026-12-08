@@ -75,8 +75,9 @@ WINDOWS_SCRIPTS = (
 )
 # Shipped (and signed) when present in the checkout: added by the agent-health work.
 OPTIONAL_WINDOWS_SCRIPTS = ("diagnose-windows-endpoint.ps1",)
-UNIX_FILES = ("README.md", "policy/README.md", "ferrispector.py", "install-unix-endpoint.sh", "package_contract.py")
-EXECUTABLE_ENTRIES = {"bin/yr", "install-unix-endpoint.sh"}
+UNIX_FILES = ("README.md", "policy/README.md", "ferrispector.py", "install-unix-endpoint.sh", "package_contract.py",
+              "diagnose-unix-endpoint.py")
+EXECUTABLE_ENTRIES = {"bin/yr", "install-unix-endpoint.sh", "diagnose-unix-endpoint.py"}
 
 
 def sha256(data: bytes) -> str:

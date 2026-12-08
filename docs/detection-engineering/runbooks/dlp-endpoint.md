@@ -81,13 +81,26 @@ Causas encontradas en campo, de la más frecuente a la menos:
    y limpia las rutas antiguas.
 3. **Servidor inaccesible o credencial rechazada**: DNS, proxy, TLS o un equipo revocado.
 
-Qué hacer: en el equipo, abre **Inicio → Diagnosticar RabbitDLP** como administrador (o
-`diagnose-windows-endpoint.ps1`). El informe queda en `%PUBLIC%\Documents\RabbitDLP-diagnostico.txt`
-e indica batería, estado de la tarea, si el agente corre, versión, carpetas vigiladas y la respuesta del
-latido (404 = equipo desconocido, 401/403 = credencial rechazada). Con `-Repair` vuelve a registrar la
-tarea con los ajustes correctos. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de
-la consola es la misma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay
-que revocar el equipo y conectarlo con una clave nueva.
+Qué hacer: abre el **diagnóstico de RabbitDLP** en el equipo. Es una ventana que marca cada comprobación
+como correcta, aviso o problema y explica cómo resolverla; pide permisos de administrador al abrirse.
+
+| Sistema | Cómo abrirlo | Informe |
+| --- | --- | --- |
+| Windows | **Inicio → Diagnosticar RabbitDLP** (o `diagnose-windows-endpoint.ps1 -Gui`; sin `-Gui`, texto) | `%PUBLIC%\Documents\RabbitDLP-diagnostico.txt` |
+| macOS | **Aplicaciones → Diagnóstico de RabbitDLP** | `/var/tmp/RabbitDLP-diagnostico.txt` |
+| Linux | Menú de aplicaciones → **Diagnóstico de RabbitDLP** (zenity o kdialog); sin escritorio, `sudo python3 /opt/b89/ferrispector/diagnose-unix-endpoint.py` | `/var/tmp/RabbitDLP-diagnostico.txt` |
+
+Revisa el servicio o la tarea, si el agente corre, la configuración (sin mostrar la credencial), carpetas
+vigiladas, motor y reglas, versión, una **prueba de arranque** (la misma validación que hace el agente antes de
+vigilar), el latido (404 = equipo desconocido, 401/403 = credencial rechazada), los últimos eventos, Wazuh y el
+último error de instalación. **Reparar** vuelve a registrar la tarea (Windows) o reinicia el servicio
+(macOS/Linux). **Copiar** o **Guardar informe** produce un texto para el SOC sin la credencial ni rutas de
+archivos analizados. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de la consola es la
+misma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay que revocar el equipo y
+conectarlo con una clave nueva.
+
+Desde la versión 1.2.0 el instalador de Windows ejecuta esa prueba de arranque antes de iniciar la tarea: si
+falla, el error muestra la causa real en lugar de «task result 0».
 
 ## 101110–101112 · Hallazgos
 

@@ -690,16 +690,33 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   $script:RabbitDlpWazuhConfigWasChanged = $wazuhConfigChanged
   if ($wazuhConfigChanged -and $wazuhService.Status -eq 'Running') { Restart-Service -Name 'WazuhSvc' -Force }
   elseif ($wazuhService.Status -ne 'Running') { Start-Service -Name 'WazuhSvc' }
+  Write-RabbitDlpProgress -Step 6 -Percent 92 -Message 'Comprobando que el agente RabbitDLP puede arrancar.'
+  # The task runs as SYSTEM without a console: if the agent stops at start-up, Task Scheduler only
+  # reports an exit code. Run the same start-up validation here first so the error says why.
+  $checkOutput = @(& $powerShell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runnerPath -Mode Check -ConfigPath $configPath 2>&1 | ForEach-Object { [string]$_ })
+  if ($LASTEXITCODE -ne 0 -or -not ($checkOutput -match '^RABBITDLP_CHECK_OK')) {
+    $reason = (@($checkOutput | Where-Object { $_ -and $_ -notmatch '^\s*(\+|At |En |CategoryInfo|FullyQualifiedErrorId)' }) | Select-Object -First 3) -join ' '
+    if (-not $reason) { $reason = "exit code $LASTEXITCODE" }
+    throw "El agente RabbitDLP no supera la comprobación de arranque: $reason"
+  }
   Write-RabbitDlpProgress -Step 6 -Percent 94 -Message 'Iniciando RabbitDLP y comprobando la tarea programada.'
+  $taskStartedAt = Get-Date
   Start-ScheduledTask -TaskName 'RabbitDLP'
-  $deadline = [DateTime]::UtcNow.AddSeconds(15)
+  # A slow disk or antivirus scan of a fresh PowerShell host can take longer than 15 seconds.
+  $deadline = [DateTime]::UtcNow.AddSeconds(60)
   do {
     Start-Sleep -Milliseconds 500
     $taskState = (Get-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop).State
   } while ($taskState -ne 'Running' -and [DateTime]::UtcNow -lt $deadline)
   if ($taskState -ne 'Running') {
     $taskInfo = Get-ScheduledTaskInfo -TaskName 'RabbitDLP' -ErrorAction Stop
-    throw "RabbitDLP failed to start (task result $($taskInfo.LastTaskResult))."
+    $ranNow = $taskInfo.LastRunTime -and $taskInfo.LastRunTime -ge $taskStartedAt.AddSeconds(-2)
+    $detail = if (-not $ranNow) {
+      'Windows no llegó a iniciar la tarea programada (estado ' + $taskState + '). Comprueba que el Programador de tareas esté activo y que ninguna directiva bloquee tareas de SYSTEM.'
+    } else {
+      'La tarea se inició pero el agente terminó enseguida (resultado 0x{0:X}). Revisa la sección «Eventos» del diagnóstico de RabbitDLP.' -f [uint32]$taskInfo.LastTaskResult
+    }
+    throw "RabbitDLP failed to start. $detail"
   }
   if ($script:RabbitDlpLegacyTaskPresent) { Unregister-ScheduledTask -TaskName 'B89 Ferrispector' -Confirm:$false }
   $restoreToolsRoot = Join-Path $env:ProgramData 'B89\RabbitDLP'

@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('Watch', 'Scan')]
+  [ValidateSet('Watch', 'Scan', 'Check')]
   [string] $Mode,
 
   [Parameter(Mandatory = $true)]
@@ -644,6 +644,18 @@ if (-not $script:ControlPlaneUrl) {
     -UsbControl $script:UsbControlPolicy -Revision 0 -Version '1.0.0'
 }
 New-Item -ItemType Directory -Path (Split-Path -Parent $script:EventPath) -Force | Out-Null
+
+# Check: the same start-up validation as Watch (config, engine, rules, catalog, event folder)
+# without watching. The installer and the diagnostic run it to report the real error instead of
+# a bare scheduled-task result.
+if ($Mode -eq 'Check') {
+  $missingRoots = @($config.watch_roots | Where-Object { -not (Test-Path -LiteralPath ([string]$_) -PathType Container) })
+  if (@($config.watch_roots).Count -eq 0) { throw 'At least one explicitly approved watch root is required.' }
+  & $script:YaraPath --version *> $null
+  if ($LASTEXITCODE -ne 0) { throw "The YARA-X engine did not run (exit code $LASTEXITCODE)." }
+  Write-Output ('RABBITDLP_CHECK_OK roots_missing={0}' -f $missingRoots.Count)
+  exit 0
+}
 
 if ($Mode -eq 'Scan') {
   if (-not $ScanPath) { throw 'ScanPath is required in Scan mode.' }
