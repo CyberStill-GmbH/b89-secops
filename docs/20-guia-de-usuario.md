@@ -48,6 +48,7 @@ Capacidades exactas: `modules/access/src/capabilities.ts`. Separación de funcio
 | **Notificaciones** | Historial de avisos y acuses. La política agrupa repeticiones P1/P2; P3/P4 y P2 antiguos se incorporan a resúmenes. Revisa el estado del canal y el motivo de entrega antes de interpretar la ausencia de una tarjeta como pérdida del evento. |
 | **Integraciones** | Una tarjeta por fuente: qué recoge, cada cuánto, reglas, permisos que faltan y siguiente paso. Detalle en [18](18-integraciones.md) |
 | **Políticas** | Políticas vigentes por grupo de agentes, del manager (vulnerabilidades, SCA, Active Response apagada, umbral de correo) y retención (alertas 90 d, monitoreo 15 d, archivos 7 d). Detalle en [16](16-politicas.md) |
+| **DLP de endpoints** | Administrar detectores, huellas SHA-256, cuarentena exacta opcional y grupos USB; revisar latido, revisión aplicada, fallas del agente y alertas que llegaron al SIEM. Requiere `dlp.read`; los cambios requieren `dlp.configure`. Límites y diagnóstico en el [runbook RabbitDLP](detection-engineering/runbooks/dlp-endpoint.md) |
 | **Auditoría e integridad** | Quién hizo qué y cuándo; «Verificar» comprueba la cadena hash completa. Solo Líder, Auditor y Admin |
 | **Usuarios y sesiones** | Padrón, sesiones activas y revocación. Solo Admin |
 | **Salud de fuentes** | Estado de la ingesta (p. ej. «Wazuh Indexer · alertas») y salud operativa |

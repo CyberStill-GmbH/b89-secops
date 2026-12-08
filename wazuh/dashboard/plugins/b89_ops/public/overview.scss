@@ -1318,6 +1318,18 @@ a.b89Kpi__chip {
   }
 }
 
+.b89Dlp__tableIntro,
+.b89Dlp__findingsMeta {
+  margin: 0 0 $ouiSizeS;
+  color: $ouiTextSubduedColor;
+  font-size: $ouiFontSizeS;
+  line-height: 1.5;
+}
+
+.b89Dlp__findingsMeta {
+  margin-top: -$ouiSizeXS;
+}
+
 .b89Dlp__host {
   overflow-wrap: anywhere;
 }
