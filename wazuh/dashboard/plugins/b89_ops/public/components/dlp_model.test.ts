@@ -6,6 +6,9 @@ import { B89ApiError } from '../api/client';
 import type { B89ApiClient } from '../api/client';
 import type { DlpEndpoint } from '../api/dlp';
 import {
+  agentVersionLabel,
+  compareAgentVersions,
+  newestAgentVersion,
   checkEnrollment,
   describeDiff,
   DLP_RULES,
@@ -265,5 +268,29 @@ describe('equipo sin conexión', () => {
     expect(recent.join(' ')).not.toContain('reinstala');
     expect(offlineSteps(off('2026-11-20T14:00:00.000Z'), now).join(' ')).toContain('reinstala');
     expect(offlineSteps({ ...off(null), status: 'current' }, now)).toEqual([]);
+  });
+});
+
+describe('versión del agente', () => {
+  const at = '2026-12-08T15:00:00.000Z';
+  const running = (id: string, version: string | null, status: DlpEndpoint['status'] = 'current') =>
+    endpoint({ id, status, agent: version ? { version, platform: 'windows-x64', reportedAt: at } : null });
+
+  it('compara SemVer por número, no como texto', () => {
+    expect(compareAgentVersions('1.10.0', '1.9.0')).toBeGreaterThan(0);
+    expect(compareAgentVersions('1.2.0', '1.2.0')).toBe(0);
+    expect(compareAgentVersions('1.2.0-rc.1', '1.2.0')).toBeLessThan(0);
+    expect(compareAgentVersions('2.0.0', '1.99.99')).toBeGreaterThan(0);
+  });
+
+  it('marca como desactualizado lo que va detrás de la versión más nueva de la flota', () => {
+    const fleet = [running('A', '1.2.0'), running('B', '1.3.0'), running('C', null), running('D', '9.0.0', 'revoked')];
+    // Un equipo revocado no cuenta como referencia.
+    const newest = newestAgentVersion(fleet);
+    expect(newest).toBe('1.3.0');
+    expect(agentVersionLabel(fleet[0]!, newest)).toEqual({ text: 'RabbitDLP 1.2.0 · Windows x64', outdated: true });
+    expect(agentVersionLabel(fleet[1]!, newest).outdated).toBe(false);
+    expect(agentVersionLabel(fleet[2]!, newest)).toEqual({ text: 'Versión no informada', outdated: false });
+    expect(newestAgentVersion([running('C', null)])).toBeNull();
   });
 });

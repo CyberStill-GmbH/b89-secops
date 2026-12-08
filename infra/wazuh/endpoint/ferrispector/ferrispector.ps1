@@ -32,15 +32,20 @@ public sealed class B89FerrispectorHeartbeat : IDisposable
     private readonly string url;
     private readonly string token;
     private readonly string eventPath;
+    private readonly string agentVersion;
+    private readonly string agentPlatform;
     private readonly Timer timer;
     private int active;
     private int disposed;
 
-    public B89FerrispectorHeartbeat(string controlPlaneUrl, string agentToken, string outputPath)
+    public B89FerrispectorHeartbeat(string controlPlaneUrl, string agentToken, string outputPath,
+        string installedVersion, string installedPlatform)
     {
         url = controlPlaneUrl.TrimEnd('/') + "/api/dlp/agent/heartbeat";
         token = agentToken;
         eventPath = outputPath;
+        agentVersion = installedVersion;
+        agentPlatform = installedPlatform;
         timer = new Timer(Ping, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30));
     }
 
@@ -56,6 +61,9 @@ public sealed class B89FerrispectorHeartbeat : IDisposable
             // requests before they reach the API, which the agent then reported as a rejected
             // credential while policy polls (Invoke-RestMethod, with a User-Agent) still worked.
             request.UserAgent = "RabbitDLP-Agent/1.1 (Windows; heartbeat)";
+            // Installed package version (manifest.json), shown per endpoint in the console.
+            if (!String.IsNullOrEmpty(agentVersion)) request.Headers["X-RabbitDLP-Agent-Version"] = agentVersion;
+            if (!String.IsNullOrEmpty(agentPlatform)) request.Headers["X-RabbitDLP-Platform"] = agentPlatform;
             request.ContentLength = 0;
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;
@@ -477,6 +485,8 @@ function Sync-FerrispectorPolicy {
   $script:LastPolicyAttemptAt = [DateTime]::UtcNow
   try {
     $headers = @{ Authorization = "Bearer $script:AgentToken" }
+    if ($script:AgentVersion) { $headers['X-RabbitDLP-Agent-Version'] = $script:AgentVersion }
+    if ($script:AgentPlatform) { $headers['X-RabbitDLP-Platform'] = $script:AgentPlatform }
     $policyUri = $script:ControlPlaneUrl.TrimEnd('/') + '/api/dlp/agent/policy'
     $policy = Invoke-RestMethod -Method Get -Uri $policyUri -Headers $headers -TimeoutSec 20
     if ($policy.policy) { $policy = $policy.policy }
@@ -607,6 +617,15 @@ $script:LastSummaryStatus = ''
 $script:LastSummaryEmittedAt = [DateTime]::MinValue
 if ($config.schema_version -ne 2) { throw 'Ferrispector config v1 uses a reusable enrollment secret. Re-run the installer with a fresh enrollment token.' }
 $script:YaraPath = Join-Path $PSScriptRoot 'bin\yr.exe'
+# Version and platform of the installed package, declared to the console on every request so it
+# can show which release each endpoint runs. Best effort: a missing or odd manifest never stops DLP.
+$script:AgentVersion = ''
+$script:AgentPlatform = ''
+try {
+  $installedManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+  if ([string]$installedManifest.productVersion -match '^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.-]{1,32})?$') { $script:AgentVersion = [string]$installedManifest.productVersion }
+  if ([string]$installedManifest.platform -match '^(windows|macos|linux)-(x64|arm64)$') { $script:AgentPlatform = [string]$installedManifest.platform }
+} catch { }
 $script:RulesPath = [IO.Path]::GetFullPath([string]$config.rules_path)
 $script:EventPath = [IO.Path]::GetFullPath([string]$config.events_path)
 $script:FingerprintCatalogPath = [IO.Path]::GetFullPath([string]$config.fingerprints_path)
@@ -779,7 +798,7 @@ try {
   # agent is alive and reachable.
   if ($script:ControlPlaneUrl -and $script:AgentToken) {
     $script:HeartbeatPinger = [B89FerrispectorHeartbeat]::new(
-      $script:ControlPlaneUrl, $script:AgentToken, $script:EventPath
+      $script:ControlPlaneUrl, $script:AgentToken, $script:EventPath, $script:AgentVersion, $script:AgentPlatform
     )
   }
 

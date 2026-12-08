@@ -45,6 +45,8 @@ import {
 import { B89Page, useConsole } from './console_context';
 import type { FleetSummary, InstallInput, InstallOs, PolicyDiff, UsbMode, WizardState } from './dlp_model';
 import {
+  agentVersionLabel,
+  newestAgentVersion,
   checkEnrollment,
   describeDiff,
   DLP_RULES,
@@ -353,10 +355,12 @@ function EndpointRow({
   usbMode,
   canConfigure,
   now,
+  newestVersion,
   onRevoke,
 }: {
   endpoint: DlpEndpoint;
   policyRevision: number | null;
+  newestVersion: string | null;
   usbMode: UsbMode;
   canConfigure: boolean;
   now: number;
@@ -368,6 +372,7 @@ function EndpointRow({
   const lagging =
     health === 'updating' && policyRevision !== null && endpoint.currentRevision !== null;
   const usb = usbStatusLabel(endpoint.usbControlStatus, endpoint.usbControlCode, usbMode);
+  const version = agentVersionLabel(endpoint, newestVersion);
   return (
     <tr data-health={health}>
       <th scope="row">
@@ -379,6 +384,10 @@ function EndpointRow({
             Conectado <Timestamp iso={endpoint.enrolledAt} focusable={false} />
           </small>
         )}
+        <small className={version.outdated ? 'b89Dlp__version b89Dlp__version--outdated' : 'b89Dlp__version'}>
+          <span data-b89-no-translate="">{version.text}</span>
+          {version.outdated && newestVersion && <> · hay una versión más nueva ({newestVersion})</>}
+        </small>
       </th>
       <td>
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
@@ -460,6 +469,7 @@ export function EndpointList({
       (filter === 'all' || needsAttention(endpoint)) &&
       (!needle || endpoint.hostname.toLowerCase().includes(needle)),
   );
+  const newestVersion = newestAgentVersion(active);
   const table = (rows: readonly DlpEndpoint[]) => (
     <div className="b89TableScroll">
       <table className="b89Dlp__table">
@@ -480,6 +490,7 @@ export function EndpointList({
               key={endpoint.id}
               endpoint={endpoint}
               policyRevision={policyRevision}
+              newestVersion={newestVersion}
               usbMode={usbMode}
               canConfigure={canConfigure}
               now={now}

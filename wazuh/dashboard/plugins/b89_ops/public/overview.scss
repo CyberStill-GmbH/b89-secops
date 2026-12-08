@@ -1594,6 +1594,15 @@ a.b89Kpi__chip {
   overflow-wrap: anywhere;
 }
 
+.b89Dlp__version {
+  display: block;
+  color: $ouiTextSubduedColor;
+}
+
+.b89Dlp__version--outdated {
+  color: $ouiColorWarningText;
+}
+
 .b89Dlp__rowAction {
   text-align: right;
   white-space: nowrap;

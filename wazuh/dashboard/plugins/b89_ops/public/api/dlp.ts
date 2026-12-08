@@ -46,6 +46,13 @@ export type DlpUsbControlStatus =
 
 export type DlpEndpointStatus = 'current' | 'offline' | 'updating' | 're-enrollment-required' | 'revoked';
 
+/** Paquete RabbitDLP que el agente declaró en su última petición (manifest.json instalado). */
+export interface DlpAgentVersion {
+  readonly version: string;
+  readonly platform: string | null;
+  readonly reportedAt: string;
+}
+
 export interface DlpEndpoint {
   readonly id: string;
   readonly hostname: string;
@@ -59,6 +66,8 @@ export interface DlpEndpoint {
   readonly usbControlCode?: string | null;
   readonly usbControlCheckedAt?: string | null;
   readonly revokedAt?: string | null;
+  /** null u omitido: el agente aún no informó su versión (agentes anteriores a 1.2.0). */
+  readonly agent?: DlpAgentVersion | null;
 }
 
 export interface DlpEndpointsResponse {

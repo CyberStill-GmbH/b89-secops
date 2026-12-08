@@ -117,6 +117,27 @@ describe('DLP · lista de equipos', () => {
     expect(markup).not.toContain('Conectar el primero');
   });
 
+  it('muestra la versión del agente y avisa si hay una más nueva en la flota', () => {
+    const reportedAt = '2026-12-08T15:00:00.000Z';
+    const markup = renderToStaticMarkup(
+      <EndpointList
+        endpoints={[
+          endpoint({ id: 'OLD', agent: { version: '1.2.0', platform: 'windows-x64', reportedAt } }),
+          endpoint({ id: 'NEW', agent: { version: '1.3.0', platform: 'linux-arm64', reportedAt } }),
+          endpoint({ id: 'LEGACY' }),
+        ]}
+        policyRevision={7}
+        canConfigure
+        onRevoke={noop}
+      />,
+    );
+    expect(markup).toContain('RabbitDLP 1.2.0 · Windows x64');
+    expect(markup).toContain('RabbitDLP 1.3.0 · Linux ARM64');
+    expect(markup).toContain('hay una versión más nueva (1.3.0)');
+    expect(markup.match(/hay una versión más nueva/gu)).toHaveLength(1);
+    expect(markup).toContain('Versión no informada');
+  });
+
   it('un equipo sin conexión también se puede revocar (portátil perdido)', () => {
     const markup = renderToStaticMarkup(
       <EndpointList endpoints={[endpoint({ id: 'LOST', status: 'offline' })]} policyRevision={7} canConfigure onRevoke={noop} />,

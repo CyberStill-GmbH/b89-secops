@@ -319,6 +319,63 @@ export function endpointHealth(endpoint: DlpEndpoint): EndpointHealth {
   }
 }
 
+// ------------------------------------------------------------------ versión del agente
+
+const PLATFORM_LABEL: Readonly<Record<string, string>> = {
+  'windows-x64': 'Windows x64',
+  'windows-arm64': 'Windows ARM64',
+  'macos-x64': 'macOS Intel',
+  'macos-arm64': 'macOS Apple Silicon',
+  'linux-x64': 'Linux x64',
+  'linux-arm64': 'Linux ARM64',
+};
+
+/** Compara versiones SemVer (`1.10.0` > `1.9.0`; una prerelease va antes que su versión final). */
+export function compareAgentVersions(a: string, b: string): number {
+  const parse = (value: string) => {
+    const [core = '', pre] = value.split('-', 2);
+    return { parts: core.split('.').map((part) => Number.parseInt(part, 10) || 0), pre };
+  };
+  const left = parse(a);
+  const right = parse(b);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = (left.parts[index] ?? 0) - (right.parts[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (left.pre === right.pre) return 0;
+  if (left.pre === undefined) return 1;
+  if (right.pre === undefined) return -1;
+  return left.pre < right.pre ? -1 : 1;
+}
+
+/** Versión más nueva entre los equipos activos, o null si ninguno la informó. */
+export function newestAgentVersion(endpoints: readonly DlpEndpoint[]): string | null {
+  let newest: string | null = null;
+  for (const endpoint of endpoints) {
+    const version = endpoint.agent?.version;
+    if (endpoint.status === 'revoked' || !version) continue;
+    if (newest === null || compareAgentVersions(version, newest) > 0) newest = version;
+  }
+  return newest;
+}
+
+/**
+ * Texto de versión de un equipo: «RabbitDLP 1.2.0 · Windows x64». `outdated` si otro equipo de la
+ * flota ya corre una versión más nueva (base para las actualizaciones automáticas).
+ */
+export function agentVersionLabel(
+  endpoint: DlpEndpoint,
+  newest: string | null,
+): { text: string; outdated: boolean } {
+  const agent = endpoint.agent;
+  if (!agent) return { text: 'Versión no informada', outdated: false };
+  const platform = agent.platform ? PLATFORM_LABEL[agent.platform] ?? agent.platform : null;
+  return {
+    text: `RabbitDLP ${agent.version}${platform ? ` · ${platform}` : ''}`,
+    outdated: newest !== null && compareAgentVersions(agent.version, newest) < 0,
+  };
+}
+
 export const HEALTH_LABEL: Record<EndpointHealth, string> = {
   ok: 'Protegido',
   updating: 'Aplicando cambios',

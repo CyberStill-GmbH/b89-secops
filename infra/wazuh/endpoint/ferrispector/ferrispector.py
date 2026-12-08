@@ -301,6 +301,32 @@ def load_json(path):
         return json.load(stream)
 
 
+_AGENT_IDENTITY = None
+
+
+def agent_identity():
+    """Version and platform of the installed package (manifest.json next to this script).
+
+    Declared to the console on every request so it can show which release each endpoint runs.
+    Best effort: a missing or odd manifest never stops DLP; it only omits the headers.
+    """
+    global _AGENT_IDENTITY
+    if _AGENT_IDENTITY is None:
+        identity = {}
+        try:
+            manifest = load_json(Path(__file__).resolve().with_name("manifest.json"))
+            version = str(manifest.get("productVersion", ""))
+            platform = str(manifest.get("platform", ""))
+            if re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.-]{1,32})?", version):
+                identity["X-RabbitDLP-Agent-Version"] = version
+                if re.fullmatch(r"(windows|macos|linux)-(x64|arm64)", platform):
+                    identity["X-RabbitDLP-Platform"] = platform
+        except (OSError, ValueError, AttributeError):
+            pass
+        _AGENT_IDENTITY = identity
+    return _AGENT_IDENTITY
+
+
 def request_json(url, method="GET", token=None, body=None):
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
     # The console load balancer rejects requests without a product User-Agent (seen on Windows as
@@ -311,6 +337,7 @@ def request_json(url, method="GET", token=None, body=None):
         headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = "Bearer " + token
+        headers.update(agent_identity())
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(request, timeout=20) as response:
         raw = response.read(1024 * 1024)

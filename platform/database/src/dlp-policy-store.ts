@@ -26,6 +26,10 @@ export interface DlpEndpointRow {
   /** Último resumen de escaneo normalizado por la API (contadores y horas, sin rutas). */
   readonly lastScan: unknown;
   readonly lastScanReportedAt: Date | null;
+  /** Versión y plataforma que el agente declaró en su última petición (null si nunca lo hizo). */
+  readonly agentVersion: string | null;
+  readonly agentPlatform: string | null;
+  readonly agentVersionReportedAt: Date | null;
   readonly enrollmentExpiresAt: Date;
 }
 
@@ -119,6 +123,8 @@ export class PrismaDlpPolicyStore {
                  "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
                  "usb_control_checked_at" AS "usbControlCheckedAt",
                  "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
+                 "agent_version" AS "agentVersion", "agent_platform" AS "agentPlatform",
+                 "agent_version_reported_at" AS "agentVersionReportedAt",
                  "enrollment_expires_at" AS "enrollmentExpiresAt"`;
     return rows[0];
   }
@@ -135,6 +141,8 @@ export class PrismaDlpPolicyStore {
              "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
              "usb_control_checked_at" AS "usbControlCheckedAt",
                  "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
+                 "agent_version" AS "agentVersion", "agent_platform" AS "agentPlatform",
+                 "agent_version_reported_at" AS "agentVersionReportedAt",
              "enrollment_expires_at" AS "enrollmentExpiresAt"
         FROM "dlp_endpoints" WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id}`;
     return rows[0];
@@ -155,9 +163,17 @@ export class PrismaDlpPolicyStore {
     readonly tenantId: string;
     readonly tokenHash: string;
     readonly at: Date;
+    /** Ya validados por la API; si faltan se conserva el último valor conocido. */
+    readonly agentVersion?: string | undefined;
+    readonly agentPlatform?: string | undefined;
   }): Promise<DlpEndpointRow | undefined> {
+    const version = input.agentVersion ?? null;
+    const platform = version === null ? null : (input.agentPlatform ?? null);
     const rows = await this.client.$queryRaw<DlpEndpointRow[]>`
-      UPDATE "dlp_endpoints" SET "last_seen_at" = ${input.at}
+      UPDATE "dlp_endpoints" SET "last_seen_at" = ${input.at},
+             "agent_version" = COALESCE(${version}::varchar, "agent_version"),
+             "agent_platform" = CASE WHEN ${version}::varchar IS NULL THEN "agent_platform" ELSE ${platform}::varchar END,
+             "agent_version_reported_at" = CASE WHEN ${version}::varchar IS NULL THEN "agent_version_reported_at" ELSE ${input.at} END
        WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
          AND "enrolled_at" IS NOT NULL AND "credential_version" = 1 AND "revoked_at" IS NULL
        RETURNING "id", "tenant_id" AS "tenantId", "hostname", "agent_id" AS "agentId",
@@ -167,6 +183,8 @@ export class PrismaDlpPolicyStore {
                  "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
                  "usb_control_checked_at" AS "usbControlCheckedAt",
                  "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
+                 "agent_version" AS "agentVersion", "agent_platform" AS "agentPlatform",
+                 "agent_version_reported_at" AS "agentVersionReportedAt",
                  "enrollment_expires_at" AS "enrollmentExpiresAt"`;
     return rows[0];
   }
@@ -217,6 +235,8 @@ export class PrismaDlpPolicyStore {
              "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
              "usb_control_checked_at" AS "usbControlCheckedAt",
                  "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
+                 "agent_version" AS "agentVersion", "agent_platform" AS "agentPlatform",
+                 "agent_version_reported_at" AS "agentVersionReportedAt",
              "enrollment_expires_at" AS "enrollmentExpiresAt"
         FROM "dlp_endpoints" WHERE "tenant_id" = ${tenantId} AND "enrolled_at" IS NOT NULL
        ORDER BY "hostname" ASC LIMIT 5000`;

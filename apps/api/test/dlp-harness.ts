@@ -118,12 +118,25 @@ export class MemoryDlpStore implements DlpPolicyStore {
     return true;
   }
 
-  public async endpointByToken(input: { tenantId: string; tokenHash: string; at: Date }) {
+  public async endpointByToken(input: {
+    tenantId: string;
+    tokenHash: string;
+    at: Date;
+    agentVersion?: string | undefined;
+    agentPlatform?: string | undefined;
+  }) {
     const row = [...this.rows.values()].find(
       (candidate) => candidate.tokenHash === input.tokenHash,
     );
     if (!row || !row.enrolledAt || row.credentialVersion !== 1 || row.revokedAt) return undefined;
     row.lastSeenAt = input.at;
+    if (input.agentVersion !== undefined) {
+      Object.assign(row, {
+        agentVersion: input.agentVersion,
+        agentPlatform: input.agentPlatform ?? null,
+        agentVersionReportedAt: input.at,
+      });
+    }
     return { ...row };
   }
 

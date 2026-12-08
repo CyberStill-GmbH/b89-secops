@@ -1345,6 +1345,10 @@ model DlpEndpoint {
   // Último resumen de escaneo del agente (solo contadores y horas, sin rutas). Ver migración 20261207120000.
   lastScan            Json?     @map("last_scan") @db.JsonB
   lastScanReportedAt  DateTime? @map("last_scan_reported_at") @db.Timestamptz(3)
+  // Versión y plataforma del agente RabbitDLP (manifest.json del paquete). Ver migración 20261208180000.
+  agentVersion           String?   @map("agent_version") @db.VarChar(48)
+  agentPlatform          String?   @map("agent_platform") @db.VarChar(16)
+  agentVersionReportedAt DateTime? @map("agent_version_reported_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")

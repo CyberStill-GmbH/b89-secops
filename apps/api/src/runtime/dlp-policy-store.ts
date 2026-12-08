@@ -27,6 +27,13 @@ export interface DlpEndpointRecord {
   readonly lastScan?: unknown;
   /** Hora del servidor en que el agente informó `lastScan`. */
   readonly lastScanReportedAt?: Date | null;
+  /**
+   * Versión (`productVersion` del manifest.json instalado) y plataforma (`windows-x64`, ...) que
+   * el agente declaró en su última petición. Opcionales para stores anteriores.
+   */
+  readonly agentVersion?: string | null;
+  readonly agentPlatform?: string | null;
+  readonly agentVersionReportedAt?: Date | null;
   readonly enrollmentExpiresAt: Date;
 }
 
@@ -102,6 +109,9 @@ export interface DlpPolicyStore {
     tenantId: string;
     tokenHash: string;
     at: Date;
+    /** Validados por la API. Sin versión se conserva la última conocida (agentes antiguos). */
+    agentVersion?: string | undefined;
+    agentPlatform?: string | undefined;
   }): Promise<DlpEndpointRecord | undefined>;
   acknowledgePolicy(input: {
     endpointId: string;

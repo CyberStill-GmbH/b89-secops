@@ -37,6 +37,7 @@ import {
   dlpInstallerFileName,
   dlpInstallerKind,
 } from './dlp-packages.controller.js';
+import { agentVersionView, reportedAgentVersion } from './dlp-agent-version.js';
 import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
@@ -382,10 +383,13 @@ export class DlpPolicyController {
     const correlationId = correlationIdOf(request);
     const token = bearer(request);
     if (!token) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    // Heartbeat, política y acuse declaran la versión instalada; un agente antiguo no la envía.
+    const reported = reportedAgentVersion(request);
     const endpoint = await this.store(correlationId).endpointByToken({
       tenantId: this.runtime.tenantId,
       tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
       at: this.runtime.now(),
+      ...(reported ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform } : {}),
     });
     if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     return { correlationId, endpoint };
@@ -552,6 +556,8 @@ export class DlpPolicyController {
           // Cobertura del último ciclo de escaneo, con fuente y hora propias (null si el agente
           // aún no envió resumen). No interviene en `status`, que solo describe política y contacto.
           lastScan: lastScanView(endpoint),
+          // Versión del agente instalado (null hasta que un agente que la informa contacte).
+          agent: agentVersionView(endpoint),
         };
       }),
     };
