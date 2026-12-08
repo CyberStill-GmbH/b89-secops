@@ -4,6 +4,7 @@ import { OBSERVABLES_EXTENSION_NAMESPACE } from '@b89/contracts';
 
 import {
   normalizeWazuhAlert,
+  WAZUH_MAPPING_VERSION,
   type WazuhAlertInput,
   type WazuhNormalizationContext,
 } from '../src/wazuh-normalization.js';
@@ -53,7 +54,7 @@ function observablesOf(input: WazuhAlertInput) {
   };
 }
 
-describe('mapping 1.4.0 · extensión b89.observables', () => {
+describe('extensión b89.observables v1', () => {
   it('Sysmon: proceso, padre, hash, destino y MITRE, con la línea redactada', () => {
     const { event, observables } = observablesOf(
       alert({
@@ -72,7 +73,7 @@ describe('mapping 1.4.0 · extensión b89.observables', () => {
         },
       }),
     );
-    expect(event.provenance.mappingVersion).toBe('1.4.0');
+    expect(event.provenance.mappingVersion).toBe(WAZUH_MAPPING_VERSION);
     expect(observables).toMatchObject({
       v: 1,
       agentId: '017',

@@ -58,6 +58,7 @@ import {
   missingInstallFields,
   nextVersion,
   parseFingerprints,
+  fingerprintDocument,
   policyDiff,
   rolloutProgress,
   sortEndpoints,
@@ -859,6 +860,8 @@ export function RulesPanel({
   onFingerprintsChange,
   onQuarantineChange,
   onImport,
+  onRegister,
+  registering,
 }: {
   rules: readonly string[];
   fingerprintsText: string;
@@ -869,6 +872,8 @@ export function RulesPanel({
   onFingerprintsChange: (text: string) => void;
   onQuarantineChange: (enabled: boolean) => void;
   onImport: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  onRegister: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  registering: boolean;
 }) {
   const basic = DLP_RULES.filter((rule) => !rule.advanced);
   const advanced = DLP_RULES.filter((rule) => rule.advanced);
@@ -907,9 +912,16 @@ export function RulesPanel({
       <details className="b89Guide__details b89Dlp__more">
         <summary>Documentos específicos · {parsed.values.length}</summary>
         <p className="b89Dlp__hint">
-          Alerta cuando aparece una copia exacta de un documento. Pega su huella SHA-256, una por
-          línea; el documento nunca sale del equipo.
+          Detecta copias exactas aunque cambie el nombre. Selecciona un documento de hasta 25 MiB
+          o agrega su SHA-256. La consola recibe únicamente la huella al guardar.
         </p>
+        {canConfigure && (
+          <label className="b89Dlp__import">
+            <span>Registrar documento</span>
+            <input type="file" onChange={onRegister} disabled={registering} />
+          </label>
+        )}
+        {canConfigure && registering && <p role="status">Calculando la huella del documento…</p>}
         {canConfigure && (
           <label className="b89Dlp__import">
             <span>Importar desde .txt</span>
@@ -1504,6 +1516,8 @@ export function DlpView() {
 
   const [rules, setRules] = useState<string[]>([]);
   const [fingerprintsText, setFingerprintsText] = useState('');
+  const [registering, setRegistering] = useState(false);
+  const fingerprintRequest = useRef(0);
   const [quarantineExactFingerprints, setQuarantineExactFingerprints] = useState(false);
   const [usbControl, setUsbControl] = useState<DlpUsbControlPolicy>({
     enabled: false,
@@ -1538,6 +1552,8 @@ export function DlpView() {
   const [actionError, setActionError] = useState<unknown>(null);
 
   const applyPolicy = (data: DlpPolicy) => {
+    fingerprintRequest.current += 1;
+    setRegistering(false);
     setPolicy(data);
     setRules([...data.enabledRuleIds]);
     setFingerprintsText(data.fingerprintsSha256.join('\n'));
@@ -1672,6 +1688,7 @@ export function DlpView() {
   };
 
   const save = async () => {
+    if (registering) return;
     if (!policy) return;
     if (parsed.invalid.length > 0) {
       setFingerprintError('Corrige las huellas marcadas antes de guardar.');
@@ -1746,6 +1763,30 @@ export function DlpView() {
       else setActionError(error);
     } finally {
       setRevoking(false);
+    }
+  };
+
+  const registerDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file || !canConfigure || registering || saving || conflict) return;
+    const request = ++fingerprintRequest.current;
+    const isCurrent = () => mounted.current && fingerprintRequest.current === request;
+    setRegistering(true);
+    setFingerprintError(null);
+    try {
+      const hash = await fingerprintDocument(file);
+      if (!isCurrent()) return;
+      setFingerprintsText((previous) => {
+        if (parseFingerprints(previous).values.includes(hash)) return previous;
+        return [previous.trim(), hash].filter(Boolean).join('\n');
+      });
+    } catch (error) {
+      if (isCurrent()) {
+        setFingerprintError(error instanceof Error ? error.message : 'No se pudo calcular la huella.');
+      }
+    } finally {
+      if (isCurrent()) setRegistering(false);
     }
   };
 
@@ -1932,6 +1973,8 @@ export function DlpView() {
                 }}
                 onQuarantineChange={setQuarantineExactFingerprints}
                 onImport={importFile}
+                onRegister={(event) => void registerDocument(event)}
+                registering={registering}
               />
               <UsbControlPanel
                 policy={usbControl}

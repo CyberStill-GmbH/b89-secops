@@ -10,6 +10,7 @@ import {
   describeDiff,
   DLP_RULES,
   endpointHealth,
+  fingerprintDocument,
   installCommand,
   minutesLeft,
   missingInstallFields,
@@ -69,6 +70,18 @@ describe('catálogo de reglas', () => {
 });
 
 describe('huellas y versión', () => {
+  it('calcula el SHA-256 con los bytes que selecciona el operador', async () => {
+    const bytes = Uint8Array.of(97, 98, 99);
+    await expect(fingerprintDocument({ size: bytes.length, arrayBuffer: async () => bytes.buffer }))
+      .resolves.toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+
+  it.each([0, 25 * 1024 * 1024 + 1])('rechaza %s bytes antes de leer el archivo', async (size) => {
+    const arrayBuffer = vi.fn();
+    await expect(fingerprintDocument({ size, arrayBuffer })).rejects.toThrow('25 MiB');
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
   it('normaliza, quita duplicados y señala líneas inválidas', () => {
     const parsed = parseFingerprints(`# catálogo\n${HASH_A.toUpperCase()}\n${HASH_A}\nno-es-hash\n\n${HASH_B}`);
     expect(parsed.values).toEqual([HASH_A, HASH_B]);

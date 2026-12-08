@@ -60,9 +60,11 @@ export function limaLabel(iso: unknown): string | null {
 /** Proveedor de origen según el prefijo «B89 <Fuente>:» del título (o palabras clave). */
 export function providerOf(title: unknown): Provider {
   const text = typeof title === 'string' ? title.toLocaleLowerCase('es') : '';
+  if (text.startsWith('b89 jira:')) return 'jira';
+  if (text.startsWith('b89 bitbucket:')) return 'bitbucket';
   if (text.includes('snyk')) return 'snyk';
   if (text.includes('bitbucket')) return 'bitbucket';
-  if (/jira/u.test(text)) return 'jira';
+  if (/\bjira\b/u.test(text)) return 'jira';
   if (text.includes('bitdefender') || text.includes('gravityzone')) return 'bitdefender';
   if (text.includes('cloudflare')) return 'cloudflare';
   if (/\baws\b|cloudtrail|guardduty|\biam\b/u.test(text)) return 'aws';

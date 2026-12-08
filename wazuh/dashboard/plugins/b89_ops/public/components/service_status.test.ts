@@ -3,6 +3,7 @@
  */
 
 import { emptyLevels, IntegrationsConfig, OverviewResponse, ProviderStats } from '../../common';
+import type { SourceVerdictView } from '../../common';
 import { providerStatus, wazuhStatus } from './service_status';
 
 const AUTO = { state: 'auto' as const, missingPermissions: [], note: '' };
@@ -25,6 +26,8 @@ function overview(patch: Partial<OverviewResponse> = {}): OverviewResponse {
     snyk: AUTO,
     cloudflare: AUTO,
     aws: { state: 'disabled', missingPermissions: [], note: '' },
+    bitbucket: AUTO,
+    jira: AUTO,
     respond: AUTO,
     bunny: AUTO,
     alertMail: AUTO,
@@ -41,6 +44,8 @@ function overview(patch: Partial<OverviewResponse> = {}): OverviewResponse {
       snyk: stats('2026-10-30T10:00:00Z'),
       cloudflare: stats('2026-11-02T10:00:00Z'),
       aws: stats(null),
+      bitbucket: stats(null),
+      jira: stats('2026-11-04T15:30:00Z'),
     },
     topEvents: [],
     agents: { total: 1, active: 1, disconnected: 0, other: 0, groups: {}, measuredAt: null },
@@ -50,6 +55,48 @@ function overview(patch: Partial<OverviewResponse> = {}): OverviewResponse {
 }
 
 describe('estado de servicios', () => {
+  it('distingue la actividad de Atlassian, la falta de datos y el fallo de lectura', () => {
+    expect(providerStatus('jira', overview(), NOW)).toMatchObject({
+      tone: 'info',
+      label: 'Actividad reciente',
+    });
+    expect(providerStatus('bitbucket', overview(), NOW)).toMatchObject({
+      tone: 'neutral',
+      label: 'Sin datos',
+    });
+    expect(providerStatus('jira', overview({ alertsAccess: 'forbidden' }), NOW).label)
+      .toBe('Sin permiso de lectura');
+    expect(providerStatus('jira', overview({ alertsAccess: 'error' }), NOW).label)
+      .toBe('El SIEM no responde');
+  });
+
+  it('usa el veredicto del colector de Atlassian antes de inferir desde la actividad', () => {
+    const verdict: SourceVerdictView = {
+      id: 'jira',
+      label: 'Jira',
+      provider: 'jira',
+      verdict: 'failing',
+      reasons: ['AUTH_EXPIRED'],
+      lastHeartbeatAt: null,
+      lastSuccessfulRunAt: null,
+      lastAuthOkAt: null,
+      lastEventAt: null,
+      canaryAt: null,
+      heartbeat: null,
+      providerLagSeconds: null,
+      ingestLag: null,
+      volume: null,
+      expectedHeartbeatMs: null,
+      measuredAt: null,
+    };
+    expect(providerStatus('jira', overview(), NOW, [verdict])).toEqual({
+      tone: 'fail',
+      label: 'Caída',
+      detail: 'Credencial vencida',
+    });
+    expect(providerStatus('bitbucket', overview(), NOW, [verdict]).label).toBe('Sin datos');
+  });
+
   it('lo declarado manda: permiso faltante, servicio no configurado', () => {
     expect(providerStatus('office365', overview(), NOW)).toEqual({
       tone: 'warn',

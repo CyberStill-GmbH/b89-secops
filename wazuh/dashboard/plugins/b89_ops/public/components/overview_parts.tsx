@@ -6,7 +6,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { EuiButtonGroup, EuiLoadingContent, EuiToolTip } from '@elastic/eui';
 import {
   CAPABILITIES,
-  dashboardHref,
   HEALTH_TONE,
   IntegrationSpec,
   LEVEL_BANDS,
@@ -14,11 +13,13 @@ import {
   LevelCounts,
   OperationsHealth,
   OverviewResponse,
+  parseVerdicts,
   PRIORITY_STEP,
-  PROVIDER_DASHBOARDS,
+  providerDashboardPath,
   PROVIDER_IDS,
   ProviderId,
   SourceHealth,
+  SourceVerdictView,
   TrendBucket,
 } from '../../common';
 import { fetchOverview, probeRespond } from '../api/overview';
@@ -50,7 +51,10 @@ export function useInterval(callback: () => void, ms: number): void {
 
 export interface PlatformData {
   readonly overview: AsyncState<OverviewResponse>;
-  readonly sources: AsyncState<SourceHealth[] | null>;
+  readonly sources: AsyncState<{
+    sources: SourceHealth[];
+    verdicts: readonly SourceVerdictView[];
+  } | null>;
   readonly operations: AsyncState<OperationsHealth | null>;
   readonly bunny: AsyncState<BunnyConfig | null>;
   readonly respond: AsyncState<boolean>;
@@ -68,8 +72,8 @@ export function usePlatformData(basePath: string): PlatformData {
     () =>
       can(CAPABILITIES.sourcesRead)
         ? api
-            .get<{ sources: SourceHealth[] }>('/sources/health')
-            .then((response) => response.sources)
+            .get<{ sources: SourceHealth[]; verdicts?: unknown }>('/sources/health')
+            .then(({ sources, verdicts }) => ({ sources, verdicts: parseVerdicts(verdicts) }))
         : Promise.resolve(null),
     [api],
   );
@@ -395,8 +399,8 @@ export function integrationLinks(spec: IntegrationSpec, basePath: string) {
   const links = [...spec.links];
   if ((PROVIDER_IDS as readonly string[]).includes(spec.id)) {
     links.unshift({
-      label: 'Ver dashboard',
-      href: dashboardHref(PROVIDER_DASHBOARDS[spec.id as ProviderId]),
+      label: spec.id === 'bitbucket' || spec.id === 'jira' ? 'Ver actividad' : 'Ver dashboard',
+      href: providerDashboardPath(spec.id as ProviderId),
     });
   }
   return links.map((link) => ({

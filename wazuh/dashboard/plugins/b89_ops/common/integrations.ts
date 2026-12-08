@@ -11,6 +11,7 @@
  * en `opensearch_dashboards.yml`.
  */
 
+import { ATLASSIAN_APP_PATH } from './atlassian';
 import type { PlatformHealth } from './platform_health';
 import { TRAFFIC_APP_PATH } from './cloudflare_traffic';
 
@@ -24,8 +25,21 @@ export const PROVIDER_IDS = [
   'snyk',
   'cloudflare',
   'aws',
+  'bitbucket',
+  'jira',
 ] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
+
+export const PROVIDER_GROUP: Readonly<Record<ProviderId, string>> = {
+  office365: 'office365',
+  sharepoint: 'b89_sharepoint',
+  bitdefender: 'bitdefender',
+  snyk: 'snyk',
+  cloudflare: 'cloudflare',
+  aws: 'aws',
+  bitbucket: 'bitbucket',
+  jira: 'jira',
+};
 
 /** Servicios de la plataforma que no son proveedores de eventos. */
 export type ServiceId = ProviderId | 'wazuh' | 'respond' | 'bunny' | 'alertMail';
@@ -75,7 +89,7 @@ export interface IntegrationSpec {
 }
 
 /** Dashboards guardados B89 (wazuh/dashboard/saved-objects/b89-provider-dashboards.ndjson). */
-export const PROVIDER_DASHBOARDS: Readonly<Record<ProviderId, string>> = {
+export const PROVIDER_DASHBOARDS: Readonly<Record<Exclude<ProviderId, 'bitbucket' | 'jira'>, string>> = {
   office365: 'b89-dashboard-microsoft-365',
   sharepoint: 'b89-dashboard-sharepoint-onedrive',
   bitdefender: 'b89-dashboard-bitdefender',
@@ -86,6 +100,12 @@ export const PROVIDER_DASHBOARDS: Readonly<Record<ProviderId, string>> = {
 
 export function dashboardHref(id: string): string {
   return `/app/dashboards#/view/${id}`;
+}
+
+export function providerDashboardPath(id: ProviderId): string {
+  return id === 'bitbucket' || id === 'jira'
+    ? ATLASSIAN_APP_PATH
+    : dashboardHref(PROVIDER_DASHBOARDS[id]);
 }
 
 const ALERT_MAIL_LEVEL = 8;
@@ -268,6 +288,36 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
     nextSteps: [
       'Si no hay eventos, revisar el contenedor aws-events y las suscripciones SNS confirmadas.',
     ],
+    links: [],
+  },
+  {
+    id: 'bitbucket',
+    name: 'Bitbucket Cloud',
+    vendor: 'Atlassian',
+    monogram: 'BB',
+    summary: 'Postura de repositorios y cambios de seguridad del workspace.',
+    collects: ['Visibilidad, protecciones de rama, webhooks, llaves de despliegue y administradores'],
+    interval: 'Cada 60 min',
+    ruleRange: '102030–102045',
+    ruleGroup: PROVIDER_GROUP.bitbucket,
+    policy: 'Alertas de exposición de código y cambios de controles del repositorio.',
+    permissions: ['Lectura de repositorios y de administración del workspace'],
+    nextSteps: ['Revisar estado y cobertura del colector en Bitbucket y Jira.'],
+    links: [],
+  },
+  {
+    id: 'jira',
+    name: 'Jira Cloud',
+    vendor: 'Atlassian',
+    monogram: 'JR',
+    summary: 'Auditoría de privilegios, permisos y cambios administrativos.',
+    collects: ['Cambios de grupos, permisos globales, esquemas de seguridad y proyectos'],
+    interval: 'Cada 10 min',
+    ruleRange: '102050–102059',
+    ruleGroup: PROVIDER_GROUP.jira,
+    policy: 'Alertas de cambios de privilegios y de configuración de seguridad.',
+    permissions: ['Acceso de lectura al registro de auditoría de Jira'],
+    nextSteps: ['Revisar estado y cobertura del colector en Bitbucket y Jira.'],
     links: [],
   },
   {

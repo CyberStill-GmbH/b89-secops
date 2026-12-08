@@ -53,11 +53,12 @@ import {
  * - 1.4.0: extensión `b89.observables` v1 (aprendizaje SOC · etapa B): proceso, proceso padre,
  *   línea de comando normalizada y redactada, hashes, destino y MITRE, solo si el decoder los
  *   trae. Aditivo dentro del contrato 1.0.0, como 1.1.0.
+ * - 1.5.0: origen Atlassian por grupo de regla y metadatos acotados de auditoría de Jira.
  */
 
 export const WAZUH_MAPPING_ID = 'wazuh.alerts' as const;
-export const WAZUH_MAPPING_VERSION = '1.4.0' as const;
-export const WAZUH_PARSER_VERSION = '1.4.0' as const;
+export const WAZUH_MAPPING_VERSION = '1.5.0' as const;
+export const WAZUH_PARSER_VERSION = '1.5.0' as const;
 export const WAZUH_SEVERITY_MAPPING_ID = 'wazuh.alerts.severity' as const;
 export const WAZUH_SEVERITY_SCALE = 'provider-level-0-15' as const;
 
@@ -240,6 +241,9 @@ const CATEGORY_BY_GROUP: Readonly<Record<string, SecurityEventCategory>> = Objec
   snyk: 'vulnerability',
   b89_vulnerability: 'vulnerability',
   cloudflare: 'network',
+  bitbucket: 'configuration',
+  jira: 'configuration',
+  b89_privilege_change: 'iam',
   b89_waf: 'web',
   b89_attack: 'intrusion_detection',
   b89_audit: 'configuration',
@@ -263,6 +267,8 @@ export const WAZUH_PROVIDER_ORIGINS: readonly {
   { group: 'bitdefender', vendor: 'Bitdefender', product: 'GravityZone' },
   { group: 'snyk', vendor: 'Snyk', product: 'Snyk' },
   { group: 'cloudflare', vendor: 'Cloudflare', product: 'Cloudflare' },
+  { group: 'bitbucket', vendor: 'Atlassian', product: 'Bitbucket Cloud' },
+  { group: 'jira', vendor: 'Atlassian', product: 'Jira Cloud' },
   { group: 'aws', vendor: 'Amazon Web Services', product: 'AWS' },
   { group: 'amazon', vendor: 'Amazon Web Services', product: 'AWS' },
 ]);
@@ -339,8 +345,7 @@ function mapOutcome(groups: readonly string[]): SecurityEvent['outcome'] {
 }
 
 /**
- * Instante real del evento cuando el proveedor lo declara (Cloudflare: petición, consulta DNS,
- * evento de firewall o auditoría). Wazuh sella `timestamp` con la hora de PROCESO: un evento
+ * Instante real declarado por Cloudflare o por la auditoría de Jira. Wazuh sella `timestamp` con la hora de PROCESO: un evento
  * recuperado de días anteriores aparecía como de hoy (2026-11-18). Se acepta solo un instante
  * válido, no futuro (5 min de tolerancia) y de como mucho 400 días; si no, se usa `timestamp`.
  */
@@ -350,12 +355,13 @@ function providerOccurredAt(
 ): string {
   const fallback = new Date(wazuhTimestamp).toISOString();
   const cloudflare = readObject(data?.['cloudflare']);
-  if (!cloudflare) return fallback;
+  const jiraAudit = readObject(readObject(data?.['jira'])?.['audit']);
   const candidates = [
-    readObject(cloudflare['http'])?.['datetime'],
-    readObject(cloudflare['firewall'])?.['datetime'],
-    readObject(cloudflare['dns'])?.['datetime'],
-    readObject(cloudflare['audit'])?.['when'],
+    readObject(cloudflare?.['http'])?.['datetime'],
+    readObject(cloudflare?.['firewall'])?.['datetime'],
+    readObject(cloudflare?.['dns'])?.['datetime'],
+    readObject(cloudflare?.['audit'])?.['when'],
+    jiraAudit?.['created'],
   ];
   const processed = Date.parse(fallback);
   for (const value of candidates) {
@@ -383,6 +389,7 @@ function mapSourceIp(raw: Readonly<Record<string, unknown>>): Resource[] {
     readObject(cloudflare?.['firewall'])?.['client_ip'],
     readObject(cloudflare?.['dns'])?.['client_ip'],
     readObject(cloudflare?.['audit'])?.['actor_ip'],
+    readObject(readObject(data?.['jira'])?.['audit'])?.['remote_ip'],
   ];
   for (const value of candidates) {
     const ip = normalizeClientIp(value);

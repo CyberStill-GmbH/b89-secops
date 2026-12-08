@@ -65,6 +65,8 @@ export const SERVICE_HEALTH_SOURCE: Readonly<Record<string, readonly string[]>> 
   snyk: ['snyk'],
   cloudflare: ['cloudflare'],
   aws: ['aws'],
+  bitbucket: ['bitbucket'],
+  jira: ['jira'],
 };
 
 export const PLATFORM_SOURCE_LABEL: Readonly<Record<string, string>> = {
@@ -72,6 +74,8 @@ export const PLATFORM_SOURCE_LABEL: Readonly<Record<string, string>> = {
   cloudflare: 'Cloudflare',
   bitdefender: 'Bitdefender',
   aws: 'AWS',
+  bitbucket: 'Bitbucket',
+  jira: 'Jira',
   office365: 'Microsoft 365',
   'wazuh-agents': 'Agentes Wazuh',
   wazuh: 'Wazuh',

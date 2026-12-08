@@ -84,6 +84,8 @@ export const configSchema = schema.object({
     office365: integration(),
     sharepoint: integration(),
     bitdefender: integration(),
+    bitbucket: integration(),
+    jira: integration(),
     snyk: integration(),
     cloudflare: integration(),
     aws: integration(),

@@ -162,6 +162,8 @@ export const SERVICE_VERDICT_SOURCES: Readonly<Record<string, readonly string[]>
   snyk: ['snyk'],
   cloudflare: ['cloudflare'],
   aws: ['aws'],
+  bitbucket: ['bitbucket'],
+  jira: ['jira'],
   wazuh: ['wazuh-indexer', 'wazuh-agents'],
 };
 

@@ -13,6 +13,7 @@ import {
   OverviewResponse,
   ServiceAttention,
   ServiceId,
+  PROVIDER_GROUP,
   PROVIDER_IDS,
   ProviderId,
   ProviderStats,
@@ -36,15 +37,6 @@ import { TRAFFIC_INDEX } from '../common/cloudflare_traffic';
 
 export const ALERTS_INDEX = 'wazuh-alerts-*';
 export const MONITORING_INDEX = 'wazuh-monitoring-*';
-
-const PROVIDER_GROUP: Readonly<Record<ProviderId, string>> = {
-  office365: 'office365',
-  sharepoint: 'b89_sharepoint',
-  bitdefender: 'bitdefender',
-  snyk: 'snyk',
-  cloudflare: 'cloudflare',
-  aws: 'aws',
-};
 
 type Json = Record<string, unknown>;
 

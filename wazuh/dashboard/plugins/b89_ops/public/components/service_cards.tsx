@@ -211,9 +211,12 @@ function serviceModel(spec: IntegrationSpec, data: PlatformData): ServiceModel {
   const declared = declaredStatus(overview?.integrations[spec.id]);
   if (isProvider(spec.id)) {
     const stats = overview?.providers?.[spec.id];
+    const verdicts = spec.id === 'bitbucket' || spec.id === 'jira'
+      ? data.sources.data?.verdicts
+      : undefined;
     return {
       spec,
-      status: data.overview.error ? errorStatus() : providerStatus(spec.id, overview),
+      status: data.overview.error ? errorStatus() : providerStatus(spec.id, overview, undefined, verdicts),
       metrics: providerMetrics(spec.id, data),
       lastEventAt: stats?.lastEventAt,
       events24h: stats?.events24h ?? null,
@@ -221,7 +224,7 @@ function serviceModel(spec: IntegrationSpec, data: PlatformData): ServiceModel {
     };
   }
   if (spec.id === 'wazuh') {
-    const source = data.sources.data?.[0] ?? null;
+    const source = data.sources.data?.sources[0] ?? null;
     const agents = overview?.agents;
     const metrics: Metric[] = [];
     if (agents && agents.total > 0) {
