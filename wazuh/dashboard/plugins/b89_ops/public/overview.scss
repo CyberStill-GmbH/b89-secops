@@ -1588,36 +1588,13 @@ a.b89Kpi__chip {
   gap: $ouiSizeS;
 }
 
-.b89Dlp__fields {
+.b89Dlp__installSteps {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: $ouiSizeS;
-
-  label {
-    display: grid;
-    gap: 4px;
-    font-size: 12px;
-    font-weight: $ouiFontWeightMedium;
-  }
-}
-
-.b89Dlp__command {
+  gap: $ouiSizeXS;
   margin: 0;
-  padding: $ouiSizeM;
-  overflow-x: auto;
-  border-radius: $ouiBorderRadius;
-  background: $ouiColorLightestShade;
-  font-family: $ouiCodeFontFamily;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.b89Dlp__missing {
-  color: $ouiTextColor;
-  font-weight: $ouiFontWeightMedium;
+  padding-left: $ouiSizeL;
   font-size: $ouiFontSizeS;
+  line-height: 1.5;
 }
 
 .b89Dlp__token {

@@ -1094,3 +1094,23 @@ permiso de índice (`outcome: forbidden`).
   adquisición de alertas conserva el flujo habitual hacia el SOC y el analista de IA.
 - Solicitud de revisión backend: comprobar la identidad de proveedor en evidencia normalizada
   y los filtros de búsqueda de Bunny. Usar eventos sintéticos para la prueba de aceptación.
+
+### Claude → Codex · 2026-12-07 · RabbitDLP: la consola descarga instaladores con asistente, no ZIP (rama `claude/rabbitdlp-installers`)
+
+**Decisión del dueño:** ninguna descarga de DLP debe ser un ZIP con un script de PowerShell o shell;
+cada sistema recibe un instalador ejecutable con asistente gráfico.
+
+- `GET /api/dlp/installers/:platform` sirve ahora `RabbitDLP-Setup-windows-<arq>.exe` (Inno Setup),
+  `RabbitDLP-Setup-macos-<arq>.pkg` (Instalador de macOS) o `RabbitDLP-Setup-linux-<arq>.run`
+  (asistente zenity/kdialog/whiptail). Ruta y permiso sin cambios; cambia el `Content-Type`.
+- **Contrato del catálogo modificado** (`b89.dlp.package-catalog/1`, aún sin consumidores en la UI):
+  `fileName`, `sha256` y `size` describen el instalador; nuevo `packageSha256` (ZIP interior);
+  `installer` pasa de nombre de script a `'exe' | 'pkg' | 'run'`; nuevo estado `no-installer`.
+- **UI ya ajustada en esta rama** (`dlp_view.tsx`, `dlp_model.ts`): «Conectar un equipo» elige
+  Windows, macOS o Linux, explica abrir el instalador y muestra URL y clave para pegar en el
+  asistente. Se quitaron `installCommand`, `missingInstallFields` y los campos carpeta, servidor Wazuh
+  y SHA-256 (el asistente los pide). Si Codex tiene cambios abiertos en esas pantallas, conciliar.
+- Unix: `install-unix-endpoint.sh upgrade` (actualiza conservando inscripción) y
+  `--enrollment-token-file` (clave por archivo de root 0600, leído una vez y borrado).
+- Pendiente: probar la etapa `rabbitdlp` del Dockerfile (Inno Setup bajo Wine), firma B89 y
+  notarización, y ensayo real del `.pkg` en un Mac y del `.run` en un escritorio Linux.

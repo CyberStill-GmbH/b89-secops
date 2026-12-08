@@ -26,7 +26,7 @@ import {
   EuiTextArea,
   EuiToolTip,
 } from '@elastic/eui';
-import { LOGOUT_PATH } from '../../common';
+import { ALERTS_PATH, LOGOUT_PATH } from '../../common';
 import { B89ApiError } from '../api/client';
 import type {
   DlpEndpoint,
@@ -53,9 +53,9 @@ import {
   HEALTH_ACTION,
   HEALTH_LABEL,
   HEALTH_TONE,
-  installCommand,
+  INSTALLER_LABEL,
+  installerSteps,
   minutesLeft,
-  missingInstallFields,
   nextVersion,
   parseFingerprints,
   fingerprintDocument,
@@ -95,28 +95,22 @@ function copy(text: string): Promise<boolean> {
   );
 }
 
-function readInstallPrefs(): Pick<InstallInput, 'os' | 'wazuhManager'> {
+function readInstallPrefs(): Pick<InstallInput, 'os'> {
   try {
     const raw = window.localStorage.getItem(INSTALL_PREFS_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Partial<InstallInput>) : {};
-    return {
-      os: parsed.os === 'unix' ? 'unix' : 'windows',
-      wazuhManager:
-        typeof parsed.wazuhManager === 'string' ? parsed.wazuhManager.slice(0, 255) : '',
-    };
+    const parsed = raw ? (JSON.parse(raw) as { os?: unknown }) : {};
+    const os = parsed.os === 'unix' ? 'linux' : parsed.os;
+    return { os: os === 'macos' || os === 'linux' ? os : 'windows' };
   } catch {
-    return { os: 'windows', wazuhManager: '' };
+    return { os: 'windows' };
   }
 }
 
 function writeInstallPrefs(input: InstallInput) {
   try {
-    window.localStorage.setItem(
-      INSTALL_PREFS_KEY,
-      JSON.stringify({ os: input.os, wazuhManager: input.wazuhManager }),
-    );
+    window.localStorage.setItem(INSTALL_PREFS_KEY, JSON.stringify({ os: input.os }));
   } catch {
-    // Solo es una comodidad: sin almacenamiento, la persona vuelve a escribir el servidor.
+    // Solo es una comodidad: sin almacenamiento, la persona vuelve a elegir el sistema.
   }
 }
 
@@ -159,6 +153,7 @@ const INSTALLER_GROUPS = [
   {
     platform: 'windows',
     label: 'Windows',
+    kind: 'Asistente .exe',
     options: [
       { arch: 'x64', label: '64 bits · Intel o AMD' },
       { arch: 'arm64', label: 'ARM64' },
@@ -167,6 +162,7 @@ const INSTALLER_GROUPS = [
   {
     platform: 'macos',
     label: 'macOS',
+    kind: 'Instalador .pkg',
     options: [
       { arch: 'arm64', label: 'Apple Silicon' },
       { arch: 'x64', label: 'Intel' },
@@ -175,6 +171,7 @@ const INSTALLER_GROUPS = [
   {
     platform: 'linux',
     label: 'Linux',
+    kind: 'Asistente .run',
     options: [
       { arch: 'x64', label: '64 bits · Intel o AMD' },
       { arch: 'arm64', label: 'ARM64' },
@@ -182,14 +179,11 @@ const INSTALLER_GROUPS = [
   },
 ] as const;
 
-/** Descargas solo para administradores; cada paquete trae motor, reglas verificadas e instrucciones. */
-function InstallerDownloads({
-  api,
-  onPackageDownloaded,
-}: {
-  api: ReturnType<typeof useConsole>['api'];
-  onPackageDownloaded: (platform: string, sha256: string) => void;
-}) {
+/**
+ * Descargas solo para administradores. Cada sistema recibe un instalador con asistente gráfico
+ * (.exe, .pkg o .run) que lleva dentro el motor y las reglas verificadas.
+ */
+function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api'] }) {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [downloaded, setDownloaded] = useState<{ filename: string; sha256: string } | null>(null);
@@ -200,7 +194,6 @@ function InstallerDownloads({
     try {
       const result = await api.download(`/dlp/installers/${target}`);
       setDownloaded({ filename: result.filename, sha256: result.sha256 });
-      onPackageDownloaded(target, result.sha256);
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -220,8 +213,8 @@ function InstallerDownloads({
         <div>
           <h2 id="b89-dlp-downloads">Instalar RabbitDLP</h2>
           <p>
-            Descarga el paquete para el equipo que vas a proteger. La clave de conexión se crea
-            aparte.
+            Descarga el instalador para el equipo que vas a proteger: un asistente que se abre con
+            doble clic. La clave de conexión se crea aparte.
           </p>
         </div>
       </div>
@@ -231,7 +224,7 @@ function InstallerDownloads({
           <details className="b89Dlp__downloadCard" key={group.platform}>
             <summary>
               <span>{group.label}</span>
-              <span className="b89Muted">Elegir arquitectura</span>
+              <span className="b89Muted">{group.kind} · elegir arquitectura</span>
             </summary>
             <div className="b89Dlp__downloadChoices">
               {(group.options as ReadonlyArray<{ arch: string; label: string }>).map((option) => {
@@ -259,8 +252,9 @@ function InstallerDownloads({
         </p>
       )}
       <p className="b89Dlp__downloadNote">
-        El paquete incluye el motor y las reglas iniciales. Instálalo con permisos de administrador
-        y luego conecta el equipo con una clave de un solo uso.
+        El asistente instala el motor y las reglas iniciales, pide las carpetas aprobadas y conecta
+        el equipo con una clave de un solo uso. Si RabbitDLP ya está instalado, lo actualiza y
+        conserva su conexión.
       </p>
     </section>
   );
@@ -591,7 +585,7 @@ function stepIndex(state: WizardState): number {
   return 2;
 }
 
-/** Asistente de 3 pasos: crear la clave, pegar el comando, esperar al equipo (se detecta solo). */
+/** Asistente de 3 pasos: crear la clave, abrir el instalador, esperar al equipo (se detecta solo). */
 export function ConnectWizard({
   state,
   install,
@@ -613,8 +607,7 @@ export function ConnectWizard({
 }) {
   if (state.step === 'closed') return null;
   const current = stepIndex(state);
-  const missing = missingInstallFields(install);
-  const command = installCommand(install);
+  const consoleUrl = install.controlPlaneUrl.replace(/\/+$/u, '');
   const set = (patch: Partial<InstallInput>) => onInstallChange({ ...install, ...patch });
   const token: DlpEnrollmentToken | null = state.step === 'waiting' ? state.token : null;
   return (
@@ -684,7 +677,8 @@ export function ConnectWizard({
             {(
               [
                 ['windows', 'Windows'],
-                ['unix', 'macOS o Linux'],
+                ['macos', 'macOS'],
+                ['linux', 'Linux'],
               ] as const
             ).map(([os, label]) => (
               <EuiButton
@@ -698,57 +692,21 @@ export function ConnectWizard({
               </EuiButton>
             ))}
           </div>
-          <div className="b89Dlp__fields">
-            <label>
-              <span>Carpeta que se revisará</span>
-              <EuiFieldText
-                compressed
-                value={install.watchRoot}
-                placeholder={
-                  install.os === 'windows' ? 'C:\\Datos\\Proyecto' : '/Users/ana/Proyecto'
-                }
-                onChange={(event) => set({ watchRoot: event.target.value })}
-                aria-label="Carpeta que se revisará"
-              />
-            </label>
-            {install.os === 'windows' && (
-              <>
-                <label>
-                  <span>Servidor Wazuh</span>
-                  <EuiFieldText
-                    compressed
-                    value={install.wazuhManager}
-                    onChange={(event) => set({ wazuhManager: event.target.value })}
-                    aria-label="Servidor Wazuh"
-                  />
-                </label>
-                <label>
-                  <span>SHA-256 del paquete</span>
-                  <EuiFieldText
-                    compressed
-                    value={install.packageSha256}
-                    onChange={(event) => set({ packageSha256: event.target.value })}
-                    aria-label="SHA-256 del paquete"
-                  />
-                </label>
-              </>
-            )}
-          </div>
           <p className="b89Dlp__hint">
-            {install.os === 'windows'
-              ? 'En PowerShell como administrador, dentro de la carpeta del paquete:'
-              : 'En una terminal, dentro de la carpeta del paquete descomprimido:'}
+            Instala con el {INSTALLER_LABEL[install.os]}; no hace falta descomprimir nada ni usar
+            una terminal.
           </p>
-          <pre className="b89Dlp__command" data-b89-no-translate="">
-            {command}
-          </pre>
-          <div className="b89Dlp__inlineActions">
-            <CopyButton text={command} label="Copiar comando" />
-            {missing.length > 0 && (
-              <span className="b89Dlp__missing">Falta {missing.join(', ')}.</span>
-            )}
+          <ol className="b89Dlp__installSteps">
+            {installerSteps(install.os).map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+          <p className="b89Dlp__hint">URL de la consola B89:</p>
+          <div className="b89Dlp__token">
+            <Mono>{consoleUrl}</Mono>
+            <CopyButton text={consoleUrl} label="Copiar URL" />
           </div>
-          <p className="b89Dlp__hint">Cuando el instalador pida la clave, pega esta:</p>
+          <p className="b89Dlp__hint">Clave de inscripción (el asistente la pide en una entrada oculta):</p>
           <div className="b89Dlp__token">
             <Mono>{token.token}</Mono>
             <CopyButton text={token.token} label="Copiar clave" />
@@ -1193,6 +1151,11 @@ const FIM_CHANGE_LABEL: Readonly<Record<string, string>> = {
   '554': 'Agregado',
 };
 
+/** Cola de alertas del SOC filtrada por los títulos de las reglas DLP («B89 DLP: …»). */
+export function dlpAlertsHref(basePath: string): string {
+  return `${basePath}${ALERTS_PATH}?${new URLSearchParams({ q: 'B89 DLP' }).toString()}`;
+}
+
 /** Enlace a Discover con una consulta KQL y el periodo elegido. */
 function discoverHref(basePath: string, range: DlpWindow, query: string): string {
   const kql = query.replace(/'/gu, "!'");
@@ -1281,7 +1244,14 @@ export function FindingsPanel({
                 <h3 id="b89-dlp-rules-live">Reglas establecidas</h3>
                 <p>Conteos por periodo · nivel SIEM Wazuh, separado de la prioridad SOC B89.</p>
               </div>
+              <a href={dlpAlertsHref(basePath)}>
+                Ver alertas DLP en la cola del SOC
+              </a>
             </div>
+            <p className="b89Muted">
+              Cada hallazgo abre una alerta: dato sensible como P3, credencial o copia exacta de un
+              documento protegido como P2. El Analista IA y Bunny las investigan desde la cola.
+            </p>
             <ul className="b89Dlp__ruleMonitorGrid">
               {SOC_RULES.map((rule) => {
                 const count = rule.source === 'finding'
@@ -1541,8 +1511,6 @@ export function DlpView() {
   const [install, setInstall] = useState<InstallInput>(() => ({
     ...readInstallPrefs(),
     controlPlaneUrl: typeof window === 'undefined' ? '' : window.location.origin,
-    watchRoot: '',
-    packageSha256: '',
   }));
   const [now, setNow] = useState(() => Date.now());
 
@@ -1865,7 +1833,7 @@ export function DlpView() {
             Hallazgos: 'Investiga las coincidencias detectadas en las carpetas supervisadas.',
             Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
             Política: 'Revisa las reglas, las huellas de documentos y el control USB antes de distribuir cambios.',
-            Instalación: 'Descarga el paquete de tu plataforma y conecta el equipo con una clave de un solo uso.',
+            Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
           }[section]}</p>
         </header>
         <div hidden={section !== 'Equipos' && section !== 'Hallazgos'}>
@@ -1883,13 +1851,7 @@ export function DlpView() {
         </div>
         <div hidden={section !== 'Instalación'}>
           {canConfigure && (
-            <InstallerDownloads
-              api={api}
-              onPackageDownloaded={(platform, sha256) => {
-                if (platform.startsWith('windows-'))
-                  updateInstall({ ...install, packageSha256: sha256 });
-              }}
-            />
+            <InstallerDownloads api={api} />
           )}
         </div>
 

@@ -125,7 +125,10 @@ incluyen ni envían el contenido.
    101113–101118 detectan errores de sincronización, escaneo y latido, 101119–101121 cubren el USB y
    101122 las carpetas vigiladas no disponibles.
 3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola
-   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos.
+   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos. Desde la priorización
+   1.3.0, cada hallazgo (101110–101112) suma el motivo «exposición de datos» y siempre abre alerta:
+   dato sensible como P3; credencial o copia exacta como P2, con aviso inmediato y análisis con modelo
+   del Analista IA. En Bunny o por MCP, `find_alerts` con `provider=dlp` las lista.
 4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La
    contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra
    en el expediente; Ferrispector no bloquea archivos (solo la cuarentena opcional de huellas exactas).

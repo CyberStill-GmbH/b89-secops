@@ -43,10 +43,7 @@ function endpoint(partial: Partial<DlpEndpoint> & { id: string }): DlpEndpoint {
 
 const INSTALL: InstallInput = {
   os: 'windows',
-  controlPlaneUrl: 'https://dev.security.b89.io',
-  watchRoot: '',
-  wazuhManager: '',
-  packageSha256: '',
+  controlPlaneUrl: 'https://dev.security.b89.io/',
 };
 
 describe('DLP · estado de los equipos primero', () => {
@@ -260,29 +257,32 @@ describe('DLP · asistente de conexión', () => {
     expect(markup).toContain('Para crear la clave, vuelve a iniciar sesión');
   });
 
-  it('pasos 2 y 3: comando listo, clave aparte y espera automática', () => {
+  it('pasos 2 y 3: abrir el asistente, URL y clave para pegar, espera automática', () => {
     const markup = renderToStaticMarkup(<ConnectWizard state={{ step: 'waiting', token }} {...props} />);
-    expect(markup).toContain('install-windows-endpoint.ps1');
-    expect(markup).toContain('https://dev.security.b89.io');
-    expect(markup).toContain('Copiar comando');
+    expect(markup).toContain('asistente de Windows (.exe)');
+    expect(markup).toContain('doble clic');
+    expect(markup).toContain('https://dev.security.b89.io<');
+    expect(markup).toContain('Copiar URL');
     expect(markup).toContain('Copiar clave');
     expect(markup).toContain(token.token);
-    // La clave no va en el comando: el instalador la pide en una entrada oculta.
-    const command = /<pre[^>]*>([\s\S]*?)<\/pre>/u.exec(markup)?.[1] ?? '';
-    expect(command).not.toContain(token.token);
-    expect(markup).toContain('Falta la carpeta, el servidor Wazuh, el SHA-256 del paquete.');
+    // Nada de comandos ni paquetes ZIP: el asistente pide carpetas, Wazuh y clave.
+    expect(markup).not.toMatch(/\.ps1|\.zip|sudo|<pre/u);
     expect(markup).toContain('Esperando al equipo');
     expect(markup).toContain('La clave vence en 28 min.');
     expect(markup).toContain('Cancelar y anular la clave');
   });
 
-  it('macOS o Linux solo pide la carpeta', () => {
-    const markup = renderToStaticMarkup(
-      <ConnectWizard state={{ step: 'waiting', token }} {...props} install={{ ...INSTALL, os: 'unix', watchRoot: '/datos' }} />,
+  it('macOS y Linux reciben su propio instalador', () => {
+    const mac = renderToStaticMarkup(
+      <ConnectWizard state={{ step: 'waiting', token }} {...props} install={{ ...INSTALL, os: 'macos' }} />,
     );
-    expect(markup).toContain('sudo ./install-unix-endpoint.sh install');
-    expect(markup).not.toContain('Servidor Wazuh');
-    expect(markup).not.toContain('Falta');
+    expect(mac).toContain('Instalador de macOS (.pkg)');
+    expect(mac).toContain('aria-pressed="true"');
+    const linux = renderToStaticMarkup(
+      <ConnectWizard state={{ step: 'waiting', token }} {...props} install={{ ...INSTALL, os: 'linux' }} />,
+    );
+    expect(linux).toContain('asistente de Linux (.run)');
+    expect(linux).not.toContain('sudo');
   });
 
   it('conectado y vencido', () => {

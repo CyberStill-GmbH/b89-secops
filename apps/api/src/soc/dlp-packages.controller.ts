@@ -2,10 +2,12 @@
  * Catálogo de paquetes RabbitDLP que sirve esta imagen de la API.
  *
  * La fuente es `release-manifest.json`, que escribe `build-release-packages.py` tras aplicar a
- * cada ZIP el contrato del instalador (`package_contract.py`). Un paquete solo figura como
- * `accepted` si superó ese contrato y el archivo que sirve `GET /api/dlp/installers/:platform`
- * existe y conserva el SHA-256 registrado. La consola deriva de aquí nombre, arquitectura y hash
- * del comando de instalación. Mismo permiso (`dlp.configure`) y auditoría que la descarga.
+ * cada ZIP el contrato del instalador (`package_contract.py`) y construir con él el instalador
+ * gráfico de la plataforma (`rabbitdlp_installers.py`): asistente `.exe` de Windows, paquete `.pkg`
+ * del Instalador de macOS y asistente `.run` de Linux. La consola descarga siempre ese instalador,
+ * nunca el ZIP. Un elemento solo figura como `accepted` si el paquete superó el contrato, tiene
+ * instalador y el archivo que sirve `GET /api/dlp/installers/:platform` conserva el SHA-256
+ * registrado. Mismo permiso (`dlp.configure`) y auditoría que la descarga.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -47,9 +49,32 @@ export const DLP_PACKAGE_PLATFORMS = Object.freeze([
 ] as const);
 export type DlpPackagePlatform = (typeof DLP_PACKAGE_PLATFORMS)[number];
 
+/** Tipo de instalador gráfico por sistema. */
+export type DlpInstallerKind = 'exe' | 'pkg' | 'run';
+const INSTALLER_KIND: Readonly<Record<'windows' | 'macos' | 'linux', DlpInstallerKind>> = {
+  windows: 'exe',
+  macos: 'pkg',
+  linux: 'run',
+};
+export const DLP_INSTALLER_MEDIA_TYPE: Readonly<Record<DlpInstallerKind, string>> = {
+  exe: 'application/vnd.microsoft.portable-executable',
+  pkg: 'application/octet-stream',
+  run: 'application/x-sh',
+};
+
+export function dlpInstallerKind(platform: DlpPackagePlatform): DlpInstallerKind {
+  return INSTALLER_KIND[platform.split('-')[0] as 'windows' | 'macos' | 'linux'];
+}
+
+/** Nombre con el que la imagen guarda y la consola descarga el instalador gráfico. */
+export function dlpInstallerFileName(platform: DlpPackagePlatform): string {
+  return `RabbitDLP-Setup-${platform}.${dlpInstallerKind(platform)}`;
+}
+
 /**
- * - `available`: superó el contrato y el archivo servido coincide con el manifiesto.
+ * - `available`: superó el contrato, tiene instalador y el archivo servido coincide con el manifiesto.
  * - `contract-failed`: el constructor lo rechazó con el validador del instalador.
+ * - `no-installer`: el paquete es válido, pero la release no trae su instalador gráfico.
  * - `not-built`: la release no incluye esta combinación.
  * - `missing`: la release lo lista, pero la imagen no tiene el archivo.
  * - `integrity-mismatch`: el archivo servido no coincide con el SHA-256 de la release.
@@ -58,6 +83,7 @@ export type DlpPackagePlatform = (typeof DLP_PACKAGE_PLATFORMS)[number];
 export type DlpPackageStatus =
   | 'available'
   | 'contract-failed'
+  | 'no-installer'
   | 'not-built'
   | 'missing'
   | 'integrity-mismatch'
@@ -67,14 +93,17 @@ export interface DlpPackageItem {
   readonly platform: DlpPackagePlatform;
   readonly os: 'windows' | 'macos' | 'linux';
   readonly architecture: 'x64' | 'arm64';
-  /** Nombre con el que lo entrega la descarga (Content-Disposition): úsese en el comando. */
+  /** Nombre del instalador gráfico con el que llega la descarga (Content-Disposition). */
   readonly fileName: string;
-  /** Nombre inmutable de la release, ligado al digest. */
+  /** Nombre inmutable del paquete ZIP que el instalador lleva dentro, ligado a su digest. */
   readonly versionedFileName: string | null;
   readonly productVersion: string | null;
   readonly buildId: string | null;
+  /** SHA-256 y tamaño del instalador que se descarga. */
   readonly sha256: string | null;
   readonly size: number | null;
+  /** SHA-256 del paquete ZIP verificado que el instalador lleva dentro. */
+  readonly packageSha256: string | null;
   readonly minimumOs: string | null;
   /** El mínimo de SO es declarado; `false` hasta que exista evidencia de piloto. */
   readonly minimumOsVerified: boolean;
@@ -82,7 +111,8 @@ export interface DlpPackageItem {
   readonly status: DlpPackageStatus;
   /** Ruta relativa al cliente de la API, solo si `accepted`. */
   readonly downloadPath: string | null;
-  readonly installer: 'install-windows-endpoint.ps1' | 'install-unix-endpoint.sh';
+  /** `exe`: asistente de Windows; `pkg`: Instalador de macOS; `run`: asistente de Linux. */
+  readonly installer: DlpInstallerKind;
 }
 
 export interface DlpPackageRelease {
@@ -149,22 +179,24 @@ function unavailable(
 ): DlpPackageItem {
   const { os, architecture } = platformParts(platform);
   const minimumOs = isRecord(entry?.['minimumOs']) ? entry['minimumOs'] : undefined;
+  const installer = isRecord(entry?.['installer']) ? entry['installer'] : undefined;
   return {
     platform,
     os,
     architecture,
-    fileName: `RabbitDLP-${platform}.zip`,
+    fileName: dlpInstallerFileName(platform),
     versionedFileName: text(entry?.['file']),
     productVersion: null,
     buildId: text(entry?.['buildId']),
-    sha256: text(entry?.['sha256']),
-    size: typeof entry?.['size'] === 'number' ? entry['size'] : null,
+    sha256: text(installer?.['sha256']),
+    size: typeof installer?.['size'] === 'number' ? installer['size'] : null,
+    packageSha256: text(entry?.['sha256']),
     minimumOs: text(minimumOs?.['description']),
     minimumOsVerified: false,
     accepted: false,
     status,
     downloadPath: null,
-    installer: os === 'windows' ? 'install-windows-endpoint.ps1' : 'install-unix-endpoint.sh',
+    installer: INSTALLER_KIND[os],
   };
 }
 
@@ -234,9 +266,21 @@ export async function readDlpPackageCatalog(directory: string): Promise<DlpPacka
       ) {
         return unavailable(platform, 'contract-failed', entry);
       }
-      const served = await fileDigest(join(directory, `RabbitDLP-${platform}.zip`));
+      const installer = isRecord(entry['installer']) ? entry['installer'] : null;
+      const installerSha256 = text(installer?.['sha256']);
+      if (
+        !installer ||
+        installer['file'] !== dlpInstallerFileName(platform) ||
+        installer['payloadSha256'] !== expected ||
+        !installerSha256 ||
+        !SHA256.test(installerSha256)
+      ) {
+        return unavailable(platform, 'no-installer', entry);
+      }
+      const served = await fileDigest(join(directory, dlpInstallerFileName(platform)));
       if (!served) return unavailable(platform, 'missing', entry);
-      if (served.sha256 !== expected) return unavailable(platform, 'integrity-mismatch', entry);
+      if (served.sha256 !== installerSha256)
+        return unavailable(platform, 'integrity-mismatch', entry);
       const base = unavailable(platform, 'available', entry);
       return {
         ...base,

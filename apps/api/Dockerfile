@@ -1,4 +1,27 @@
 # syntax=docker/dockerfile:1.7
+
+# RabbitDLP: what the console's "DLP de endpoints" downloads. Each platform gets the verified
+# endpoint ZIP (input for unattended deployment) and a graphical installer built from it:
+# Inno Setup wizard (.exe) for Windows, macOS Installer package (.pkg) and a self-extracting
+# wizard (.run) for Linux. Inno Setup runs under Wine in this pinned image; every upstream
+# YARA-X archive is pinned by SHA-256. The builder checks each ZIP with the installer contract and
+# writes release-manifest.json plus a CycloneDX SBOM; B89_BUILD_COMMIT ties the manifest to the
+# source commit (.git is not in the context). RABBITDLP_REQUIRE_INSTALLERS fails the image if a
+# wizard is missing, so the console never falls back to serving a ZIP.
+FROM --platform=linux/amd64 amake/innosetup:innosetup6-bookworm@sha256:d2cbee59d65d6f3d93b590d16116b0f0494dca5cba527b944fac5f4a29aff26f AS rabbitdlp
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o xclient -m 0755 /rabbitdlp-packages
+COPY --chown=xclient infra/wazuh/endpoint/ferrispector/ /src/ferrispector/
+USER xclient
+ARG B89_BUILD_COMMIT=unknown
+RUN iscc="$(find "$HOME/.wine/drive_c" -iname ISCC.exe -print -quit)" \
+    && test -n "$iscc" \
+    && B89_BUILD_COMMIT="$B89_BUILD_COMMIT" RABBITDLP_ISCC="wine '$iscc'" RABBITDLP_ISCC_PATHS=wine \
+       RABBITDLP_REQUIRE_INSTALLERS=1 python3 /src/ferrispector/build-release-packages.py /rabbitdlp-packages
+
 FROM --platform=linux/amd64 node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS build
 
 ENV COREPACK_HOME=/corepack
@@ -36,18 +59,6 @@ RUN pnpm --filter '@b89/api...' run build \
     && pnpm --filter @b89/api deploy --prod --legacy /runtime \
     && node scripts/docker/prune-deploy.mjs /runtime
 
-# The dashboard can download verified, platform-specific Ferrispector packages from the
-# capability-checked DLP API. Every upstream YARA-X archive is pinned by SHA-256. The builder
-# checks each ZIP with the installer contract and writes release-manifest.json plus a CycloneDX
-# SBOM; B89_BUILD_COMMIT ties that manifest to the source commit (.git is not in the context).
-ARG B89_BUILD_COMMIT=unknown
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates python3 \
-    && B89_BUILD_COMMIT="$B89_BUILD_COMMIT" python3 infra/wazuh/endpoint/ferrispector/build-release-packages.py /tmp/ferrispector-packages \
-    && apt-get purge -y python3 \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
-
 FROM --platform=linux/amd64 gcr.io/distroless/nodejs24-debian13:nonroot@sha256:088a01637f22908632ba09018be2e0b516f2fa6f7869c191d29491139db43c78 AS runtime
 
 # Bundle CA de RDS con permisos ya fijados en la etapa de build (C-1).
@@ -61,7 +72,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 COPY --from=build --chown=1000:1000 /runtime/ ./
-COPY --from=build --chown=1000:1000 /tmp/ferrispector-packages/ /app/ferrispector-packages/
+COPY --from=rabbitdlp --chown=1000:1000 /rabbitdlp-packages/ /app/ferrispector-packages/
 
 USER 1000:1000
 EXPOSE 3000

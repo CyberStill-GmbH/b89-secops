@@ -11,9 +11,9 @@ import {
   DLP_RULES,
   endpointHealth,
   fingerprintDocument,
-  installCommand,
+  INSTALLER_LABEL,
+  installerSteps,
   minutesLeft,
-  missingInstallFields,
   nextVersion,
   offlineSteps,
   parseFingerprints,
@@ -165,32 +165,23 @@ describe('estado de los equipos', () => {
   });
 });
 
-describe('comando de instalación', () => {
-  const base = { controlPlaneUrl: 'https://dev.security.b89.io/', wazuhManager: '', packageSha256: '' };
-
-  it('Windows: listo para pegar con los valores citados y sin la clave', () => {
-    const input = { ...base, os: 'windows' as const, watchRoot: "C:\\Datos\\O'Brien", wazuhManager: 'wazuh.b89.io', packageSha256: HASH_A.toUpperCase() };
-    const command = installCommand(input);
-    expect(command).toBe(
-      `.\\install-windows-endpoint.ps1 -RabbitDlpPackage .\\RabbitDLP-windows-x64.zip -ExpectedPackageSha256 ${HASH_A} -WazuhManager 'wazuh.b89.io' -WatchRoot 'C:\\Datos\\O''Brien' -DlpControlPlaneUrl 'https://dev.security.b89.io'`,
-    );
-    expect(missingInstallFields(input)).toEqual([]);
-  });
-
-  it('macOS o Linux: cita la carpeta para el shell', () => {
-    const command = installCommand({ ...base, os: 'unix', watchRoot: "/Users/ana/Mis docs'" });
-    expect(command).toBe(
-      `sudo ./install-unix-endpoint.sh install --watch-root '/Users/ana/Mis docs'"'"'' --control-plane-url 'https://dev.security.b89.io'`,
-    );
-  });
-
-  it('avisa lo que falta para que funcione tal cual', () => {
-    expect(missingInstallFields({ ...base, os: 'windows', watchRoot: '' })).toEqual([
-      'la carpeta',
-      'el servidor Wazuh',
-      'el SHA-256 del paquete',
-    ]);
-    expect(missingInstallFields({ ...base, os: 'unix', watchRoot: '/datos' })).toEqual([]);
+describe('instalación con asistente', () => {
+  it('cada sistema se instala con su asistente gráfico, sin ZIP ni terminal', () => {
+    expect(INSTALLER_LABEL).toEqual({
+      windows: 'asistente de Windows (.exe)',
+      macos: 'paquete del Instalador de macOS (.pkg)',
+      linux: 'asistente de Linux (.run)',
+    });
+    for (const os of ['windows', 'macos', 'linux'] as const) {
+      const steps = installerSteps(os).join(' ');
+      expect(installerSteps(os)).toHaveLength(3);
+      expect(steps).toContain('doble clic');
+      expect(steps).toContain('la URL y la clave');
+      expect(steps).not.toMatch(/\.zip|powershell|sudo|\.ps1|install-unix-endpoint/iu);
+    }
+    expect(installerSteps('windows').join(' ')).toContain('.exe');
+    expect(installerSteps('macos').join(' ')).toContain('.pkg');
+    expect(installerSteps('linux').join(' ')).toContain('.run');
   });
 });
 

@@ -42,6 +42,7 @@ export const PROVIDERS = [
   'm365',
   'bitbucket',
   'jira',
+  'dlp',
   'wazuh',
 ] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -62,6 +63,9 @@ export function providerOf(title: unknown): Provider {
   const text = typeof title === 'string' ? title.toLocaleLowerCase('es') : '';
   if (text.startsWith('b89 jira:')) return 'jira';
   if (text.startsWith('b89 bitbucket:')) return 'bitbucket';
+  // DLP de endpoints (RabbitDLP/Ferrispector, reglas 101110–101125): llega por Wazuh con el
+  // prefijo «B89 DLP:», pero el analista lo busca como fuente propia.
+  if (/b89 dlp:|ferrispector|rabbitdlp/u.test(text)) return 'dlp';
   if (text.includes('snyk')) return 'snyk';
   if (text.includes('bitbucket')) return 'bitbucket';
   if (/\bjira\b/u.test(text)) return 'jira';
@@ -354,7 +358,7 @@ export function buildInvestigationTools(
       name: 'find_alerts',
       label: 'Buscando alertas',
       description:
-        'Busca alertas del SOC combinando filtros que la consola no ofrece juntos: proveedor de origen, entidad (IP, usuario/UPN, host o referencia ent_…), rango de tiempo, prioridad, estado y texto. Devuelve conteos por prioridad, proveedor y estado, y hasta `limit` alertas compactas (id, título, prioridad, estado, hora Lima/UTC, entidades, regla y MITRE si se conoce). Úsala para colas («P1 abiertas»), panoramas por proveedor («alertas de Snyk de la semana»), resúmenes semanales y para saber qué alertas tocan una entidad. Recorre como máximo 1000 alertas recientes; si `complete` es false, acota con fechas. `provider=wazuh` son las detecciones propias de Wazuh (Linux, Windows, AD, FIM); `m365` hoy no tiene datos (fuente bloqueada).',
+        'Busca alertas del SOC combinando filtros que la consola no ofrece juntos: proveedor de origen, entidad (IP, usuario/UPN, host o referencia ent_…), rango de tiempo, prioridad, estado y texto. Devuelve conteos por prioridad, proveedor y estado, y hasta `limit` alertas compactas (id, título, prioridad, estado, hora Lima/UTC, entidades, regla y MITRE si se conoce). Úsala para colas («P1 abiertas»), panoramas por proveedor («alertas de Snyk de la semana»), resúmenes semanales y para saber qué alertas tocan una entidad. Recorre como máximo 1000 alertas recientes; si `complete` es false, acota con fechas. `provider=dlp` son los hallazgos del DLP de endpoints (RabbitDLP: dato sensible, credencial o copia exacta de un documento protegido en un archivo de un equipo, y la salud del agente); `provider=wazuh` son las demás detecciones propias de Wazuh (Linux, Windows, AD, FIM); `m365` hoy no tiene datos (fuente bloqueada).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,

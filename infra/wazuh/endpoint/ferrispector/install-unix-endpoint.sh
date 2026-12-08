@@ -2,7 +2,7 @@
 set -eu
 
 ACTION="${1:-}"
-[ "$ACTION" = install ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install --watch-root RUTA [--watch-root RUTA...] [--control-plane-url HTTPS_URL] | remove" >&2; exit 2; }
+[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install --watch-root RUTA [--watch-root RUTA...] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove" >&2; exit 2; }
 shift
 case "$(uname -s)" in Darwin) OS=macos ;; Linux) OS=linux ;; *) echo "Solo se admiten macOS y Linux." >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo "Arquitectura no admitida: $(uname -m)." >&2; exit 1 ;; esac
@@ -101,28 +101,69 @@ fi
 command -v "$PYTHON" >/dev/null
 [ -f "$SCRIPT_DIR/ferrispector.py" ] || { echo "Falta ferrispector.py." >&2; exit 1; }
 
+install_release_files() {
+  install -d -o root -g wheel -m 0755 "$DEST" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST"
+  install -d -o root -g wheel -m 0755 "$DEST/bin" "$DEST/policy" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST/bin" "$DEST/policy"
+  install -m 0755 "$SCRIPT_DIR/bin/yr" "$DEST/bin/yr"
+  install -m 0644 "$SCRIPT_DIR/policy/dlp-rules.yarc" "$DEST/policy/dlp-rules.yarc"
+  install -m 0644 "$SCRIPT_DIR/policy/fingerprints.sha256" "$DEST/policy/fingerprints.sha256"
+  install -m 0644 "$SCRIPT_DIR/THIRD-PARTY-NOTICES.txt" "$DEST/THIRD-PARTY-NOTICES.txt"
+  install -m 0644 "$SCRIPT_DIR/manifest.json" "$DEST/manifest.json"
+  install -m 0755 "$SCRIPT_DIR/ferrispector.py" "$DEST/ferrispector.py"
+}
+
+stop_service() {
+  if [ "$OS" = macos ]; then
+    launchctl bootout system/io.b89.ferrispector >/dev/null 2>&1 || true
+  else
+    systemctl stop b89-ferrispector.service >/dev/null 2>&1 || true
+  fi
+}
+
+start_service() {
+  if [ "$OS" = macos ]; then
+    launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
+  else
+    systemctl daemon-reload
+    systemctl enable --now b89-ferrispector.service
+  fi
+}
+
+# Actualización: sustituye motor, reglas y agente; conserva configuración, inscripción,
+# eventos y cuarentena. No crea un equipo nuevo en la consola.
+if [ "$ACTION" = upgrade ]; then
+  [ "$#" -eq 0 ] || { echo "upgrade no admite opciones: conserva las carpetas y la inscripción actuales." >&2; exit 2; }
+  [ -f "$CONFIG" ] || { echo "RabbitDLP no está instalado en este equipo; usa install." >&2; exit 1; }
+  if [ "$OS" = macos ]; then
+    [ -f /Library/LaunchDaemons/io.b89.ferrispector.plist ] || { echo "Falta el servicio de RabbitDLP; reinstala con remove e install." >&2; exit 1; }
+  else
+    [ -f /etc/systemd/system/b89-ferrispector.service ] || { echo "Falta el servicio de RabbitDLP; reinstala con remove e install." >&2; exit 1; }
+  fi
+  stop_service
+  install_release_files
+  start_service
+  echo "RabbitDLP se actualizó; se conservaron las carpetas aprobadas y la inscripción del equipo."
+  exit 0
+fi
+
 WATCH_ROOTS=""
 CONTROL_URL=""
+TOKEN_FILE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --watch-root) [ "$#" -ge 2 ] || exit 2; WATCH_ROOTS="${WATCH_ROOTS}
 $2"; shift 2 ;;
     --control-plane-url) [ "$#" -ge 2 ] || exit 2; CONTROL_URL="$2"; shift 2 ;;
+    --enrollment-token-file) [ "$#" -ge 2 ] || exit 2; TOKEN_FILE="$2"; shift 2 ;;
     *) echo "Opción no reconocida: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$WATCH_ROOTS" ] || { echo "Indica al menos una carpeta aprobada con --watch-root." >&2; exit 2; }
 [ ! -e "$CONFIG" ] || { echo "Ferrispector ya tiene configuración. Usa 'remove' antes de reinstalar." >&2; exit 1; }
 
-install -d -o root -g wheel -m 0755 "$DEST" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST"
+[ -z "$TOKEN_FILE" ] || [ -n "$CONTROL_URL" ] || { echo "--enrollment-token-file requiere --control-plane-url." >&2; exit 2; }
 install -d -o root -g wheel -m 0700 "$DATA" 2>/dev/null || install -d -o root -g root -m 0700 "$DATA"
-install -d -o root -g wheel -m 0755 "$DEST/bin" "$DEST/policy" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST/bin" "$DEST/policy"
-install -m 0755 "$SCRIPT_DIR/bin/yr" "$DEST/bin/yr"
-install -m 0644 "$SCRIPT_DIR/policy/dlp-rules.yarc" "$DEST/policy/dlp-rules.yarc"
-install -m 0644 "$SCRIPT_DIR/policy/fingerprints.sha256" "$DEST/policy/fingerprints.sha256"
-install -m 0644 "$SCRIPT_DIR/THIRD-PARTY-NOTICES.txt" "$DEST/THIRD-PARTY-NOTICES.txt"
-install -m 0644 "$SCRIPT_DIR/manifest.json" "$DEST/manifest.json"
-install -m 0755 "$SCRIPT_DIR/ferrispector.py" "$DEST/ferrispector.py"
+install_release_files
 install -m 0644 /dev/null "$DATA/events.jsonl"
 set --
 OLD_IFS="$IFS"; IFS='
@@ -130,6 +171,7 @@ OLD_IFS="$IFS"; IFS='
 for root in $WATCH_ROOTS; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done
 IFS="$OLD_IFS"
 [ -n "$CONTROL_URL" ] && set -- "$@" --control-plane-url "$CONTROL_URL"
+[ -n "$TOKEN_FILE" ] && set -- "$@" --enrollment-token-file "$TOKEN_FILE"
 "$PYTHON" "$DEST/ferrispector.py" init --config "$CONFIG" --release "$DEST" --data "$DATA" "$@"
 chmod 0600 "$CONFIG" "$DATA/fingerprints.sha256" "$DATA/events.jsonl"
 
@@ -161,7 +203,6 @@ if [ "$OS" = macos ]; then
 </dict></plist>
 PLIST
   chmod 0644 /Library/LaunchDaemons/io.b89.ferrispector.plist
-  launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
 else
   cat > /etc/systemd/system/b89-ferrispector.service <<UNIT
 [Unit]
@@ -186,8 +227,7 @@ PrivateTmp=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
-  systemctl daemon-reload
-  systemctl enable --now b89-ferrispector.service
 fi
+start_service
 restart_wazuh
 echo "RabbitDLP está instalado y vigila únicamente las carpetas aprobadas. El servicio opera como administrador para poder leerlas."

@@ -185,7 +185,7 @@ try {
 if ($SetupConfigPath) {
   if (-not (Test-Path -LiteralPath $SetupConfigPath -PathType Leaf)) { throw 'RabbitDLP setup data is missing.' }
   $setup = Get-Content -LiteralPath $SetupConfigPath -Raw | ConvertFrom-Json -ErrorAction Stop
-  $FerrispectorPackage = [string]$setup.packagePath
+  $RabbitDlpPackage = [string]$setup.packagePath
   $ExpectedPackageSha256 = [string]$setup.packageSha256
   $WazuhManager = [string]$setup.wazuhManager
   $WazuhAgentGroup = [string]$setup.wazuhAgentGroup
@@ -447,7 +447,7 @@ function Install-WazuhAgentIfMissing {
 Assert-Administrator
 if ($WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$') { throw 'WazuhManager must be a host name or IPv4 address.' }
 if ($ExpectedPackageSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'The embedded RabbitDLP package SHA-256 is invalid.' }
-if (-not $FerrispectorPackage) { throw 'The RabbitDLP package path is missing.' }
+if (-not $RabbitDlpPackage) { throw 'The RabbitDLP package path is missing.' }
 Write-RabbitDlpProgress -Step 1 -Percent 5 -Message 'Verificando el paquete y la arquitectura de Windows.'
 if ($WazuhAgentName -notmatch '^[A-Za-z0-9_.-]{1,128}$') { throw 'WazuhAgentName contains unsupported characters.' }
 if (-not $WatchRoot -or $WatchRoot.Count -eq 0) { throw 'Supply at least one explicitly approved local WatchRoot; the installer chooses no directories.' }

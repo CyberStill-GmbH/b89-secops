@@ -1,0 +1,123 @@
+#!/bin/sh
+# postinstall del instalador .pkg de RabbitDLP para macOS.
+#
+# El Instalador de macOS muestra bienvenida, léeme, licencia, destino y resumen; este script corre
+# como root al final y pide, con diálogos nativos en la sesión de la persona, las carpetas
+# aprobadas, la URL de la consola B89 y la clave de inscripción de un solo uso. Si RabbitDLP ya
+# está instalado, actualiza sin preguntar y conserva la inscripción. El paquete del endpoint
+# (motor, reglas, manifiesto) viaja junto a este script en el mismo directorio.
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+PAYLOAD_DIR="$HERE/rabbitdlp"
+TITLE='Instalación de RabbitDLP'
+
+CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || true)"
+CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
+
+osa() { # script AppleScript con `on run argv`, argumentos…
+  script="$1"; shift
+  if [ -n "$CONSOLE_UID" ] && [ "$CONSOLE_USER" != root ] && [ "$CONSOLE_USER" != loginwindow ]; then
+    launchctl asuser "$CONSOLE_UID" sudo -u "$CONSOLE_USER" osascript -e "$script" "$@"
+  else
+    osascript -e "$script" "$@"
+  fi
+}
+
+say_error() {
+  osa 'on run argv
+  display dialog (item 1 of argv) with title (item 2 of argv) buttons {"Cerrar"} default button "Cerrar" with icon stop
+end run' "$1" "$TITLE" >/dev/null 2>&1 || true
+  echo "RabbitDLP: $1" >&2
+  exit 1
+}
+
+ask_text() { # texto, valor inicial, oculto(0/1)
+  if [ "$3" = 1 ]; then
+    osa 'on run argv
+  text returned of (display dialog (item 1 of argv) default answer "" with hidden answer with title (item 3 of argv) buttons {"Cancelar", "Continuar"} default button "Continuar" cancel button "Cancelar")
+end run' "$1" "$2" "$TITLE"
+  else
+    osa 'on run argv
+  text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title (item 3 of argv) buttons {"Cancelar", "Continuar"} default button "Continuar" cancel button "Cancelar")
+end run' "$1" "$2" "$TITLE"
+  fi
+}
+
+ask_yes() { # texto, botón sí, botón no
+  answer="$(osa 'on run argv
+  button returned of (display dialog (item 1 of argv) with title (item 4 of argv) buttons {(item 3 of argv), (item 2 of argv)} default button (item 2 of argv))
+end run' "$1" "$2" "$3" "$TITLE" 2>/dev/null || true)"
+  [ "$answer" = "$2" ]
+}
+
+ask_folder() {
+  osa 'on run argv
+  POSIX path of (choose folder with prompt (item 1 of argv))
+end run' 'Selecciona una carpeta local aprobada para vigilar'
+}
+
+[ -f "$PAYLOAD_DIR/install-unix-endpoint.sh" ] || say_error 'El paquete de RabbitDLP está incompleto.'
+command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 \
+  || say_error 'RabbitDLP necesita Python 3. Instala las Command Line Tools de Xcode (xcode-select --install) y vuelve a abrir el instalador.'
+[ -f /Library/Ossec/etc/ossec.conf ] \
+  || say_error 'No se encontró el agente Wazuh (/Library/Ossec). Instálalo y conéctalo al administrador antes de instalar RabbitDLP.'
+
+if [ -f /Library/LaunchDaemons/io.b89.ferrispector.plist ]; then
+  sh "$PAYLOAD_DIR/rabbitdlp-setup-root.sh" "$PAYLOAD_DIR" upgrade < /dev/null \
+    || say_error 'No se pudo actualizar RabbitDLP. Revisa /Library/Logs/B89/rabbitdlp-setup.log.'
+  exit 0
+fi
+
+ROOTS_FILE="$(mktemp)"
+trap 'rm -f "$ROOTS_FILE"' EXIT HUP INT TERM
+while :; do
+  folder="$(ask_folder 2>/dev/null || true)"
+  folder="${folder%/}"
+  if [ -n "$folder" ]; then
+    if [ ! -d "$folder" ] || [ -L "$folder" ]; then
+      ask_yes "La carpeta no existe o es un enlace simbólico: $folder" 'Elegir otra' 'Cancelar' || say_error 'Instalación cancelada; no se modificó el equipo.'
+      continue
+    fi
+    grep -Fxq -- "$folder" "$ROOTS_FILE" || printf '%s\n' "$folder" >> "$ROOTS_FILE"
+  elif [ ! -s "$ROOTS_FILE" ]; then
+    say_error 'Instalación cancelada: hace falta al menos una carpeta aprobada.'
+  fi
+  ask_yes "Carpetas aprobadas:
+$(sed 's/^/• /' "$ROOTS_FILE")
+
+¿Quieres añadir otra?" 'Añadir otra' 'Continuar' || break
+done
+
+CONTROL_URL=''
+while :; do
+  CONTROL_URL="$(ask_text 'URL HTTPS de la consola B89, sin ruta (por ejemplo https://security.b89.io)' "$CONTROL_URL" 0 2>/dev/null)" \
+    || say_error 'Instalación cancelada; no se modificó el equipo.'
+  CONTROL_URL="$(printf '%s' "$CONTROL_URL" | tr -d '[:space:]')"; CONTROL_URL="${CONTROL_URL%/}"
+  case "$CONTROL_URL" in https://?*) case "$CONTROL_URL" in *@*|*\?*|*\#*) ;; *) break ;; esac ;; esac
+  ask_yes 'La URL debe empezar con https:// y no llevar usuario, parámetros ni fragmentos.' 'Corregir' 'Cancelar' \
+    || say_error 'Instalación cancelada; no se modificó el equipo.'
+done
+
+TOKEN=''
+while [ -z "$TOKEN" ]; do
+  TOKEN="$(ask_text 'Clave de inscripción de un solo uso (DLP de endpoints → Conectar un equipo)' '' 1 2>/dev/null)" \
+    || say_error 'Instalación cancelada; no se modificó el equipo.'
+  TOKEN="$(printf '%s' "$TOKEN" | tr -d '[:space:]')"
+done
+
+set -- "$PAYLOAD_DIR/rabbitdlp-setup-root.sh" "$PAYLOAD_DIR" install
+while IFS= read -r root; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done < "$ROOTS_FILE"
+set -- "$@" --control-plane-url "$CONTROL_URL"
+if ! OUTPUT="$(printf '%s\n' "$TOKEN" | sh "$@" 2>&1)"; then
+  TOKEN=''
+  say_error "RabbitDLP no pudo completar la instalación.
+
+$(printf '%s\n' "$OUTPUT" | tail -n 8)
+
+Registro completo: /Library/Logs/B89/rabbitdlp-setup.log"
+fi
+TOKEN=''
+exit 0

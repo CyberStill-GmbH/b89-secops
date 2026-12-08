@@ -22,6 +22,11 @@
  *   (`PROMOTION_CONTEXT_REASONS`). Antes, todo nivel de origen 4–7 (medium = 40 ≥ 35) abría una
  *   alerta P3 por sí solo, y la repetición del mismo ruido sumaba puntos en vez de agrupar.
  *   Los puntajes y prioridades no cambian; cambia qué se promueve (`isPromotable`).
+ * - 1.3.0 (2026-12-07): un hallazgo DLP de endpoint (reglas 101110–101112: dato sensible,
+ *   credencial o copia exacta de un documento protegido) es exposición de datos confirmada por
+ *   contenido, no ruido del SIEM. Suma `DATA_EXPOSURE` (+15), que cuenta como contexto de
+ *   promoción: un dato sensible (medio) abre P3 y una credencial o copia exacta (alta) abre P2,
+ *   que recibe análisis con modelo y aviso inmediato. La salud del agente no cambia.
  */
 
 import type { SecurityEvent } from '@b89/contracts';
@@ -29,7 +34,7 @@ import type { SecurityEvent } from '@b89/contracts';
 import type { CorrelationSignal } from './correlation.js';
 
 export const PRIORITIZATION_RULESET_ID = 'b89.detection.prioritization' as const;
-export const PRIORITIZATION_RULESET_VERSION = '1.2.0' as const;
+export const PRIORITIZATION_RULESET_VERSION = '1.3.0' as const;
 
 export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type Priority = (typeof PRIORITIES)[number];
@@ -43,6 +48,7 @@ export const REASON_CODES = [
   'REPEATED_ACTIVITY',
   'CORRELATED_ENTITY',
   'ATTACK_CHAIN',
+  'DATA_EXPOSURE',
   'EXTERNAL_EXPOSURE',
   'MAINTENANCE_WINDOW',
   'KNOWN_BENIGN',
@@ -125,7 +131,20 @@ export const PROMOTION_CONTEXT_REASONS: ReadonlySet<ReasonCode> = new Set<Reason
   'SUCCESSFUL_INTRUSION',
   'CORRELATED_ENTITY',
   'ATTACK_CHAIN',
+  'DATA_EXPOSURE',
 ]);
+
+/**
+ * Reglas Wazuh de hallazgos DLP de endpoint (Ferrispector, `detections/dlp/ferrispector-findings`).
+ * Solo hallazgos de contenido: las reglas de salud del agente (101113 en adelante) siguen el camino
+ * normal y necesitan su propio contexto para abrir alerta.
+ */
+export const DLP_FINDING_RULE_IDS: ReadonlySet<string> = new Set(['101110', '101111', '101112']);
+const DLP_FINDING_LABEL: Readonly<Record<string, string>> = Object.freeze({
+  '101110': 'dato sensible',
+  '101111': 'credencial',
+  '101112': 'copia exacta de un documento protegido',
+});
 
 /**
  * ¿Abre alerta? Supera el umbral, no está suprimida y, si su severidad es media o menor, trae
@@ -264,8 +283,16 @@ export function prioritize(
     });
   }
 
-  let suppressed = false;
   const ruleId = event.detection?.rule?.id;
+  if (ruleId && DLP_FINDING_RULE_IDS.has(ruleId)) {
+    reasons.push({
+      code: 'DATA_EXPOSURE',
+      delta: 15,
+      detail: `Hallazgo DLP de endpoint (regla ${ruleId}): ${DLP_FINDING_LABEL[ruleId]} en un archivo del equipo.`,
+    });
+  }
+
+  let suppressed = false;
   // Ni una regla benigna ni una ventana de mantenimiento silencian una cuenta break-glass
   // ni una cadena de compromiso: son justamente lo que un atacante haría coincidir.
   const suppressible = !breakGlass && !correlation?.chain;

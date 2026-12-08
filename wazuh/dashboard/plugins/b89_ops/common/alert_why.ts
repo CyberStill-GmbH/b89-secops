@@ -178,6 +178,11 @@ function readReason(code: string, detail: string): ReadReason {
     }
     case 'ATTACK_CHAIN':
       return { aggravator: 'forma parte de una posible cadena de ataque', because: 'encaja en una cadena de ataque' };
+    case 'DATA_EXPOSURE':
+      return {
+        aggravator: 'con datos sensibles encontrados en un archivo del equipo',
+        because: 'el DLP encontró datos sensibles en un archivo',
+      };
     case 'MAINTENANCE_WINDOW':
       return { lowered: 'ocurrió en una ventana de mantenimiento' };
     case 'KNOWN_BENIGN':

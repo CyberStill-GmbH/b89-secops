@@ -97,6 +97,9 @@ else {
     $exists = Test-Path -LiteralPath ([string]$root) -PathType Container
     Add-Line ("  Carpeta vigilada: {0} · {1}" -f $root, $(if ($exists) { 'disponible' } else { 'NO EXISTE' }))
     if (-not $exists) { Add-Finding "La carpeta vigilada $root no existe. Los agentes anteriores a esta versión se detenían al iniciar por este motivo." }
+    if ([string]$root -match '^[A-Za-z]:\\?$') {
+      Add-Finding "La carpeta vigilada $root es un disco completo: cada revisión recorre todo el disco y tarda mucho. Reinstala eligiendo solo las carpetas aprobadas (por ejemplo, Documentos o una carpeta de OneDrive)."
+    }
   }
   $rules = [string]$config.rules_path
   if ($rules -match '(?i)Program Files \(x86\)') { Add-Finding 'El motor quedó en «Program Files (x86)» por el instalador antiguo de 32 bits; reinstala para corregirlo.' }
@@ -110,6 +113,9 @@ else {
       Add-Finding 'El agente instalado es anterior a la corrección de política vacía: no aplica la política ni analiza archivos. Reinstala con el instalador actual.'
     }
     if ($runnerText -notmatch '/api/dlp/agent/heartbeat') { Add-Finding 'El agente instalado no envía latidos: reinstala con el instalador actual.' }
+    elseif ($runnerText -notmatch 'request\.UserAgent') {
+      Add-Finding 'El latido del agente instalado no envía User-Agent y el balanceador de la consola lo rechaza (403, registrado como DLP_CREDENTIAL_REJECTED aunque la credencial es válida). Reinstala con el instalador actual; no hace falta una clave nueva.'
+    }
   }
 }
 
@@ -117,7 +123,8 @@ else {
 if ($config -and $config.control_plane_url -and $config.agent_credential) {
   $uri = ([string]$config.control_plane_url).TrimEnd('/') + '/api/dlp/agent/heartbeat'
   try {
-    $response = Invoke-WebRequest -Method Post -Uri $uri -Headers @{ Authorization = "Bearer $($config.agent_credential)" } -UseBasicParsing -TimeoutSec 20
+    # Mismo User-Agent que el latido del agente, para probar exactamente lo que ve el balanceador.
+    $response = Invoke-WebRequest -Method Post -Uri $uri -Headers @{ Authorization = "Bearer $($config.agent_credential)" } -UserAgent 'RabbitDLP-Agent/1.1 (Windows; heartbeat)' -UseBasicParsing -TimeoutSec 20
     Add-Line ("Latido a la consola: HTTP {0} (correcto)" -f [int]$response.StatusCode)
   }
   catch {
