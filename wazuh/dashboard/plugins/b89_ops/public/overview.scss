@@ -2100,3 +2100,65 @@ a.b89Kpi__chip {
     outline-offset: 3px;
   }
 }
+
+// Alertas DLP abiertas (sección «Alertas» de la pantalla DLP).
+.b89DlpAlerts {
+  .b89Panel__header {
+    flex-wrap: wrap;
+  }
+}
+
+.b89DlpAlerts__actions {
+  margin-top: 0;
+}
+
+.b89DlpAlerts__list {
+  margin: $ouiSizeS 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.b89DlpAlerts__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: $ouiSizeXS $ouiSize;
+  padding: $ouiSizeS 0;
+  border-bottom: 1px solid $ouiBorderColor;
+
+  &[data-priority='P1'],
+  &[data-priority='P2'] {
+    box-shadow: inset 3px 0 0 $ouiColorDanger;
+    padding-left: $ouiSizeS;
+  }
+
+  @media (max-width: $b89OvMobile) {
+    grid-template-columns: auto minmax(0, 1fr);
+
+    .b89DlpAlerts__rowActions {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+.b89DlpAlerts__main {
+  min-width: 0;
+
+  small {
+    display: block;
+    margin-top: 2px;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+}
+
+.b89DlpAlerts__title {
+  font-weight: $ouiFontWeightMedium;
+  overflow-wrap: anywhere;
+}
+
+.b89DlpAlerts__rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $ouiSizeXS;
+}

@@ -76,6 +76,10 @@ import { ErrorCallout, Mono, Timestamp } from './primitives';
 import { FerrispectorMark } from './ferrispector_mark';
 import { getDlpFindings } from '../api/dlp';
 import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
+import { DlpAlertsSection } from './dlp_alerts';
+
+const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Política', 'Instalación'] as const;
+type DlpSection = (typeof DLP_SECTIONS)[number];
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 import { detectorLabel } from './dlp_model';
 
@@ -1223,7 +1227,7 @@ export function FindingsPanel({
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-findings">
       <div className="b89Panel__header">
-        <h2 id="b89-dlp-findings">Monitoreo y alertas</h2>
+        <h2 id="b89-dlp-findings">Hallazgos en el SIEM</h2>
         <span className="b89Dlp__windows" role="group" aria-label="Periodo">
           {(Object.keys(WINDOW_LABEL) as DlpWindow[]).map((value) => (
             <EuiButtonEmpty
@@ -1550,7 +1554,8 @@ export function DlpView() {
   const canConfigure = can('dlp.configure');
   const logoutHref = `${basePath}${LOGOUT_PATH}`;
 
-  const [section, setSection] = useState<'Hallazgos' | 'Equipos' | 'Política' | 'Instalación'>('Hallazgos');
+  // «Alertas» primero: es lo que alguien tiene que mirar. «Monitoreo» son los conteos del SIEM.
+  const [section, setSection] = useState<DlpSection>('Alertas');
   const [policy, setPolicy] = useState<DlpPolicy | null>(null);
   const [policyError, setPolicyError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -1937,7 +1942,7 @@ export function DlpView() {
         {Boolean(actionError) && <ErrorCallout error={actionError} />}
 
         <nav className="b89Dlp__navigation" aria-label="Secciones de RabbitDLP">
-          {(['Hallazgos', 'Equipos', 'Política', 'Instalación'] as const).filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
+          {DLP_SECTIONS.filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
             <button type="button" key={name} aria-current={section === name ? 'page' : undefined}
               onClick={() => setSection(name)}>
               {name}
@@ -1948,13 +1953,14 @@ export function DlpView() {
         <header className="b89Dlp__pageHeading">
           <h2>{section === 'Instalación' ? 'Instalar y conectar' : section}</h2>
           <p>{{
-            Hallazgos: 'Investiga las coincidencias detectadas en las carpetas supervisadas.',
+            Alertas: 'Lo que RabbitDLP encontró y hay que revisar. Abre cada alerta, investígala o pide a Bunny un resumen o un informe.',
+            Monitoreo: 'Conteos del SIEM por regla y por equipo, fallas del agente y cambios de archivos (FIM) en el periodo elegido.',
             Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
             Política: 'Revisa las reglas, las huellas de documentos y el control USB antes de distribuir cambios.',
             Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
           }[section]}</p>
         </header>
-        <div hidden={section !== 'Equipos' && section !== 'Hallazgos'}>
+        <div hidden={section === 'Política' || section === 'Instalación'}>
           {endpoints === null && !endpointsError ? (
             <EuiLoadingContent lines={2} />
           ) : (
@@ -1973,7 +1979,13 @@ export function DlpView() {
           )}
         </div>
 
-        <div hidden={section !== 'Hallazgos'}>
+        {section === 'Alertas' && (
+          <DlpAlertsSection
+            fleet={summary ? { endpoints: summary.total, attention: summary.attention } : null}
+          />
+        )}
+
+        <div hidden={section !== 'Monitoreo'}>
           <FindingsLoader
             basePath={basePath}
             enrolledEndpoints={fimEndpoints}
