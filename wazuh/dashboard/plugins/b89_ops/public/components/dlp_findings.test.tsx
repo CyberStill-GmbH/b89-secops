@@ -114,6 +114,31 @@ describe('hallazgos DLP en el SIEM', () => {
     );
     expect(forbidden).toContain('Tu rol no tiene permiso para ver los eventos del SIEM');
     expect(forbidden).not.toContain('Sin hallazgos');
+ 
+    const failed = renderToStaticMarkup(
+      <FindingsPanel
+        findings={emptyDlpFindings('7d', 'error')}
+        range="7d"
+        onRange={() => undefined}
+        basePath=""
+        onRetry={() => undefined}
+      />,
+    );
+    expect(failed).toContain('No se pudieron leer los hallazgos del SIEM');
+    expect(failed).toContain('Reintentar ahora');
+    expect(failed).not.toContain('Sin hallazgos');
+  });
+
+  it('concuerda en singular: 1 equipo por revisar, 1 equipo en alcance', () => {
+    const html = renderToStaticMarkup(
+      <FindingsPanel
+        findings={parseDlpFindings('7d', RESPONSE)}
+        range="7d"
+        onRange={() => undefined}
+        basePath=""
+      />,
+    );
+    expect(html).not.toMatch(/1 equipos/u);
   });
 });
 
@@ -143,7 +168,7 @@ describe('DLP en el Resumen del SOC', () => {
     const model = dlpOverviewModel([endpoint('A', 'offline')], parseDlpFindings('24h', RESPONSE));
     expect(model.tone).toBe('warn');
     expect(model.text).toBe(
-      '1 de 1 equipo necesita atención · 3 hallazgos en 24 h · 1 con fallas del agente',
+      '1 de 1 equipo necesita atención · 3 hallazgos en 24 h · 1 equipo con fallas del agente',
     );
     const html = renderToStaticMarkup(<DlpOverviewLineView model={model} basePath="/base" />);
     expect(html).toContain('href="/base/app/b89-dlp"');

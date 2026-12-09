@@ -17,7 +17,6 @@ import {
   EuiButton,
   EuiButtonEmpty,
   EuiCallOut,
-  EuiConfirmModal,
   EuiFieldText,
   EuiIcon,
   EuiLoadingContent,
@@ -76,6 +75,11 @@ import {
 import { ErrorCallout, Mono, Timestamp } from './primitives';
 import { FerrispectorMark } from './ferrispector_mark';
 import { getDlpFindings } from '../api/dlp';
+import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
+import { DlpAlertsSection } from './dlp_alerts';
+
+const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Política', 'Instalación'] as const;
+type DlpSection = (typeof DLP_SECTIONS)[number];
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 import { detectorLabel } from './dlp_model';
 
@@ -149,6 +153,19 @@ export function StepUpNotice({
       </div>
     </EuiCallOut>
   );
+}
+
+/** Palabra que confirma un cambio de política que quita protección. */
+export const REDUCE_PHRASE = 'reducir';
+
+/** Qué pasa al revocar, en el orden en que la persona lo notará. */
+export function revokeConsequences(hostname: string): string[] {
+  return [
+    `La credencial de ${hostname} deja de funcionar de inmediato: el agente ya no puede pedir la política ni informar su estado.`,
+    'El equipo deja de recibir cambios de política y sale del conteo de equipos protegidos.',
+    'Para volver a protegerlo hay que reinstalar RabbitDLP con una clave de conexión nueva.',
+    'RabbitDLP sigue instalado en el equipo; para quitarlo, desinstálalo allí. Sus hallazgos y alertas anteriores se conservan en el SIEM.',
+  ];
 }
 
 const INSTALLER_GROUPS = [
@@ -389,7 +406,7 @@ function EndpointRow({
           {version.outdated && newestVersion && <> · hay una versión más nueva ({newestVersion})</>}
         </small>
       </th>
-      <td>
+      <td data-label="Estado">
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
         {lagging && (
           <small>
@@ -409,13 +426,13 @@ function EndpointRow({
         )}
       </td>
       {usbMode !== 'off' && (
-        <td>
+        <td data-label="USB">
           {usb ? (
             <span className={`b89Dlp__count b89Dlp__count--${usb.tone}`}>{usb.text}</span>
           ) : null}
         </td>
       )}
-      <td>
+      <td data-label="Último contacto">
         {health === 'never' ? (
           <span className="b89Muted">Nunca</span>
         ) : (
@@ -463,16 +480,19 @@ export function EndpointList({
   const needsAttention = (endpoint: DlpEndpoint) =>
     ['offline', 'never', 'reinstall'].includes(endpointHealth(endpoint));
   const attentionCount = active.filter(needsAttention).length;
+  // Si los equipos por atender se resuelven mientras el filtro está activo, el botón se deshabilita
+  // (y la barra puede desaparecer): sin esto la lista quedaba vacía y sin salida.
+  const effectiveFilter = attentionCount === 0 ? 'all' : filter;
   const needle = query.trim().toLowerCase();
   const visible = active.filter(
     (endpoint) =>
-      (filter === 'all' || needsAttention(endpoint)) &&
+      (effectiveFilter === 'all' || needsAttention(endpoint)) &&
       (!needle || endpoint.hostname.toLowerCase().includes(needle)),
   );
   const newestVersion = newestAgentVersion(active);
   const table = (rows: readonly DlpEndpoint[]) => (
     <div className="b89TableScroll">
-      <table className="b89Dlp__table">
+      <table className="b89Dlp__table b89Dlp__endpointTable">
         <thead>
           <tr>
             <th scope="col">Equipo</th>
@@ -525,16 +545,16 @@ export function EndpointList({
               <span className="b89Dlp__segmented" role="group" aria-label="Filtrar equipos">
                 <EuiButtonEmpty
                   size="xs"
-                  isSelected={filter === 'all'}
-                  aria-pressed={filter === 'all'}
+                  isSelected={effectiveFilter === 'all'}
+                  aria-pressed={effectiveFilter === 'all'}
                   onClick={() => setFilter('all')}
                 >
                   Todos ({active.length})
                 </EuiButtonEmpty>
                 <EuiButtonEmpty
                   size="xs"
-                  isSelected={filter === 'attention'}
-                  aria-pressed={filter === 'attention'}
+                  isSelected={effectiveFilter === 'attention'}
+                  aria-pressed={effectiveFilter === 'attention'}
                   isDisabled={attentionCount === 0}
                   onClick={() => setFilter('attention')}
                 >
@@ -554,7 +574,18 @@ export function EndpointList({
             </div>
           )}
           {visible.length === 0 ? (
-            <p className="b89Dlp__hint">Ningún equipo coincide con el filtro.</p>
+            <p className="b89Dlp__empty" role="status">
+              {needle ? `Ningún equipo coincide con «${query.trim()}».` : 'Ningún equipo coincide con el filtro.'}
+              <EuiButtonEmpty
+                size="s"
+                onClick={() => {
+                  setQuery('');
+                  setFilter('all');
+                }}
+              >
+                Mostrar todos
+              </EuiButtonEmpty>
+            </p>
           ) : (
             table(visible)
           )}
@@ -1180,12 +1211,14 @@ export function FindingsPanel({
   onRange,
   basePath,
   totalEndpointCount = 0,
+  onRetry,
 }: {
   findings: DlpFindings | null;
   range: DlpWindow;
   onRange: (range: DlpWindow) => void;
   basePath: string;
   totalEndpointCount?: number;
+  onRetry?: () => void;
 }) {
   const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
   const findingRuleCounts = new Map((findings?.byFindingRule ?? []).map((item) => [item.ruleId, item.count]));
@@ -1194,7 +1227,7 @@ export function FindingsPanel({
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-findings">
       <div className="b89Panel__header">
-        <h2 id="b89-dlp-findings">Monitoreo y alertas</h2>
+        <h2 id="b89-dlp-findings">Hallazgos en el SIEM</h2>
         <span className="b89Dlp__windows" role="group" aria-label="Periodo">
           {(Object.keys(WINDOW_LABEL) as DlpWindow[]).map((value) => (
             <EuiButtonEmpty
@@ -1210,16 +1243,26 @@ export function FindingsPanel({
         </span>
       </div>
       {findings === null ? (
-        <EuiLoadingContent lines={2} />
+        <div role="status" aria-label="Cargando hallazgos">
+          <EuiLoadingContent lines={2} />
+        </div>
       ) : findings.readable === 'forbidden' ? (
         <p className="b89Dlp__hint">
           Tu rol no tiene permiso para ver los eventos del SIEM, así que no se pueden mostrar los
           hallazgos.
         </p>
       ) : findings.readable === 'error' ? (
-        <p className="b89Dlp__hint">
-          No se pudieron leer los hallazgos del SIEM. Vuelve a intentarlo en unos minutos.
-        </p>
+        <EuiCallOut color="warning" size="s" iconType="alert" title="No se pudieron leer los hallazgos del SIEM">
+          <p>
+            El estado de los equipos de arriba sigue siendo válido; solo faltan los hallazgos. Se
+            reintenta solo cada minuto.
+          </p>
+          {onRetry && (
+            <EuiButtonEmpty size="xs" flush="left" onClick={onRetry}>
+              Reintentar ahora
+            </EuiButtonEmpty>
+          )}
+        </EuiCallOut>
       ) : (
         <>
           <div className="b89Dlp__metrics" aria-label="Estadísticas del periodo">
@@ -1236,12 +1279,19 @@ export function FindingsPanel({
             <div className={`b89Dlp__metric${findings.agentIssues.length ? ' b89Dlp__metric--warning' : ''}`}>
               <span>Alertas de salud</span>
               <strong className="b89Tabular">{findings.byAlertRule.reduce((sum, item) => sum + item.count, 0)}</strong>
-              <small>{issueHostCount} equipos por revisar</small>
+              <small>
+                {issueHostCount === 0
+                  ? 'ningún equipo por revisar'
+                  : `${issueHostCount} ${issueHostCount === 1 ? 'equipo' : 'equipos'} por revisar`}
+              </small>
             </div>
             <div className="b89Dlp__metric">
               <span>Cambios FIM</span>
               <strong className="b89Tabular">{findings.fim.total}</strong>
-              <small>{findings.fim.scopedHosts} equipos en alcance · {WINDOW_LABEL[range]}</small>
+              <small>
+                {findings.fim.scopedHosts} {findings.fim.scopedHosts === 1 ? 'equipo' : 'equipos'} en
+                alcance · {WINDOW_LABEL[range]}
+              </small>
             </div>
           </div>
           <p className="b89Dlp__findingsHeadline">
@@ -1410,7 +1460,13 @@ export function FindingsPanel({
                 {totalEndpointCount > findings.fim.scopedHosts && (
                   <p className="b89Dlp__scopeNote">La consulta está limitada a {findings.fim.scopedHosts} de {totalEndpointCount} equipos para mantenerla rápida.</p>
                 )}
-                <p className="b89Dlp__hint">Sin cambios FIM en {WINDOW_LABEL[range]} para los {findings.fim.scopedHosts} equipos en alcance.</p>
+                <p className="b89Dlp__hint">
+                  Sin cambios FIM en {WINDOW_LABEL[range]}{' '}
+                  {findings.fim.scopedHosts === 1
+                    ? 'para el equipo en alcance'
+                    : `para los ${findings.fim.scopedHosts} equipos en alcance`}
+                  .
+                </p>
               </>
             ) : (
               <>
@@ -1460,6 +1516,7 @@ export function FindingsPanel({
 function FindingsLoader({ basePath, enrolledEndpoints, totalEndpointCount }: { basePath: string; enrolledEndpoints: readonly DlpEndpoint[]; totalEndpointCount: number }) {
   const [range, setRange] = useState<DlpWindow>('7d');
   const [findings, setFindings] = useState<DlpFindings | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const endpointScopeKey = enrolledEndpoints.map((endpoint) => `${endpoint.agentId ?? ''}:${endpoint.hostname}`).join(',');
   const endpointScope = useRef(enrolledEndpoints);
   endpointScope.current = enrolledEndpoints;
@@ -1476,8 +1533,17 @@ function FindingsLoader({ basePath, enrolledEndpoints, totalEndpointCount }: { b
       active = false;
       globalThis.clearInterval(timer);
     };
-  }, [basePath, range, endpointScopeKey]);
-  return <FindingsPanel findings={findings} range={range} onRange={setRange} basePath={basePath} totalEndpointCount={totalEndpointCount} />;
+  }, [basePath, range, endpointScopeKey, attempt]);
+  return (
+    <FindingsPanel
+      findings={findings}
+      range={range}
+      onRange={setRange}
+      basePath={basePath}
+      totalEndpointCount={totalEndpointCount}
+      onRetry={() => setAttempt((value) => value + 1)}
+    />
+  );
 }
 
 // ======================================================================== pantalla
@@ -1488,7 +1554,8 @@ export function DlpView() {
   const canConfigure = can('dlp.configure');
   const logoutHref = `${basePath}${LOGOUT_PATH}`;
 
-  const [section, setSection] = useState<'Hallazgos' | 'Equipos' | 'Política' | 'Instalación'>('Hallazgos');
+  // «Alertas» primero: es lo que alguien tiene que mirar. «Monitoreo» son los conteos del SIEM.
+  const [section, setSection] = useState<DlpSection>('Alertas');
   const [policy, setPolicy] = useState<DlpPolicy | null>(null);
   const [policyError, setPolicyError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -1526,8 +1593,7 @@ export function DlpView() {
   const [now, setNow] = useState(() => Date.now());
 
   const [revokeTarget, setRevokeTarget] = useState<DlpEndpoint | null>(null);
-  const [revoking, setRevoking] = useState(false);
-  const [revokeStepUp, setRevokeStepUp] = useState(false);
+  const [reductionConfirm, setReductionConfirm] = useState<readonly string[] | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
 
   const applyPolicy = (data: DlpPolicy) => {
@@ -1666,20 +1732,20 @@ export function DlpView() {
     writeInstallPrefs(next);
   };
 
-  const save = async () => {
-    if (registering) return;
-    if (!policy) return;
+  /** Valida lo editado; devuelve `false` y deja el mensaje junto al campo si algo no cuadra. */
+  const validatePolicy = (): boolean => {
+    if (registering || !policy) return false;
     if (parsed.invalid.length > 0) {
       setFingerprintError('Corrige las huellas marcadas antes de guardar.');
-      return;
+      return false;
     }
     if (quarantineExactFingerprints && parsed.values.length === 0) {
       setFingerprintError('Agrega al menos una huella exacta o desactiva la cuarentena.');
-      return;
+      return false;
     }
     if (rules.length === 0 && parsed.values.length === 0 && !usbControl.enabled) {
       setFingerprintError('Activa al menos una regla o agrega un documento.');
-      return;
+      return false;
     }
     const normalizedGroups = normalizeUsbGroups(usbControl.allowedGroups);
     // Los grupos por SID solo cuentan en el modo heredado de Defender; el modo local no los usa.
@@ -1698,10 +1764,16 @@ export function DlpView() {
         setUsbControlError(
           'El modo heredado de Defender necesita grupos con SIDs válidos y licencia confirmada. Sin Active Directory, elige «Solo lectura» o «Bloquear».',
         );
-        return;
+        return false;
       }
     }
     setUsbControlError(null);
+    return true;
+  };
+
+  /** Guarda y distribuye. Lanza el error para que quien llama decida dónde mostrarlo. */
+  const persistPolicy = async () => {
+    if (!policy) return;
     const changes = describeDiff(diff);
     setActionError(null);
     setSaving(true);
@@ -1714,35 +1786,75 @@ export function DlpView() {
         enabledRuleIds: rules,
         fingerprintsSha256: parsed.values,
         quarantineExactFingerprints,
-        usbControl: { ...usbControl, allowedGroups: normalizedGroups },
+        usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
       });
       applyPolicy(updated);
       setRollout({ revision: updated.revision, changes, at: Date.now() });
       void loadEndpoints();
-    } catch (error) {
-      if (error instanceof B89ApiError && error.code === 'STATE_CONFLICT') setConflict(true);
-      else if (isStepUp(error)) setSaveStepUp(true);
-      else setActionError(error);
     } finally {
       setSaving(false);
     }
   };
 
-  const confirmRevoke = async () => {
-    if (!revokeTarget) return;
-    setActionError(null);
-    setRevoking(true);
-    try {
-      await revokeDlpEndpoint(api, revokeTarget.id);
-      setRevokeTarget(null);
-      void loadEndpoints();
-    } catch (error) {
-      setRevokeTarget(null);
-      if (isStepUp(error)) setRevokeStepUp(true);
-      else setActionError(error);
-    } finally {
-      setRevoking(false);
+  const save = async () => {
+    if (!policy || !validatePolicy()) return;
+    // Quitar protección (reglas, documentos, cuarentena, USB) pide confirmación escrita.
+    const reductions = protectionReductions(
+      policy,
+      rules,
+      parsed.values,
+      quarantineExactFingerprints,
+      usbControl,
+    );
+    if (reductions.length > 0) {
+      setReductionConfirm(reductions);
+      return;
     }
+    try {
+      await persistPolicy();
+    } catch (error) {
+      if (error instanceof B89ApiError && error.code === 'STATE_CONFLICT') setConflict(true);
+      else if (isStepUp(error)) setSaveStepUp(true);
+      else setActionError(error);
+    }
+  };
+
+  const confirmReduction = async () => {
+    try {
+      await persistPolicy();
+      setReductionConfirm(null);
+    } catch (error) {
+      if (error instanceof B89ApiError && error.code === 'STATE_CONFLICT') {
+        // Otra persona guardó antes: la barra de guardado ofrece cargar la versión nueva.
+        setReductionConfirm(null);
+        setConflict(true);
+        return;
+      }
+      throw error;
+    }
+  };
+
+  const confirmRevoke = async (target: DlpEndpoint) => {
+    await revokeDlpEndpoint(api, target.id, target.hostname);
+    setRevokeTarget(null);
+    void loadEndpoints();
+  };
+
+  /** El error de reautenticación se explica dentro del modal, con su botón para volver a entrar. */
+  const renderConfirmError = (action: string) => (error: unknown) => {
+    if (isStepUp(error)) return <StepUpNotice action={action} logoutHref={logoutHref} />;
+    if (error instanceof B89ApiError && error.code === 'VALIDATION_FAILED' && revokeTarget) {
+      // La API compara el nombre escrito con el registrado: si no coincide, la fila quedó vieja.
+      return (
+        <EuiCallOut color="danger" size="s" iconType="cross" title="El equipo no coincide con el registrado">
+          <p>
+            El nombre registrado de este equipo cambió o ya no existe. Cierra este aviso, espera a que
+            la lista se actualice y vuelve a intentarlo.
+          </p>
+        </EuiCallOut>
+      );
+    }
+    return null;
   };
 
   const registerDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1830,7 +1942,7 @@ export function DlpView() {
         {Boolean(actionError) && <ErrorCallout error={actionError} />}
 
         <nav className="b89Dlp__navigation" aria-label="Secciones de RabbitDLP">
-          {(['Hallazgos', 'Equipos', 'Política', 'Instalación'] as const).filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
+          {DLP_SECTIONS.filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
             <button type="button" key={name} aria-current={section === name ? 'page' : undefined}
               onClick={() => setSection(name)}>
               {name}
@@ -1838,16 +1950,17 @@ export function DlpView() {
             </button>
           ))}
         </nav>
-        <header className="b89Dlp__sectionHeading">
+        <header className="b89Dlp__pageHeading">
           <h2>{section === 'Instalación' ? 'Instalar y conectar' : section}</h2>
           <p>{{
-            Hallazgos: 'Investiga las coincidencias detectadas en las carpetas supervisadas.',
+            Alertas: 'Lo que RabbitDLP encontró y hay que revisar. Abre cada alerta, investígala o pide a Bunny un resumen o un informe.',
+            Monitoreo: 'Conteos del SIEM por regla y por equipo, fallas del agente y cambios de archivos (FIM) en el periodo elegido.',
             Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
             Política: 'Revisa las reglas, las huellas de documentos y el control USB antes de distribuir cambios.',
             Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
           }[section]}</p>
         </header>
-        <div hidden={section !== 'Equipos' && section !== 'Hallazgos'}>
+        <div hidden={section === 'Política' || section === 'Instalación'}>
           {endpoints === null && !endpointsError ? (
             <EuiLoadingContent lines={2} />
           ) : (
@@ -1866,13 +1979,21 @@ export function DlpView() {
           )}
         </div>
 
-        <div hidden={section !== 'Hallazgos'}>
+        {section === 'Alertas' && (
+          <DlpAlertsSection
+            fleet={summary ? { endpoints: summary.total, attention: summary.attention } : null}
+          />
+        )}
+
+        <div hidden={section !== 'Monitoreo'}>
           <FindingsLoader
             basePath={basePath}
             enrolledEndpoints={fimEndpoints}
             totalEndpointCount={fimEndpointCount}
           />
-          <EuiButtonEmpty onClick={() => setSection('Equipos')}>Revisar equipos</EuiButtonEmpty>
+          <EuiButtonEmpty iconType="arrowRight" iconSide="right" onClick={() => setSection('Equipos')}>
+            Ver el estado de cada equipo
+          </EuiButtonEmpty>
         </div>
 
         {rollout && policy && progress && rollout.revision === policy.revision && (
@@ -1898,14 +2019,6 @@ export function DlpView() {
           />
         )}
 
-        {revokeStepUp && (
-          <StepUpNotice
-            action="revocar un equipo"
-            logoutHref={logoutHref}
-            onDismiss={() => setRevokeStepUp(false)}
-          />
-        )}
-
         {section === 'Equipos' && endpoints !== null && (
           <EndpointList
             endpoints={endpoints}
@@ -1913,10 +2026,7 @@ export function DlpView() {
             usbMode={policy ? usbModeOf(policy.usbControl) : 'off'}
             canConfigure={canConfigure}
             now={now}
-            onRevoke={(endpoint) => {
-              setRevokeStepUp(false);
-              setRevokeTarget(endpoint);
-            }}
+            onRevoke={setRevokeTarget}
             onConnect={openWizard}
           />
         )}
@@ -1978,21 +2088,37 @@ export function DlpView() {
       </div>
 
       {revokeTarget && (
-        <EuiConfirmModal
+        <TypedConfirmModal
+          key={revokeTarget.id}
           title={`¿Revocar ${revokeTarget.hostname}?`}
+          consequences={revokeConsequences(revokeTarget.hostname)}
+          phrase={revokeTarget.hostname}
+          phraseLabel="Escribe el nombre del equipo para confirmar"
+          confirmLabel="Revocar equipo"
+          onConfirm={() => confirmRevoke(revokeTarget)}
           onCancel={() => setRevokeTarget(null)}
-          onConfirm={() => void confirmRevoke()}
-          cancelButtonText="Cancelar"
-          confirmButtonText="Revocar"
-          buttonColor="danger"
-          confirmButtonDisabled={revoking}
-          defaultFocusedButton="cancel"
-        >
-          <p lang="es-PE" translate="no">
-            El equipo dejará de recibir la política. RabbitDLP seguirá instalado; para quitarlo,
-            desinstálalo en el equipo.
-          </p>
-        </EuiConfirmModal>
+          renderError={renderConfirmError('revocar un equipo')}
+        />
+      )}
+
+      {reductionConfirm && policy && (
+        <TypedConfirmModal
+          title={
+            progress && progress.total > 0
+              ? `¿Reducir la protección en ${progress.total === 1 ? 'el equipo' : `los ${progress.total} equipos`}?`
+              : '¿Reducir la protección de la política?'
+          }
+          consequences={[
+            ...reductionConfirm,
+            'Los equipos en línea aplican la nueva revisión en menos de un minuto. Para recuperar la protección habrá que volver a activarla y guardar.',
+          ]}
+          phrase={REDUCE_PHRASE}
+          phraseLabel="Escribe la palabra para confirmar"
+          confirmLabel="Guardar y reducir protección"
+          onConfirm={confirmReduction}
+          onCancel={() => setReductionConfirm(null)}
+          renderError={renderConfirmError('guardar')}
+        />
       )}
     </B89Page>
   );

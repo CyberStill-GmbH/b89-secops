@@ -145,6 +145,16 @@ describe('DLP · lista de equipos', () => {
     expect(markup).toContain('aria-label="Revocar LOST"');
   });
 
+  it('en pantallas angostas cada celda lleva su rótulo para la vista apilada', () => {
+    const markup = renderToStaticMarkup(
+      <EndpointList endpoints={[endpoint({ id: 'A' })]} policyRevision={7} usbMode="block" canConfigure onRevoke={noop} />,
+    );
+    expect(markup).toContain('b89Dlp__endpointTable');
+    expect(markup).toContain('data-label="Estado"');
+    expect(markup).toContain('data-label="USB"');
+    expect(markup).toContain('data-label="Último contacto"');
+  });
+
   it('solo lectura: sin revocar ni conectar', () => {
     const markup = renderToStaticMarkup(
       <EndpointList endpoints={[endpoint({ id: 'A' })]} policyRevision={7} canConfigure={false} onRevoke={noop} />,
