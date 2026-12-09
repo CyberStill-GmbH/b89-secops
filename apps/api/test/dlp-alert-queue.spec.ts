@@ -34,7 +34,7 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
 function ferrispectorAlert(
   id: string,
   at: string,
-  rule: { id: string; level: number; groups: string[] },
+  rule: { id: string; level: number; groups: string[]; mitre?: Record<string, string[]> },
   data: Record<string, unknown>,
 ): ProviderRecord {
   return {
@@ -46,7 +46,12 @@ function ferrispectorAlert(
     raw: {
       timestamp: at.replace('Z', '+0000'),
       rule: { ...rule, description: DESCRIPTIONS[rule.id], firedtimes: 1, mail: false },
-      agent: { id: '017', name: 'PC-PRUEBA-01', ip: '192.0.2.17' },
+      agent: {
+        id: '017',
+        name: 'PC-PRUEBA-01',
+        ip: '192.0.2.17',
+        labels: { b89: { policy: 'windows-workstations' } },
+      },
       manager: { name: 'wazuh.manager' },
       id: `1765190000.${id}`,
       decoder: { name: 'json' },
@@ -65,13 +70,27 @@ function finding(id: string, at: string, ruleId: string, level: number, yara: st
   return ferrispectorAlert(
     id,
     at,
-    { id: ruleId, level, groups: ['b89_dlp', 'b89_endpoint'] },
+    // Grupos tal como los deja el manager: el `<group>` del fichero de reglas va primero.
+    {
+      id: ruleId,
+      level,
+      groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_endpoint'],
+      ...(ruleId === '101111'
+        ? {
+            mitre: {
+              id: ['T1552.001'],
+              tactic: ['Credential Access'],
+              technique: ['Credentials In Files'],
+            },
+          }
+        : {}),
+    },
     {
       event_type: 'match',
       yara_rule_id: yara,
       file_sha256: 'a'.repeat(64),
       file_extension: '.txt',
-      file_size_bytes: '48',
+      file_size_bytes: '36',
       policy_sha256: 'b'.repeat(64),
     },
   );
@@ -101,7 +120,7 @@ describe('hallazgos RabbitDLP en la cola del SOC', () => {
       ferrispectorAlert(
         'dlp-health',
         minutesAgo(9),
-        { id: '101113', level: 3, groups: ['b89_dlp', 'b89_dlp_health'] },
+        { id: '101113', level: 3, groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_dlp_health'] },
         { event_type: 'policy_sync_error', error_code: 'DLP_POLICY_UNAVAILABLE' },
       ),
     ];

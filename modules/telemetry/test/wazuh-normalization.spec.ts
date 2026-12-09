@@ -183,6 +183,31 @@ describe('C-12 normalización de alertas Wazuh', () => {
     expect(outcome.event.outcome).toBe('failure');
   });
 
+  it('quita grupos repetidos en vez de mandar la alerta a cuarentena (hallazgos DLP 1011xx)', () => {
+    // El manager concatena el `<group>` del fichero con los grupos de la regla: así llegan
+    // los hallazgos de Ferrispector, con `b89_endpoint` dos veces.
+    const outcome = normalizeWazuhAlert(
+      alert({
+        rule: {
+          id: '101111',
+          level: 8,
+          description: 'B89 DLP: Ferrispector encontró una credencial guardada en un archivo.',
+          groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_endpoint'],
+        },
+      }),
+      context,
+    );
+
+    expect(outcome.status).toBe('normalized');
+    if (outcome.status !== 'normalized') return;
+    expect(outcome.event.detection.rule.groups).toEqual([
+      'windows',
+      'sysmon',
+      'b89_endpoint',
+      'b89_dlp',
+    ]);
+  });
+
   it('cae en unclassified cuando ningún grupo del proveedor es conocido', () => {
     const outcome = normalizeWazuhAlert(
       alert({

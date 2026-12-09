@@ -568,8 +568,15 @@ export function normalizeWazuhAlert(
     );
   }
 
+  // El manager concatena los grupos del `<group>` del fichero con los de la regla, así que
+  // uno puede repetirse (p. ej. `b89_endpoint` en las reglas DLP 1011xx). El contrato exige
+  // grupos únicos: sin quitar duplicados, todo el evento acabaría en cuarentena.
   const groups = Array.isArray(rule['groups'])
-    ? rule['groups'].filter((group): group is string => typeof group === 'string').slice(0, 32)
+    ? [
+        ...new Set(
+          rule['groups'].filter((group): group is string => typeof group === 'string'),
+        ),
+      ].slice(0, 32)
     : [];
 
   const severity = mapSeverity(level);
