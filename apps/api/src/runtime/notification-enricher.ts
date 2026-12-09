@@ -22,6 +22,7 @@ import {
 
 import { ruleForTitle, type SocKnowledge } from '../assistant/soc-knowledge.js';
 import { describeAttention } from '../soc/attention-ranking.js';
+import { dlpFindingExplanation, readableDlpTitle } from '../soc/dlp-alert-text.js';
 import type { EntityRiskLookup } from './entity-risk.js';
 
 const REASON_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -128,7 +129,9 @@ export function notificationEnricher(input: {
       const runbook = runbookId
         ? knowledge.runbooks.find((candidate) => candidate.id === runbookId)
         : undefined;
-      const platform = alert.ruleId ? platformExplanation(alert.ruleId) : undefined;
+      const platform = alert.ruleId
+        ? (platformExplanation(alert.ruleId) ?? dlpFindingExplanation(alert.ruleId))
+        : undefined;
       // Contexto del correlador (riesgo acumulado de la entidad, cadena, fuentes). Nunca bloquea el aviso.
       const riskContext = await input.entityRisk
         ?.snapshot()
@@ -153,7 +156,7 @@ export function notificationEnricher(input: {
         .map((reason) => REASON_LABELS[reason.code])
         .filter((label): label is string => Boolean(label));
       const uniqueReasons = [...new Set(reasons)];
-      const title = maskText(alert.title).slice(0, 300);
+      const title = maskText(readableDlpTitle(alert.title)).slice(0, 300);
       // «Qué pasó»: el título B89 sin el sufijo técnico «(wazuh 102107)».
       const summary = title.replace(/\s*\(wazuh \d+\)\s*$/u, '').replace(/^B89 [^:]{2,40}:\s*/u, '');
       const context: NotificationContext = {
@@ -178,6 +181,7 @@ export function notificationEnricher(input: {
         occurredAt: alert.occurredAt.toISOString(),
         nextStep:
           correlatorSteps[0] ??
+          dlpFindingExplanation(alert.ruleId)?.next ??
           (runbook ? runbookStep(runbook.markdown, alert.ruleId) : null) ??
           platform?.next ??
           null,

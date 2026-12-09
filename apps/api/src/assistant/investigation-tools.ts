@@ -21,6 +21,7 @@ import { ruleForAlert, ruleView, type SocKnowledge } from './soc-knowledge.js';
 const ruleIdOf = (alert: Record<string, unknown>): string | null =>
   typeof alert['ruleId'] === 'string' ? alert['ruleId'] : null;
 import { SOC_KNOWLEDGE } from './soc-knowledge.generated.js';
+import { dlpFindingFacts } from '../soc/dlp-alert-text.js';
 import type { InternalGet, InternalResponse } from './soc-tools.js';
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
@@ -437,7 +438,7 @@ export function buildInvestigationTools(
       name: 'get_alert_context',
       label: 'Abriendo la alerta con su contexto',
       description:
-        'Expediente completo de UNA alerta por su id: detalle (razones de prioridad, puntaje, entidades, señal, relacionadas, incidente), la regla B89 que la generó con su mapeo MITRE ATT&CK, casos de uso, falsos positivos conocidos y runbook aplicable, y el evento de origen de Wazuh (con el documento crudo si el rol tiene events.read_raw). Úsala para triage, «explícame esta alerta» y antes de recomendar acciones.',
+        'Expediente completo de UNA alerta por su id: detalle (razones de prioridad, puntaje, entidades, señal, relacionadas, incidente), la regla B89 que la generó con su mapeo MITRE ATT&CK, casos de uso, falsos positivos conocidos y runbook aplicable, y el evento de origen de Wazuh (con el documento crudo si el rol tiene events.read_raw). En un hallazgo DLP (reglas 101110–101112) incluye `dlpFinding`: tipo de dato y detector legible, equipo, extensión, tamaño y SHA-256 del archivo, versión de la política, por qué importa y primer paso (nunca nombre, ruta ni contenido del archivo). Úsala para triage, «explícame esta alerta» y antes de recomendar acciones.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -457,6 +458,7 @@ export function buildInvestigationTools(
             ? ruleForAlert(knowledge, { ruleId: ruleIdOf(alert), title: alert['title'] })
             : undefined;
         let sourceEvent: unknown = null;
+        let sourceRaw: unknown;
         let sourceNote: string | undefined;
         const rawRef =
           typeof alert['rawRef'] === 'string' ? alert['rawRef'].replace(/^raw:/u, '') : undefined;
@@ -474,7 +476,10 @@ export function buildInvestigationTools(
             const match =
               (rawRef && window.events.find((event) => event['recordId'] === rawRef)) ||
               window.events.find((event) => event['title'] === alert['title']);
-            if (match) sourceEvent = compactEvent(match, canRaw);
+            if (match) {
+              sourceEvent = compactEvent(match, canRaw);
+              sourceRaw = match['raw'];
+            }
             else
               sourceNote =
                 window.status === 'disabled'
@@ -514,6 +519,12 @@ export function buildInvestigationTools(
                 }),
             sourceEvent,
             ...(sourceNote ? { sourceNote } : {}),
+            // Hallazgo RabbitDLP: tipo de dato, equipo y archivo (extensión, tamaño, SHA-256) en
+            // campos propios, para que el informe no dependa de leer el documento crudo.
+            ...(() => {
+              const dlp = dlpFindingFacts(ruleIdOf(alert), sourceRaw);
+              return dlp ? { dlpFinding: dlp } : {};
+            })(),
             ...(canRaw ? {} : { rawNote: 'El documento crudo requiere events.read_raw.' }),
           },
           citations,
