@@ -67,6 +67,9 @@ import {
   useIsMobile,
 } from './primitives';
 import { AlertGuidePanel } from './alert_guide_panel';
+import { dlpEvidenceOf, isDlpFindingRule } from '../../common/dlp_evidence';
+import { fetchSource } from '../api/investigation';
+import { DlpEvidencePanel } from './dlp_evidence_panel';
 import { ALERT_ACTION_DONE, alertActionPlan } from './alert_actions';
 import type { AlertActionId } from './alert_actions';
 
@@ -978,6 +981,22 @@ export function AlertFlyout({
     if (loaded.data) setAlert(loaded.data.alert);
   }, [loaded.data]);
 
+  // Hallazgo DLP: los datos (tipo, archivo, huella) están en el documento original de Wazuh.
+  const dlpRule = alert && isDlpFindingRule(alert.ruleId) ? alert.ruleId : null;
+  const dlpSource = useAsync(
+    () =>
+      alert && dlpRule
+        ? fetchSource(basePath, {
+            ...(alert.rawRef?.startsWith('raw:') ? { id: alert.rawRef.slice(4) } : {}),
+            ruleId: dlpRule,
+            at: alert.occurredAt,
+            description: alert.title.replace(/\s*\(wazuh \d+\)\s*$/u, ''),
+          })
+        : Promise.resolve(null),
+    [basePath, alert?.id, dlpRule],
+  );
+  const dlpEvidence = dlpSource.data?.event ? dlpEvidenceOf(dlpSource.data.event.raw) : null;
+
   // Al abrir un formulario, se lleva a la vista y el foco va a su primer campo.
   useEffect(() => {
     if (mode === 'idle' || !formRef.current) return;
@@ -1188,6 +1207,21 @@ export function AlertFlyout({
               )}
               <EuiSpacer size="l" />
             </div>
+          )}
+          {alert && dlpRule && (
+            <>
+              {dlpEvidence ? (
+                <DlpEvidencePanel evidence={dlpEvidence} alert={alert} basePath={basePath} />
+              ) : dlpSource.loading ? (
+                <EmptyLine>Cargando lo que encontró RabbitDLP…</EmptyLine>
+              ) : (
+                <EmptyLine>
+                  No se pudo leer el hallazgo original en Wazuh (permisos del índice o evento ya
+                  rotado). «Investigar» muestra lo que haya.
+                </EmptyLine>
+              )}
+              <EuiSpacer size="l" />
+            </>
           )}
           {alert && (
             <>

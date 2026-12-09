@@ -77,6 +77,8 @@ import {
   relativeTime,
   useAsync,
 } from './primitives';
+import { dlpBunnyQuestion, dlpEvidenceOf } from '../../common/dlp_evidence';
+import { DlpEvidencePanel } from './dlp_evidence_panel';
 import { AlertGuidePanel } from './alert_guide_panel';
 import { cleanAlertTitle } from '../../common/alert_why';
 import { alertInvestigationHref, entityInvestigationHref } from './investigation_links';
@@ -185,6 +187,7 @@ export function InvestigationView({
   );
   const sourceData = current && source.data?.forId === current.id ? source.data.response : null;
   const event = sourceData?.event ?? null;
+  const dlpEvidence = event ? dlpEvidenceOf(event.raw) : null;
   const incident = useAsync(
     () =>
       current?.incidentId
@@ -292,7 +295,9 @@ export function InvestigationView({
 
   const askBunnyNow = () => {
     const opened = askBunny({
-      prompt: current
+      prompt: current && dlpEvidence
+        ? dlpBunnyQuestion(current, dlpEvidence)
+        : current
         ? alertQuestion({
             id: current.id,
             title: current.title,
@@ -403,6 +408,12 @@ export function InvestigationView({
         </div>
       </header>
       <EuiSpacer size="l" />
+      {current && dlpEvidence && (
+        <>
+          <DlpEvidencePanel evidence={dlpEvidence} alert={current} basePath={basePath} />
+          <EuiSpacer size="l" />
+        </>
+      )}
       {current && (
         <>
           <AlertGuidePanel
