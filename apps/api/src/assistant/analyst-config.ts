@@ -15,7 +15,7 @@
  */
 
 import { parseAnalystCeilingUsd, parseAnalystRateCard } from '@b89/configuration';
-import type { RateCard } from '@b89/assistant';
+import { HARD_DAILY_CEILING_MICRO_USD, type RateCard } from '@b89/assistant';
 
 import { AssistantConfigError, BUNNY_PROVIDERS, DEFAULT_BUNNY_TIMEOUT_MS, type BunnyProvider } from './assistant-config.js';
 
@@ -137,7 +137,7 @@ export function loadAnalystConfig(environment: Environment): AnalystConfig {
     governed: flag(environment, 'B89_ASSISTANT_GOVERNED', false),
     provider: providerConfig,
     models,
-    dailyCeilingMicroUsd,
+    dailyCeilingMicroUsd: dailyCeilingMicroUsd === null ? null : Math.min(dailyCeilingMicroUsd, HARD_DAILY_CEILING_MICRO_USD),
     rateCard,
     concurrency,
     backlogSweep,

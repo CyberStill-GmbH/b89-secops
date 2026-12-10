@@ -564,6 +564,7 @@ function StartControl({
   const [error, setError] = useState<unknown>(null);
   const [outcome, setOutcome] = useState<{ id: string; created: boolean | null } | null>(null);
   const trimmed = alertId.trim();
+  const hardLimitReached = (budget?.day.usedMicroUsd ?? 0) + (budget?.day.estimatedRunMicroUsd ?? 0) > 20_000_000;
   const valid = isValidAlertId(trimmed);
   const invalid = trimmed.length > 0 && !valid;
 
@@ -625,7 +626,7 @@ function StartControl({
         <EuiButton size="s" fill type="submit" isDisabled={!valid || budget?.day.budgetOverrideRequired === true} isLoading={busy}>
           Investigar
         </EuiButton>
-        {budget?.day.budgetOverrideRequired === true && canOverrideBudget && (
+        {budget?.day.budgetOverrideRequired === true && canOverrideBudget && !hardLimitReached && (
           <EuiButton size="s" color="warning" isDisabled={!valid} isLoading={busy} onClick={() => setConfirming('override')}>
             Realizar investigación con IA
           </EuiButton>
@@ -636,10 +637,10 @@ function StartControl({
           <ErrorCallout error={error} />
         </div>
       )}
-      {budget?.day.budgetOverrideRequired === true && !canOverrideBudget && (
+      {budget?.day.budgetOverrideRequired === true && (!canOverrideBudget || hardLimitReached) && (
         <div className="b89AiStart__feedback">
           <EuiCallOut size="s" color="warning" iconType="help">
-            <p>El costo máximo estimado supera el techo diario. Solicita a un administrador que autorice esta investigación.</p>
+            <p>{hardLimitReached ? 'Esta investigación superaría el máximo de US$20 del día.' : 'El costo máximo estimado supera el techo diario. Solicita a un administrador que autorice esta investigación.'}</p>
           </EuiCallOut>
         </div>
       )}

@@ -1161,7 +1161,7 @@ export const AI_SETTINGS_LIMITS = {
   minHistoryMin: 3,
   minHistoryMax: 50,
   /** Mismo tope que `ANALYST_SETTINGS_LIMITS.maxDailyCeilingMicroUsd` del backend (US$1.000). */
-  dailyCeilingMicroUsdMax: 1_000_000_000,
+  dailyCeilingMicroUsdMax: 20_000_000,
   hourMin: 0,
   hourMax: 23,
   instructionsMax: 1000,
@@ -1490,7 +1490,7 @@ export function settingsFromDraft(
       'Escribe un monto en US$ mayor que cero, por ejemplo 2,50. Para no usar IA, desactívala.';
   }
   if (ceiling !== null && ceiling > limits.dailyCeilingMicroUsdMax) {
-    errors['budget.dailyCeilingMicroUsd'] = 'El máximo permitido por el sistema es US$1.000 al día.';
+    errors['budget.dailyCeilingMicroUsd'] = 'El máximo permitido por el sistema es US$20 al día.';
   } else if (
     ceiling !== null &&
     typeof deploymentCeilingMicroUsd === 'number' &&

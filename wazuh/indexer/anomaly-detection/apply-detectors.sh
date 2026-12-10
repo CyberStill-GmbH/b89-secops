@@ -18,7 +18,7 @@ AD=/_plugins/_anomaly_detection/detectors
 # Valida el lote completo antes de detener o reemplazar un detector ya activo. La API rechaza
 # nombres existentes incluso en _validate, así que usa un nombre temporal solo para validar;
 # el archivo original se conserva para la creación/actualización que viene después.
-for file in "$here"/b89-*.json; do
+for file in "${B89_AD_DETECTOR_DIR:-$here}"/b89-*.json; do
   name="$(jq -er '.name' "$file")" || fail "$(basename "$file") no es un detector válido"
   validation="$_b89_work/validate.json"
   jq --arg validation_name "${name}-b89-validation-$RANDOM" '.name = $validation_name' "$file" >"$validation"
@@ -29,7 +29,7 @@ for file in "$here"/b89-*.json; do
   info "$name configuración válida"
 done
 
-for file in "$here"/b89-*.json; do
+for file in "${B89_AD_DETECTOR_DIR:-$here}"/b89-*.json; do
   name="$(jq -er '.name' "$file")" || fail "$(basename "$file") no es un detector válido"
   query="$_b89_work/query.json"
   jq -n --arg name "$name" '{query: {term: {"name.keyword": $name}}}' >"$query"

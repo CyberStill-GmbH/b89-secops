@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_ANALYST_SETTINGS,
+  fingerprintOf,
   InMemoryAnalystSettingsStore,
   InMemoryInvestigationStore,
   type AnalystSettings,
@@ -341,6 +342,12 @@ describe('acciones del analista sobre el SOC', () => {
     expect(first.incidentId).toBeDefined();
     expect(again.incidentId).toBe(first.incidentId);
     expect(soc.incidentRows.size).toBe(1);
+    const closed = putAlert({ priority: 'P1', status: 'closed' });
+    await expect(actions.escalate(job(closed), result)).rejects.toThrow('ALERT_CHANGED');
+    const currentJob = { ...job(closed), fingerprint: fingerprintOf(T, [closed.id],
+      `${closed.id}:${closed.revision}:${closed.updatedAt.toISOString()}`, 'p') };
+    await actions.escalate(currentJob, result);
+    expect((await soc.alertById(T, closed.id))?.status).not.toBe('closed');
     // El informe se adjunta como nota del incidente existente.
     const attached = await actions.attachReport(job(target), {
       filename: 'x.md',

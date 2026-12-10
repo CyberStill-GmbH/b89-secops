@@ -63,7 +63,7 @@ export interface AnalystSettings {
   readonly budget: {
     /** `null`: inferencia deshabilitada. Nunca supera el techo del despliegue. */
     readonly dailyCeilingMicroUsd: number | null;
-    /** El administrador puede autorizar hasta US$100 adicionales por día al agotar el techo normal. */
+    /** El administrador puede autorizar ampliar el presupuesto hasta un total de US$20 por día al agotar el techo normal. */
     readonly overBudgetEnabled: boolean;
     readonly maxOutputTokens: number;
     readonly advancedTierEnabled: boolean;
@@ -86,8 +86,8 @@ export const ANALYST_SETTINGS_LIMITS = Object.freeze({
   maxInstructionsChars: 1_000,
 });
 
-/** Reserva adicional máxima que un administrador puede autorizar sobre el techo normal diario. */
-export const ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD = 100_000_000;
+/** Techo absoluto por tenant y día de Lima, incluso con ampliación manual. */
+export const HARD_DAILY_CEILING_MICRO_USD = 20_000_000;
 
 export const DEFAULT_ANALYST_SETTINGS: AnalystSettings = Object.freeze({
   enabled: false,

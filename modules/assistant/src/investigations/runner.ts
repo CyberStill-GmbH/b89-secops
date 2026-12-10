@@ -62,7 +62,7 @@ import {
 import { estimateMicroUsd, worstCaseMicroUsd, type RateCard } from './rate-card.js';
 import { buildRunReport } from './reports.js';
 import {
-  ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD,
+  HARD_DAILY_CEILING_MICRO_USD,
   DEFAULT_ANALYST_SETTINGS,
   type AnalystSettings,
   type AnalystSettingsStore,
@@ -514,24 +514,24 @@ export class InvestigationRunner {
       settings?.enabled === true &&
       settings.budget.dailyCeilingMicroUsd !== null &&
       base.dailyCeilingMicroUsd !== null;
-    const limits: InvestigationRunnerLimits = settings
-      ? {
-          ...base,
-          dailyCeilingMicroUsd: (() => {
-            if (!settings.enabled || settings.budget.dailyCeilingMicroUsd === null) return null;
-            // A manual, administrator-requested budget override runs without the daily ceiling.
-            if (explicitBudgetOverride) return null;
-            const standard =
-              base.dailyCeilingMicroUsd === null
-                ? settings.budget.dailyCeilingMicroUsd
-                : Math.min(base.dailyCeilingMicroUsd, settings.budget.dailyCeilingMicroUsd);
-            return settings.budget.overBudgetEnabled
-              ? standard + ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD
-              : standard;
-          })(),
-          maxOutputTokens: Math.min(base.maxOutputTokens, settings.budget.maxOutputTokens),
-        }
-      : base;
+    const deploymentLimit = base.dailyCeilingMicroUsd === null
+      ? null : Math.min(base.dailyCeilingMicroUsd, HARD_DAILY_CEILING_MICRO_USD);
+    let dailyCeilingMicroUsd = deploymentLimit;
+    if (settings) {
+      const configured = settings.budget.dailyCeilingMicroUsd;
+      if (!settings.enabled || configured === null || deploymentLimit === null) {
+        dailyCeilingMicroUsd = null;
+      } else if (deploymentLimit > 0 && (explicitBudgetOverride || settings.budget.overBudgetEnabled)) {
+        dailyCeilingMicroUsd = HARD_DAILY_CEILING_MICRO_USD;
+      } else {
+        dailyCeilingMicroUsd = Math.min(configured, deploymentLimit);
+      }
+    }
+    const limits: InvestigationRunnerLimits = {
+      ...base,
+      dailyCeilingMicroUsd,
+      maxOutputTokens: Math.min(base.maxOutputTokens, settings?.budget.maxOutputTokens ?? base.maxOutputTokens),
+    };
     const triageBase = this.options.triage ?? TRIAGE_CONFIG;
     const triageConfig: TriageConfig = settings
       ? { ...triageBase, knownBenignMinFalsePositives: settings.closeBenign.minHistory }
@@ -705,7 +705,7 @@ export class InvestigationRunner {
     // ── 3. Modelo (una sola llamada) ─────────────────────────────────────────────────────────
     const skip = async (reason: string): Promise<void> =>
       this.note(context, 'model', 'skipped', { reason });
-    if (limits.dailyCeilingMicroUsd === null && !explicitBudgetOverride) {
+    if (limits.dailyCeilingMicroUsd === null) {
       const reason = settings && !settings.enabled ? 'ANALYST_DISABLED' : 'INFERENCE_DISABLED';
       await skip(reason);
       return fallback(reason);

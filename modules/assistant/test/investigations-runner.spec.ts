@@ -528,6 +528,20 @@ describe('ajustes del administrador gobiernan el runner', () => {
     return { h, job: (await h.store.byId(TENANT, job.id))! };
   }
 
+  it('una ampliación manual sigue reservando contra el máximo de US$20', async () => {
+    const h = harness();
+    const saved = new InMemoryAnalystSettingsStore();
+    const config = settings();
+    await saved.put(TENANT, { ...config, budget: { ...config.budget, overBudgetEnabled: true } }, 0, 'admin', new Date(BASE));
+    const { job } = await h.store.enqueue(draft({ priority: 'P2', source: 'manual', trigger: 'user',
+      initiatedBy: 'admin', idempotencyKey: 'manual:budget-override:alert' }));
+    const expensive = { ...RATE_CARD.tiers.economy, outputMicroUsdPerMTok: 50_000_000_000 };
+    await h.runner({ settings: saved, limits: { ...LIMITS, dailyCeilingMicroUsd: 100_000_000 },
+      rateCard: { ...RATE_CARD, tiers: { economy: expensive, advanced: expensive } } }).runOnce();
+    expect((await h.store.byId(TENANT, job.id))?.status).toBe('budget_exhausted');
+    expect(calls(h)).toBe(0);
+  });
+
   it('sin ajustes guardados rige el valor por defecto: deshabilitado, sin modelo', async () => {
     const h = harness();
     const { job } = await h.store.enqueue(draft({ priority: 'P1' }));

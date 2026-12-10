@@ -1,0 +1,39 @@
+{
+  "name": "b89-analyst-feedback",
+  "description": "Frecuencia de conclusiones positivas verificadas por prioridad",
+  "time_field": "finished_at",
+  "indices": [
+    "b89-analyst-feedback"
+  ],
+  "filter_query": {
+    "match_all": {}
+  },
+  "feature_attributes": [
+    {
+      "feature_name": "positive_rate",
+      "feature_enabled": true,
+      "aggregation_query": {
+        "positive_rate": {
+          "avg": {
+            "field": "positive"
+          }
+        }
+      }
+    }
+  ],
+  "detection_interval": {
+    "period": {
+      "interval": 5,
+      "unit": "Minutes"
+    }
+  },
+  "window_delay": {
+    "period": {
+      "interval": 5,
+      "unit": "Minutes"
+    }
+  },
+  "category_field": [
+    "priority.keyword"
+  ]
+}

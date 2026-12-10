@@ -151,3 +151,21 @@ ciego de efectos externos (ADR-028).
 | Active Response | Nativo | Bajo: usuario de API mínimo y adaptador en `modules/soar` |
 | Step Functions (B89 Respond) | Servicio gestionado | Medio: máquinas de estado, Lambdas de acción y gobernanza en B89 |
 | Security Analytics y Sigma | Nativo en Wazuh 5; en 4.x hay reportes de problemas de arranque | Esperar GA; no recomendado en 4.x |
+
+### Aprendizaje con conclusiones del Analista IA
+
+En un despliegue de un tenant, Logstash puede leer cada minuto los expedientes completados con
+citas verificadas mediante `wazuh/indexer/analyst-feedback/pipeline.conf`. El identificador de trabajo
+hace idempotente la indexación. El detector aprende la proporción de conclusiones positivas por
+prioridad. Las etiquetas reflejan la evaluación del analista IA y la verificación de sus citas.
+
+Configura el plugin JDBC, el controlador PostgreSQL y el plugin de salida OpenSearch de Logstash.
+Define las variables indicadas en el pipeline, usa una conexión PostgreSQL TLS con acceso de lectura,
+un índice exclusivo del tenant y una credencial de escritura limitada a ese índice. Conserva el cursor
+en almacenamiento persistente y habilita la cola persistente de Logstash. Arranca Logstash con
+`-f wazuh/indexer/analyst-feedback/pipeline.conf`. Una vez indexados los primeros resultados,
+ejecuta desde la ra?z del repositorio:
+
+```sh
+B89_AD_DETECTOR_DIR="$PWD/wazuh/indexer/analyst-feedback" bash wazuh/indexer/anomaly-detection/apply-detectors.sh
+```

@@ -22,6 +22,7 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { fingerprintOf } from '@b89/assistant';
 import type { Actor, Capability } from '@b89/access';
 import { recordAudit, type AuditStore } from '@b89/audit';
 import type {
@@ -187,7 +188,21 @@ export class RuntimeSocActions implements SocActions {
   ): Promise<{ readonly incidentId?: string; readonly disposition?: 'created' | 'attached' }> {
     let alert = await this.load(job);
     if (alert.incidentId) return { incidentId: alert.incidentId };
-    if (alert.status === 'closed') throw new AnalystActionError('ALERT_CHANGED');
+    if (alert.status === 'closed') {
+      const fingerprint = fingerprintOf(alert.tenantId, [alert.id],
+        `${alert.id}:${alert.revision}:${alert.updatedAt.toISOString()}`, job.policyVersion);
+      if (this.options.governed || fingerprint !== job.fingerprint || !result.verified ||
+          result.confidence !== 'high' || result.verdict !== 'likely_true_positive') {
+        throw new AnalystActionError('ALERT_CHANGED');
+      }
+      const reopened = await executeAlertCommand(this.options.soc(), {
+        actor: this.actor, alertId: alert.id, correlationId: correlationOf(job),
+        command: { name: 'reopen', expectedRevision: alert.revision,
+          note: `Reapertura por investigación verificada ${job.id}.` },
+      });
+      if (!reopened.ok) throw new AnalystActionError(reopened.reason);
+      alert = reopened.value;
+    }
     // Primero un incidente abierto del mismo grupo: nunca duplicar.
     const existing = await this.openIncidentOfGroup(alert);
     if (existing) {

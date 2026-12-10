@@ -165,7 +165,7 @@ export function AiSettingsConfirmBody({ risk }: { risk: AiSettingsRisk }) {
       {risk.overBudget && (
         <>
           <p>
-            <strong>Vas a permitir que la IA continúe tras agotar el techo diario.</strong> Se autorizan hasta US$100 adicionales por día; el sistema detiene nuevas llamadas al alcanzar ese límite y registra el cambio en auditoría.
+            <strong>Vas a permitir que la IA continúe tras agotar el techo diario.</strong> Se permite ampliar el presupuesto hasta un total de US$20 por día; el sistema detiene nuevas llamadas al alcanzar ese límite y registra el cambio en auditoría.
           </p>
           <p>Solo el administrador puede habilitarlo. Puedes apagarlo en esta misma pantalla.</p>
         </>
@@ -289,8 +289,8 @@ export function AiSettingsForm({
       : deploymentCeilingMicroUsd === 0
         ? 'Este despliegue no permite gasto en IA. No puedes activar un techo aquí; al guardar otros ajustes, el techo se guardará apagado.'
       : deploymentCeilingMicroUsd === undefined
-        ? 'Máximo general: US$ 1.000 al día. Esta versión del servicio no informó el límite propio del despliegue.'
-        : `Máximo general: US$ 1.000 al día. Límite de este despliegue: ${microUsdAmount(deploymentCeilingMicroUsd)} al día.`;
+        ? 'Máximo general: US$ 20 al día. Esta versión del servicio no informó el límite propio del despliegue.'
+        : `Máximo general: US$ 20 al día. Límite de este despliegue: ${microUsdAmount(deploymentCeilingMicroUsd)} al día.`;
   const hasErrors = Object.keys(errors).length > 0;
   const remaining = AI_SETTINGS_LIMITS.instructionsMax - draft.instructions.length;
 
@@ -593,7 +593,7 @@ export function AiSettingsForm({
           El nivel avanzado usa un modelo más capaz y más caro en los casos que lo ameritan.
         </p>
         <EuiSwitch
-          label="Permitir hasta US$100 adicionales si se agota el techo diario"
+          label="Permitir ampliar el presupuesto hasta US$20 en total al d?a"
           checked={draft.overBudgetEnabled}
           disabled={locked || !draft.inferenceOn}
           onChange={(event) => onChange({ overBudgetEnabled: event.target.checked })}

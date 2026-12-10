@@ -23,7 +23,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import {
   buildDigest,
-  ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD,
+  HARD_DAILY_CEILING_MICRO_USD,
   DEFAULT_ANALYST_SETTINGS,
   fingerprintOf,
   InvestigationRunner,
@@ -154,7 +154,7 @@ const INCIDENT_SWEEP_STATUSES = ['open', 'contained', 'eradicated', 'resolved'] 
 export function clampSettings(settings: AnalystSettings, deploymentCeiling: number | null): AnalystSettings {
   const ceiling = settings.budget.dailyCeilingMicroUsd;
   const effective =
-    deploymentCeiling === null || ceiling === null ? null : Math.min(ceiling, deploymentCeiling);
+    deploymentCeiling === null || ceiling === null ? null : Math.min(ceiling, deploymentCeiling, HARD_DAILY_CEILING_MICRO_USD);
   return effective === ceiling
     ? settings
     : { ...settings, budget: { ...settings.budget, dailyCeilingMicroUsd: effective } };
@@ -319,9 +319,9 @@ export class AnalystHost {
     if (!settings.enabled) return null;
     const standard = clampSettings(settings, this.options.config.dailyCeilingMicroUsd).budget
       .dailyCeilingMicroUsd;
-    return standard === null || !settings.budget.overBudgetEnabled
+    return standard === null || this.options.config.dailyCeilingMicroUsd === 0 || !settings.budget.overBudgetEnabled
       ? standard
-      : standard + ADMIN_OVER_BUDGET_ALLOWANCE_MICRO_USD;
+      : HARD_DAILY_CEILING_MICRO_USD;
   }
 
   /** Peor caso por una sola invocación, limitado por los topes del despliegue y los ajustes. */

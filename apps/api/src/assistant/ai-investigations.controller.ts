@@ -29,6 +29,7 @@ import { randomUUID } from 'node:crypto';
 import type { Actor, Capability } from '@b89/access';
 import {
   ACTIVITY_LIMITS,
+  HARD_DAILY_CEILING_MICRO_USD,
   buildRunReport,
   escapeReportText,
   INVESTIGATION_STATUSES,
@@ -443,6 +444,9 @@ export class AiInvestigationsController {
       const snapshot = await host.store.budgetSnapshot(this.runtime.tenantId, this.runtime.now(), limitMicroUsd);
       estimatedRunMicroUsd = host.estimatedRunCostMicroUsd(settings);
       usedMicroUsd = snapshot.reservedMicroUsd + snapshot.unknownMicroUsd + snapshot.settledMicroUsd;
+      if (usedMicroUsd + estimatedRunMicroUsd > HARD_DAILY_CEILING_MICRO_USD) {
+        throw new ApiError('STATE_CONFLICT', correlationId, ['budget']);
+      }
       budgetOverrideRequired = usedMicroUsd + estimatedRunMicroUsd > limitMicroUsd;
     }
     if (budgetOverrideRequired && allowBudgetOverrun !== true) {

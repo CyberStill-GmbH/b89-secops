@@ -155,7 +155,7 @@ export function AiBudgetPanel({ budget }: { budget: AiBudget }) {
       )}
       {budget.overBudgetEnabled === true && (
         <EuiCallOut size="s" color="warning" iconType="warning" title="Excepción de presupuesto activa">
-          <p>El administrador autorizó hasta US$100 adicionales al techo diario normal. El gasto se estima y sigue limitado; se detiene al alcanzar ese monto extra.</p>
+          <p>El administrador autorizó usar hasta US$20 en total durante el día. Cada llamada reserva su costo estimado antes de enviarse.</p>
         </EuiCallOut>
       )}
       {off && (

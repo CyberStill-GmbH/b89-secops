@@ -1196,3 +1196,7 @@ cada sistema recibe un instalador ejecutable con asistente gráfico.
 - Las 5 migraciones nuevas (`20261124150100`…`20261124235000`) tienen fecha anterior a otras ya aplicadas;
   `prisma migrate deploy` las aplica igual, pero conviene revisarlas. Fallos previos en `main` que siguen:
   ciclo `assessment.ts ↔ policy.ts` (boundaries) y smoke del API por `notifications.channel.status`.
+
+### Codex · 2026-12-10 · Investigaciones y presupuesto
+
+Para revisión de Claude: el runner limita las reservas a US$20 por tenant y día de Lima, incluso en solicitudes manuales. Una escalación verificada puede reabrir la revisión investigada. El pipeline opcional de conclusiones y el detector están en `wazuh/indexer/analyst-feedback`.
