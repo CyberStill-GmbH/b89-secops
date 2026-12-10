@@ -76,6 +76,19 @@ export function buildQuery(query: Query = {}): string {
   return text ? `?${text}` : '';
 }
 
+/**
+ * Instaladores gráficos de RabbitDLP que sirve `GET /api/dlp/installers/:platform`
+ * (`RabbitDLP-Setup-<sistema>-<arq>.<exe|pkg|run>`). El tipo debe coincidir con
+ * `DLP_INSTALLER_MEDIA_TYPE` de la API (`apps/api/src/soc/dlp-packages.controller.ts`).
+ */
+const DOWNLOAD_FILENAME =
+  /filename="(RabbitDLP-Setup-(?:windows|macos|linux)-(?:x64|arm64)\.(?:exe|pkg|run))"/iu;
+const DOWNLOAD_MEDIA_TYPES: Readonly<Record<string, string>> = {
+  exe: 'application/vnd.microsoft.portable-executable',
+  pkg: 'application/octet-stream',
+  run: 'application/x-sh',
+};
+
 export interface B89ApiClientOptions {
   readonly apiPrefix: string;
   readonly basePath: string;
@@ -179,7 +192,7 @@ export class B89ApiClient {
     try {
       response = await this.fetchImpl(`${this.options.apiPrefix}${path}`, {
         method: 'GET',
-        headers: { accept: 'application/zip, application/json' },
+        headers: { accept: `${[...new Set(Object.values(DOWNLOAD_MEDIA_TYPES))].join(', ')}, application/json` },
         credentials: 'same-origin',
         cache: 'no-store',
       });
@@ -201,9 +214,12 @@ export class B89ApiClient {
       throw error;
     }
     const disposition = response.headers.get('content-disposition') ?? '';
-    const filename = /filename="(RabbitDLP-[a-z]+-(?:x64|arm64)\.zip)"/iu.exec(disposition)?.[1];
+    const filename = DOWNLOAD_FILENAME.exec(disposition)?.[1];
     const sha256 = response.headers.get('x-content-sha256') ?? '';
-    if (!filename || !/^[0-9a-f]{64}$/iu.test(sha256) || !(response.headers.get('content-type') ?? '').toLowerCase().includes('application/zip')) {
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const extension = filename?.slice(filename.lastIndexOf('.') + 1).toLowerCase() ?? '';
+    const expectedType = DOWNLOAD_MEDIA_TYPES[extension];
+    if (!filename || !expectedType || !/^[0-9a-f]{64}$/iu.test(sha256) || !contentType.includes(expectedType)) {
       throw new B89ApiError('DEPENDENCY_DEGRADED', response.status, null);
     }
     return { blob: await response.blob(), filename, sha256: sha256.toLowerCase() };

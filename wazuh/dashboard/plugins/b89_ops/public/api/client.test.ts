@@ -119,3 +119,46 @@ describe('B89ApiClient', () => {
     });
   });
 });
+
+describe('B89ApiClient.download (instaladores RabbitDLP)', () => {
+  const SHA = 'a'.repeat(64);
+  function installerResponse(filename: string, type: string): Response {
+    const headers = new Map([
+      ['content-disposition', `attachment; filename="${filename}"`],
+      ['x-content-sha256', SHA],
+      ['content-type', type],
+    ]);
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
+      blob: async () => new Blob(['x']),
+    } as unknown as Response;
+  }
+  function clientFor(response: Response) {
+    const fetchImpl = (async (url: string) =>
+      url.endsWith('/auth/session') ? jsonResponse(200, SESSION) : response) as unknown as typeof fetch;
+    return new B89ApiClient({ apiPrefix: '/api', basePath: '', fetchImpl });
+  }
+
+  it.each([
+    ['RabbitDLP-Setup-windows-x64.exe', 'application/vnd.microsoft.portable-executable'],
+    ['RabbitDLP-Setup-windows-arm64.exe', 'application/vnd.microsoft.portable-executable'],
+    ['RabbitDLP-Setup-macos-arm64.pkg', 'application/octet-stream'],
+    ['RabbitDLP-Setup-linux-x64.run', 'application/x-sh'],
+  ])('acepta %s', async (filename, type) => {
+    const result = await clientFor(installerResponse(filename, type)).download('/dlp/installers/x');
+    expect(result).toMatchObject({ filename, sha256: SHA });
+  });
+
+  it('rechaza un nombre o tipo inesperado', async () => {
+    await expect(
+      clientFor(installerResponse('RabbitDLP-Setup-windows-x64.exe', 'text/html')).download('/dlp/installers/x'),
+    ).rejects.toBeInstanceOf(B89ApiError);
+    await expect(
+      clientFor(installerResponse('otro.exe', 'application/vnd.microsoft.portable-executable')).download(
+        '/dlp/installers/x',
+      ),
+    ).rejects.toBeInstanceOf(B89ApiError);
+  });
+});
