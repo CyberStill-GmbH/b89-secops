@@ -13,6 +13,8 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 DEST=/opt/b89/ferrispector
 DATA=/var/lib/b89/ferrispector
 CONFIG="$DATA/config.json"
+DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
+DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
 MARK_BEGIN='<!-- B89:FERRISPECTOR:BEGIN -->'
 MARK_END='<!-- B89:FERRISPECTOR:END -->'
 
@@ -47,6 +49,8 @@ if [ "$ACTION" = remove ]; then
     rm -f /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
     systemctl disable --now b89-ferrispector.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/b89-ferrispector.service.d/watch-roots.conf
+    rmdir /etc/systemd/system/b89-ferrispector.service.d 2>/dev/null || true
     rm -f /etc/systemd/system/b89-ferrispector.service
     systemctl daemon-reload
   fi
@@ -120,8 +124,6 @@ install_release_files() {
 
 # Acceso gráfico al diagnóstico: entrada de menú en Linux y una app en /Applications en macOS.
 # La ventana corre como la persona y pide permisos de administrador solo para leer el estado.
-DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
-DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
 install_diagnostic_launcher() {
   if [ "$OS" = macos ]; then
     command -v osacompile >/dev/null 2>&1 || return 0
@@ -155,6 +157,25 @@ start_service() {
   if [ "$OS" = macos ]; then
     launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
+    # The sandbox is read-only except for agent state and explicitly enrolled watch roots.
+    dropin=/etc/systemd/system/b89-ferrispector.service.d
+    install -d -m 0755 "$dropin"
+    "$PYTHON" -I - "$CONFIG" "$dropin/watch-roots.conf" <<'PY'
+import json, os, pathlib, sys
+roots = json.loads(pathlib.Path(sys.argv[1]).read_text())["watch_roots"]
+lines = ["[Service]"]
+for root in roots:
+    if not os.path.isabs(root) or any(ord(char) < 32 for char in root):
+        raise SystemExit("Ruta vigilada no válida para systemd.")
+    escaped = root.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    lines.append('ReadWritePaths="-' + escaped + '"')
+if any(os.path.commonpath([root, tmp]) in (root, tmp) for root in roots for tmp in ("/tmp", "/var/tmp")):
+    lines.append("PrivateTmp=no")
+path = pathlib.Path(sys.argv[2])
+temporary = path.with_suffix(".tmp")
+temporary.write_text("\n".join(lines) + "\n")
+os.replace(temporary, path)
+PY
     systemctl daemon-reload
     systemctl enable --now b89-ferrispector.service
   fi
