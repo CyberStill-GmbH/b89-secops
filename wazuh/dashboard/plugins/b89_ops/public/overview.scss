@@ -1696,6 +1696,43 @@ a.b89Kpi__chip {
   white-space: nowrap;
 }
 
+.b89DlpBypass__status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: $ouiSizeXS;
+
+  small {
+    max-width: 36ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.b89DlpBypass__controls {
+  display: grid;
+  gap: $ouiSizeS;
+
+  small {
+    display: block;
+    margin-left: $ouiSizeL;
+  }
+}
+
+.b89DlpBypass__duration {
+  display: flex;
+  gap: $ouiSizeS;
+}
+
+.b89DlpBypass__replace,
+.b89DlpBypass__summary {
+  margin: $ouiSizeS 0;
+  padding: $ouiSizeS;
+  border-radius: $ouiBorderRadius;
+  background: $ouiColorLightestShade;
+}
+
 .b89Dlp__more {
   margin-top: $ouiSize;
 }

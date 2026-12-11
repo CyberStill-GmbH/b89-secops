@@ -423,7 +423,12 @@ function Invoke-FerrispectorScan {
   } }
 
   if ($fingerprintEvent) {
-    if ($script:QuarantineExactFingerprints) {
+    if ($script:QuarantineExactFingerprints -and (Test-FerrispectorBypass -Control 'quarantine')) {
+      # Permiso temporal: se detecta y se informa, pero el archivo no se mueve.
+      $fingerprintEvent['quarantine_status'] = 'bypassed'
+      $fingerprintEvent['bypass_id'] = [string]$script:Bypass.Id
+    }
+    elseif ($script:QuarantineExactFingerprints) {
       $blocked = Get-FerrispectorQuarantineBlock -Incoming ([long]$item.Length)
       if ($blocked) {
         $script:StorageFlags.QuarantineBlocked = $blocked
@@ -437,6 +442,103 @@ function Invoke-FerrispectorScan {
     Write-FerrispectorEvent $fingerprintEvent
   }
   foreach ($event in $ruleEvents) { Write-FerrispectorEvent $event }
+}
+
+# --- Permiso temporal (bypass) -------------------------------------------------------------
+# El administrador suspende en este equipo el control USB, la cuarentena o ambos durante un
+# tiempo acotado. El plazo se mide con un reloj monotónico local a partir de `remainingSeconds`
+# (no con `expiresAt`), así un reloj de Windows desajustado no alarga el permiso. Al vencer, los
+# controles vuelven aunque no haya conexión. El estado no se guarda en disco: tras un reinicio el
+# agente arranca con los controles activos hasta que la consola vuelva a entregar el permiso.
+$script:BypassClock = [Diagnostics.Stopwatch]::StartNew()
+$script:Bypass = $null
+
+function Test-FerrispectorBypass {
+  param([Parameter(Mandatory = $true)][ValidateSet('usb', 'quarantine')][string] $Control)
+  $bypass = $script:Bypass
+  if (-not $bypass) { return $false }
+  if ($script:BypassClock.Elapsed.TotalSeconds -ge $bypass.DeadlineSeconds) { return $false }
+  return [bool]$bypass.Controls[$Control]
+}
+
+function Get-FerrispectorEffectiveUsbPolicy {
+  $policy = $script:UsbControlPolicy
+  if ($policy -and $policy.enabled -and (Test-FerrispectorBypass -Control 'usb')) {
+    return @{ enabled = $false; supportedPlanConfirmed = $false; allowedGroups = @() }
+  }
+  return $policy
+}
+
+function Write-FerrispectorBypassEvent {
+  param([Parameter(Mandatory = $true)][string] $Type, [Parameter(Mandatory = $true)] $Bypass, [string] $EndReason = '')
+  $event = @{
+    integration = 'b89_ferrispector'
+    event_type = $Type
+    endpoint = $env:COMPUTERNAME
+    bypass_id = [string]$Bypass.Id
+    bypass_controls = (@($Bypass.Controls.Keys | Sort-Object) -join ',')
+  }
+  if ($Type -eq 'bypass_started') { $event['bypass_duration_seconds'] = [int]$Bypass.GrantedSeconds }
+  if ($EndReason) { $event['bypass_end_reason'] = $EndReason }
+  Write-FerrispectorEvent $event
+}
+
+function Stop-FerrispectorBypass {
+  param([Parameter(Mandatory = $true)][ValidateSet('expired', 'revoked', 'replaced')][string] $Reason)
+  $bypass = $script:Bypass
+  if (-not $bypass) { return }
+  $script:Bypass = $null
+  Write-FerrispectorBypassEvent -Type 'bypass_ended' -Bypass $bypass -EndReason $Reason
+  if ($bypass.Controls['usb']) {
+    try { $script:UsbControlStatus = Set-RabbitDlpUsbPolicy -Policy (Get-FerrispectorEffectiveUsbPolicy) -DataRoot $script:DataRoot }
+    catch {
+      $failCode = if ((Get-RabbitDlpUsbEngine -Policy $script:UsbControlPolicy) -eq 'windows-local') { 'LOCAL_APPLY_FAILED' } else { 'DEFENDER_APPLY_FAILED' }
+      $script:UsbControlStatus = @{ status = 'error'; code = $failCode }
+    }
+  }
+  if ($bypass.Controls['quarantine']) {
+    # Fail closed: lo que quedó en las carpetas vigiladas durante el permiso se vuelve a revisar
+    # y, si coincide con una huella, se pone en cuarentena.
+    if ($script:LastScanned) { $script:LastScanned.Clear() }
+    $script:PolicyRescanNeeded = $true
+  }
+}
+
+# Llamada en cada vuelta del bucle principal: vence el permiso sin depender de la red.
+function Invoke-FerrispectorBypassExpiry {
+  if ($script:Bypass -and $script:BypassClock.Elapsed.TotalSeconds -ge $script:Bypass.DeadlineSeconds) {
+    Stop-FerrispectorBypass -Reason 'expired'
+  }
+}
+
+function Update-FerrispectorBypass {
+  param($Granted)
+  Invoke-FerrispectorBypassExpiry
+  if ($null -eq $Granted) {
+    if ($script:Bypass) { Stop-FerrispectorBypass -Reason 'revoked' }
+    return
+  }
+  $remaining = 0
+  $controls = @($Granted.controls)
+  if (-not ($Granted.id -is [string]) -or $Granted.id -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -or
+      -not [int]::TryParse([string]$Granted.remainingSeconds, [ref]$remaining) -or $remaining -lt 1 -or $remaining -gt 28800 -or
+      $controls.Count -lt 1 -or $controls.Count -gt 2 -or @($controls | Where-Object { $_ -notin @('usb', 'quarantine') }).Count -gt 0) {
+    # Un permiso con formato desconocido nunca relaja controles.
+    if ($script:Bypass) { Stop-FerrispectorBypass -Reason 'revoked' }
+    Write-FerrispectorDiagnostic -Code 'DLP_BYPASS_INVALID'
+    return
+  }
+  $deadline = $script:BypassClock.Elapsed.TotalSeconds + $remaining
+  if ($script:Bypass -and $script:Bypass.Id -eq $Granted.id) {
+    # El mismo permiso nunca se alarga: se conserva el plazo más corto.
+    if ($deadline -lt $script:Bypass.DeadlineSeconds) { $script:Bypass.DeadlineSeconds = $deadline }
+    return
+  }
+  if ($script:Bypass) { Stop-FerrispectorBypass -Reason 'replaced' }
+  $set = @{}
+  foreach ($control in $controls) { $set[[string]$control] = $true }
+  $script:Bypass = @{ Id = [string]$Granted.id; Controls = $set; DeadlineSeconds = $deadline; GrantedSeconds = $remaining }
+  Write-FerrispectorBypassEvent -Type 'bypass_started' -Bypass $script:Bypass
 }
 
 function Set-FerrispectorPolicyState {
@@ -481,6 +583,8 @@ function Set-FerrispectorPolicyState {
 }
 
 function Sync-FerrispectorPolicy {
+  # Antes de cualquier llamada de red: sin conexión el permiso vence igual.
+  Invoke-FerrispectorBypassExpiry
   if (-not $script:ControlPlaneUrl -or -not $script:AgentToken) { return }
   $script:LastPolicyAttemptAt = [DateTime]::UtcNow
   try {
@@ -502,8 +606,12 @@ function Sync-FerrispectorPolicy {
     Set-FerrispectorPolicyState -EnabledRuleIds $policy.enabledRuleIds -Fingerprints $policy.fingerprintsSha256 `
       -QuarantineExactFingerprints $policy.quarantineExactFingerprints -UsbControl $policy.usbControl `
       -Revision $revision -Version $policy.policyVersion
+    # Permiso temporal de este equipo (una API anterior no envía el campo: sin permiso).
+    $grantedBypass = $null
+    if ($policy.PSObject.Properties.Name -contains 'bypass') { $grantedBypass = $policy.bypass }
+    Update-FerrispectorBypass -Granted $grantedBypass
     try {
-      $script:UsbControlStatus = Set-RabbitDlpUsbPolicy -Policy $script:UsbControlPolicy -DataRoot $script:DataRoot
+      $script:UsbControlStatus = Set-RabbitDlpUsbPolicy -Policy (Get-FerrispectorEffectiveUsbPolicy) -DataRoot $script:DataRoot
     }
     catch {
       $failCode = if ((Get-RabbitDlpUsbEngine -Policy $script:UsbControlPolicy) -eq 'windows-local') { 'LOCAL_APPLY_FAILED' } else { 'DEFENDER_APPLY_FAILED' }
@@ -542,6 +650,9 @@ function Sync-FerrispectorPolicy {
     # Optional, backward compatible: an API that does not know it ignores it, and an invalid
     # summary is dropped by the API without blocking the policy acknowledgement.
     if ($script:LastScanSummary) { $ackBody['scanSummary'] = $script:LastScanSummary }
+    if ($script:Bypass -and $script:BypassClock.Elapsed.TotalSeconds -lt $script:Bypass.DeadlineSeconds) {
+      $ackBody['bypass'] = @{ id = $script:Bypass.Id; status = 'active' }
+    }
     $ackBody = $ackBody | ConvertTo-Json -Compress -Depth 6
     Invoke-RestMethod -Method Post -Uri $ackUri -Headers $headers -ContentType 'application/json' -Body $ackBody -TimeoutSec 20 | Out-Null
     $script:LastPolicySyncAt = [DateTime]::UtcNow
@@ -758,6 +869,7 @@ function Connect-FerrispectorWatchers {
 
 function Get-FerrispectorUsbPolicyLabel {
   $policy = $script:UsbControlPolicy
+  if ($policy -and $policy.enabled -and (Test-FerrispectorBypass -Control 'usb')) { return 'bypass' }
   if (-not $policy -or -not $policy.enabled) { return 'allowed' }
   if ((Get-RabbitDlpUsbEngine -Policy $policy) -eq 'windows-local') {
     if ([string]$policy.access -eq 'block') { return 'block' }
@@ -824,6 +936,7 @@ try {
   $script:PolicyRescanNeeded = $false
   while ($true) {
     $path = $null
+    Invoke-FerrispectorBypassExpiry
     if (-not $script:Pending.TryTake([ref]$path, 1000)) {
       if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 30) { Sync-FerrispectorPolicy }
       if ($script:AttachedRoots.Count -lt $script:WatchRoots.Count -and
