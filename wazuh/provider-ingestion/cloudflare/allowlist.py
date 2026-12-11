@@ -29,6 +29,14 @@ docs/detection-engineering/07-ajuste-falsos-positivos.md):
 - ``allowlist_first``: ``true`` la primera vez que se ve la misma combinación (veredicto, cliente, IP,
   tipo) en la ventana de deduplicación (``B89_CF_ALLOWLIST_DEDUP_SECONDS``, 3600 s por defecto); las
   repeticiones quedan indexadas con nivel bajo en vez de abrir una alerta crítica por petición.
+
+Revisión 3 (2026-12-11, falso positivo con el backend propio):
+
+- Una IP registrada como infraestructura B89 (``internal``) o de un proveedor (``provider``) es de
+  confianza aunque la ruta lleve el identificador de un cliente: es el backend o integrador que llama
+  en nombre de los clientes. Antes daba ``outside`` (alerta crítica 101547) una vez por hora y cliente.
+  El cliente nombrado queda en ``allowlist_claimed_client``, sin alerta. Una IP de *otro cliente* que
+  usa el identificador de un cliente sigue siendo ``outside``.
 """
 
 from __future__ import annotations
@@ -58,6 +66,8 @@ BLOCKING_ACTIONS = frozenset({
     "challengefailed", "challenge_failed", "connectionclose", "connection_close", "drop", "ban",
 })
 DEFAULT_DEDUP_SECONDS = 3600
+# Entradas cuyas IPs llaman legítimamente en nombre de cualquier cliente (backend propio, integradores).
+TRUSTED_KINDS = frozenset({"internal", "provider"})
 MAX_DEDUP_KEYS = 50_000
 
 _cache: dict = {"path": None, "mtime": None, "value": None}
@@ -153,6 +163,8 @@ def parse(document: object) -> Allowlist | None:
         entries.append({
             "id": str(raw.get("id", "")),
             "name": raw["name"][:120],
+            # Un feed anterior sin tipo se trata como cliente: conserva el comportamiento previo.
+            "kind": str(raw.get("kind", "client")),
             "status": str(raw.get("status", "")),
             "ips": [str(ip) for ip in raw.get("ips", []) if isinstance(ip, str)][:50],
             "markers": [str(m).lower() for m in raw.get("markers", []) if isinstance(m, str) and len(m) >= 3][:10],
@@ -202,7 +214,13 @@ def classify(http: dict, allowlist: Allowlist | None, watched_hosts: tuple = DEF
     marked = allowlist.by_marker(target)
     claimed_with_ip = [entry for entry in marked if entry["status"] == "with_ip" and entry["ips"]]
     foreign = [entry for entry in claimed_with_ip if entry not in owners]
-    if foreign:
+    trusted = [entry for entry in owners if entry.get("kind") in TRUSTED_KINDS]
+    claimed = ""
+    if trusted:
+        # Backend propio o integrador: permitido aunque nombre a otro cliente (queda registrado).
+        verdict, client = "allowed", trusted[0]["name"]
+        claimed = foreign[0]["name"] if foreign else ""
+    elif foreign:
         verdict, client = "outside", foreign[0]["name"]
     elif owners:
         verdict, client = "allowed", owners[0]["name"]
@@ -220,6 +238,8 @@ def classify(http: dict, allowlist: Allowlist | None, watched_hosts: tuple = DEF
     }
     if client:
         fields["allowlist_client"] = client
+    if claimed:
+        fields["allowlist_claimed_client"] = claimed
     if verdict in ("outside", "unknown"):
         # Una alerta por (veredicto, cliente, IP, tipo) y ventana; sin deduplicador, siempre primera.
         passed = result in ("accepted", "error", "unknown")
