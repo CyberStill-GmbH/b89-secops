@@ -1415,6 +1415,19 @@ export class DlpPolicyController {
     const row = store.effectivePolicy
       ? await store.effectivePolicy(endpoint.tenantId, endpoint.id)
       : await store.policy(endpoint.tenantId);
+    // Consulta corta (agentes ≥ 1.3.1, cada 5 s): si ya aplicó la revisión vigente, no se reenvía
+    // el catálogo de huellas. La consulta completa (cada 30 s) trae además el permiso temporal y
+    // la oferta de actualización, así que esos datos nunca quedan atrás más de 30 s.
+    const known = request.headers['x-rabbitdlp-policy-revision'];
+    const revision = row?.revision ?? 0;
+    if (
+      typeof known === 'string' &&
+      known === String(revision) &&
+      endpoint.appliedRevision === revision &&
+      endpoint.policyVersion
+    ) {
+      return { correlationId, revision, unchanged: true };
+    }
     const policy = currentPolicy(row, correlationId);
     const now = this.runtime.now();
     // Autoactualización: un catálogo ilegible nunca debe impedir que el agente reciba su política.

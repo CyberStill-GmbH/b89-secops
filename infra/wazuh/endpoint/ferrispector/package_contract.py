@@ -26,7 +26,7 @@ from typing import Any, Mapping
 
 MANIFEST_SCHEMA = "b89.rabbitdlp.package-manifest/1"
 PRODUCT = "RabbitDLP"
-PRODUCT_VERSION = "1.3.0"
+PRODUCT_VERSION = "1.3.1"
 ENGINE = "YARA-X CLI"
 ENGINE_VERSION = "1.24.0"
 INSTALL_MODE = (

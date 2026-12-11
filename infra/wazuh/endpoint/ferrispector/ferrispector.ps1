@@ -738,7 +738,7 @@ function Set-FerrispectorPolicyState {
     'B89_CRED_GOOGLE_API_KEY', 'B89_CRED_AZURE_STORAGE_KEY', 'B89_CRED_OPENAI_API_KEY',
     'B89_CRED_AWS_ACCESS_KEY_PAIR', 'B89_SECRET_DATABASE_CONNECTION',
     'B89_SECRET_CREDENTIAL_ASSIGNMENT', 'B89_PII_PERU_DNI_CONTEXTUAL',
-    'B89_PII_PERU_RUC_CONTEXTUAL'
+    'B89_PII_PERU_RUC_CONTEXTUAL', 'B89_PII_EIGHT_DIGITS'
   )
   if ($EnabledRuleIds.Count -gt $knownRules.Count -or @($EnabledRuleIds | Where-Object { $_ -notin $knownRules }).Count -gt 0) {
     throw 'The DLP policy contains an unsupported rule ID.'
@@ -769,8 +769,11 @@ function Sync-FerrispectorPolicy {
     $headers = @{ Authorization = "Bearer $script:AgentToken" }
     if ($script:AgentVersion) { $headers['X-RabbitDLP-Agent-Version'] = $script:AgentVersion }
     if ($script:AgentPlatform) { $headers['X-RabbitDLP-Platform'] = $script:AgentPlatform }
+    $conditional = $script:RemotePolicyReady -and ([DateTime]::UtcNow - $script:LastPolicySyncAt).TotalSeconds -lt 30
+    if ($conditional) { $headers['X-RabbitDLP-Policy-Revision'] = [string]$script:PolicyRevision }
     $policyUri = $script:ControlPlaneUrl.TrimEnd('/') + '/api/dlp/agent/policy'
     $policy = Invoke-RestMethod -Method Get -Uri $policyUri -Headers $headers -TimeoutSec 20
+    if ($conditional -and $policy.unchanged -eq $true -and $policy.revision -eq $script:PolicyRevision) { return }
     if ($policy.policy) { $policy = $policy.policy }
     $revision = 0
     if (-not [int]::TryParse([string]$policy.revision, [ref]$revision) -or $revision -lt 0 -or
@@ -781,7 +784,9 @@ function Sync-FerrispectorPolicy {
       throw 'DLP policy response has an unsupported format.'
     }
     $policyChanged = $revision -ne $script:PolicyRevision
-    Set-FerrispectorPolicyState -EnabledRuleIds $policy.enabledRuleIds -Fingerprints $policy.fingerprintsSha256 `
+    $extended = @($policy.extendedEnabledRuleIds | Where-Object { $null -ne $_ })
+    if (@($extended | Where-Object { $_ -ne 'B89_PII_EIGHT_DIGITS' }).Count) { throw 'Unsupported extended policy rule.' }
+    Set-FerrispectorPolicyState -EnabledRuleIds (@($policy.enabledRuleIds) + $extended) -Fingerprints $policy.fingerprintsSha256 `
       -QuarantineExactFingerprints $policy.quarantineExactFingerprints -UsbControl $policy.usbControl `
       -Revision $revision -Version $policy.policyVersion
     # Permiso temporal de este equipo (una API anterior no envía el campo: sin permiso).
@@ -827,6 +832,7 @@ function Sync-FerrispectorPolicy {
     }
     # Optional, backward compatible: an API that does not know it ignores it, and an invalid
     # summary is dropped by the API without blocking the policy acknowledgement.
+    if ($extended.Count) { $ackBody['extendedAppliedRuleIds'] = $extended }
     if ($script:LastScanSummary) { $ackBody['scanSummary'] = $script:LastScanSummary }
     if ($script:Bypass -and $script:BypassClock.Elapsed.TotalSeconds -lt $script:Bypass.DeadlineSeconds) {
       $ackBody['bypass'] = @{ id = $script:Bypass.Id; status = 'active' }
@@ -869,7 +875,7 @@ function Invoke-FerrispectorReconciliation {
     Get-ChildItem -LiteralPath $root -File -Force -Recurse -ErrorAction SilentlyContinue -ErrorVariable listErrors | ForEach-Object {
       # Reconciliation is synchronous. Keep the control-plane heartbeat alive between files so
       # a large initial scan does not make a healthy Windows endpoint look disconnected.
-      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 25) {
+      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
         Sync-FerrispectorPolicy
       }
       if (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Add-FerrispectorScanOutcome $scan 'reparse_point'; return }
@@ -880,7 +886,7 @@ function Invoke-FerrispectorReconciliation {
         Invoke-FerrispectorScan -Path $path
         Add-FerrispectorScanOutcome $scan $script:LastScanOutcome
         $script:LastScanned[$path] = $signature
-        if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 25) {
+        if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
           Sync-FerrispectorPolicy
         }
       }
@@ -928,6 +934,7 @@ $script:RulesHash = (Get-FileHash -LiteralPath $script:RulesPath -Algorithm SHA2
 $script:ControlPlaneUrl = [string]$config.control_plane_url
 $script:AgentToken = [string]$config.agent_credential
 $script:LastPolicySyncAt = [DateTime]::MinValue
+$script:PolicyPollSeconds = 5
 $script:LastPolicyAttemptAt = [DateTime]::MinValue
 $script:RemotePolicyReady = -not [bool]$script:ControlPlaneUrl
 $script:QuarantineExactFingerprints = $false
@@ -1123,7 +1130,7 @@ try {
     $path = $null
     Invoke-FerrispectorBypassExpiry
     if (-not $script:Pending.TryTake([ref]$path, 1000)) {
-      if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 30) { Sync-FerrispectorPolicy }
+      if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) { Sync-FerrispectorPolicy }
       if ($script:AttachedRoots.Count -lt $script:WatchRoots.Count -and
           ([DateTime]::UtcNow - $lastWatcherAttempt).TotalSeconds -ge 60) {
         Connect-FerrispectorWatchers
@@ -1155,10 +1162,11 @@ try {
       $lastReconciliation = [DateTime]::UtcNow
       continue
     }
-    if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 30) { Sync-FerrispectorPolicy }
+    if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) { Sync-FerrispectorPolicy }
     Start-Sleep -Milliseconds 800
     $nextPath = ''
     while ($script:Pending.TryTake([ref]$nextPath, 50)) {
+      if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) { Sync-FerrispectorPolicy }
       if ($nextPath.StartsWith($script:UsbSentinel)) {
         try { Write-FerrispectorUsbEvent -DriveName $nextPath.Substring($script:UsbSentinel.Length) } catch { }
       }
@@ -1172,7 +1180,7 @@ try {
       if ($script:LastScanned[$path] -eq $signature) { continue }
       Invoke-FerrispectorScan -Path $path
       $script:LastScanned[$path] = $signature
-      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge 25) {
+      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
         Sync-FerrispectorPolicy
       }
     } catch {

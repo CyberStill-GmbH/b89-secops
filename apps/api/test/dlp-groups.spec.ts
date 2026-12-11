@@ -391,4 +391,31 @@ describe('políticas DLP por grupo', () => {
       'Roto',
     );
   });
+
+  it('consulta corta: «sin cambios» solo con la revisión vigente ya aplicada; publicar la invalida', async () => {
+    const h = await fleet();
+    const short = (credential: string, revision: number) =>
+      h.controller.getAgentPolicy({
+        ...agent(credential),
+        headers: { ...agent(credential).headers, 'x-rabbitdlp-policy-revision': String(revision) },
+      }) as Promise<Record<string, unknown>>;
+    const applied = await h.controller.getAgentPolicy(agent(h.fin1.credential));
+    expect(await short(h.fin1.credential, applied.revision)).toEqual({
+      correlationId: expect.any(String),
+      revision: applied.revision,
+      unchanged: true,
+    });
+    // Una revisión distinta de la vigente recibe la política completa.
+    expect((await short(h.fin1.credential, applied.revision - 1)).unchanged).toBeUndefined();
+
+    const published = await publish(h, h.finanzas.id, { ...POLICY, usbControl: READ_ONLY_USB });
+    const full = await short(h.fin1.credential, applied.revision);
+    expect(full.unchanged).toBeUndefined();
+    expect(full.revision).toBe(published.revision);
+    expect(full.usbControl).toMatchObject({ enabled: true, access: 'read-only' });
+    // Hasta el acuse, la revisión nueva tampoco es «sin cambios».
+    expect((await short(h.fin1.credential, published.revision)).unchanged).toBeUndefined();
+    await sync(h, h.fin1.credential);
+    expect((await short(h.fin1.credential, published.revision)).unchanged).toBe(true);
+  });
 });

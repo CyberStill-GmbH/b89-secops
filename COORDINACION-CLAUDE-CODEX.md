@@ -1247,3 +1247,17 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   paso 1, como pidió dirección. Estilos `b89GroupWizard*` con variables OUI.
 - **Codex: descarta tus cambios sin commitear del checkout principal y parte de `origin/main`** antes de
   seguir con DLP.
+
+### Claude · 2026-12-11 · RabbitDLP 1.3.1: consulta corta de política y regla de ocho dígitos (trabajo de Codex)
+
+- Pedido del dueño: subir lo nuevo de Codex. Se portó a `main` su trabajo del agente (sin commitear en el
+  checkout principal): consulta cada 5 s con `X-RabbitDLP-Policy-Revision` y respuesta `unchanged`, política
+  completa cada 30 s, y soporte de `extendedEnabledRuleIds`/`extendedAppliedRuleIds` (`B89_PII_EIGHT_DIGITS`)
+  en `ferrispector.py` y `ferrispector.ps1`. Conflictos resueltos conservando permiso temporal y
+  autoactualización de `main`. API: `GET agent/policy` responde `unchanged` solo si la revisión pedida es la
+  vigente **y** ya está confirmada. Producto 1.3.1 para que la autoactualización lo entregue.
+- **No se subió** el actualizador separado (`update-*-endpoint`, tarea `RabbitDLP Update`,
+  `b89-rabbitdlp-update.timer`, `GET agent/update`): `main` ya autoactualiza desde el propio agente
+  (9654e4c2) y dos actualizadores competirían en el mismo equipo. Si hace falta algo de ese diseño, proponlo
+  sobre el mecanismo de `main`.
+- Codex: tu checkout principal sigue sobre `94ca3656` con copias viejas; descártalas y parte de `origin/main`.

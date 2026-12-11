@@ -26,6 +26,8 @@ DEFAULT_RULES = {
     "B89_CRED_PRIVATE_KEY_PEM", "B89_CRED_GITHUB_TOKEN", "B89_CRED_SLACK_TOKEN",
     "B89_CRED_GOOGLE_API_KEY", "B89_CRED_AZURE_STORAGE_KEY", "B89_CRED_OPENAI_API_KEY",
 }
+POLICY_POLL_SECONDS = 5
+EXTENDED_RULE = "B89_PII_EIGHT_DIGITS"
 ALLOWED_RULES = DEFAULT_RULES | {
     "B89_CRED_AWS_ACCESS_KEY_PAIR", "B89_SECRET_DATABASE_CONNECTION",
     "B89_SECRET_CREDENTIAL_ASSIGNMENT", "B89_PII_PERU_DNI_CONTEXTUAL",
@@ -327,12 +329,14 @@ def agent_identity():
     return _AGENT_IDENTITY
 
 
-def request_json(url, method="GET", token=None, body=None):
+def request_json(url, method="GET", token=None, body=None, known_revision=None):
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
     # The console load balancer rejects requests without a product User-Agent (seen on Windows as
     # 403 DLP_CREDENTIAL_REJECTED); the urllib default looks like an anonymous script.
     headers = {"Accept": "application/json",
                "User-Agent": "RabbitDLP-Agent/1.2 (%s; agent)" % ("macOS" if sys.platform == "darwin" else "Linux")}
+    if known_revision is not None:
+        headers["X-RabbitDLP-Policy-Revision"] = str(known_revision)
     if data is not None:
         headers["Content-Type"] = "application/json"
     if token:
@@ -718,7 +722,7 @@ def report_update(config, state):
         emit(config, dict(base, event_type="update_failed", error_code="UPDATE_INSTALL_FAILED"))
 
 
-def sync_policy(config, state):
+def sync_policy(config, state, known_revision=None):
     # Antes de cualquier llamada de red: sin conexión el permiso vence igual.
     expire_bypass(config, state)
     url = config.get("control_plane_url")
@@ -726,7 +730,9 @@ def sync_policy(config, state):
     if not url or not token:
         return state
     try:
-        policy = request_json(url.rstrip("/") + "/api/dlp/agent/policy", token=token)
+        policy = request_json(url.rstrip("/") + "/api/dlp/agent/policy", token=token, known_revision=known_revision)
+        if known_revision is not None and policy.get("unchanged") is True and policy.get("revision") == known_revision:
+            return state
         if isinstance(policy.get("policy"), dict):
             policy = policy["policy"]
         revision = policy.get("revision")
@@ -743,9 +749,13 @@ def sync_policy(config, state):
                 or len(enabled) > len(ALLOWED_RULES) or any(rule not in ALLOWED_RULES for rule in enabled)
                 or len(fingerprints) > 100000 or any(not isinstance(item, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", item) for item in fingerprints)):
             raise ValueError("policy invalid")
-        enabled = sorted(set(enabled))
+        extended = policy.get("extendedEnabledRuleIds", [])
+        if not isinstance(extended, list) or any(rule != EXTENDED_RULE for rule in extended):
+            raise ValueError("unsupported extended rule")
+        enabled = sorted(set(enabled + extended))
         fingerprints = sorted(set(item.lower() for item in fingerprints))
-        changed = revision != state.get("revision") or version != state.get("policy_version")
+        changed = (revision != state.get("revision") or version != state.get("policy_version")
+                   or enabled != state.get("enabled_rule_ids"))
         fingerprint_file = Path(config["fingerprints_path"])
         temp_path = str(fingerprint_file) + ".catalog"
         with open(temp_path, "w", encoding="ascii") as stream:
@@ -808,6 +818,8 @@ def ack_body(state, revision, version):
     body = {"revision": revision, "policyVersion": version,
             "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"}}
     # Optional and backward compatible: older APIs ignore it, invalid summaries never block the ack.
+    if EXTENDED_RULE in state.get("enabled_rule_ids", []):
+        body["extendedAppliedRuleIds"] = [EXTENDED_RULE]
     if isinstance(state.get("last_scan_summary"), dict):
         body["scanSummary"] = state["last_scan_summary"]
     if BYPASS["id"] and time.monotonic() < BYPASS["deadline"]:
@@ -937,14 +949,20 @@ def run(config_path):
         state["remote_policy_ready"] = True
     os.umask(0o077)
     report_update(config, state)
-    last_sync = [0.0]
+    last_sync = [float("-inf")]
+    last_full = [float("-inf")]
 
     def tick():
         # Refresh policy as work allows. A separate heartbeat thread keeps liveness fresh while
         # a large file keeps this scanner loop busy.
         expire_bypass(config, state)
-        if config.get("control_plane_url") and time.monotonic() - last_sync[0] >= 30:
-            sync_policy(config, state)
+        # Cada 5 s una consulta corta (solo la revisión); cada 30 s la política completa, que
+        # también trae el permiso temporal y la oferta de actualización.
+        if config.get("control_plane_url") and time.monotonic() - last_sync[0] >= POLICY_POLL_SECONDS:
+            full = time.monotonic() - last_full[0] >= 30
+            sync_policy(config, state, None if full else state.get("revision"))
+            if full:
+                last_full[0] = time.monotonic()
             last_sync[0] = time.monotonic()
 
     heartbeat_stop = threading.Event()
@@ -973,7 +991,13 @@ def run(config_path):
                 diagnostic(config, "STATE_WRITE_FAILED", error)
             # The next cycle is a full rescan if the policy changed while this one ran.
             trigger = "policy-change" if state.get("revision") != revision else "periodic"
-            time.sleep(30)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                time.sleep(min(POLICY_POLL_SECONDS, max(0, deadline - time.monotonic())))
+                tick()
+                if state.get("revision") != revision:
+                    trigger = "policy-change"
+                    break
     except KeyboardInterrupt:
         pass
     finally:
