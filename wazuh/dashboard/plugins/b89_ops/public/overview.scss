@@ -1796,6 +1796,31 @@ a.b89Kpi__chip {
   font-weight: $ouiFontWeightMedium;
 }
 
+// Página del grupo: acciones sobre sus equipos y agregar desde otros grupos.
+.b89Dlp__groupScopeActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $ouiSizeS;
+  margin-top: $ouiSizeM;
+}
+
+.b89Dlp__groupAdd {
+  display: grid;
+  gap: $ouiSizeS;
+  margin-top: $ouiSizeM;
+  padding-top: $ouiSizeM;
+  border-top: 1px solid $ouiBorderColor;
+
+  > .euiButton {
+    justify-self: start;
+  }
+}
+
+.b89Dlp__pickerList {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
 // Crear un grupo: nombre, origen de la política y todos sus controles.
 .b89Dlp__groupCreate {
   display: grid;

@@ -61,7 +61,12 @@ import {
   saveDlpGroupDraft,
   saveDlpPolicy,
 } from '../api/dlp';
-import { GroupPublishModal, GroupScopeHeader, GroupsSection } from './dlp_groups';
+import {
+  GroupMembersPanel,
+  GroupPublishModal,
+  GroupScopeHeader,
+  GroupsSection,
+} from './dlp_groups';
 import { B89Page, useConsole } from './console_context';
 import type { FleetSummary, InstallInput, InstallOs, PolicyDiff, UsbMode, WizardState } from './dlp_model';
 import {
@@ -1753,7 +1758,8 @@ function DlpWorkspace({
     }
   }, [api]);
   useEffect(() => {
-    if (canRead && !group && (section === 'Grupos' || section === 'Instalación')) void loadGroups();
+    // Dentro de un grupo también: «Agregar equipos» muestra el grupo actual de cada uno.
+    if (canRead && (group || section === 'Grupos' || section === 'Instalación')) void loadGroups();
   }, [section, canRead, group, loadGroups]);
 
   /** Tras crear, renombrar, archivar o mover: lista y equipos frescos (también si falló por 409). */
@@ -2187,7 +2193,7 @@ function DlpWorkspace({
               ? 'Instalar y conectar'
               : section === 'Política'
                 ? group
-                  ? `Política de ${group.name}`
+                  ? `Grupo ${group.name}`
                   : 'Política base'
                 : section}
           </h2>
@@ -2197,7 +2203,7 @@ function DlpWorkspace({
             Grupos: 'Organiza los equipos en grupos y publica una política distinta en cada uno.',
             Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
             Política: group
-              ? 'Lo que publiques aquí llega solo a los equipos de este grupo.'
+              ? 'Sus equipos y los controles que reciben. Agrega o quita equipos, activa o desactiva cada control y publica: solo cambia este grupo.'
               : 'Llega a los equipos sin grupo y a los grupos que la heredan. Revisa reglas, huellas y control USB antes de distribuir.',
             Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
           }[section]}</p>
@@ -2240,6 +2246,17 @@ function DlpWorkspace({
             }}
           />
         )}
+        {groupPolicy && endpoints && (
+          <GroupMembersPanel
+            group={groupPolicy.group}
+            groups={groups ?? []}
+            endpoints={endpoints}
+            canConfigure={canConfigure}
+            onMove={(destination, selected) =>
+              groupAction(() => moveDlpEndpoints(api, destination, selected))
+            }
+          />
+        )}
         {section === 'Grupos' && !group && (
           <GroupsSection
             groups={groups}
@@ -2248,8 +2265,11 @@ function DlpWorkspace({
             canConfigure={canConfigure}
             base={policy ? policyMapOf(policy) : groupsBase}
             onOpen={(target) => onScope(target, 'Política')}
-            onCreate={(name, document) =>
-              groupAction(async () => void (await createDlpGroup(api, name, document)))
+            onCreate={(name, document, members) =>
+              groupAction(async () => {
+                const created = await createDlpGroup(api, name, document);
+                if (members.length > 0) await moveDlpEndpoints(api, created.id, members);
+              })
             }
             onLoadTemplate={async (sourceId) => {
               // Fuera de un grupo, `policy` es la base ya cargada.

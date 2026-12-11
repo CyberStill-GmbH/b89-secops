@@ -105,8 +105,15 @@ export interface GroupsSectionProps {
   readonly base: DlpPolicyMap | null;
   /** Abre la política de un grupo; `null` abre la política base. */
   readonly onOpen: (group: DlpGroup | null) => void;
-  /** `policy` = política propia inicial; `null` = el grupo nace heredando la base. */
-  readonly onCreate: (name: string, policy: DlpPolicyDocument | null) => Promise<void>;
+  /**
+   * `policy` = política propia inicial (`null` = nace heredando la base); `members` = equipos que
+   * pasan al grupo nuevo al crearlo.
+   */
+  readonly onCreate: (
+    name: string,
+    policy: DlpPolicyDocument | null,
+    members: readonly DlpEndpoint[],
+  ) => Promise<void>;
   /** Documento completo de la base (`null`) o de un grupo, para partir de él al crear. */
   readonly onLoadTemplate: (groupId: string | null) => Promise<DlpPolicyDocument>;
   readonly onRename: (group: DlpGroup, name: string) => Promise<void>;
@@ -228,6 +235,7 @@ export function GroupsSection(props: GroupsSectionProps) {
         {canConfigure && (
           <GroupCreateForm
             groups={groups}
+            endpoints={endpoints}
             atLimit={atLimit}
             maximum={maximum}
             onCreate={props.onCreate}
@@ -486,12 +494,14 @@ export function documentFromChoice(
 
 function GroupCreateForm({
   groups,
+  endpoints,
   atLimit,
   maximum,
   onCreate,
   onLoadTemplate,
 }: {
   readonly groups: readonly DlpGroup[];
+  readonly endpoints: readonly DlpEndpoint[];
   readonly atLimit: boolean;
   readonly maximum: number;
   readonly onCreate: GroupsSectionProps['onCreate'];
@@ -503,6 +513,7 @@ function GroupCreateForm({
   const [template, setTemplate] = useState<DlpPolicyDocument | null>(null);
   const [choice, setChoice] = useState<PolicyChoice | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [memberIds, setMemberIds] = useState<ReadonlySet<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const create = useAction();
@@ -531,6 +542,8 @@ function GroupCreateForm({
   };
 
   const trimmed = name.trim();
+  const fleet = activeFleet(endpoints, groups);
+  const members = fleet.filter((endpoint) => memberIds.has(endpoint.id));
   const sources = groups.filter((group) => !group.inherited);
   const sourceName = source ? groupNameOf(groups, source) : 'la política base';
   const document = own && template && choice ? documentFromChoice(template, choice) : null;
@@ -540,6 +553,10 @@ function GroupCreateForm({
 
   const submit = () => {
     if (!trimmed || atLimit || !ready) return;
+    if (members.length > GROUP_MOVE_MAX) {
+      setProblem(`Elige como máximo ${GROUP_MOVE_MAX} equipos; agrega el resto después.`);
+      return;
+    }
     if (
       document &&
       document.enabledRuleIds.length === 0 &&
@@ -551,9 +568,10 @@ function GroupCreateForm({
     }
     setProblem(null);
     void create.run(
-      () => onCreate(trimmed, document),
+      () => onCreate(trimmed, document, members),
       () => {
         setName('');
+        setMemberIds(new Set());
         setOwn(false);
         setTemplate(null);
         setChoice(null);
@@ -638,9 +656,31 @@ function GroupCreateForm({
         </div>
       )}
 
-      {document && (
+      <fieldset className="b89Dlp__groupPolicyChoice" disabled={atLimit}>
+        <legend>Equipos del grupo (opcional) · {members.length} elegidos</legend>
+        <p className="b89Dlp__hint">
+          Pasan a este grupo al crearlo, desde «Sin asignar» u otro grupo. También puedes agregarlos
+          después.
+        </p>
+        <EndpointPicker
+          idPrefix="b89-dlp-create-member"
+          candidates={fleet}
+          groups={groups}
+          selected={memberIds}
+          onToggle={(id) => setMemberIds((previous) => toggled(previous, id))}
+        />
+      </fieldset>
+
+      {(document || members.length > 0) && (
         <p className="b89Dlp__groupRollout" aria-live="polite">
-          Incluirá: {policyIncludesSentence(policyMapOf(document))}
+          {document
+            ? `Incluirá: ${policyIncludesSentence(policyMapOf(document))}`
+            : 'Heredará la política base'}
+          {members.length > 0 &&
+            ` · ${members.length} ${members.length === 1 ? 'equipo' : 'equipos'}: ${members
+              .slice(0, 5)
+              .map((endpoint) => endpoint.hostname)
+              .join(', ')}${members.length > 5 ? '…' : ''}`}
         </p>
       )}
       <EuiButton
@@ -915,6 +955,276 @@ function MovePanel({
   );
 }
 
+// ======================================================================== equipos de un grupo
+
+/** Equipos activos de toda la flota (sin revocados), ordenados por nombre. */
+function activeFleet(
+  endpoints: readonly DlpEndpoint[],
+  groups: readonly DlpGroup[],
+): DlpEndpoint[] {
+  return groupMembers(endpoints, null)
+    .concat(groups.flatMap((group) => groupMembers(endpoints, group.id)))
+    .sort((a, b) => a.hostname.localeCompare(b.hostname));
+}
+
+/** Lista de equipos con buscador y casillas: agregar a un grupo o elegirlos al crearlo. */
+export function EndpointPicker({
+  idPrefix,
+  candidates,
+  groups,
+  selected,
+  onToggle,
+}: {
+  readonly idPrefix: string;
+  readonly candidates: readonly DlpEndpoint[];
+  readonly groups: readonly DlpGroup[];
+  readonly selected: ReadonlySet<string>;
+  readonly onToggle: (id: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLowerCase();
+  const visible = candidates.filter(
+    (endpoint) => !needle || endpoint.hostname.toLowerCase().includes(needle),
+  );
+  if (candidates.length === 0) {
+    return <p className="b89Dlp__hint">No hay otros equipos conectados para agregar.</p>;
+  }
+  return (
+    <div className="b89Dlp__picker">
+      <EuiFieldText
+        compressed
+        placeholder="Buscar equipo"
+        aria-label="Buscar equipo"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <div className="b89TableScroll b89Dlp__pickerList">
+        <table className="b89Dlp__table">
+          <thead>
+            <tr>
+              <th scope="col">
+                <span className="b89VisuallyHidden">Seleccionar</span>
+              </th>
+              <th scope="col">Equipo</th>
+              <th scope="col">Grupo actual</th>
+              <th scope="col">Estado</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((endpoint) => (
+              <tr key={endpoint.id}>
+                <td>
+                  <EuiCheckbox
+                    id={`${idPrefix}-${endpoint.id}`}
+                    checked={selected.has(endpoint.id)}
+                    onChange={() => onToggle(endpoint.id)}
+                    aria-label={`Seleccionar ${endpoint.hostname}`}
+                  />
+                </td>
+                <td>{endpoint.hostname}</td>
+                <td>{groupNameOf(groups, endpoint.groupId)}</td>
+                <td>{memberState(endpoint)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function toggled(previous: ReadonlySet<string>, id: string): Set<string> {
+  const next = new Set(previous);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
+export interface GroupMembersPanelProps {
+  readonly group: { readonly id: string; readonly name: string };
+  readonly groups: readonly DlpGroup[];
+  readonly endpoints: readonly DlpEndpoint[];
+  readonly canConfigure: boolean;
+  readonly onMove: GroupsSectionProps['onMove'];
+}
+
+/**
+ * Equipos del grupo, como los miembros de un grupo de IAM: se ven con su estado, se agregan desde
+ * cualquier otro grupo y se quitan (vuelven a «Sin asignar»). Cada cambio se confirma antes.
+ */
+export function GroupMembersPanel({
+  group,
+  groups,
+  endpoints,
+  canConfigure,
+  onMove,
+}: GroupMembersPanelProps) {
+  const [removeSelection, setRemoveSelection] = useState<ReadonlySet<string>>(new Set());
+  const [addSelection, setAddSelection] = useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const [confirming, setConfirming] = useState<'add' | 'remove' | null>(null);
+  const move = useAction();
+
+  const members = groupMembers(endpoints, group.id).sort((a, b) =>
+    a.hostname.localeCompare(b.hostname),
+  );
+  const others = activeFleet(endpoints, groups).filter((endpoint) => endpoint.groupId !== group.id);
+  const toAdd = others.filter((endpoint) => addSelection.has(endpoint.id));
+  const toRemove = members.filter((endpoint) => removeSelection.has(endpoint.id));
+  const chosen = confirming === 'add' ? toAdd : toRemove;
+  const count = (n: number) => `${n} ${n === 1 ? 'equipo' : 'equipos'}`;
+
+  return (
+    <section className="b89Panel" aria-labelledby="b89-dlp-group-members">
+      <div className="b89Panel__header">
+        <h2 id="b89-dlp-group-members">Equipos del grupo</h2>
+        <span className="b89Panel__meta">{count(members.length)}</span>
+      </div>
+      {members.length === 0 ? (
+        <p className="b89Dlp__groupIntro">
+          Este grupo aún no tiene equipos. Agrégalos aquí o elige el grupo al conectar un equipo
+          nuevo.
+        </p>
+      ) : (
+        <div className="b89TableScroll">
+          <table className="b89Dlp__table">
+            <thead>
+              <tr>
+                {canConfigure && (
+                  <th scope="col">
+                    <span className="b89VisuallyHidden">Seleccionar</span>
+                  </th>
+                )}
+                <th scope="col">Equipo</th>
+                <th scope="col">Política aplicada</th>
+                <th scope="col">Último contacto</th>
+              </tr>
+            </thead>
+            <tbody>
+              {members.map((endpoint) => (
+                <tr key={endpoint.id}>
+                  {canConfigure && (
+                    <td>
+                      <EuiCheckbox
+                        id={`b89-dlp-member-${endpoint.id}`}
+                        checked={removeSelection.has(endpoint.id)}
+                        onChange={() =>
+                          setRemoveSelection((previous) => toggled(previous, endpoint.id))
+                        }
+                        aria-label={`Seleccionar ${endpoint.hostname}`}
+                      />
+                    </td>
+                  )}
+                  <td>{endpoint.hostname}</td>
+                  <td>{memberState(endpoint)}</td>
+                  <td>{endpoint.lastSeenAt ? <Timestamp iso={endpoint.lastSeenAt} /> : 'Nunca'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {canConfigure && (
+        <div className="b89Dlp__groupScopeActions">
+          <EuiButton
+            size="s"
+            iconType={adding ? 'minusInCircle' : 'plusInCircle'}
+            onClick={() => {
+              setAdding((open) => !open);
+              setAddSelection(new Set());
+            }}
+          >
+            {adding ? 'Cerrar' : 'Agregar equipos'}
+          </EuiButton>
+          <EuiButtonEmpty
+            size="s"
+            color="danger"
+            isDisabled={toRemove.length === 0 || toRemove.length > GROUP_MOVE_MAX}
+            onClick={() => {
+              move.reset();
+              setConfirming('remove');
+            }}
+          >
+            {toRemove.length > 0 ? `Quitar ${count(toRemove.length)}` : 'Quitar del grupo'}
+          </EuiButtonEmpty>
+        </div>
+      )}
+
+      {canConfigure && adding && (
+        <div className="b89Dlp__groupAdd">
+          <EndpointPicker
+            idPrefix="b89-dlp-add"
+            candidates={others}
+            groups={groups}
+            selected={addSelection}
+            onToggle={(id) => setAddSelection((previous) => toggled(previous, id))}
+          />
+          {others.length > 0 && (
+            <EuiButton
+              size="s"
+              fill
+              isDisabled={toAdd.length === 0 || toAdd.length > GROUP_MOVE_MAX}
+              onClick={() => {
+                move.reset();
+                setConfirming('add');
+              }}
+            >
+              {toAdd.length > GROUP_MOVE_MAX
+                ? `Máximo ${GROUP_MOVE_MAX} por vez`
+                : `Agregar ${count(toAdd.length)} a ${group.name}`}
+            </EuiButton>
+          )}
+        </div>
+      )}
+
+      {confirming && (
+        <EuiConfirmModal
+          title={
+            confirming === 'add'
+              ? `¿Agregar ${count(chosen.length)} a ${group.name}?`
+              : `¿Quitar ${count(chosen.length)} de ${group.name}?`
+          }
+          cancelButtonText="Cancelar"
+          confirmButtonText={confirming === 'add' ? 'Agregar' : 'Quitar del grupo'}
+          buttonColor={confirming === 'add' ? 'primary' : 'danger'}
+          isLoading={move.busy}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() =>
+            void move.run(
+              () => onMove(confirming === 'add' ? group.id : null, chosen),
+              () => {
+                setConfirming(null);
+                setAddSelection(new Set());
+                setRemoveSelection(new Set());
+                setAdding(false);
+              },
+            )
+          }
+        >
+          <p>
+            {confirming === 'add'
+              ? `Desde ahora reciben la política de ${group.name}.`
+              : `Pasan a ${UNASSIGNED_GROUP_LABEL} y reciben la política base.`}{' '}
+            Los equipos sin conexión la aplicarán al reconectarse.
+          </p>
+          <ul className="b89Dlp__moveList">
+            {chosen.map((endpoint) => (
+              <li key={endpoint.id}>
+                {endpoint.hostname}:{' '}
+                {confirming === 'add'
+                  ? `${groupNameOf(groups, endpoint.groupId)} → ${group.name}`
+                  : `${group.name} → ${UNASSIGNED_GROUP_LABEL}`}
+              </li>
+            ))}
+          </ul>
+          {Boolean(move.error) && <GroupConflictNotice error={move.error} />}
+        </EuiConfirmModal>
+      )}
+    </section>
+  );
+}
+
 // ======================================================================== política de un grupo
 
 export interface GroupScopeHeaderProps {
@@ -960,19 +1270,6 @@ export function GroupScopeHeader(props: GroupScopeHeaderProps) {
           Este grupo recibe la política base. Al publicar aquí pasa a tener una propia y los cambios
           de la base dejan de alcanzarlo.
         </p>
-      )}
-
-      {members.length > 0 && (
-        <details>
-          <summary>Equipos y estado de aplicación</summary>
-          <ul className="b89Dlp__memberList">
-            {members.map((endpoint) => (
-              <li key={endpoint.id}>
-                <span>{endpoint.hostname}</span> · {memberState(endpoint)}
-              </li>
-            ))}
-          </ul>
-        </details>
       )}
 
       {policy.history.length > 0 && (

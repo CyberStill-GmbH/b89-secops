@@ -15,6 +15,7 @@ import {
   choiceOf,
   documentFromChoice,
   GroupPublishModal,
+  GroupMembersPanel,
   GroupScopeHeader,
   GroupsSection,
   PolicyMapTable,
@@ -238,6 +239,9 @@ describe('DLP · lista de grupos', () => {
     expect(html).toContain('Mapa de políticas');
     expect(html).toContain('Heredar la política base');
     expect(html).toContain('Política propia: elegir qué incluye');
+    // Al crear se eligen también sus equipos, de cualquier grupo.
+    expect(html).toContain('Equipos del grupo (opcional)');
+    expect(html).toContain('b89-dlp-create-member-PC-LIBRE');
   });
 
   it('quien solo lee ve los grupos pero no puede crear, mover, renombrar ni archivar', () => {
@@ -247,6 +251,52 @@ describe('DLP · lista de grupos', () => {
     expect(html).not.toContain('Mover equipos de grupo');
     expect(html).not.toContain('Renombrar');
     expect(html).not.toContain('Archivar');
+  });
+});
+
+describe('DLP · equipos de un grupo (como IAM)', () => {
+  const panel = (canConfigure: boolean) =>
+    renderToStaticMarkup(
+      <GroupMembersPanel
+        group={{ id: 'g-fin', name: 'Finanzas' }}
+        groups={[FINANZAS, VENTAS]}
+        endpoints={FLEET}
+        canConfigure={canConfigure}
+        onMove={asyncNoop}
+      />,
+    );
+
+  it('lista sus equipos con el estado de la política y permite agregar o quitar', () => {
+    const html = panel(true);
+    expect(html).toContain('Equipos del grupo');
+    expect(html).toContain('4 equipos');
+    for (const host of ['PC-FIN-1', 'PC-FIN-2', 'PC-FIN-3', 'PC-FIN-4'])
+      expect(html).toContain(host);
+    expect(html).not.toContain('PC-FIN-OLD');
+    expect(html).not.toContain('PC-LIBRE');
+    expect(html).toContain('Con error');
+    expect(html).toContain('Agregar equipos');
+    expect(html).toContain('Quitar del grupo');
+  });
+
+  it('quien solo lee ve los equipos pero no los cambia', () => {
+    const html = panel(false);
+    expect(html).toContain('PC-FIN-1');
+    expect(html).not.toContain('Agregar equipos');
+    expect(html).not.toContain('Quitar del grupo');
+  });
+
+  it('un grupo vacío explica cómo sumar equipos', () => {
+    const html = renderToStaticMarkup(
+      <GroupMembersPanel
+        group={{ id: 'g-ven', name: 'Ventas' }}
+        groups={[FINANZAS, VENTAS]}
+        endpoints={FLEET}
+        canConfigure
+        onMove={asyncNoop}
+      />,
+    );
+    expect(html).toContain('aún no tiene equipos');
   });
 });
 
