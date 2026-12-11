@@ -144,8 +144,8 @@ Una fila por cada cierre y por cada reapertura, para que la historia sobreviva a
 - La pertenencia va en **`soc_alert_group_members`** (`alert_id` PK, `group_id`, append-only), no en una columna de `soc_alerts`: agrupar no cambia la revisión de la alerta.
 - La `rule_key` vive en `soc_alert_fingerprints` y en el grupo, no como columna de `soc_alerts`.
 - La agrupación corre **al ingerir**, en la misma transacción que crea la alerta, con la fila del grupo bloqueada (`FOR UPDATE`) e independiente del modo del motor: solo anota.
-- Tope de alertas por grupo (`B89_SOC_GROUPING_MAX_ALERTS`, por defecto 500): uno lleno se sella y la siguiente abre otro.
-- El resumen expone `coarse` (huella gruesa) y cada fila del listado `collapsible`; P1/P2 son siempre `collapsible: false`.
+- Tope de alertas por grupo (`B89_SOC_GROUPING_MAX_ALERTS`, por defecto 100): uno lleno se sella y la siguiente abre otro.
+- El resumen expone `coarse` (huella gruesa) y cada fila del listado `collapsible`; P1/P2 se agrupan solo con huella fina.
 
 ### 2.4 Patrones (etapa D)
 
@@ -492,7 +492,7 @@ La primera condición que corta fija el techo de la acción:
 |---|---|---|
 | `AUTO_CLOSE` | Comandos ordinarios de acuse, triaje y cierre como `svc:b89-soc-learning`, con motivo, identificadores de ambas aprobaciones y vencimiento. | Solo P4, severidad low/informational, huella fine, contexto vigente y ninguna guarda activa. |
 | `DEMOTE` | Prioridad P3→P4 (campo nuevo `effective_priority`; `priority` original intacta). Se va al digest en vez de aviso inmediato. | P3 sin salvaguarda; patrón fine o coarse |
-| `GROUP` | `group_id` y contador. La consola muestra una fila por grupo. | Cualquier prioridad; P1/P2 nunca se colapsan |
+| `GROUP` | `group_id` y contador. La consola muestra una fila por grupo. | Cualquier prioridad; P1/P2 se colapsan solo con huella fina |
 | `ESCALATE` | Sin cambio de estado. Se marca `attention: learning.<motivo>` (deriva, colisión, límite de volumen, TP previo) y la alerta sube en la cola de atención (`attention-ranking.ts`). | Siempre que algo no cuadre |
 | `NONE` | Nada. | Sin patrón |
 

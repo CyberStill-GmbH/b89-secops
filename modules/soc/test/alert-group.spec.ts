@@ -11,7 +11,7 @@ import {
   type GroupableAlert,
 } from '../src/alert-group.js';
 import { InMemorySoc } from '../src/memory-unit-of-work.js';
-import { ingestCandidate, type SocDependencies } from '../src/use-cases.js';
+import { closeAlertGroup, ingestCandidate, type SocDependencies } from '../src/use-cases.js';
 
 const HOUR = 60 * 60 * 1000;
 const T0 = new Date('2026-11-24T00:00:00.000Z');
@@ -118,8 +118,10 @@ describe('Aprendizaje SOC · etapa C · política de agrupación', () => {
     });
   });
 
-  it('P1 y P2 nunca son colapsables; P3 y P4 sí', () => {
-    expect(['P1', 'P2', 'P3', 'P4'].map((p) => isCollapsible(p as never))).toEqual([
+  it('P1 y P2 requieren huella fina para agrupar o cerrar juntas', () => {
+    expect(isCollapsible('P1', 'fine')).toBe(true);
+    expect(isCollapsible('P2', 'fine')).toBe(true);
+    expect(['P1', 'P2', 'P3', 'P4'].map((p) => isCollapsible(p as never, 'coarse'))).toEqual([
       false,
       false,
       true,
@@ -219,6 +221,25 @@ describe('Aprendizaje SOC · etapa C · agrupación al ingerir', () => {
     expect(audit.find((event) => event.action === 'soc.alert.created')?.metadata).toMatchObject({
       grouping: 'open',
     });
+  });
+
+  it('cierra dos repeticiones P2 con una decisión humana de grupo', async () => {
+    const soc = new InMemorySoc();
+    const deps = dependencies(soc);
+    await ingestCandidate(deps, candidate(1, 0, { priority: 'P2' }));
+    await ingestCandidate(deps, candidate(2, 1, { priority: 'P2' }));
+    const [group] = soc.groupRows.values();
+    const result = await closeAlertGroup(deps, {
+      actor: { tenantId: 'tenant-1', subjectId: 'analista', sessionId: 'sesion',
+        roles: [], capabilities: new Set(['alerts.read', 'alerts.triage']) },
+      alertId: group!.primaryAlertId, groupId: group!.id, expectedAlertCount: 2,
+      correlationId: 'group-close-test', verdict: 'duplicate',
+      closure: { reason: 'DUPLICADA', justification: { evidenceType: 'log_correlation',
+        statement: 'Las dos alertas repiten el evento del incidente original.' },
+        evidenceRefs: [{ kind: 'incident', ref: 'incidente-original' }] },
+    });
+    expect(result).toMatchObject({ ok: true, value: { closed: 2, skipped: [] } });
+    expect([...soc.alertRows.values()].map((row) => row.status)).toEqual(['closed', 'closed']);
   });
 
   it('fuera de la ventana sella y abre otro grupo; solo uno queda abierto', async () => {

@@ -22,7 +22,7 @@ export {
   DEFAULT_ALERT_GROUPING_POLICY,
   DEFAULT_GROUP_MAX_ALERTS,
   isCollapsible,
-  NEVER_COLLAPSED_PRIORITIES,
+  COARSE_INDIVIDUAL_PRIORITIES,
   validateGroupingPolicy,
   type AlertGroup,
   type AlertGroupingPolicy,

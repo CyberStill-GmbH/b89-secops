@@ -27,12 +27,12 @@ describe('Aprendizaje SOC · etapa A · política de cierre', () => {
 });
 
 describe('Aprendizaje SOC · etapa C · agrupación', () => {
-  it('por defecto agrupa con 24 h de ventana, 7 d de tramo y 500 alertas por grupo', () => {
+  it('por defecto agrupa con 24 h de ventana, 7 d de tramo y 100 alertas por grupo', () => {
     expect(loadSocGrouping(BASE)).toEqual({
       enabled: true,
       windowMs: 24 * 60 * 60 * 1000,
       maxSpanMs: 7 * 24 * 60 * 60 * 1000,
-      maxAlerts: 500,
+      maxAlerts: 100,
     });
   });
 
@@ -58,7 +58,7 @@ describe('Aprendizaje SOC · etapa C · agrupación', () => {
       enabled: false,
       windowMs: 6 * 60 * 60 * 1000,
       maxSpanMs: 2 * 24 * 60 * 60 * 1000,
-      maxAlerts: 500,
+      maxAlerts: 100,
     });
   });
 

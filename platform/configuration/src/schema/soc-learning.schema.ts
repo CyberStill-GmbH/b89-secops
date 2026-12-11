@@ -33,7 +33,7 @@ export function parseSocClosurePolicy(
  *   ninguna alerta; solo las anota. Se puede apagar sin efectos sobre las alertas existentes.
  * - `B89_SOC_GROUPING_WINDOW_HOURS` (1–168, por defecto 24) y
  *   `B89_SOC_GROUPING_MAX_SPAN_DAYS` (1–30, por defecto 7, y nunca menor que la ventana).
- * - `B89_SOC_GROUPING_MAX_ALERTS` (2–10000, por defecto 500): un grupo lleno se sella y la
+ * - `B89_SOC_GROUPING_MAX_ALERTS` (2–10000, por defecto 100): un grupo lleno se sella y la
  *   siguiente alerta abre otro. Acota los grupos de huella gruesa demasiado amplios.
  */
 export interface SocGroupingConfig {
@@ -91,7 +91,7 @@ export function parseSocGrouping(
     environment,
     profile,
     'B89_SOC_GROUPING_MAX_ALERTS',
-    500,
+    100,
     2,
     10_000,
   );
