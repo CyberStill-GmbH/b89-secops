@@ -61,9 +61,21 @@ class ClassifyTests(unittest.TestCase):
     def test_feed_without_kind_keeps_previous_behaviour(self):
         legacy = AL.parse({"revision": 1, "entries": [
             {"name": "Terrapay", "status": "with_ip", "ips": ["54.76.150.47"], "markers": ["terrapay"]},
-            {"name": "Otro", "status": "with_ip", "ips": ["52.55.94.158"], "markers": []},
+            {"name": "Otro", "status": "with_ip", "ips": ["192.0.2.44"], "markers": []},
         ]})
-        self.assertEqual(AL.classify(http("52.55.94.158", "/v1/terrapay/payouts"), legacy)["allowlist_verdict"], "outside")
+        self.assertEqual(AL.classify(http("192.0.2.44", "/v1/terrapay/payouts"), legacy)["allowlist_verdict"], "outside")
+
+    def test_backend_ip_is_hardcoded_trusted_even_missing_or_registered_as_client(self):
+        for feed in ({"revision": 1, "entries": [
+            {"name": "Terrapay", "status": "with_ip", "ips": ["54.76.150.47"], "markers": ["terrapay"]}]},
+                {"revision": 1, "entries": [
+            {"name": "Terrapay", "status": "with_ip", "ips": ["54.76.150.47"], "markers": ["terrapay"]},
+            {"name": "Otro", "status": "with_ip", "ips": ["52.55.94.158"], "markers": []}]}):
+            for path in ("/v1/terrapay/payouts", "/v1/login", "/health"):
+                verdict = AL.classify(http("52.55.94.158", path), AL.parse(feed))
+                self.assertEqual(verdict["allowlist_verdict"], "allowed", (feed, path))
+                self.assertEqual(verdict["allowlist_client"], "Backend B89")
+                self.assertNotIn("allowlist_first", verdict)
 
     def test_client_without_ip_never_alerts(self):
         verdict = AL.classify(http("198.51.100.7", "/merchant/paypros/payments"), self.allowlist)

@@ -37,6 +37,7 @@ Revisión 3 (2026-12-11, falso positivo con el backend propio):
   en nombre de los clientes. Antes daba ``outside`` (alerta crítica 101547) una vez por hora y cliente.
   El cliente nombrado queda en ``allowlist_claimed_client``, sin alerta. Una IP de *otro cliente* que
   usa el identificador de un cliente sigue siendo ``outside``.
+- ``TRUSTED_BACKEND_IPS``: la IP del backend (52.55.94.158) es de confianza aunque no esté en la lista.
 """
 
 from __future__ import annotations
@@ -68,6 +69,11 @@ BLOCKING_ACTIONS = frozenset({
 DEFAULT_DEDUP_SECONDS = 3600
 # Entradas cuyas IPs llaman legítimamente en nombre de cualquier cliente (backend propio, integradores).
 TRUSTED_KINDS = frozenset({"internal", "provider"})
+# IPs fijas del backend propio B89: de confianza aunque falten en la lista de la consola (2026-12-11). Las reglas
+# 102026/102027 de b89_cloudflare_rules.xml las silencian también en Wazuh.
+TRUSTED_BACKEND_IPS = frozenset({"52.55.94.158"})
+BUILTIN_BACKEND = {"id": "builtin-backend", "name": "Backend B89", "kind": "internal", "status": "with_ip",
+                   "ips": sorted(TRUSTED_BACKEND_IPS), "markers": []}
 MAX_DEDUP_KEYS = 50_000
 
 _cache: dict = {"path": None, "mtime": None, "value": None}
@@ -211,6 +217,8 @@ def classify(http: dict, allowlist: Allowlist | None, watched_hosts: tuple = DEF
     result = effect(http)
     client_ip = http.get("client_ip") or ""
     owners = allowlist.owners(client_ip)
+    if client_ip in TRUSTED_BACKEND_IPS and not any(entry.get("kind") in TRUSTED_KINDS for entry in owners):
+        owners = [BUILTIN_BACKEND, *owners]
     marked = allowlist.by_marker(target)
     claimed_with_ip = [entry for entry in marked if entry["status"] == "with_ip" and entry["ips"]]
     foreign = [entry for entry in claimed_with_ip if entry not in owners]

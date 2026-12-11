@@ -20,6 +20,26 @@
     <options>no_full_log</options>
   </rule>
 
+  <!-- IP fija del backend propio B89 (52.55.94.158), 2026-12-11: nunca alerta, venga como petición HTTP o
+       como evento del WAF. Primeros hijos de 101500: Wazuh prueba los hijos en orden de carga y se queda con el
+       primero que coincide, así que estos eventos no llegan a 101510/101515 ni cuentan para reglas de frecuencia.
+       Nivel 0: sin alerta. Quitar la IP aquí y en TRUSTED_BACKEND_IPS (cloudflare/allowlist.py) si cambia. -->
+  <rule id="102026" level="0">
+    <if_sid>101500</if_sid>
+    <field name="cloudflare.http.client_ip">^52\.55\.94\.158$</field>
+    <description>B89 Cloudflare: petición del backend propio B89 $(cloudflare.http.client_ip); nunca alerta.</description>
+    <options>no_full_log</options>
+    <group>b89_http,b89_trusted_principal,</group>
+  </rule>
+
+  <rule id="102027" level="0">
+    <if_sid>101500</if_sid>
+    <field name="cloudflare.firewall.client_ip">^52\.55\.94\.158$</field>
+    <description>B89 Cloudflare: evento del WAF sobre el backend propio B89 $(cloudflare.firewall.client_ip); nunca alerta.</description>
+    <options>no_full_log</options>
+    <group>b89_waf,b89_trusted_principal,</group>
+  </rule>
+
   <!-- Auditoría de cuenta -->
   <rule id="101501" level="3">
     <if_sid>101500</if_sid>
