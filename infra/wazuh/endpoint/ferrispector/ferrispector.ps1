@@ -541,6 +541,184 @@ function Update-FerrispectorBypass {
   Write-FerrispectorBypassEvent -Type 'bypass_started' -Bypass $script:Bypass
 }
 
+# Autoactualización (como un antivirus): la política ofrece en `update` un paquete más nuevo para esta
+# plataforma; el agente lo descarga con su credencial, verifica el SHA-256 del ZIP y los hashes del
+# manifiesto interno, instala la versión en una carpeta nueva de releases, la prueba con -Mode Check y
+# solo entonces cambia config.json y la tarea programada. Después termina para que la tarea arranque la
+# versión nueva. Un fallo deja intacta la instalación vigente y se reintenta a las 6 horas.
+$script:UpdateRetryAt = [DateTime]::MinValue
+$script:RestartForUpdate = $false
+$script:UpdateRequiredFiles = @('ferrispector.ps1', 'rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1',
+  'restore-quarantined-file.ps1', 'THIRD-PARTY-NOTICES.txt', 'manifest.json')
+
+function ConvertTo-FerrispectorVersion {
+  param([string] $Value)
+  if ($Value -notmatch '^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-([0-9A-Za-z.-]{1,32}))?$') { return $null }
+  return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [string]$Matches[4])
+}
+
+function Compare-FerrispectorVersion {
+  # >0 si A es más nueva que B; $null si alguna no es SemVer. Una versión con sufijo (-rc) es anterior.
+  param([string] $A, [string] $B)
+  $left = ConvertTo-FerrispectorVersion $A
+  $right = ConvertTo-FerrispectorVersion $B
+  if ($null -eq $left -or $null -eq $right) { return $null }
+  for ($index = 0; $index -lt 3; $index++) {
+    if ($left[$index] -ne $right[$index]) { return [Math]::Sign($left[$index] - $right[$index]) }
+  }
+  if ($left[3] -eq $right[3]) { return 0 }
+  if (-not $left[3]) { return 1 }
+  if (-not $right[3]) { return -1 }
+  return [Math]::Sign([string]::CompareOrdinal($left[3], $right[3]))
+}
+
+function Test-FerrispectorUpdateOffer {
+  param($Offer)
+  if (-not $Offer -or -not $script:AgentVersion -or -not $script:AgentPlatform) { return $false }
+  $newer = Compare-FerrispectorVersion ([string]$Offer.productVersion) $script:AgentVersion
+  return ([string]$Offer.packageSha256 -match '^[0-9a-fA-F]{64}$' -and
+    [string]$Offer.platform -eq $script:AgentPlatform -and
+    [string]$Offer.downloadPath -eq '/api/dlp/agent/package' -and
+    $null -ne $newer -and $newer -gt 0)
+}
+
+function Assert-FerrispectorUpdatePackage {
+  # Mismas comprobaciones que el instalador antes de tocar el equipo.
+  param([Parameter(Mandatory = $true)][string] $Root, [Parameter(Mandatory = $true)][string] $Version)
+  $manifestPath = Join-Path $Root 'manifest.json'
+  if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'UPDATE_MANIFEST_MISSING' }
+  $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
+  if ([string]$manifest.productVersion -ne $Version) { throw 'UPDATE_VERSION_MISMATCH' }
+  if ([string]$manifest.platform -ne $script:AgentPlatform) { throw 'UPDATE_PLATFORM_MISMATCH' }
+  if ([string]$manifest.engineVersion -notmatch '^[0-9A-Za-z.+-]{1,40}$') { throw 'UPDATE_MANIFEST_INVALID' }
+  foreach ($name in $script:UpdateRequiredFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $name) -PathType Leaf)) { throw 'UPDATE_FILE_MISSING' }
+  }
+  $checks = @(
+    @('bin\yr.exe', [string]$manifest.engineBinarySha256),
+    @('policy\dlp-rules.yarc', [string]$manifest.rulesSha256),
+    @('policy\fingerprints.sha256', [string]$manifest.fingerprintCatalogSha256)
+  )
+  foreach ($check in $checks) {
+    $path = Join-Path $Root $check[0]
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or $check[1] -notmatch '^[0-9a-fA-F]{64}$' -or
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $check[1].ToUpperInvariant()) {
+      throw 'UPDATE_HASH_MISMATCH'
+    }
+  }
+  if (-not (Select-String -LiteralPath (Join-Path $Root 'THIRD-PARTY-NOTICES.txt') -SimpleMatch 'YARA-X Authors' -Quiet)) {
+    throw 'UPDATE_NOTICE_MISSING'
+  }
+  foreach ($scriptFile in Get-ChildItem -LiteralPath $Root -Filter '*.ps1' -File) {
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($scriptFile.FullName, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors -and $parseErrors.Count -gt 0) { throw 'UPDATE_SCRIPT_INVALID' }
+  }
+  return $manifest
+}
+
+function Write-FerrispectorUpdateEvent {
+  param([Parameter(Mandatory = $true)][string] $Type, [string] $ToVersion, [string] $Code = '')
+  $event = @{
+    integration = 'b89_ferrispector'
+    event_type = $Type
+    endpoint = $env:COMPUTERNAME
+    from_version = $script:AgentVersion
+    to_version = $ToVersion
+    agent_platform = $script:AgentPlatform
+  }
+  if ($Code) { $event['error_code'] = $Code }
+  Write-FerrispectorEvent $event
+}
+
+function Invoke-FerrispectorUpdate {
+  # $true si la versión nueva quedó instalada y el agente debe terminar para que arranque.
+  param($Offer, [Parameter(Mandatory = $true)][hashtable] $Headers)
+  if (-not (Test-FerrispectorUpdateOffer $Offer) -or [DateTime]::UtcNow -lt $script:UpdateRetryAt) { return $false }
+  $version = [string]$Offer.productVersion
+  $sha = ([string]$Offer.packageSha256).ToLowerInvariant()
+  $work = Join-Path (Join-Path $script:DataRoot 'updates') $sha.Substring(0, 16)
+  $candidate = Join-Path $script:DataRoot 'config.update.json'
+  $backup = Join-Path $script:DataRoot 'config.pre-update.json'
+  $releasePath = $null
+  $releaseCreated = $false
+  $configSwitched = $false
+  Write-FerrispectorUpdateEvent -Type 'update_started' -ToVersion $version
+  try {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    $zipPath = Join-Path $work 'package.zip'
+    $uri = $script:ControlPlaneUrl.TrimEnd('/') + '/api/dlp/agent/package'
+    try { Invoke-WebRequest -Uri $uri -Headers $Headers -OutFile $zipPath -UseBasicParsing -TimeoutSec 600 | Out-Null }
+    catch { throw 'UPDATE_DOWNLOAD_FAILED' }
+    if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw 'UPDATE_SHA256_MISMATCH' }
+    $stage = Join-Path $work 'package'
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $stage
+    $manifest = Assert-FerrispectorUpdatePackage -Root $stage -Version $version
+    Get-ChildItem -LiteralPath $stage -Filter '*.ps1' -File -Recurse | Unblock-File
+
+    # Misma disposición que el instalador: releases\yara-x-<motor>-<arq>-<sha16>.
+    $releasesRoot = Split-Path -Parent $script:AgentRoot
+    if ((Split-Path -Leaf $releasesRoot) -ne 'releases') { throw 'UPDATE_LAYOUT_UNSUPPORTED' }
+    $architecture = $script:AgentPlatform.Split('-')[1]
+    $releasePath = Join-Path $releasesRoot ("yara-x-$($manifest.engineVersion)-$architecture-$($sha.Substring(0, 16))")
+    if ($releasePath -eq $script:AgentRoot) { throw 'UPDATE_ALREADY_RUNNING' }
+    if (-not (Test-Path -LiteralPath (Join-Path $releasePath 'manifest.json') -PathType Leaf)) {
+      $staging = $releasePath + '.staging'
+      if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+      if (Test-Path -LiteralPath $releasePath) { Remove-Item -LiteralPath $releasePath -Recurse -Force }
+      New-Item -ItemType Directory -Path $staging -Force | Out-Null
+      Copy-Item -LiteralPath (Join-Path $stage 'bin') -Destination $staging -Recurse
+      Copy-Item -LiteralPath (Join-Path $stage 'policy') -Destination $staging -Recurse
+      foreach ($name in $script:UpdateRequiredFiles + @('remove-windows-endpoint.ps1')) {
+        $source = Join-Path $stage $name
+        if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-Item -LiteralPath $source -Destination $staging }
+      }
+      Move-Item -LiteralPath $staging -Destination $releasePath
+      $releaseCreated = $true
+    }
+
+    $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -ErrorAction Stop
+    $config.rules_path = Join-Path $releasePath 'policy\dlp-rules.yarc'
+    $config.fingerprints_path = Join-Path $releasePath 'policy\fingerprints.sha256'
+    $config | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $candidate -Encoding utf8
+    $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $runner = Join-Path $releasePath 'ferrispector.ps1'
+    $checkOutput = @(& $powerShell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -Mode Check -ConfigPath $candidate 2>&1 | ForEach-Object { [string]$_ })
+    if ($LASTEXITCODE -ne 0 -or -not ($checkOutput -match '^RABBITDLP_CHECK_OK')) { throw 'UPDATE_CHECK_FAILED' }
+
+    Copy-Item -LiteralPath $ConfigPath -Destination $backup -Force
+    Move-Item -LiteralPath $candidate -Destination $ConfigPath -Force
+    $configSwitched = $true
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$runner`" -Mode Watch -ConfigPath `"$ConfigPath`""
+    $action = New-ScheduledTaskAction -Execute $powerShell -Argument $arguments
+    try { Set-ScheduledTask -TaskName 'RabbitDLP' -Action $action -ErrorAction Stop | Out-Null }
+    catch { throw 'UPDATE_TASK_FAILED' }
+
+    Write-FerrispectorUpdateEvent -Type 'update_applied' -ToVersion $version
+    # La tarea admite una sola instancia: un proceso aparte la vuelve a lanzar cuando esta termine.
+    # Si no lo logra, el disparador de cada 5 minutos la arranca igual.
+    Start-Process -FilePath $powerShell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-Command',
+      'Start-Sleep -Seconds 20; Start-ScheduledTask -TaskName ''RabbitDLP''') | Out-Null
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    $script:RestartForUpdate = $true
+    return $true
+  }
+  catch {
+    $code = [string]$_.Exception.Message
+    if ($code -notmatch '^UPDATE_[A-Z0-9_]{1,40}$') { $code = 'UPDATE_FAILED' }
+    if ($configSwitched -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
+      try { Copy-Item -LiteralPath $backup -Destination $ConfigPath -Force } catch { }
+    }
+    if ($releaseCreated -and $releasePath) { Remove-Item -LiteralPath $releasePath -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    $script:UpdateRetryAt = [DateTime]::UtcNow.AddHours(6)
+    Write-FerrispectorUpdateEvent -Type 'update_failed' -ToVersion $version -Code $code
+    return $false
+  }
+}
+
 function Set-FerrispectorPolicyState {
   param(
     # AllowEmptyCollection: the default policy has no fingerprints (and may have no content rules).
@@ -656,6 +834,10 @@ function Sync-FerrispectorPolicy {
     $ackBody = $ackBody | ConvertTo-Json -Compress -Depth 6
     Invoke-RestMethod -Method Post -Uri $ackUri -Headers $headers -ContentType 'application/json' -Body $ackBody -TimeoutSec 20 | Out-Null
     $script:LastPolicySyncAt = [DateTime]::UtcNow
+    # Después del acuse: una API anterior no envía `update`.
+    if ($policy.PSObject.Properties.Name -contains 'update' -and $policy.update) {
+      [void](Invoke-FerrispectorUpdate -Offer $policy.update -Headers $headers)
+    }
   }
   catch {
     Write-FerrispectorDiagnostic -Code 'DLP_POLICY_UNAVAILABLE' -ErrorRecord $_
@@ -727,6 +909,7 @@ $script:LastScanSummary = $null
 $script:LastSummaryStatus = ''
 $script:LastSummaryEmittedAt = [DateTime]::MinValue
 if ($config.schema_version -ne 2) { throw 'Ferrispector config v1 uses a reusable enrollment secret. Re-run the installer with a fresh enrollment token.' }
+$script:AgentRoot = $PSScriptRoot
 $script:YaraPath = Join-Path $PSScriptRoot 'bin\yr.exe'
 # Version and platform of the installed package, declared to the console on every request so it
 # can show which release each endpoint runs. Best effort: a missing or odd manifest never stops DLP.
@@ -931,10 +1114,12 @@ try {
   # Scan the approved roots once at startup and reconcile periodically so an event missed
   # during a buffer overflow or restart is found on the next pass.
   Sync-FerrispectorPolicy
-  Invoke-FerrispectorReconciliation
+  if (-not $script:RestartForUpdate) { Invoke-FerrispectorReconciliation }
   $lastReconciliation = [DateTime]::UtcNow
   $script:PolicyRescanNeeded = $false
   while ($true) {
+    # Versión nueva instalada: termina para que la tarea programada arranque la nueva.
+    if ($script:RestartForUpdate) { break }
     $path = $null
     Invoke-FerrispectorBypassExpiry
     if (-not $script:Pending.TryTake([ref]$path, 1000)) {

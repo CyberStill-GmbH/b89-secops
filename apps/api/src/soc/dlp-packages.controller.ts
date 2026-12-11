@@ -147,7 +147,7 @@ const digestCache = new Map<
   { readonly key: string; readonly sha256: string; readonly size: number }
 >();
 
-async function fileDigest(path: string): Promise<{ sha256: string; size: number } | null> {
+export async function fileDigest(path: string): Promise<{ sha256: string; size: number } | null> {
   let info;
   try {
     info = await stat(path);

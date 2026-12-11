@@ -180,11 +180,21 @@ export class MemoryDlpStore implements DlpPolicyStore {
   }) {
     const row = this.rows.get(input.endpointId);
     if (!row || row.tenantId !== input.tenantId || !row.enrolledAt || row.revokedAt) return false;
-    row.bypass = { ...input.bypass, controls: [...input.bypass.controls], endedAt: null, acknowledgedAt: null };
+    row.bypass = {
+      ...input.bypass,
+      controls: [...input.bypass.controls],
+      endedAt: null,
+      acknowledgedAt: null,
+    };
     return true;
   }
 
-  public async endBypass(input: { tenantId: string; endpointId: string; bypassId: string; at: Date }) {
+  public async endBypass(input: {
+    tenantId: string;
+    endpointId: string;
+    bypassId: string;
+    at: Date;
+  }) {
     const row = this.rows.get(input.endpointId);
     const bypass = row?.bypass;
     if (
@@ -218,6 +228,7 @@ export function harness(
     capabilities?: readonly string[];
     sessionAgeMs?: number;
     roles?: readonly string[];
+    packagesDirectory?: string;
   } = {},
 ) {
   let now = new Date('2026-11-22T15:00:00.000Z');
@@ -249,7 +260,10 @@ export function harness(
     }),
   } as unknown as SecOpsRuntime;
   return {
-    controller: new DlpPolicyController(runtime),
+    controller: new DlpPolicyController(
+      runtime,
+      options.packagesDirectory ?? '/nonexistent-b89-packages',
+    ),
     store,
     auditActions,
     advance: (ms: number) => {

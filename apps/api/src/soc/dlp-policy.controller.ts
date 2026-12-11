@@ -6,6 +6,7 @@ import {
   Header,
   HttpException,
   Inject,
+  Optional,
   Param,
   Post,
   Put,
@@ -35,7 +36,13 @@ import {
   type DlpPolicyDocument,
 } from './dlp-policy-preview.js';
 import {
+  AGENT_PACKAGE_MEDIA_TYPE,
+  AgentPackageSource,
+  agentUpdateSettings,
+} from './dlp-agent-update.js';
+import {
   DEFAULT_DLP_PACKAGES_DIRECTORY,
+  DLP_PACKAGES_DIRECTORY,
   DLP_INSTALLER_MEDIA_TYPE,
   DLP_PACKAGE_PLATFORMS,
   type DlpPackagePlatform,
@@ -328,7 +335,10 @@ function bearer(request: IncomingRequest): string | undefined {
 }
 
 /** Vigente: ni terminado a mano ni vencido. */
-function activeBypass(bypass: DlpBypassRecord | null | undefined, now: Date): DlpBypassRecord | null {
+function activeBypass(
+  bypass: DlpBypassRecord | null | undefined,
+  now: Date,
+): DlpBypassRecord | null {
   if (!bypass || bypass.endedAt || bypass.expiresAt.getTime() <= now.getTime()) return null;
   return bypass;
 }
@@ -367,7 +377,9 @@ function parseBypassGrant(body: unknown, correlationId: string) {
     !Array.isArray(controls) ||
     controls.length < 1 ||
     controls.length > DLP_BYPASS_CONTROLS.length ||
-    controls.some((c) => typeof c !== 'string' || !(DLP_BYPASS_CONTROLS as readonly string[]).includes(c)) ||
+    controls.some(
+      (c) => typeof c !== 'string' || !(DLP_BYPASS_CONTROLS as readonly string[]).includes(c),
+    ) ||
     new Set(controls).size !== controls.length
   ) {
     throw new ApiError('VALIDATION_FAILED', correlationId, ['controls']);
@@ -382,15 +394,24 @@ function parseBypassGrant(body: unknown, correlationId: string) {
     throw new ApiError('VALIDATION_FAILED', correlationId, ['durationMinutes']);
   }
   const reason = typeof body['reason'] === 'string' ? body['reason'].trim() : '';
-  if (reason.length < BYPASS_REASON_MIN || reason.length > BYPASS_REASON_MAX || /[\u0000-\u001f\u007f]/u.test(reason)) {
+  if (
+    reason.length < BYPASS_REASON_MIN ||
+    reason.length > BYPASS_REASON_MAX ||
+    /[\u0000-\u001f\u007f]/u.test(reason)
+  ) {
     throw new ApiError('VALIDATION_FAILED', correlationId, ['reason']);
   }
   const confirmHostname = body['confirmHostname'];
-  if (confirmHostname !== undefined && (typeof confirmHostname !== 'string' || !MAX_HOSTNAME.test(confirmHostname))) {
+  if (
+    confirmHostname !== undefined &&
+    (typeof confirmHostname !== 'string' || !MAX_HOSTNAME.test(confirmHostname))
+  ) {
     throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
   }
   // Orden canónico: usb antes que quarantine.
-  const ordered = DLP_BYPASS_CONTROLS.filter((c) => (controls as string[]).includes(c)) as DlpBypassControl[];
+  const ordered = DLP_BYPASS_CONTROLS.filter((c) =>
+    (controls as string[]).includes(c),
+  ) as DlpBypassControl[];
   return {
     controls: ordered,
     durationMinutes: minutes,
@@ -427,7 +448,16 @@ function endpointView(endpoint: DlpEndpointRecord, currentRevision: number, now:
 
 @Controller('api/dlp')
 export class DlpPolicyController {
-  public constructor(@Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime) {}
+  private readonly packages: AgentPackageSource;
+
+  public constructor(
+    @Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime,
+    @Optional() @Inject(DLP_PACKAGES_DIRECTORY) packagesDirectory?: string,
+  ) {
+    this.packages = new AgentPackageSource(packagesDirectory ?? INSTALLER_DIR, () =>
+      this.runtime.now(),
+    );
+  }
 
   private store(correlationId: string) {
     const store = this.runtime.dlpPolicyStore;
@@ -470,10 +500,12 @@ export class DlpPolicyController {
       tenantId: this.runtime.tenantId,
       tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
       at: this.runtime.now(),
-      ...(reported ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform } : {}),
+      ...(reported
+        ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform }
+        : {}),
     });
     if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    return { correlationId, endpoint };
+    return { correlationId, endpoint, reported };
   }
 
   private async audit(
@@ -805,7 +837,8 @@ export class DlpPolicyController {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
       const row = await this.store(correlationId).enrollment({ tenantId: actor.tenantId, id });
-      if (!row || !row.enrolledAt || row.revokedAt) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+      if (!row || !row.enrolledAt || row.revokedAt)
+        throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
       if (row.hostname !== confirmHostname) {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
@@ -844,7 +877,8 @@ export class DlpPolicyController {
     const grant = parseBypassGrant(body, correlationId);
     const store = this.store(correlationId);
     const row = await store.enrollment({ tenantId: actor.tenantId, id });
-    if (!row || !row.enrolledAt || row.revokedAt) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (!row || !row.enrolledAt || row.revokedAt)
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     if (grant.confirmHostname !== undefined && row.hostname !== grant.confirmHostname) {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
     }
@@ -880,7 +914,12 @@ export class DlpPolicyController {
     } catch {
       // Sin auditoría duradera no queda un permiso vigente sin rastro.
       await store
-        .endBypass({ tenantId: actor.tenantId, endpointId: id, bypassId: bypass.id, at: this.runtime.now() })
+        .endBypass({
+          tenantId: actor.tenantId,
+          endpointId: id,
+          bypassId: bypass.id,
+          at: this.runtime.now(),
+        })
         .catch(() => false);
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
@@ -972,10 +1011,19 @@ export class DlpPolicyController {
   @Get('agent/policy')
   @Header('Cache-Control', 'no-store')
   public async getAgentPolicy(@Req() request: IncomingRequest) {
-    const { correlationId, endpoint } = await this.agent(request);
+    const { correlationId, endpoint, reported } = await this.agent(request);
     const row = await this.store(correlationId).policy(this.runtime.tenantId);
     const policy = currentPolicy(row, correlationId);
     const now = this.runtime.now();
+    // Autoactualización: un catálogo ilegible nunca debe impedir que el agente reciba su política.
+    const update = await this.packages
+      .offer({
+        endpointId: endpoint.id,
+        agentVersion: reported?.agentVersion,
+        platform: reported?.agentPlatform,
+        settings: agentUpdateSettings(),
+      })
+      .catch(() => null);
     const bypass = activeBypass(endpoint.bypass, now);
     // Agents issued before this rule was introduced reject any unknown ID in enabledRuleIds.
     const enabledRuleIds = policy.enabledRuleIds.filter((id) => id !== DLP_EIGHT_DIGITS_RULE_ID);
@@ -998,8 +1046,61 @@ export class DlpPolicyController {
             ),
           }
         : null,
+      // Paquete más nuevo para la plataforma que declara el agente; un agente anterior lo ignora.
+      update,
       serverTime: now.toISOString(),
     };
+  }
+
+  /**
+   * Paquete ZIP versionado de la plataforma que declara el agente, para su autoactualización.
+   * Solo con la credencial del propio equipo; el agente verifica `X-Content-SHA256` y el SHA-256
+   * que recibió en la política antes de instalarlo.
+   */
+  @Get('agent/package')
+  @Header('Cache-Control', 'no-store')
+  public async downloadAgentPackage(
+    @Req() request: IncomingRequest,
+    @Res({ passthrough: true }) reply: OutgoingReply,
+  ) {
+    const { correlationId, endpoint, reported } = await this.agent(request);
+    if (!reported?.agentPlatform) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const available = await this.packages.forPlatform(reported.agentPlatform);
+    if (!available) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(available.path);
+    } catch {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    // El archivo cambió entre la verificación del catálogo y la lectura: no se sirve.
+    if (sha256 !== available.item.packageSha256) {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    reply.header('X-Content-SHA256', sha256);
+    await recordAudit(this.runtime.audit, {
+      id: randomUUID(),
+      tenantId: this.runtime.tenantId,
+      occurredAt: this.runtime.now(),
+      actor: { id: 'system:ferrispector-agent', type: 'service' },
+      action: 'dlp.endpoint.update_downloaded',
+      resource: { type: 'dlp_endpoint', id: endpoint.id },
+      outcome: 'succeeded',
+      correlationId,
+      metadata: {
+        hostname: endpoint.hostname,
+        fromVersion: reported.agentVersion,
+        toVersion: available.item.productVersion,
+        platform: reported.agentPlatform,
+        sha256,
+      },
+    });
+    return new StreamableFile(bytes, {
+      type: AGENT_PACKAGE_MEDIA_TYPE,
+      disposition: `attachment; filename="${available.item.versionedFileName}"`,
+      length: bytes.byteLength,
+    });
   }
 
   /**
@@ -1084,7 +1185,11 @@ export class DlpPolicyController {
     }
     if (policy.enabledRuleIds.includes(DLP_EIGHT_DIGITS_RULE_ID)) {
       const applied = body['extendedAppliedRuleIds'];
-      if (!Array.isArray(applied) || applied.length !== 1 || applied[0] !== DLP_EIGHT_DIGITS_RULE_ID) {
+      if (
+        !Array.isArray(applied) ||
+        applied.length !== 1 ||
+        applied[0] !== DLP_EIGHT_DIGITS_RULE_ID
+      ) {
         return {
           correlationId,
           appliedRevision: endpoint.appliedRevision,

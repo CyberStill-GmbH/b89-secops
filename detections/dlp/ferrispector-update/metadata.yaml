@@ -1,0 +1,46 @@
+# B89 SOC · metadatos de detección (estándar: docs/detection-engineering/01-ciclo-de-vida.md#metadatos)
+# Referencia: las reglas viven en su ruta canónica y no se mueven.
+id: B89-DET-DLP-006
+title: DLP de endpoints · autoactualización del agente RabbitDLP
+source: dlp
+use_case: dlp-agent-update
+status: experimental
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-11'
+updated: '2026-12-11'
+hypothesis: >-
+  El agente se actualiza solo cuando la API publica un paquete más nuevo. El SOC debe ver qué equipos
+  se actualizaron y cuáles fallaron (siguen con la versión anterior), y distinguir una actualización
+  legítima de un cambio de binarios sin descarga auditada en B89.
+data_sources:
+- Ferrispector (update_started, update_applied y update_failed) vía agente Wazuh
+- Auditoría de B89 (dlp.endpoint.update_downloaded)
+rules:
+  file: infra/wazuh/endpoint/rules/b89_endpoint_rules.xml
+  ids:
+  - 101129
+  - 101130
+  - 101131
+mitre: []
+severity:
+  levels: '3, 6'
+  priority_hint: P4
+  rationale: >-
+    Inicio y fin son contexto (nivel 3). Un fallo deja el equipo con la versión anterior funcionando;
+    se reintenta a las 6 horas, por eso es nivel 6 y no una alerta de caída.
+false_positives:
+- Fallos de descarga por red inestable o portátiles que se apagan durante la actualización.
+escalate_when:
+- update_failed repetido en el mismo equipo durante más de un día.
+- update_applied sin dlp.endpoint.update_downloaded del mismo equipo en la auditoría de B89.
+tuning: []
+tests:
+  runner: validator
+  script: infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
+  fixtures: infra/wazuh/endpoint/tests/dlp-cases.jsonl
+  expected: infra/wazuh/endpoint/tests/dlp-expected-rules.txt
+runbook: docs/detection-engineering/runbooks/dlp-endpoint.md
+notes: 'B89_DLP_AUTO_UPDATE=off la apaga; B89_DLP_AUTO_UPDATE_PERCENT limita el despliegue por porcentaje de equipos.'

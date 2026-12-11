@@ -550,6 +550,174 @@ def update_bypass(config, state, granted, now=None):
     _bypass_event(config, "bypass_started")
 
 
+# Autoactualización (como un antivirus): la política ofrece en "update" un paquete más nuevo para esta
+# plataforma. El agente lo descarga con su credencial a la carpeta de datos, verifica el SHA-256 y el
+# manifiesto, y lanza "install-unix-endpoint.sh upgrade" del paquete nuevo fuera del servicio (el
+# instalador detiene el servicio, valida el contrato del paquete, copia y lo vuelve a arrancar). Si el
+# instalador falla, se vuelve a arrancar el servicio con la versión anterior. Reintento a las 6 horas.
+UPDATE = {"retry_at": 0.0}
+UPDATE_RETRY_SECONDS = 6 * 3600
+UPDATE_MAX_BYTES = 512 * 1024 * 1024
+UPDATE_PATH = "/api/dlp/agent/package"
+SEMVER = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-([0-9A-Za-z.-]{1,32}))?")
+
+
+def compare_versions(left, right):
+    """>0 si left es más nueva; None si alguna no es SemVer. Una versión con sufijo (-rc) es anterior."""
+    a = SEMVER.fullmatch(left or "")
+    b = SEMVER.fullmatch(right or "")
+    if not a or not b:
+        return None
+    for index in (1, 2, 3):
+        difference = int(a.group(index)) - int(b.group(index))
+        if difference:
+            return 1 if difference > 0 else -1
+    if a.group(4) == b.group(4):
+        return 0
+    if a.group(4) is None:
+        return 1
+    if b.group(4) is None:
+        return -1
+    return -1 if a.group(4) < b.group(4) else 1
+
+
+def update_offer_valid(offer):
+    identity = agent_identity()
+    current = identity.get("X-RabbitDLP-Agent-Version")
+    agent_platform = identity.get("X-RabbitDLP-Platform")
+    if not isinstance(offer, dict) or not current or not agent_platform:
+        return False
+    newer = compare_versions(str(offer.get("productVersion", "")), current)
+    return (isinstance(offer.get("packageSha256"), str) and re.fullmatch(r"[0-9a-fA-F]{64}", offer["packageSha256"]) is not None
+            and offer.get("platform") == agent_platform and offer.get("downloadPath") == UPDATE_PATH
+            and newer is not None and newer > 0)
+
+
+def download_package(url, token, target, expected_sha256):
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/zip",
+               "User-Agent": "RabbitDLP-Agent/1.2 (%s; update)" % ("macOS" if sys.platform == "darwin" else "Linux")}
+    headers.update(agent_identity())
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    digest = hashlib.sha256()
+    size = 0
+    with urllib.request.urlopen(request, timeout=60) as response, open(target, "wb") as stream:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > UPDATE_MAX_BYTES:
+                raise ValueError("UPDATE_TOO_LARGE")
+            digest.update(chunk)
+            stream.write(chunk)
+    if digest.hexdigest() != expected_sha256.lower():
+        raise ValueError("UPDATE_SHA256_MISMATCH")
+
+
+def extract_package(archive_path, destination):
+    """Extrae sin salir de la carpeta (sin rutas absolutas, '..' ni enlaces) y conserva los permisos."""
+    import zipfile
+    destination = Path(destination)
+    total = 0
+    with zipfile.ZipFile(archive_path) as archive:
+        for info in archive.infolist():
+            name = info.filename
+            parts = Path(name).parts
+            mode = (info.external_attr >> 16) & 0o170000
+            if (name.startswith("/") or "\\" in name or ".." in parts or not parts
+                    or mode not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                raise ValueError("UPDATE_ARCHIVE_INVALID")
+            total += info.file_size
+            if total > UPDATE_MAX_BYTES:
+                raise ValueError("UPDATE_TOO_LARGE")
+            target = destination.joinpath(*parts)
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, open(target, "wb") as stream:
+                shutil.copyfileobj(source, stream)
+            os.chmod(target, 0o755 if (info.external_attr >> 16) & 0o111 else 0o644)
+
+
+def upgrade_command(script, log_path):
+    """Instalador del paquete nuevo fuera del servicio; si falla, vuelve a arrancar el servicio anterior."""
+    if sys.platform == "darwin":
+        restart = "launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist"
+        prefix = []
+    else:
+        restart = "systemctl start b89-ferrispector.service"
+        # El servicio corre aislado (ProtectSystem=strict): systemd-run lo ejecuta como unidad aparte.
+        prefix = ["systemd-run", "--quiet", "--collect", "--unit", "rabbitdlp-upgrade-%d" % int(time.time())]
+    return prefix + ["/bin/sh", "-c", '/bin/sh "$1" upgrade >"$2" 2>&1 || ' + restart, "rabbitdlp-upgrade",
+                     str(script), str(log_path)]
+
+
+def maybe_update(config, state, offer, now=None):
+    """True si lanzó la actualización. Nunca lanza una excepción: el DLP sigue con la versión actual."""
+    now = time.monotonic() if now is None else now
+    if not update_offer_valid(offer) or now < UPDATE["retry_at"]:
+        return False
+    version = offer["productVersion"]
+    sha = offer["packageSha256"].lower()
+    current = agent_identity().get("X-RabbitDLP-Agent-Version")
+    base = {"event_type": "update_started", "endpoint": platform.node(), "from_version": current,
+            "to_version": version, "agent_platform": offer["platform"]}
+    emit(config, dict(base))
+    work = Path(config["state_path"]).parent / "updates" / sha[:16]
+    UPDATE["retry_at"] = now + UPDATE_RETRY_SECONDS
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True, mode=0o700)
+        archive = work / "package.zip"
+        try:
+            download_package(config["control_plane_url"].rstrip("/") + UPDATE_PATH, config["agent_credential"], archive, sha)
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("UPDATE_DOWNLOAD_FAILED")
+        package = work / "package"
+        extract_package(archive, package)
+        manifest = load_json(package / "manifest.json")
+        if manifest.get("productVersion") != version or manifest.get("platform") != offer["platform"]:
+            raise ValueError("UPDATE_MANIFEST_MISMATCH")
+        script = package / "install-unix-endpoint.sh"
+        if not script.is_file() or not (package / "ferrispector.py").is_file():
+            raise ValueError("UPDATE_FILE_MISSING")
+        state["update_pending"] = {"from": current, "to": version}
+        atomic_json(config["state_path"], state)
+        command = upgrade_command(script, work / "upgrade.log")
+        if command[0] == "systemd-run":
+            subprocess.run(command, check=True, timeout=60, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception as error:
+        code = str(error) if re.fullmatch(r"UPDATE_[A-Z0-9_]{1,40}", str(error)) else "UPDATE_FAILED"
+        diagnostic(config, code, error)
+        state.pop("update_pending", None)
+        shutil.rmtree(work, ignore_errors=True)
+        emit(config, dict(base, event_type="update_failed", error_code=code))
+        return False
+
+
+def report_update(config, state):
+    """Al arrancar: la versión instalada confirma (o no) la actualización pendiente y limpia la descarga."""
+    pending = state.pop("update_pending", None)
+    shutil.rmtree(Path(config["state_path"]).parent / "updates", ignore_errors=True)
+    if not isinstance(pending, dict):
+        return
+    current = agent_identity().get("X-RabbitDLP-Agent-Version")
+    base = {"endpoint": platform.node(), "from_version": pending.get("from"), "to_version": pending.get("to"),
+            "agent_platform": agent_identity().get("X-RabbitDLP-Platform")}
+    if current == pending.get("to"):
+        emit(config, dict(base, event_type="update_applied"))
+    else:
+        emit(config, dict(base, event_type="update_failed", error_code="UPDATE_INSTALL_FAILED"))
+
+
 def sync_policy(config, state):
     # Antes de cualquier llamada de red: sin conexión el permiso vence igual.
     expire_bypass(config, state)
@@ -596,6 +764,9 @@ def sync_policy(config, state):
         state["remote_policy_ready"] = True
         request_json(url.rstrip("/") + "/api/dlp/agent/ack", method="POST", token=token,
                      body=ack_body(state, revision, version))
+        # Después del acuse: una API anterior no envía "update".
+        if policy.get("update"):
+            maybe_update(config, state, policy.get("update"))
         return state
     except urllib.error.HTTPError as error:
         # Revoked/unknown credentials are expected after an operator revokes an endpoint;
@@ -765,6 +936,7 @@ def run(config_path):
         state["policy_sha256"] = policy_hash(config, state["enabled_rule_ids"], fingerprints, state.get("policy_version", "1.0.0"))
         state["remote_policy_ready"] = True
     os.umask(0o077)
+    report_update(config, state)
     last_sync = [0.0]
 
     def tick():

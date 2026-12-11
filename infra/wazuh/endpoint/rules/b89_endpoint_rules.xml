@@ -160,6 +160,32 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_bypass,</group>
   </rule>
+  <!-- Autoactualización del agente (2026-12-11): la política ofrece un paquete más nuevo y el agente
+       lo instala solo. Un fallo deja la versión anterior funcionando y se reintenta a las 6 horas. -->
+  <rule id="101129" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^update_started$</field>
+    <description>B89 DLP: $(endpoint) empezó a actualizar RabbitDLP de $(from_version) a $(to_version).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_update,</group>
+  </rule>
+  <rule id="101130" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^update_applied$</field>
+    <description>B89 DLP: $(endpoint) actualizó RabbitDLP de $(from_version) a $(to_version).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_update,</group>
+  </rule>
+  <rule id="101131" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^update_failed$</field>
+    <description>B89 DLP: $(endpoint) no pudo actualizar RabbitDLP a $(to_version) ($(error_code)); sigue con $(from_version).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_update,b89_dlp_health,</group>
+  </rule>
   <rule id="101122" level="5">
     <decoded_as>json</decoded_as>
     <field name="integration">^b89_ferrispector$</field>
