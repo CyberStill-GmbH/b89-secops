@@ -329,73 +329,84 @@ function IncludesCell({ map }: { readonly map: DlpPolicyMap | null }) {
   return <span>{policyIncludesSentence(map)}</span>;
 }
 
-/** Una fila del mapa: un control de la política y su valor en una columna. */
-interface MapRow {
-  readonly key: string;
-  readonly label: string;
-  readonly hint?: string;
-  readonly value: (map: DlpPolicyMap) => { readonly on: boolean; readonly text: string };
-}
-
-const RULE_ROWS = (advanced: boolean): MapRow[] =>
-  DLP_RULES.filter((rule) => rule.advanced === advanced).map((rule) => ({
-    key: rule.id,
-    label: rule.label,
-    hint: rule.hint,
-    value: (map) => {
-      const on = map.enabledRuleIds.includes(rule.id);
-      return { on, text: on ? 'Activa' : 'No' };
-    },
-  }));
-
-const MAP_SECTIONS: readonly { readonly title: string; readonly rows: readonly MapRow[] }[] = [
-  { title: 'Reglas básicas', rows: RULE_ROWS(false) },
-  { title: 'Reglas avanzadas', rows: RULE_ROWS(true) },
+/** Categorías del mapa: cada regla cae en una según su prefijo. */
+const MAP_CATEGORIES: readonly { readonly key: string; readonly title: string; readonly ids: readonly string[] }[] = [
   {
-    title: 'Documentos y dispositivos',
-    rows: [
-      {
-        key: 'fingerprints',
-        label: 'Documentos protegidos (huella exacta)',
-        value: (map) => ({ on: map.fingerprintCount > 0, text: documentsLabel(map) }),
-      },
-      {
-        key: 'quarantine',
-        label: 'Cuarentena de copias exactas',
-        value: (map) => {
-          const on = map.quarantineExactFingerprints && map.fingerprintCount > 0;
-          return { on, text: on ? 'Activa' : 'No' };
-        },
-      },
-      {
-        key: 'usb',
-        label: 'Memorias y discos USB',
-        value: (map) => {
-          const mode = usbModeOfMap(map);
-          return { on: mode !== 'off', text: USB_MODE_LABEL[mode] };
-        },
-      },
-    ],
+    key: 'credentials',
+    title: 'Credenciales',
+    ids: DLP_RULES.filter((rule) => rule.id.startsWith('B89_CRED_')).map((rule) => rule.id),
+  },
+  {
+    key: 'secrets',
+    title: 'Secretos',
+    ids: DLP_RULES.filter((rule) => rule.id.startsWith('B89_SECRET_')).map((rule) => rule.id),
+  },
+  {
+    key: 'personal',
+    title: 'Datos personales',
+    ids: DLP_RULES.filter((rule) => rule.id.startsWith('B89_PII_')).map((rule) => rule.id),
   },
 ];
 
+/** «7 de 7», «2 de 7» o «Ninguna», con marca cuando están todas activas. */
+function CategoryCell({ map, ids }: { readonly map: DlpPolicyMap; readonly ids: readonly string[] }) {
+  const on = ids.filter((id) => map.enabledRuleIds.includes(id)).length;
+  const tone = on === 0 ? '' : on === ids.length ? ' b89Dlp__policyMapCell--on' : ' b89Dlp__policyMapCell--partial';
+  return (
+    <td className={`b89Dlp__policyMapCell${tone}`}>
+      {on === ids.length && <span aria-hidden="true">✓ </span>}
+      {on === 0 ? 'Ninguna' : `${on} de ${ids.length}`}
+    </td>
+  );
+}
+
+/** Las 11 reglas de un grupo, una por una (se abre desde «Ver controles»). */
+function RuleDetail({ map }: { readonly map: DlpPolicyMap }) {
+  return (
+    <div className="b89Dlp__policyMapDetail">
+      {MAP_CATEGORIES.map((category) => (
+        <div key={category.key}>
+          <h4>{category.title}</h4>
+          <ul>
+            {DLP_RULES.filter((rule) => category.ids.includes(rule.id)).map((rule) => {
+              const on = map.enabledRuleIds.includes(rule.id);
+              return (
+                <li key={rule.id} className={on ? 'b89Dlp__policyMapCell--on' : 'b89Dlp__policyMapCell'} title={rule.hint}>
+                  {on ? '✓ ' : '— '}
+                  {rule.label}
+                  <span className="b89VisuallyHidden">{on ? ': activa' : ': no'}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
- * Todas las políticas frente a todos los grupos: cada fila es un control (las 11 reglas,
- * documentos, cuarentena y USB) y cada columna lo que reciben de verdad sus equipos.
+ * Qué reciben los equipos de cada grupo: una fila por grupo (crece hacia abajo, no a lo ancho) y
+ * columnas por categoría; «Ver controles» muestra las 11 reglas una por una.
  */
 export function PolicyMapTable({
   groups,
   base,
   onOpen,
+  initialExpanded = [],
 }: {
   readonly groups: readonly DlpGroup[];
   readonly base: DlpPolicyMap | null;
   readonly onOpen: (group: DlpGroup | null) => void;
+  /** Solo para pruebas de marcado estático: filas abiertas (`'base'` o el id del grupo). */
+  readonly initialExpanded?: readonly string[];
 }) {
-  const columns: { group: DlpGroup | null; map: DlpPolicyMap | null }[] = [
-    { group: null, map: base },
-    ...groups.map((group) => ({ group, map: effectivePolicyMap(group, base) })),
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set(initialExpanded));
+  const rows: { key: string; group: DlpGroup | null; map: DlpPolicyMap | null }[] = [
+    { key: 'base', group: null, map: base },
+    ...groups.map((group) => ({ key: group.id, group, map: effectivePolicyMap(group, base) })),
   ];
+  const columns = 3 + MAP_CATEGORIES.length + 3;
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-policy-map">
       <div className="b89Panel__header">
@@ -410,65 +421,95 @@ export function PolicyMapTable({
         <table className="b89Dlp__table b89Dlp__policyMap">
           <thead>
             <tr>
-              <th scope="col">Control</th>
-              {columns.map(({ group }) => (
-                <th scope="col" key={group?.id ?? 'base'}>
-                  <EuiButtonEmpty
-                    size="xs"
-                    flush="left"
-                    onClick={() => onOpen(group)}
-                    aria-label={
-                      group ? `Abrir la política de ${group.name}` : 'Abrir la política base'
-                    }
-                  >
-                    {group ? group.name : 'Política base'}
-                  </EuiButtonEmpty>
-                  <small>
-                    {!group
-                      ? `${UNASSIGNED_GROUP_LABEL} y herederos`
-                      : group.inherited
-                        ? 'Hereda la base'
-                        : 'Política propia'}
-                  </small>
+              <th scope="col">Grupo</th>
+              <th scope="col">Origen</th>
+              {MAP_CATEGORIES.map((category) => (
+                <th scope="col" key={category.key}>
+                  {category.title}
                 </th>
               ))}
+              <th scope="col">Documentos</th>
+              <th scope="col">Cuarentena</th>
+              <th scope="col">USB</th>
+              <th scope="col">
+                <span className="b89VisuallyHidden">Detalle</span>
+              </th>
             </tr>
           </thead>
-          {MAP_SECTIONS.map((section) => (
-            <tbody key={section.title}>
-              <tr className="b89Dlp__policyMapSection">
-                <th scope="colgroup" colSpan={columns.length + 1}>
-                  {section.title}
-                </th>
-              </tr>
-              {section.rows.map((row) => (
-                <tr key={row.key}>
-                  <th scope="row" title={row.hint}>
-                    {row.label}
-                  </th>
-                  {columns.map(({ group, map }) => {
-                    if (!map) {
-                      return (
-                        <td key={group?.id ?? 'base'} className="b89Dlp__policyMapCell">
-                          —
-                        </td>
-                      );
-                    }
-                    const cell = row.value(map);
-                    return (
-                      <td
-                        key={group?.id ?? 'base'}
-                        className={`b89Dlp__policyMapCell${cell.on ? ' b89Dlp__policyMapCell--on' : ''}`}
+          <tbody>
+            {rows.map(({ key, group, map }) => {
+              const open = expanded.has(key);
+              const name = group ? group.name : 'Política base';
+              return (
+                <React.Fragment key={key}>
+                  <tr>
+                    <th scope="row">
+                      <EuiButtonEmpty
+                        size="xs"
+                        flush="left"
+                        onClick={() => onOpen(group)}
+                        aria-label={group ? `Abrir la política de ${group.name}` : 'Abrir la política base'}
                       >
-                        {cell.on && <span aria-hidden="true">✓ </span>}
-                        {cell.text}
+                        {name}
+                      </EuiButtonEmpty>
+                    </th>
+                    <td className="b89Dlp__policyMapOrigin">
+                      {!group
+                        ? `${UNASSIGNED_GROUP_LABEL} y herederos`
+                        : group.inherited
+                          ? 'Hereda la base'
+                          : 'Política propia'}
+                    </td>
+                    {map ? (
+                      <>
+                        {MAP_CATEGORIES.map((category) => (
+                          <CategoryCell key={category.key} map={map} ids={category.ids} />
+                        ))}
+                        <td className={`b89Dlp__policyMapCell${map.fingerprintCount > 0 ? ' b89Dlp__policyMapCell--on' : ''}`}>
+                          {documentsLabel(map)}
+                        </td>
+                        <td
+                          className={`b89Dlp__policyMapCell${
+                            map.quarantineExactFingerprints && map.fingerprintCount > 0 ? ' b89Dlp__policyMapCell--on' : ''
+                          }`}
+                        >
+                          {map.quarantineExactFingerprints && map.fingerprintCount > 0 ? 'Activa' : 'No'}
+                        </td>
+                        <td className={`b89Dlp__policyMapCell${usbModeOfMap(map) !== 'off' ? ' b89Dlp__policyMapCell--on' : ''}`}>
+                          {USB_MODE_LABEL[usbModeOfMap(map)]}
+                        </td>
+                        <td>
+                          <EuiButtonEmpty
+                            size="xs"
+                            iconType={open ? 'arrowUp' : 'arrowDown'}
+                            iconSide="right"
+                            aria-expanded={open}
+                            aria-label={`${open ? 'Ocultar' : 'Ver'} los controles de ${name}`}
+                            onClick={() =>
+                              setExpanded((previous) => toggled(previous, key))
+                            }
+                          >
+                            {open ? 'Ocultar' : 'Ver controles'}
+                          </EuiButtonEmpty>
+                        </td>
+                      </>
+                    ) : (
+                      <td className="b89Dlp__policyMapCell" colSpan={columns - 2}>
+                        No disponible
                       </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          ))}
+                    )}
+                  </tr>
+                  {open && map && (
+                    <tr className="b89Dlp__policyMapDetailRow">
+                      <td colSpan={columns}>
+                        <RuleDetail map={map} />
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </tbody>
         </table>
       </div>
     </section>

@@ -1083,6 +1083,12 @@ a.b89Kpi__chip {
   gap: $ouiSizeL;
   max-width: 1280px;
 
+  // Una tabla ancha hace scroll dentro de su tarjeta; sin esto, el ítem de la grilla toma el
+  // ancho mínimo de la tabla y la tarjeta se sale de la página.
+  > * {
+    min-width: 0;
+  }
+
   .b89Panel__header {
     display: flex;
     align-items: baseline;
@@ -1764,26 +1770,30 @@ a.b89Kpi__chip {
   line-height: 1.5;
 }
 
-// Mapa de políticas: una fila por control, una columna por grupo.
+// Mapa de políticas: una fila por grupo y columnas por categoría; el detalle se abre por fila.
 .b89Dlp__policyMap {
   th[scope='row'] {
-    min-width: 220px;
+    min-width: 180px;
     font-weight: $ouiFontWeightRegular;
+
+    .euiButtonEmpty {
+      max-width: 100%;
+      height: auto;
+      text-align: left;
+      white-space: normal;
+    }
   }
 
-  thead th {
-    min-width: 120px;
-    vertical-align: bottom;
+  td,
+  th {
+    vertical-align: middle;
   }
+}
 
-  .b89Dlp__policyMapSection th {
-    padding-top: $ouiSize;
-    color: $ouiTextSubduedColor;
-    font-size: 12px;
-    font-weight: $ouiFontWeightMedium;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
+.b89Dlp__policyMapOrigin {
+  color: $ouiTextSubduedColor;
+  font-size: $ouiFontSizeS;
+  white-space: nowrap;
 }
 
 .b89Dlp__policyMapCell {
@@ -1794,6 +1804,42 @@ a.b89Kpi__chip {
 .b89Dlp__policyMapCell--on {
   color: $ouiColorSuccessText;
   font-weight: $ouiFontWeightMedium;
+}
+
+.b89Dlp__policyMapCell--partial {
+  color: $ouiTextColor;
+  font-weight: $ouiFontWeightMedium;
+}
+
+.b89Dlp__policyMapDetailRow > td {
+  background: $ouiColorLightestShade;
+}
+
+.b89Dlp__policyMapDetail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: $ouiSizeM;
+  padding: $ouiSizeS 0;
+
+  h4 {
+    margin: 0 0 $ouiSizeXS;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+    font-weight: $ouiFontWeightMedium;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    padding: 2px 0;
+    white-space: normal;
+  }
 }
 
 // Página del grupo: acciones sobre sus equipos y agregar desde otros grupos.

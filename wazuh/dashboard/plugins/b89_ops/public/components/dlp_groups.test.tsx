@@ -141,30 +141,56 @@ describe('DLP · mapa de políticas', () => {
     expect(policyMapOf(TEMPLATE)).toEqual(FINANZAS_MAP);
   });
 
-  it('cruza todas las reglas, documentos, cuarentena y USB con cada grupo', () => {
+  it('pone una fila por grupo con categorías, documentos, cuarentena y USB', () => {
     const html = renderToStaticMarkup(
       <PolicyMapTable groups={[FINANZAS, VENTAS]} base={BASE} onOpen={noop} />,
     );
     expect(html).toContain('Mapa de políticas');
-    for (const rule of DLP_RULES) expect(html).toContain(rule.label);
-    expect(html).toContain('Documentos protegidos (huella exacta)');
-    expect(html).toContain('Cuarentena de copias exactas');
-    expect(html).toContain('Memorias y discos USB');
+    for (const title of ['Credenciales', 'Secretos', 'Datos personales', 'Documentos', 'Cuarentena', 'USB']) {
+      expect(html).toContain(`>${title}</th>`);
+    }
+    expect(html).toContain('Abrir la política base');
     expect(html).toContain('Abrir la política de Finanzas');
     expect(html).toContain('Hereda la base');
-    // DNI: activa solo en Finanzas (columnas base, Finanzas, Ventas).
-    const dniRow = html.slice(html.indexOf('Números de DNI'));
-    const cells = dniRow.slice(0, dniRow.indexOf('</tr>')).match(/<td[^>]*>.*?<\/td>/gu) ?? [];
-    expect(cells.map((cell) => cell.replace(/<[^>]+>/gu, ''))).toEqual(['No', '✓ Activa', 'No']);
-    expect(html).toContain('2 documentos');
-    expect(html).toContain('Solo lectura');
+    expect(html).toContain('Política propia');
+    const rowOf = (name: string) => {
+      const from = html.indexOf(`Abrir la política de ${name}`);
+      const row = html.slice(from, html.indexOf('</tr>', from));
+      return (row.match(/<td[^>]*>.*?<\/td>/gu) ?? []).map((cell) => cell.replace(/<[^>]+>/gu, ''));
+    };
+    // Origen, Credenciales, Secretos, Datos personales, Documentos, Cuarentena, USB, detalle.
+    expect(rowOf('Finanzas').slice(0, 7)).toEqual([
+      'Política propia',
+      '1 de 7',
+      'Ninguna',
+      '1 de 2',
+      '2 documentos',
+      'Activa',
+      'Solo lectura',
+    ]);
+    expect(rowOf('Ventas').slice(0, 4)).toEqual(['Hereda la base', '2 de 7', 'Ninguna', 'Ninguna']);
+    // Cerrado, el detalle no se dibuja: la tabla no crece a lo ancho con los grupos.
+    expect(html).not.toContain('b89Dlp__policyMapDetail"');
+    expect(html).toContain('Ver los controles de Finanzas');
+  });
+
+  it('el detalle de un grupo lista las 11 reglas una por una', () => {
+    const html = renderToStaticMarkup(
+      <PolicyMapTable groups={[FINANZAS, VENTAS]} base={BASE} onOpen={noop} initialExpanded={['g-fin']} />,
+    );
+    for (const rule of DLP_RULES) expect(html).toContain(rule.label);
+    expect(html).toContain('Ocultar los controles de Finanzas');
+    const dni = DLP_RULES.find((rule) => rule.id === 'B89_PII_PERU_DNI_CONTEXTUAL')!;
+    const slack = DLP_RULES.find((rule) => rule.id === 'B89_CRED_SLACK_TOKEN')!;
+    expect(html).toContain(`${dni.label}<span class="b89VisuallyHidden">: activa</span>`);
+    expect(html).toContain(`${slack.label}<span class="b89VisuallyHidden">: no</span>`);
   });
 
   it('un grupo propio sin mapa legible se marca, no se inventa', () => {
     const html = renderToStaticMarkup(
       <PolicyMapTable groups={[{ ...FINANZAS, policy: null }]} base={BASE} onOpen={noop} />,
     );
-    expect(html).toContain('—');
+    expect(html).toContain('No disponible');
   });
 });
 
