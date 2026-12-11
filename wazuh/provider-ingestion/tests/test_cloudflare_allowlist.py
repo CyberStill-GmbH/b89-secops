@@ -19,6 +19,8 @@ FEED = {
         {"id": "terrapay", "name": "Terrapay", "status": "with_ip", "ips": ["54.76.150.47"], "markers": ["terrapay"]},
         {"id": "monnet", "name": "Monnet", "status": "with_ip", "ips": ["18.214.182.0/24"], "markers": []},
         {"id": "paypros", "name": "Paypros", "status": "not_required", "ips": [], "markers": ["merchant/paypros"]},
+        {"id": "backend", "name": "Backend B89", "kind": "internal", "status": "with_ip", "ips": ["52.55.94.158"], "markers": []},
+        {"id": "psp", "name": "Integrador", "kind": "provider", "status": "with_ip", "ips": ["198.51.100.200"], "markers": []},
     ],
 }
 
@@ -45,6 +47,23 @@ class ClassifyTests(unittest.TestCase):
     def test_client_with_ip_using_someone_elses_ip_is_still_outside(self):
         verdict = AL.classify(http("18.214.182.10", "/v1/terrapay/login"), self.allowlist)
         self.assertEqual(verdict["allowlist_verdict"], "outside")
+
+    def test_own_backend_calling_for_a_client_is_allowed_not_outside(self):
+        # Falso positivo 2026-12-11: el backend B89 (52.55.94.158) llama con el identificador del cliente.
+        verdict = AL.classify(http("52.55.94.158", "/v1/terrapay/payouts"), self.allowlist)
+        self.assertEqual(verdict["allowlist_verdict"], "allowed")
+        self.assertEqual(verdict["allowlist_client"], "Backend B89")
+        self.assertEqual(verdict["allowlist_claimed_client"], "Terrapay")
+        self.assertNotIn("allowlist_first", verdict)
+        provider = AL.classify(http("198.51.100.200", "/v1/terrapay/login"), self.allowlist)
+        self.assertEqual(provider["allowlist_verdict"], "allowed")
+
+    def test_feed_without_kind_keeps_previous_behaviour(self):
+        legacy = AL.parse({"revision": 1, "entries": [
+            {"name": "Terrapay", "status": "with_ip", "ips": ["54.76.150.47"], "markers": ["terrapay"]},
+            {"name": "Otro", "status": "with_ip", "ips": ["52.55.94.158"], "markers": []},
+        ]})
+        self.assertEqual(AL.classify(http("52.55.94.158", "/v1/terrapay/payouts"), legacy)["allowlist_verdict"], "outside")
 
     def test_client_without_ip_never_alerts(self):
         verdict = AL.classify(http("198.51.100.7", "/merchant/paypros/payments"), self.allowlist)
