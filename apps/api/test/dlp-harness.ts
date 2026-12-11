@@ -10,6 +10,7 @@ import { InMemoryAuditStore } from '@b89/audit';
 
 import type { IncomingRequest } from '../src/http/http-contracts.js';
 import type {
+  DlpBypassRecord,
   DlpEndpointRecord,
   DlpPolicyRecord,
   DlpPolicyStore,
@@ -148,6 +149,7 @@ export class MemoryDlpStore implements DlpPolicyStore {
     usbControlStatus: string;
     usbControlCode: string | null;
     scanSummary?: DlpScanSummary;
+    bypassId?: string;
     at: Date;
   }) {
     const row = this.rows.get(input.endpointId);
@@ -165,6 +167,37 @@ export class MemoryDlpStore implements DlpPolicyStore {
       row.lastScan = JSON.parse(JSON.stringify(input.scanSummary));
       row.lastScanReportedAt = input.at;
     }
+    if (input.bypassId && row.bypass?.id === input.bypassId && !row.bypass.acknowledgedAt) {
+      row.bypass = { ...row.bypass, acknowledgedAt: input.at };
+    }
+    return true;
+  }
+
+  public async grantBypass(input: {
+    tenantId: string;
+    endpointId: string;
+    bypass: Omit<DlpBypassRecord, 'endedAt' | 'acknowledgedAt'>;
+  }) {
+    const row = this.rows.get(input.endpointId);
+    if (!row || row.tenantId !== input.tenantId || !row.enrolledAt || row.revokedAt) return false;
+    row.bypass = { ...input.bypass, controls: [...input.bypass.controls], endedAt: null, acknowledgedAt: null };
+    return true;
+  }
+
+  public async endBypass(input: { tenantId: string; endpointId: string; bypassId: string; at: Date }) {
+    const row = this.rows.get(input.endpointId);
+    const bypass = row?.bypass;
+    if (
+      !row ||
+      row.tenantId !== input.tenantId ||
+      !bypass ||
+      bypass.id !== input.bypassId ||
+      bypass.endedAt ||
+      bypass.expiresAt.getTime() <= input.at.getTime()
+    ) {
+      return false;
+    }
+    row.bypass = { ...bypass, endedAt: input.at };
     return true;
   }
 

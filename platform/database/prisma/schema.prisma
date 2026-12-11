@@ -1349,6 +1349,15 @@ model DlpEndpoint {
   agentVersion           String?   @map("agent_version") @db.VarChar(48)
   agentPlatform          String?   @map("agent_platform") @db.VarChar(16)
   agentVersionReportedAt DateTime? @map("agent_version_reported_at") @db.Timestamptz(3)
+  // Permiso temporal (bypass) vigente del equipo: controles suspendidos y vencimiento. Ver migración 20261210150000.
+  bypassId             String?   @map("bypass_id") @db.Text
+  bypassControls       String[]  @map("bypass_controls") @db.Text
+  bypassReason         String?   @map("bypass_reason") @db.VarChar(500)
+  bypassGrantedBy      String?   @map("bypass_granted_by") @db.Text
+  bypassGrantedAt      DateTime? @map("bypass_granted_at") @db.Timestamptz(3)
+  bypassExpiresAt      DateTime? @map("bypass_expires_at") @db.Timestamptz(3)
+  bypassEndedAt        DateTime? @map("bypass_ended_at") @db.Timestamptz(3)
+  bypassAcknowledgedAt DateTime? @map("bypass_acknowledged_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")

@@ -21,7 +21,12 @@ import { API_ERROR_CATALOG, apiError } from '@b89/contracts';
 import type { IncomingRequest, OutgoingReply } from '../http/http-contracts.js';
 import { ApiError } from '../http/api-error.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
-import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
+import {
+  DLP_BYPASS_CONTROLS,
+  type DlpBypassControl,
+  type DlpBypassRecord,
+  type DlpEndpointRecord,
+} from '../runtime/dlp-policy-store.js';
 import { correlationIdOf } from '../http/request-context.js';
 import {
   endpointImpact,
@@ -79,6 +84,10 @@ const POLICY_VERSION = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]{1,32})?$/u;
 const INSTALLER_PLATFORMS = new Set<string>(DLP_PACKAGE_PLATFORMS);
 const INSTALLER_DIR = DEFAULT_DLP_PACKAGES_DIRECTORY;
 const USB_ENGINES = ['windows-local', 'defender'] as const;
+/** Permiso temporal: de 1 minuto a 8 horas (la base de datos impone el mismo tope). */
+export const DLP_BYPASS_MAX_MINUTES = 480;
+const BYPASS_REASON_MIN = 5;
+const BYPASS_REASON_MAX = 500;
 const USB_ACCESS_MODES = ['read-only', 'block'] as const;
 type DlpUsbEngine = (typeof USB_ENGINES)[number];
 type DlpUsbAccess = (typeof USB_ACCESS_MODES)[number];
@@ -316,6 +325,78 @@ function bearer(request: IncomingRequest): string | undefined {
   if (typeof value !== 'string') return undefined;
   const match = /^Bearer ([A-Za-z0-9_-]{40,64})$/u.exec(value);
   return match?.[1];
+}
+
+/** Vigente: ni terminado a mano ni vencido. */
+function activeBypass(bypass: DlpBypassRecord | null | undefined, now: Date): DlpBypassRecord | null {
+  if (!bypass || bypass.endedAt || bypass.expiresAt.getTime() <= now.getTime()) return null;
+  return bypass;
+}
+
+/**
+ * Vista para la consola. `applied` es el acuse del agente; un agente anterior a esta función nunca
+ * lo envía, así que la consola puede distinguir «pendiente en el equipo» de «aplicado».
+ */
+function bypassView(bypass: DlpBypassRecord | null | undefined, now: Date) {
+  if (!bypass) return null;
+  const state = bypass.endedAt
+    ? 'ended'
+    : bypass.expiresAt.getTime() <= now.getTime()
+      ? 'expired'
+      : 'active';
+  return {
+    id: bypass.id,
+    controls: [...bypass.controls],
+    reason: bypass.reason,
+    grantedBy: bypass.grantedBy,
+    grantedAt: bypass.grantedAt.toISOString(),
+    expiresAt: bypass.expiresAt.toISOString(),
+    endedAt: bypass.endedAt?.toISOString() ?? null,
+    state,
+    applied: bypass.acknowledgedAt !== null,
+    acknowledgedAt: bypass.acknowledgedAt?.toISOString() ?? null,
+    remainingSeconds:
+      state === 'active' ? Math.ceil((bypass.expiresAt.getTime() - now.getTime()) / 1_000) : 0,
+  };
+}
+
+function parseBypassGrant(body: unknown, correlationId: string) {
+  if (!isRecord(body)) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+  const controls = body['controls'];
+  if (
+    !Array.isArray(controls) ||
+    controls.length < 1 ||
+    controls.length > DLP_BYPASS_CONTROLS.length ||
+    controls.some((c) => typeof c !== 'string' || !(DLP_BYPASS_CONTROLS as readonly string[]).includes(c)) ||
+    new Set(controls).size !== controls.length
+  ) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['controls']);
+  }
+  const minutes = body['durationMinutes'];
+  if (
+    typeof minutes !== 'number' ||
+    !Number.isInteger(minutes) ||
+    minutes < 1 ||
+    minutes > DLP_BYPASS_MAX_MINUTES
+  ) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['durationMinutes']);
+  }
+  const reason = typeof body['reason'] === 'string' ? body['reason'].trim() : '';
+  if (reason.length < BYPASS_REASON_MIN || reason.length > BYPASS_REASON_MAX || /[\u0000-\u001f\u007f]/u.test(reason)) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['reason']);
+  }
+  const confirmHostname = body['confirmHostname'];
+  if (confirmHostname !== undefined && (typeof confirmHostname !== 'string' || !MAX_HOSTNAME.test(confirmHostname))) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
+  }
+  // Orden canónico: usb antes que quarantine.
+  const ordered = DLP_BYPASS_CONTROLS.filter((c) => (controls as string[]).includes(c)) as DlpBypassControl[];
+  return {
+    controls: ordered,
+    durationMinutes: minutes,
+    reason,
+    confirmHostname: confirmHostname as string | undefined,
+  };
 }
 
 function endpointView(endpoint: DlpEndpointRecord, currentRevision: number, now: Date) {
@@ -558,6 +639,8 @@ export class DlpPolicyController {
           lastScan: lastScanView(endpoint),
           // Versión del agente instalado (null hasta que un agente que la informa contacte).
           agent: agentVersionView(endpoint),
+          // Permiso temporal vigente o el último concedido (null si nunca hubo).
+          bypass: bypassView(endpoint.bypass, now),
         };
       }),
     };
@@ -743,6 +826,105 @@ export class DlpPolicyController {
     return { correlationId, id, revoked: true };
   }
 
+  /**
+   * Permiso temporal en un equipo: suspende el control USB, la cuarentena o ambos durante
+   * `durationMinutes` (1–480). Exige `dlp.configure` e inicio de sesión reciente, y un motivo que
+   * queda en la auditoría. Conceder otro permiso reemplaza al vigente. El agente lo aplica en su
+   * siguiente sincronización (≤ 30 s) y vuelve a aplicar los controles al vencer, aunque pierda la
+   * conexión. La detección y los eventos al SIEM siguen activos durante el permiso.
+   */
+  @Post('endpoints/:id/bypass')
+  public async grantBypass(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const grant = parseBypassGrant(body, correlationId);
+    const store = this.store(correlationId);
+    const row = await store.enrollment({ tenantId: actor.tenantId, id });
+    if (!row || !row.enrolledAt || row.revokedAt) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (grant.confirmHostname !== undefined && row.hostname !== grant.confirmHostname) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
+    }
+    const now = this.runtime.now();
+    const replaced = activeBypass(row.bypass, now);
+    const bypass = {
+      id: randomUUID(),
+      controls: grant.controls,
+      reason: grant.reason,
+      grantedBy: actor.subjectId,
+      grantedAt: now,
+      expiresAt: new Date(now.getTime() + grant.durationMinutes * 60_000),
+    };
+    const granted = await store.grantBypass({ tenantId: actor.tenantId, endpointId: id, bypass });
+    if (!granted) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    try {
+      await this.audit(
+        actor,
+        correlationId,
+        'dlp.endpoint.bypass_granted',
+        { type: 'dlp_endpoint', id },
+        {
+          bypassId: bypass.id,
+          hostname: row.hostname,
+          controls: bypass.controls.join(','),
+          durationMinutes: grant.durationMinutes,
+          expiresAt: bypass.expiresAt.toISOString(),
+          reason: bypass.reason,
+          replacedBypassId: replaced?.id ?? null,
+          hostnameConfirmed: grant.confirmHostname !== undefined,
+        },
+      );
+    } catch {
+      // Sin auditoría duradera no queda un permiso vigente sin rastro.
+      await store
+        .endBypass({ tenantId: actor.tenantId, endpointId: id, bypassId: bypass.id, at: this.runtime.now() })
+        .catch(() => false);
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    return {
+      correlationId,
+      endpointId: id,
+      bypass: bypassView({ ...bypass, endedAt: null, acknowledgedAt: null }, now),
+      propagationIntervalSeconds: 30,
+    };
+  }
+
+  /**
+   * Termina antes de tiempo el permiso `bypassId`. No exige inicio de sesión reciente: solo
+   * devuelve los controles, y bloquearlo dejaría el permiso abierto hasta que venza.
+   */
+  @Post('endpoints/:id/bypass/end')
+  public async endBypass(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const bypassId = isRecord(body) ? body['bypassId'] : undefined;
+    if (typeof bypassId !== 'string' || !UUID.test(bypassId)) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['bypassId']);
+    }
+    const ended = await this.store(correlationId).endBypass({
+      tenantId: actor.tenantId,
+      endpointId: id,
+      bypassId: bypassId.toLowerCase(),
+      at: this.runtime.now(),
+    });
+    if (!ended) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.endpoint.bypass_ended',
+      { type: 'dlp_endpoint', id },
+      { bypassId: bypassId.toLowerCase() },
+    );
+    return { correlationId, endpointId: id, bypassId: bypassId.toLowerCase(), ended: true };
+  }
+
   @Post('agent/enroll')
   public async enrollAgent(@Req() request: IncomingRequest, @Body() body: unknown) {
     const correlationId = correlationIdOf(request);
@@ -790,9 +972,11 @@ export class DlpPolicyController {
   @Get('agent/policy')
   @Header('Cache-Control', 'no-store')
   public async getAgentPolicy(@Req() request: IncomingRequest) {
-    const { correlationId } = await this.agent(request);
+    const { correlationId, endpoint } = await this.agent(request);
     const row = await this.store(correlationId).policy(this.runtime.tenantId);
     const policy = currentPolicy(row, correlationId);
+    const now = this.runtime.now();
+    const bypass = activeBypass(endpoint.bypass, now);
     // Agents issued before this rule was introduced reject any unknown ID in enabledRuleIds.
     const enabledRuleIds = policy.enabledRuleIds.filter((id) => id !== DLP_EIGHT_DIGITS_RULE_ID);
     return {
@@ -800,6 +984,21 @@ export class DlpPolicyController {
       ...policy,
       enabledRuleIds,
       extendedEnabledRuleIds: policy.enabledRuleIds.filter((id) => id === DLP_EIGHT_DIGITS_RULE_ID),
+      // Permiso temporal de este equipo. El agente usa `remainingSeconds` con su propio reloj
+      // monotónico (no `expiresAt`), así un reloj local desajustado no alarga el permiso.
+      // Un agente anterior ignora el campo y mantiene los controles.
+      bypass: bypass
+        ? {
+            id: bypass.id,
+            controls: [...bypass.controls],
+            expiresAt: bypass.expiresAt.toISOString(),
+            remainingSeconds: Math.max(
+              1,
+              Math.floor((bypass.expiresAt.getTime() - now.getTime()) / 1_000),
+            ),
+          }
+        : null,
+      serverTime: now.toISOString(),
     };
   }
 
@@ -894,6 +1093,15 @@ export class DlpPolicyController {
         };
       }
     }
+    // Acuse opcional del permiso temporal (agentes anteriores no lo envían).
+    const rawBypass = isRecord(body['bypass']) ? body['bypass'] : undefined;
+    const bypassId =
+      rawBypass &&
+      rawBypass['status'] === 'active' &&
+      typeof rawBypass['id'] === 'string' &&
+      UUID.test(rawBypass['id'])
+        ? rawBypass['id'].toLowerCase()
+        : undefined;
     const saved = await this.store(correlationId).acknowledgePolicy({
       endpointId: endpoint.id,
       tenantId: this.runtime.tenantId,
@@ -902,6 +1110,7 @@ export class DlpPolicyController {
       usbControlStatus: usb['status'] as (typeof allowedUsbStatuses)[number],
       usbControlCode: usb['code'] as string | null,
       ...(scanSummary ? { scanSummary } : {}),
+      ...(bypassId ? { bypassId } : {}),
       at: this.runtime.now(),
     });
     if (!saved) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);

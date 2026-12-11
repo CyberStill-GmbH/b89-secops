@@ -34,7 +34,28 @@ export interface DlpEndpointRecord {
   readonly agentVersion?: string | null;
   readonly agentPlatform?: string | null;
   readonly agentVersionReportedAt?: Date | null;
+  /** Permiso temporal vigente o el último concedido (opcional para stores anteriores). */
+  readonly bypass?: DlpBypassRecord | null;
   readonly enrollmentExpiresAt: Date;
+}
+
+/** Controles que un permiso temporal puede suspender en un equipo. */
+export const DLP_BYPASS_CONTROLS = Object.freeze(['usb', 'quarantine'] as const);
+export type DlpBypassControl = (typeof DLP_BYPASS_CONTROLS)[number];
+
+/**
+ * Permiso temporal (bypass) de un equipo. Solo hay uno por equipo: conceder otro lo reemplaza.
+ * `endedAt` marca una retirada manual antes de vencer; `acknowledgedAt`, el acuse del agente.
+ */
+export interface DlpBypassRecord {
+  readonly id: string;
+  readonly controls: readonly DlpBypassControl[];
+  readonly reason: string;
+  readonly grantedBy: string;
+  readonly grantedAt: Date;
+  readonly expiresAt: Date;
+  readonly endedAt: Date | null;
+  readonly acknowledgedAt: Date | null;
 }
 
 /**
@@ -122,8 +143,21 @@ export interface DlpPolicyStore {
     usbControlCode: string | null;
     /** Resumen validado del último escaneo; `undefined` conserva el anterior. */
     scanSummary?: DlpScanSummary;
+    /** Permiso temporal que el agente declara aplicado; solo se registra si es el vigente. */
+    bypassId?: string;
     at: Date;
   }): Promise<boolean>;
   endpoints(tenantId: string): Promise<readonly DlpEndpointRecord[]>;
   revokeEndpoint(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
+  /**
+   * Concede (o reemplaza) el permiso temporal de un equipo inscrito y no revocado. Devuelve
+   * `false` si el equipo no existe en el tenant, no está inscrito o está revocado.
+   */
+  grantBypass(input: {
+    tenantId: string;
+    endpointId: string;
+    bypass: Omit<DlpBypassRecord, 'endedAt' | 'acknowledgedAt'>;
+  }): Promise<boolean>;
+  /** Termina antes de tiempo el permiso `bypassId` si sigue vigente en `at`. */
+  endBypass(input: { tenantId: string; endpointId: string; bypassId: string; at: Date }): Promise<boolean>;
 }

@@ -481,7 +481,78 @@ def restore_quarantine(config, item_id):
         temporary.unlink(missing_ok=True)
 
 
+# --- Permiso temporal (bypass) -------------------------------------------------------------
+# El administrador suspende la cuarentena de este equipo durante un tiempo acotado (el control USB
+# no aplica fuera de Windows). El plazo se mide con time.monotonic() a partir de
+# `remainingSeconds`, así un reloj del sistema desajustado no lo alarga, y vence aunque no haya
+# red. Vive solo en memoria: nunca se guarda en state.json, y tras un reinicio el agente arranca
+# con la cuarentena activa hasta que la consola vuelva a entregar el permiso.
+BYPASS_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+BYPASS = {"id": None, "controls": frozenset(), "deadline": 0.0, "granted_seconds": 0}
+
+
+def bypass_active(control, now=None):
+    now = time.monotonic() if now is None else now
+    return bool(BYPASS["id"]) and now < BYPASS["deadline"] and control in BYPASS["controls"]
+
+
+def _bypass_event(config, event_type, end_reason=None):
+    event = {"event_type": event_type, "endpoint": platform.node(), "bypass_id": BYPASS["id"],
+             "bypass_controls": ",".join(sorted(BYPASS["controls"]))}
+    if event_type == "bypass_started":
+        event["bypass_duration_seconds"] = BYPASS["granted_seconds"]
+    if end_reason:
+        event["bypass_end_reason"] = end_reason
+    emit(config, event)
+
+
+def end_bypass(config, state, reason):
+    if not BYPASS["id"]:
+        return
+    _bypass_event(config, "bypass_ended", reason)
+    if "quarantine" in BYPASS["controls"]:
+        # Fail closed: lo que quedó durante el permiso se vuelve a revisar y, si coincide con una
+        # huella, se pone en cuarentena.
+        state["files"] = {}
+    BYPASS.update({"id": None, "controls": frozenset(), "deadline": 0.0, "granted_seconds": 0})
+
+
+def expire_bypass(config, state, now=None):
+    now = time.monotonic() if now is None else now
+    if BYPASS["id"] and now >= BYPASS["deadline"]:
+        end_bypass(config, state, "expired")
+
+
+def update_bypass(config, state, granted, now=None):
+    now = time.monotonic() if now is None else now
+    expire_bypass(config, state, now)
+    if granted is None:
+        end_bypass(config, state, "revoked")
+        return
+    controls = granted.get("controls") if isinstance(granted, dict) else None
+    remaining = granted.get("remainingSeconds") if isinstance(granted, dict) else None
+    bypass_id = granted.get("id") if isinstance(granted, dict) else None
+    if (not isinstance(bypass_id, str) or not BYPASS_ID.fullmatch(bypass_id)
+            or isinstance(remaining, bool) or not isinstance(remaining, int) or not 1 <= remaining <= 28800
+            or not isinstance(controls, list) or not 1 <= len(controls) <= 2
+            or any(item not in ("usb", "quarantine") for item in controls)):
+        # Un permiso con formato desconocido nunca relaja controles.
+        end_bypass(config, state, "revoked")
+        diagnostic(config, "DLP_BYPASS_INVALID")
+        return
+    deadline = now + remaining
+    if BYPASS["id"] == bypass_id:
+        BYPASS["deadline"] = min(BYPASS["deadline"], deadline)  # nunca se alarga
+        return
+    end_bypass(config, state, "replaced")
+    BYPASS.update({"id": bypass_id, "controls": frozenset(controls), "deadline": deadline,
+                   "granted_seconds": remaining})
+    _bypass_event(config, "bypass_started")
+
+
 def sync_policy(config, state):
+    # Antes de cualquier llamada de red: sin conexión el permiso vence igual.
+    expire_bypass(config, state)
     url = config.get("control_plane_url")
     token = config.get("agent_credential")
     if not url or not token:
@@ -520,6 +591,8 @@ def sync_policy(config, state):
         # "unchanged", so clearing afterwards would leave files unscanned with the new policy.
         if changed:
             state["files"] = {}
+        # Permiso temporal de este equipo (una API anterior no envía el campo: sin permiso).
+        update_bypass(config, state, policy.get("bypass"))
         state["remote_policy_ready"] = True
         request_json(url.rstrip("/") + "/api/dlp/agent/ack", method="POST", token=token,
                      body=ack_body(state, revision, version))
@@ -566,6 +639,8 @@ def ack_body(state, revision, version):
     # Optional and backward compatible: older APIs ignore it, invalid summaries never block the ack.
     if isinstance(state.get("last_scan_summary"), dict):
         body["scanSummary"] = state["last_scan_summary"]
+    if BYPASS["id"] and time.monotonic() < BYPASS["deadline"]:
+        body["bypass"] = {"id": BYPASS["id"], "status": "active"}
     return body
 
 
@@ -623,7 +698,10 @@ def process_file(config, path, state):
                     emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
                                   "file_extension": extension, "error_code": "YARA_X_OUTPUT_INVALID"})
         if fingerprint_event:
-            if state.get("quarantine_exact_fingerprints"):
+            if state.get("quarantine_exact_fingerprints") and bypass_active("quarantine"):
+                # Permiso temporal: se detecta y se informa, pero el archivo no se mueve.
+                fingerprint_event.update({"quarantine_status": "bypassed", "bypass_id": BYPASS["id"]})
+            elif state.get("quarantine_exact_fingerprints"):
                 result = quarantine_exact_file(config, path, file_hash, info)
                 fingerprint_event.update({"quarantine_status": result["status"], "action_code": result["code"]})
                 if result["id"]:
@@ -692,6 +770,7 @@ def run(config_path):
     def tick():
         # Refresh policy as work allows. A separate heartbeat thread keeps liveness fresh while
         # a large file keeps this scanner loop busy.
+        expire_bypass(config, state)
         if config.get("control_plane_url") and time.monotonic() - last_sync[0] >= 30:
             sync_policy(config, state)
             last_sync[0] = time.monotonic()

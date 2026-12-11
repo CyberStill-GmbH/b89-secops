@@ -28,6 +28,8 @@ import {
 import { ALERTS_PATH, LOGOUT_PATH } from '../../common';
 import { B89ApiError } from '../api/client';
 import type {
+  DlpBypassControl,
+  DlpBypassGrant,
   DlpEndpoint,
   DlpEnrollmentToken,
   DlpPolicy,
@@ -36,7 +38,9 @@ import type {
 import {
   cancelDlpEnrollmentToken,
   createDlpEnrollmentToken,
+  endDlpBypass,
   getDlpEndpoints,
+  grantDlpBypass,
   getDlpPolicy,
   revokeDlpEndpoint,
   saveDlpPolicy,
@@ -76,6 +80,7 @@ import { ErrorCallout, Mono, Timestamp } from './primitives';
 import { FerrispectorMark } from './ferrispector_mark';
 import { getDlpFindings } from '../api/dlp';
 import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
+import { activeBypass, BypassModal, BypassStatus } from './dlp_bypass';
 import { DlpAlertsSection } from './dlp_alerts';
 
 const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Política', 'Instalación'] as const;
@@ -374,6 +379,8 @@ function EndpointRow({
   now,
   newestVersion,
   onRevoke,
+  onBypass,
+  onEndBypass,
 }: {
   endpoint: DlpEndpoint;
   policyRevision: number | null;
@@ -382,7 +389,10 @@ function EndpointRow({
   canConfigure: boolean;
   now: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
+  onBypass?: ((endpoint: DlpEndpoint) => void) | undefined;
+  onEndBypass?: ((endpoint: DlpEndpoint) => void) | undefined;
 }) {
+  const bypass = activeBypass(endpoint.bypass, now);
   const health = endpointHealth(endpoint);
   const action = HEALTH_ACTION[health];
   const steps = offlineSteps(endpoint, now);
@@ -408,6 +418,7 @@ function EndpointRow({
       </th>
       <td data-label="Estado">
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
+        {health !== 'revoked' && <BypassStatus bypass={endpoint.bypass} now={now} />}
         {lagging && (
           <small>
             Tiene la revisión {endpoint.currentRevision}; la vigente es {policyRevision}.
@@ -440,6 +451,24 @@ function EndpointRow({
         )}
       </td>
       <td className="b89Dlp__rowAction">
+        {canConfigure && health !== 'revoked' && bypass && onEndBypass && (
+          <EuiButtonEmpty
+            size="xs"
+            onClick={() => onEndBypass(endpoint)}
+            aria-label={`Terminar el permiso temporal de ${endpoint.hostname}`}
+          >
+            Terminar permiso
+          </EuiButtonEmpty>
+        )}
+        {canConfigure && health !== 'revoked' && onBypass && (
+          <EuiButtonEmpty
+            size="xs"
+            onClick={() => onBypass(endpoint)}
+            aria-label={`Permitir temporalmente en ${endpoint.hostname}`}
+          >
+            {bypass ? 'Cambiar permiso' : 'Permitir temporalmente'}
+          </EuiButtonEmpty>
+        )}
         {canConfigure && health !== 'revoked' && (
           <EuiButtonEmpty
             size="xs"
@@ -462,6 +491,8 @@ export function EndpointList({
   canConfigure,
   now = Date.now(),
   onRevoke,
+  onBypass,
+  onEndBypass,
   onConnect,
 }: {
   endpoints: readonly DlpEndpoint[];
@@ -470,6 +501,9 @@ export function EndpointList({
   canConfigure: boolean;
   now?: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
+  /** Abre el permiso temporal de un equipo; sin él no se ofrece la acción. */
+  onBypass?: (endpoint: DlpEndpoint) => void;
+  onEndBypass?: (endpoint: DlpEndpoint) => void;
   onConnect?: () => void;
 }) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
@@ -515,6 +549,8 @@ export function EndpointList({
               canConfigure={canConfigure}
               now={now}
               onRevoke={onRevoke}
+              onBypass={onBypass}
+              onEndBypass={onEndBypass}
             />
           ))}
         </tbody>
@@ -1593,6 +1629,7 @@ export function DlpView() {
   const [now, setNow] = useState(() => Date.now());
 
   const [revokeTarget, setRevokeTarget] = useState<DlpEndpoint | null>(null);
+  const [bypassTarget, setBypassTarget] = useState<DlpEndpoint | null>(null);
   const [reductionConfirm, setReductionConfirm] = useState<readonly string[] | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
 
@@ -1840,10 +1877,37 @@ export function DlpView() {
     void loadEndpoints();
   };
 
+  const confirmBypass = async (target: DlpEndpoint, grant: DlpBypassGrant) => {
+    await grantDlpBypass(api, target.id, target.hostname, grant);
+    setBypassTarget(null);
+    void loadEndpoints();
+  };
+
+  // Terminar devuelve los controles: sin confirmación escrita ni inicio de sesión reciente.
+  const endBypass = async (target: DlpEndpoint) => {
+    const bypass = activeBypass(target.bypass, Date.now());
+    if (!bypass) return;
+    setActionError(null);
+    try {
+      await endDlpBypass(api, target.id, bypass.bypass.id);
+    } catch (error) {
+      setActionError(error);
+    }
+    void loadEndpoints();
+  };
+
+  /** Controles que la política publicada ya tiene apagados (el permiso no cambia nada en ellos). */
+  const inactiveBypassControls: DlpBypassControl[] = policy
+    ? [
+        ...(policy.usbControl.enabled ? [] : (['usb'] as const)),
+        ...(policy.quarantineExactFingerprints ? [] : (['quarantine'] as const)),
+      ]
+    : [];
+
   /** El error de reautenticación se explica dentro del modal, con su botón para volver a entrar. */
   const renderConfirmError = (action: string) => (error: unknown) => {
     if (isStepUp(error)) return <StepUpNotice action={action} logoutHref={logoutHref} />;
-    if (error instanceof B89ApiError && error.code === 'VALIDATION_FAILED' && revokeTarget) {
+    if (error instanceof B89ApiError && error.code === 'VALIDATION_FAILED' && (revokeTarget || bypassTarget)) {
       // La API compara el nombre escrito con el registrado: si no coincide, la fila quedó vieja.
       return (
         <EuiCallOut color="danger" size="s" iconType="cross" title="El equipo no coincide con el registrado">
@@ -2027,6 +2091,8 @@ export function DlpView() {
             canConfigure={canConfigure}
             now={now}
             onRevoke={setRevokeTarget}
+            onBypass={setBypassTarget}
+            onEndBypass={(target) => void endBypass(target)}
             onConnect={openWizard}
           />
         )}
@@ -2098,6 +2164,18 @@ export function DlpView() {
           onConfirm={() => confirmRevoke(revokeTarget)}
           onCancel={() => setRevokeTarget(null)}
           renderError={renderConfirmError('revocar un equipo')}
+        />
+      )}
+
+      {bypassTarget && (
+        <BypassModal
+          key={bypassTarget.id}
+          hostname={bypassTarget.hostname}
+          replacing={activeBypass(bypassTarget.bypass, now)?.bypass ?? null}
+          inactiveControls={inactiveBypassControls}
+          onConfirm={(grant) => confirmBypass(bypassTarget, grant)}
+          onCancel={() => setBypassTarget(null)}
+          renderError={renderConfirmError('conceder un permiso temporal')}
         />
       )}
 

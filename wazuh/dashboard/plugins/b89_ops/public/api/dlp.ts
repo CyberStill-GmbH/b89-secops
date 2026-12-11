@@ -68,6 +68,35 @@ export interface DlpEndpoint {
   readonly revokedAt?: string | null;
   /** null u omitido: el agente aún no informó su versión (agentes anteriores a 1.2.0). */
   readonly agent?: DlpAgentVersion | null;
+  /** Permiso temporal vigente o el último concedido (null u omitido si nunca hubo). */
+  readonly bypass?: DlpBypass | null;
+}
+
+/** Controles que un permiso temporal puede suspender en un equipo. */
+export type DlpBypassControl = 'usb' | 'quarantine';
+
+/**
+ * Permiso temporal (bypass) de un equipo, tal como lo devuelve `GET /api/dlp/endpoints`.
+ * `applied` es el acuse del agente: un agente anterior a esta función nunca lo envía.
+ */
+export interface DlpBypass {
+  readonly id: string;
+  readonly controls: readonly DlpBypassControl[];
+  readonly reason: string;
+  readonly grantedBy: string;
+  readonly grantedAt: string;
+  readonly expiresAt: string;
+  readonly endedAt: string | null;
+  readonly state: 'active' | 'expired' | 'ended';
+  readonly applied: boolean;
+  readonly acknowledgedAt: string | null;
+  readonly remainingSeconds: number;
+}
+
+export interface DlpBypassGrant {
+  readonly controls: readonly DlpBypassControl[];
+  readonly durationMinutes: number;
+  readonly reason: string;
 }
 
 export interface DlpEndpointsResponse {
@@ -139,6 +168,29 @@ export async function revokeDlpEndpoint(
   confirmHostname: string,
 ): Promise<void> {
   await api.post(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, { confirmHostname });
+}
+
+/**
+ * Concede (o reemplaza) el permiso temporal de un equipo. Exige `dlp.configure` e inicio de sesión
+ * reciente; `confirmHostname` protege de una fila vieja (la API compara el nombre registrado).
+ */
+export async function grantDlpBypass(
+  api: B89ApiClient,
+  id: string,
+  confirmHostname: string,
+  grant: DlpBypassGrant,
+): Promise<{ readonly bypass: DlpBypass }> {
+  return api.post<{ readonly bypass: DlpBypass }>(`/dlp/endpoints/${encodeURIComponent(id)}/bypass`, {
+    controls: [...grant.controls],
+    durationMinutes: grant.durationMinutes,
+    reason: grant.reason,
+    confirmHostname,
+  });
+}
+
+/** Termina antes de tiempo el permiso temporal `bypassId` del equipo. */
+export async function endDlpBypass(api: B89ApiClient, id: string, bypassId: string): Promise<void> {
+  await api.post(`/dlp/endpoints/${encodeURIComponent(id)}/bypass/end`, { bypassId });
 }
 
 /**

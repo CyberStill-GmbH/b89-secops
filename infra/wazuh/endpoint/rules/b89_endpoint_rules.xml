@@ -48,6 +48,14 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_endpoint,</group>
   </rule>
+  <!-- Copia exacta encontrada mientras un permiso temporal suspendía la cuarentena del equipo. -->
+  <rule id="101128" level="10">
+    <if_sid>101112</if_sid>
+    <field name="quarantine_status">^bypassed$</field>
+    <description>B89 DLP: apareció una copia exacta de un documento protegido en $(endpoint) durante un permiso temporal; no se puso en cuarentena.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_bypass,</group>
+  </rule>
   <rule id="101113" level="3">
     <decoded_as>json</decoded_as>
     <field name="integration">^b89_ferrispector$</field>
@@ -131,6 +139,27 @@
     <group>b89_dlp,b89_dlp_health,b89_dlp_usb,</group>
   </rule>
   <!-- Carpeta aprobada no disponible: el agente sigue en línea pero esa carpeta queda sin revisar. -->
+  <!--
+    Permiso temporal (bypass) concedido desde la consola: el agente suspende el control USB, la
+    cuarentena o ambos durante un tiempo acotado y lo informa al empezar y al terminar
+    (vencimiento, retirada o reemplazo). La concesión también queda en la auditoría de B89.
+  -->
+  <rule id="101126" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^bypass_started$</field>
+    <description>B89 DLP: empezó un permiso temporal en $(endpoint); controles suspendidos: $(bypass_controls) durante $(bypass_duration_seconds) s.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_bypass,</group>
+  </rule>
+  <rule id="101127" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^bypass_ended$</field>
+    <description>B89 DLP: terminó el permiso temporal en $(endpoint) ($(bypass_end_reason)); los controles $(bypass_controls) vuelven a aplicarse.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_bypass,</group>
+  </rule>
   <rule id="101122" level="5">
     <decoded_as>json</decoded_as>
     <field name="integration">^b89_ferrispector$</field>
