@@ -613,6 +613,16 @@ describe('C-16/C-17 · recorrido operativo sobre HTTP', () => {
     const group = await get(`/api/alerts/${first.id}/group`);
     expect(group.group.id).toBe(first.group.id);
     expect([...group.alertIds].sort()).toEqual([first.id, second.id].sort());
+    // Cada miembro llega con lo necesario para reconocerlo y abrirlo, no solo su id.
+    expect(group.alerts).toHaveLength(2);
+    expect(group.alerts[0]).toEqual({
+      id: expect.any(String),
+      title: expect.any(String),
+      priority: 'P1',
+      status: 'new',
+      assigneeId: null,
+      occurredAt: expect.any(String),
+    });
   });
 
   it('no promueve un evento por debajo del umbral', async () => {

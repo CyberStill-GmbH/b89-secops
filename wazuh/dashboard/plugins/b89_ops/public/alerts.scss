@@ -88,6 +88,57 @@
   }
 }
 
+.b89AlertGroupPanel:focus {
+  outline: none;
+}
+
+.b89AlertGroupMembers {
+  margin: $ouiSizeS 0;
+
+  h3 {
+    margin: 0 0 $ouiSizeXS;
+    font-size: $ouiFontSizeS;
+    font-weight: $ouiFontWeightMedium;
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 420px;
+    overflow-y: auto;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: $ouiSizeS;
+    padding: $ouiSizeXS 0;
+    border-bottom: 1px solid $ouiBorderColor;
+
+    @media (max-width: 600px) {
+      flex-wrap: wrap;
+    }
+  }
+
+  &__selected {
+    background: rgba($ouiColorPrimary, 0.06);
+  }
+
+  &__main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  &__actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: $ouiSizeXS;
+  }
+}
+
 .b89AlertGroupForm {
   padding-top: $ouiSizeS;
   border-top: 1px solid $ouiBorderColor;

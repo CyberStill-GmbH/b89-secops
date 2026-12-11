@@ -365,11 +365,28 @@ export class SocController {
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     }
     const group = await this.runtime.soc.alertGroupOf?.(actor.tenantId, alert.id);
-    if (!group) return { correlationId, group: null, alertIds: [] };
+    if (!group) return { correlationId, group: null, alertIds: [], alerts: [] };
     const alertIds =
       (await this.runtime.soc.alertGroupMembers?.(actor.tenantId, group.id, GROUP_MEMBERS_LIMIT)) ??
       [];
-    return { correlationId, group: alertGroupView(group), alertIds };
+    // Resumen legible de cada miembro: el panel del grupo no puede mostrar solo identificadores.
+    const members = await Promise.all(
+      alertIds.map((memberId) => this.runtime.soc.alertById(actor.tenantId, memberId)),
+    );
+    const alerts = members
+      .filter((member): member is NonNullable<typeof member> => Boolean(member))
+      .map((member) => {
+        const view = alertView(member, actor.capabilities);
+        return {
+          id: view.id,
+          title: view.title,
+          priority: view.priority,
+          status: view.status,
+          assigneeId: view.assigneeId,
+          occurredAt: view.occurredAt,
+        };
+      });
+    return { correlationId, group: alertGroupView(group), alertIds, alerts };
   }
 
   @Post('alerts/:id/commands')
