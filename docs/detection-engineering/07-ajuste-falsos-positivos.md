@@ -40,7 +40,7 @@ signifiquen "accionable hoy"** sin perder verdaderos positivos ni auditoría.
 
 | Lista | Uso | Contenido inicial |
 | --- | --- | --- |
-| `b89-admin-ips` | SSH desde fuera de la lista se eleva | Prefijo del operador `38.250.148.` |
+| `b89-admin-ips` | SSH desde fuera de la lista se eleva | Prefijo del operador `38.250.148.` y `10.89.0.27` (EC2 Instance Connect Endpoint por el que entra el operador; el sshd ve esa IP privada) |
 | `b89-admin-accounts` | Sesiones PAM redundantes | `ubuntu`, `root` |
 | `b89-service-accounts` | Automatización DNS de Cloudflare | `b89service@b89.io` |
 | `b89-authorized-scanners` | Escáneres autorizados en el WAF | Entrada sintética RFC 5737 de prueba |
