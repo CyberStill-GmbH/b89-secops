@@ -250,6 +250,23 @@ export interface DlpGroup {
   /** Sin publicación propia: sus equipos reciben la política base. */
   readonly inherited: boolean;
   readonly metadataRevision: number;
+  /** Qué incluye su política propia; `null` si hereda (ver `DlpGroupList.base`). */
+  readonly policy?: DlpPolicyMap | null;
+}
+
+/** Qué incluye una política, sin huellas ni SIDs: lo que muestra el mapa de grupos. */
+export interface DlpPolicyMap {
+  readonly policyVersion: string;
+  readonly enabledRuleIds: readonly string[];
+  readonly fingerprintCount: number;
+  readonly quarantineExactFingerprints: boolean;
+  readonly usbControl: Pick<DlpUsbControlPolicy, 'enabled' | 'engine' | 'access'>;
+}
+
+export interface DlpGroupList {
+  readonly items: readonly DlpGroup[];
+  /** Política base. APIs anteriores no la envían: la consola usa la base que ya cargó. */
+  readonly base?: DlpPolicyMap;
 }
 
 export type DlpPolicyDocument = Pick<
@@ -288,12 +305,18 @@ export interface DlpGroupPreview {
 
 const groupPath = (id: string) => `/dlp/groups/${encodeURIComponent(id)}`;
 
-export async function listDlpGroups(api: B89ApiClient): Promise<readonly DlpGroup[]> {
-  return (await api.get<{ items: readonly DlpGroup[] }>('/dlp/groups')).items;
+export async function listDlpGroups(api: B89ApiClient): Promise<DlpGroupList> {
+  const { items, base } = await api.get<DlpGroupList>('/dlp/groups');
+  return { items, base };
 }
 
-export async function createDlpGroup(api: B89ApiClient, name: string): Promise<{ id: string; name: string }> {
-  return api.post('/dlp/groups', { name });
+/** Crea el grupo; con `policy` lo publica en el acto (sin ella nace heredando la base). */
+export async function createDlpGroup(
+  api: B89ApiClient,
+  name: string,
+  policy: DlpPolicyDocument | null = null,
+): Promise<{ id: string; name: string; inherited: boolean }> {
+  return api.post('/dlp/groups', policy ? { name, policy } : { name });
 }
 
 /** Renombra (`archive: false`) o archiva un grupo vacío. */

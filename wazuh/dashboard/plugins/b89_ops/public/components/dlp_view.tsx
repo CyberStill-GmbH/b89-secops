@@ -39,6 +39,7 @@ import type {
   DlpGroupPreview,
   DlpPolicy,
   DlpPolicyDocument,
+  DlpPolicyMap,
   DlpUsbControlPolicy,
 } from '../api/dlp';
 import {
@@ -86,6 +87,7 @@ import {
   sortEndpoints,
   summarizeFleet,
   normalizeUsbGroups,
+  policyMapOf,
   UNASSIGNED_GROUP_LABEL,
   offlineSteps,
   USB_MODE_LABEL,
@@ -1638,6 +1640,8 @@ function DlpWorkspace({
   // «Alertas» primero: es lo que alguien tiene que mirar. «Monitoreo» son los conteos del SIEM.
   const [section, setSection] = useState<DlpSection>(initial);
   const [groups, setGroups] = useState<readonly DlpGroup[] | null>(null);
+  /** Qué incluye la base según la lista de grupos (APIs anteriores no la envían). */
+  const [groupsBase, setGroupsBase] = useState<DlpPolicyMap | null>(null);
   const [groupsError, setGroupsError] = useState<unknown>(null);
   /** Grupo en el que quedará el próximo equipo que se conecte (`''` = «Sin asignar»). */
   const [enrollGroup, setEnrollGroup] = useState('');
@@ -1740,7 +1744,9 @@ function DlpWorkspace({
 
   const loadGroups = useCallback(async () => {
     try {
-      setGroups(await listDlpGroups(api));
+      const list = await listDlpGroups(api);
+      setGroups(list.items);
+      setGroupsBase(list.base ?? null);
       setGroupsError(null);
     } catch (error) {
       setGroupsError(error);
@@ -2240,8 +2246,23 @@ function DlpWorkspace({
             groupsError={groupsError}
             endpoints={endpoints}
             canConfigure={canConfigure}
+            base={policy ? policyMapOf(policy) : groupsBase}
             onOpen={(target) => onScope(target, 'Política')}
-            onCreate={(name) => groupAction(async () => void (await createDlpGroup(api, name)))}
+            onCreate={(name, document) =>
+              groupAction(async () => void (await createDlpGroup(api, name, document)))
+            }
+            onLoadTemplate={async (sourceId) => {
+              // Fuera de un grupo, `policy` es la base ya cargada.
+              const source = sourceId ? await getDlpGroupPolicy(api, sourceId) : policy;
+              if (!source) throw new Error('La política base aún no se cargó. Vuelve a intentarlo.');
+              return {
+                policyVersion: source.policyVersion,
+                enabledRuleIds: source.enabledRuleIds,
+                fingerprintsSha256: source.fingerprintsSha256,
+                quarantineExactFingerprints: source.quarantineExactFingerprints,
+                usbControl: source.usbControl,
+              };
+            }}
             onRename={(target, name) =>
               groupAction(() => editDlpGroup(api, target, { name, archive: false }))
             }

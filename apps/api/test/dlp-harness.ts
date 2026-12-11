@@ -114,6 +114,7 @@ export class MemoryDlpStore implements DlpPolicyStore {
         name: group.name,
         inherited: group.document === null,
         metadataRevision: group.metadataRevision,
+        document: group.document,
       }));
   }
 

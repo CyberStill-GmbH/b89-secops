@@ -348,6 +348,24 @@ function policyAuditMetadata(
   };
 }
 
+/**
+ * Qué incluye una política, para el mapa de grupos de la consola: reglas, cuántos documentos
+ * protege (sin las huellas), cuarentena y modo USB (sin grupos ni SIDs).
+ */
+function policyMap(policy: DlpPolicyDocument) {
+  return {
+    policyVersion: policy.policyVersion,
+    enabledRuleIds: [...policy.enabledRuleIds],
+    fingerprintCount: policy.fingerprintsSha256.length,
+    quarantineExactFingerprints: policy.quarantineExactFingerprints,
+    usbControl: {
+      enabled: policy.usbControl.enabled,
+      engine: policy.usbControl.engine,
+      access: policy.usbControl.access,
+    },
+  };
+}
+
 function defaultPolicy(): DlpPolicyDocument {
   return {
     policyVersion: DEFAULT_POLICY_VERSION,
@@ -581,21 +599,49 @@ export class DlpPolicyController {
   @Header('Cache-Control', 'no-store')
   public async groups(@Req() request: IncomingRequest) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.read');
-    const items = await this.store(correlationId).groups(actor.tenantId);
-    return { correlationId, items, maximum: DLP_GROUPS_MAXIMUM };
+    const store = this.store(correlationId);
+    const [rows, base] = await Promise.all([
+      store.groups(actor.tenantId),
+      store.policy(actor.tenantId),
+    ]);
+    const items = rows.map(({ document, ...group }) => {
+      let policy: ReturnType<typeof policyMap> | null = null;
+      // Un documento ilegible no debe ocultar la lista: el grupo se muestra sin su mapa.
+      try {
+        policy = document == null ? null : policyMap(documentOf(document, correlationId));
+      } catch {
+        policy = null;
+      }
+      return { ...group, policy };
+    });
+    return {
+      correlationId,
+      items,
+      base: policyMap(currentPolicy(base, correlationId)),
+      maximum: DLP_GROUPS_MAXIMUM,
+    };
   }
 
   @Post('groups')
   public async createGroup(@Req() request: IncomingRequest, @Body() body: unknown) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
     const name = groupNameOf(body, correlationId);
+    // Política inicial opcional: se valida antes de crear para no dejar un grupo a medias.
+    const rawPolicy = isRecord(body) ? body['policy'] : undefined;
+    let document: DlpPolicyDocument | null = null;
+    if (rawPolicy !== undefined && rawPolicy !== null) {
+      if (!isRecord(rawPolicy)) throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
+      document = parsePolicyUpdate({ ...rawPolicy, expectedRevision: 0 }, correlationId).document;
+    }
     const id = randomUUID();
-    const created = await this.store(correlationId).createGroup({
+    const store = this.store(correlationId);
+    const at = this.runtime.now();
+    const created = await store.createGroup({
       tenantId: actor.tenantId,
       id,
       name,
       actor: actor.subjectId,
-      at: this.runtime.now(),
+      at,
     });
     // Nombre repetido entre los activos o tope de grupos alcanzado.
     if (!created) throw new ApiError('STATE_CONFLICT', correlationId, ['name']);
@@ -604,9 +650,39 @@ export class DlpPolicyController {
       correlationId,
       'dlp.group.created',
       { type: 'dlp_group', id },
-      { name },
+      { name, initialPolicy: document !== null },
     );
-    return { correlationId, id, name };
+    if (document === null) return { correlationId, id, name, inherited: true };
+
+    // Grupo recién creado y sin equipos: se publica con su alcance vacío y la revisión vigente.
+    const [row, detail] = await Promise.all([
+      store.groupPolicy(actor.tenantId, id),
+      store.groupDetail(actor.tenantId, id),
+    ]);
+    const published =
+      row !== undefined &&
+      detail !== undefined &&
+      (await store.publishGroup({
+        tenantId: actor.tenantId,
+        id,
+        document,
+        expectedRevision: currentPolicy(row, correlationId).revision,
+        expectedDraftRevision: detail.draftRevision,
+        scope: detail.scope,
+        actor: actor.subjectId,
+        at,
+      }));
+    // El grupo existe (heredando la base); la consola lo muestra así y se puede publicar después.
+    if (!published) throw new ApiError('STATE_CONFLICT', correlationId, ['policy']);
+    const view = await this.groupPolicyView(actor, correlationId, id);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.policy_published',
+      { type: 'dlp_group', id },
+      { ...policyAuditMetadata(view), inherit: false, endpointCount: view.endpointCount },
+    );
+    return { correlationId, id, name, inherited: false };
   }
 
   @Put('groups/:id')

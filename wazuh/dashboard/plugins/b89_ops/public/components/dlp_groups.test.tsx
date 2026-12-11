@@ -4,14 +4,32 @@
 
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DlpEndpoint, DlpGroup, DlpGroupPolicy } from '../api/dlp';
-import { GroupPublishModal, GroupScopeHeader, GroupsSection } from './dlp_groups';
+import type {
+  DlpEndpoint,
+  DlpGroup,
+  DlpGroupPolicy,
+  DlpPolicyDocument,
+  DlpPolicyMap,
+} from '../api/dlp';
 import {
+  choiceOf,
+  documentFromChoice,
+  GroupPublishModal,
+  GroupScopeHeader,
+  GroupsSection,
+  PolicyMapTable,
+  PolicyPicker,
+} from './dlp_groups';
+import {
+  DLP_RULES,
+  effectivePolicyMap,
   groupMembers,
   groupNameOf,
   groupRollout,
   groupRolloutSentence,
   memberState,
+  policyIncludesSentence,
+  policyMapOf,
 } from './dlp_model';
 
 const noop = () => undefined;
@@ -32,7 +50,27 @@ function endpoint(partial: Partial<DlpEndpoint> & { id: string }): DlpEndpoint {
   };
 }
 
-const FINANZAS: DlpGroup = { id: 'g-fin', name: 'Finanzas', inherited: false, metadataRevision: 0 };
+const BASE: DlpPolicyMap = {
+  policyVersion: '1.0.0',
+  enabledRuleIds: ['B89_CRED_GITHUB_TOKEN', 'B89_CRED_SLACK_TOKEN'],
+  fingerprintCount: 0,
+  quarantineExactFingerprints: false,
+  usbControl: { enabled: false, engine: 'windows-local', access: 'read-only' },
+};
+const FINANZAS_MAP: DlpPolicyMap = {
+  policyVersion: '1.2.0',
+  enabledRuleIds: ['B89_CRED_GITHUB_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL'],
+  fingerprintCount: 2,
+  quarantineExactFingerprints: true,
+  usbControl: { enabled: true, engine: 'windows-local', access: 'read-only' },
+};
+const FINANZAS: DlpGroup = {
+  id: 'g-fin',
+  name: 'Finanzas',
+  inherited: false,
+  metadataRevision: 0,
+  policy: FINANZAS_MAP,
+};
 const VENTAS: DlpGroup = { id: 'g-ven', name: 'Ventas', inherited: true, metadataRevision: 2 };
 
 const FLEET = [
@@ -74,6 +112,97 @@ describe('DLP · estado de aplicación por grupo', () => {
   });
 });
 
+const TEMPLATE: DlpPolicyDocument = {
+  policyVersion: '1.2.0',
+  enabledRuleIds: ['B89_CRED_GITHUB_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL'],
+  fingerprintsSha256: ['a'.repeat(64), 'b'.repeat(64)],
+  quarantineExactFingerprints: true,
+  usbControl: {
+    enabled: true,
+    engine: 'windows-local',
+    access: 'read-only',
+    supportedPlanConfirmed: false,
+    allowedGroups: [],
+  },
+};
+
+describe('DLP · mapa de políticas', () => {
+  it('resume qué incluye cada política y usa la base para los que heredan', () => {
+    expect(policyIncludesSentence(FINANZAS_MAP)).toBe(
+      '2 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura',
+    );
+    expect(policyIncludesSentence(BASE)).toBe('2 de 11 reglas · USB: Sin restricción');
+    expect(effectivePolicyMap(VENTAS, BASE)).toBe(BASE);
+    expect(effectivePolicyMap(FINANZAS, BASE)).toBe(FINANZAS_MAP);
+    expect(effectivePolicyMap(null, BASE)).toBe(BASE);
+    expect(effectivePolicyMap({ ...FINANZAS, policy: null }, BASE)).toBeNull();
+    expect(policyMapOf(TEMPLATE)).toEqual(FINANZAS_MAP);
+  });
+
+  it('cruza todas las reglas, documentos, cuarentena y USB con cada grupo', () => {
+    const html = renderToStaticMarkup(
+      <PolicyMapTable groups={[FINANZAS, VENTAS]} base={BASE} onOpen={noop} />,
+    );
+    expect(html).toContain('Mapa de políticas');
+    for (const rule of DLP_RULES) expect(html).toContain(rule.label);
+    expect(html).toContain('Documentos protegidos (huella exacta)');
+    expect(html).toContain('Cuarentena de copias exactas');
+    expect(html).toContain('Memorias y discos USB');
+    expect(html).toContain('Abrir la política de Finanzas');
+    expect(html).toContain('Hereda la base');
+    // DNI: activa solo en Finanzas (columnas base, Finanzas, Ventas).
+    const dniRow = html.slice(html.indexOf('Números de DNI'));
+    const cells = dniRow.slice(0, dniRow.indexOf('</tr>')).match(/<td[^>]*>.*?<\/td>/gu) ?? [];
+    expect(cells.map((cell) => cell.replace(/<[^>]+>/gu, ''))).toEqual(['No', '✓ Activa', 'No']);
+    expect(html).toContain('2 documentos');
+    expect(html).toContain('Solo lectura');
+  });
+
+  it('un grupo propio sin mapa legible se marca, no se inventa', () => {
+    const html = renderToStaticMarkup(
+      <PolicyMapTable groups={[{ ...FINANZAS, policy: null }]} base={BASE} onOpen={noop} />,
+    );
+    expect(html).toContain('—');
+  });
+});
+
+describe('DLP · crear un grupo con su política', () => {
+  it('ofrece todas las reglas, documentos, cuarentena y USB partiendo de la plantilla', () => {
+    const html = renderToStaticMarkup(
+      <PolicyPicker
+        template={TEMPLATE}
+        choice={choiceOf(TEMPLATE)}
+        sourceName="la política base"
+        onChange={noop}
+      />,
+    );
+    for (const rule of DLP_RULES) expect(html).toContain(rule.label);
+    expect(html).toContain('Reglas básicas · 1 de 6');
+    expect(html).toContain('Reglas avanzadas · 1 de 5');
+    expect(html).toContain('Proteger los 2 documentos de la política base');
+    expect(html).toContain('Poner en cuarentena las copias exactas');
+    expect(html).toContain('Bloquear');
+    expect(html).not.toContain('Defender por identidad');
+  });
+
+  it('publica exactamente lo elegido: sin documentos no hay cuarentena', () => {
+    const choice = { ...choiceOf(TEMPLATE), rules: ['B89_CRED_SLACK_TOKEN'], keepDocuments: false };
+    expect(documentFromChoice(TEMPLATE, { ...choice, usb: 'block' })).toEqual({
+      policyVersion: '1.2.0',
+      enabledRuleIds: ['B89_CRED_SLACK_TOKEN'],
+      fingerprintsSha256: [],
+      quarantineExactFingerprints: false,
+      usbControl: {
+        ...TEMPLATE.usbControl,
+        enabled: true,
+        engine: 'windows-local',
+        access: 'block',
+      },
+    });
+    expect(documentFromChoice(TEMPLATE, choiceOf(TEMPLATE)).fingerprintsSha256).toHaveLength(2);
+  });
+});
+
 describe('DLP · lista de grupos', () => {
   const section = (canConfigure: boolean) =>
     renderToStaticMarkup(
@@ -82,8 +211,10 @@ describe('DLP · lista de grupos', () => {
         groupsError={null}
         endpoints={FLEET}
         canConfigure={canConfigure}
+        base={BASE}
         onOpen={noop}
         onCreate={asyncNoop}
+        onLoadTemplate={async () => TEMPLATE}
         onRename={asyncNoop}
         onArchive={asyncNoop}
         onMove={asyncNoop}
@@ -100,6 +231,13 @@ describe('DLP · lista de grupos', () => {
     expect(html).toContain('Crear grupo');
     expect(html).toContain('Mover equipos de grupo');
     expect(html).toContain('Sin asignar (política base)');
+    // «Qué incluye»: lo propio de Finanzas, la base para Ventas y Sin asignar.
+    expect(html).toContain('Qué incluye');
+    expect(html).toContain('2 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura');
+    expect(html).toContain('2 de 11 reglas · USB: Sin restricción');
+    expect(html).toContain('Mapa de políticas');
+    expect(html).toContain('Heredar la política base');
+    expect(html).toContain('Política propia: elegir qué incluye');
   });
 
   it('quien solo lee ve los grupos pero no puede crear, mover, renombrar ni archivar', () => {

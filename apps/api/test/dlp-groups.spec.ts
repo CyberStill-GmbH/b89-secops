@@ -333,4 +333,62 @@ describe('políticas DLP por grupo', () => {
       await failure(() => reader.controller.moveMembers(console(), { groupId: null, members: [] })),
     ).toBe(404);
   });
+
+  it('crear con política inicial la publica en el acto; la lista mapea qué incluye cada grupo', async () => {
+    const h = await fleet();
+    const created = await h.controller.createGroup(console(), {
+      name: 'Legal',
+      policy: {
+        ...POLICY,
+        enabledRuleIds: ['B89_CRED_SLACK_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL'],
+        fingerprintsSha256: ['a'.repeat(64)],
+        quarantineExactFingerprints: true,
+        usbControl: READ_ONLY_USB,
+      },
+    });
+    expect(created).toMatchObject({ name: 'Legal', inherited: false });
+    expect(h.auditActions).toContain('dlp.group.policy_published');
+
+    const legal = await enroll(h, 'PC-LEGAL-1', created.id);
+    const received = await h.controller.getAgentPolicy(agent(legal.credential));
+    expect(received.enabledRuleIds).toEqual(
+      expect.arrayContaining(['B89_CRED_SLACK_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL']),
+    );
+    expect(received.usbControl).toMatchObject({ enabled: true, access: 'read-only' });
+
+    const list = await h.controller.groups(console());
+    expect(list.base).toMatchObject({
+      enabledRuleIds: ['B89_CRED_GITHUB_TOKEN'],
+      fingerprintCount: 0,
+    });
+    const byName = (name: string) => list.items.find((item) => item.name === name);
+    expect(byName('Legal')?.policy).toEqual({
+      policyVersion: '1.1.0',
+      enabledRuleIds: ['B89_CRED_SLACK_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL'],
+      fingerprintCount: 1,
+      quarantineExactFingerprints: true,
+      usbControl: { enabled: true, engine: 'windows-local', access: 'read-only' },
+    });
+    // Hereda: sin mapa propio (la consola muestra el de la base). Nunca expone huellas.
+    expect(byName('Ventas')?.policy).toBeNull();
+    expect(JSON.stringify(list)).not.toContain('a'.repeat(64));
+  });
+
+  it('una política inicial inválida no crea el grupo', async () => {
+    const h = await fleet();
+    expect(
+      await failure(() =>
+        h.controller.createGroup(console(), {
+          name: 'Roto',
+          policy: { ...POLICY, enabledRuleIds: ['NO_EXISTE'] },
+        }),
+      ),
+    ).toBe(422);
+    expect(
+      await failure(() => h.controller.createGroup(console(), { name: 'Roto', policy: 'base' })),
+    ).toBe(422);
+    expect((await h.controller.groups(console())).items.map((item) => item.name)).not.toContain(
+      'Roto',
+    );
+  });
 });

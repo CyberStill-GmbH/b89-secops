@@ -114,6 +114,8 @@ export interface DlpGroupRecord {
   readonly inherited: boolean;
   /** Control optimista de nombre y archivo. */
   readonly metadataRevision: number;
+  /** Política propia publicada (JSON almacenado); `null` = hereda la base. */
+  readonly document: unknown;
 }
 
 export interface DlpGroupDetail {

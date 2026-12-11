@@ -23,18 +23,35 @@ import {
   EuiFieldText,
   EuiFormRow,
   EuiLoadingContent,
+  EuiRadio,
   EuiSelect,
 } from '@elastic/eui';
-import type { DlpEndpoint, DlpGroup, DlpGroupPolicy } from '../api/dlp';
+import type {
+  DlpEndpoint,
+  DlpGroup,
+  DlpGroupPolicy,
+  DlpPolicyDocument,
+  DlpPolicyMap,
+} from '../api/dlp';
 import { B89ApiError } from '../api/client';
 import {
+  DLP_RULES,
+  documentsLabel,
+  effectivePolicyMap,
   groupMembers,
   groupNameOf,
   groupRollout,
   groupRolloutSentence,
   memberState,
+  policyIncludesSentence,
+  policyMapOf,
   UNASSIGNED_GROUP_LABEL,
+  USB_MODE_LABEL,
+  usbModeOf,
+  usbModeOfMap,
+  usbPolicyForMode,
 } from './dlp_model';
+import type { UsbMode } from './dlp_model';
 import { ErrorCallout, Timestamp } from './primitives';
 
 export const GROUP_NAME_MAX = 80;
@@ -84,28 +101,30 @@ export interface GroupsSectionProps {
   readonly endpoints: readonly DlpEndpoint[] | null;
   readonly canConfigure: boolean;
   readonly maximum?: number;
+  /** Qué incluye la política base (`null` mientras carga). */
+  readonly base: DlpPolicyMap | null;
   /** Abre la política de un grupo; `null` abre la política base. */
   readonly onOpen: (group: DlpGroup | null) => void;
-  readonly onCreate: (name: string) => Promise<void>;
+  /** `policy` = política propia inicial; `null` = el grupo nace heredando la base. */
+  readonly onCreate: (name: string, policy: DlpPolicyDocument | null) => Promise<void>;
+  /** Documento completo de la base (`null`) o de un grupo, para partir de él al crear. */
+  readonly onLoadTemplate: (groupId: string | null) => Promise<DlpPolicyDocument>;
   readonly onRename: (group: DlpGroup, name: string) => Promise<void>;
   readonly onArchive: (group: DlpGroup) => Promise<void>;
   readonly onMove: (destination: string | null, endpoints: readonly DlpEndpoint[]) => Promise<void>;
 }
 
 export function GroupsSection(props: GroupsSectionProps) {
-  const { groups, groupsError, endpoints, canConfigure, maximum = 200 } = props;
-  const [name, setName] = useState('');
+  const { groups, groupsError, endpoints, canConfigure, maximum = 200, base } = props;
   const [renaming, setRenaming] = useState<DlpGroup | null>(null);
   const [newName, setNewName] = useState('');
   const [archiving, setArchiving] = useState<DlpGroup | null>(null);
-  const create = useAction();
   const rename = useAction();
   const archive = useAction();
 
   if (groupsError && !groups) return <ErrorCallout error={groupsError} />;
   if (!groups || !endpoints) return <EuiLoadingContent lines={3} />;
 
-  const trimmed = name.trim();
   const atLimit = groups.length >= maximum;
   const rows: { group: DlpGroup | null; members: DlpEndpoint[] }[] = [
     { group: null, members: groupMembers(endpoints, null) },
@@ -131,6 +150,7 @@ export function GroupsSection(props: GroupsSectionProps) {
               <tr>
                 <th scope="col">Grupo</th>
                 <th scope="col">Política</th>
+                <th scope="col">Qué incluye</th>
                 <th scope="col">Equipos</th>
                 <th scope="col">
                   <span className="b89VisuallyHidden">Acciones</span>
@@ -162,6 +182,9 @@ export function GroupsSection(props: GroupsSectionProps) {
                       ) : (
                         <EuiBadge color="primary">Política propia</EuiBadge>
                       )}
+                    </td>
+                    <td>
+                      <IncludesCell map={effectivePolicyMap(group, base)} />
                     </td>
                     <td>{groupRolloutSentence(groupRollout(members))}</td>
                     <td className="b89Dlp__groupActions">
@@ -203,48 +226,20 @@ export function GroupsSection(props: GroupsSectionProps) {
           </table>
         </div>
         {canConfigure && (
-          <form
-            className="b89Dlp__groupCreate"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!trimmed || atLimit) return;
-              void create.run(
-                () => props.onCreate(trimmed),
-                () => setName(''),
-              );
-            }}
-          >
-            <EuiFormRow
-              label="Nuevo grupo"
-              helpText={
-                atLimit
-                  ? `Se alcanzó el máximo de ${maximum} grupos. Archiva uno vacío para crear otro.`
-                  : 'Nace heredando la política base; publícale una propia cuando quieras.'
-              }
-            >
-              <EuiFieldText
-                value={name}
-                maxLength={GROUP_NAME_MAX}
-                placeholder="Finanzas"
-                disabled={atLimit}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </EuiFormRow>
-            <EuiButton
-              type="submit"
-              size="s"
-              isLoading={create.busy}
-              isDisabled={!trimmed || atLimit}
-            >
-              Crear grupo
-            </EuiButton>
-            {Boolean(create.error) && <GroupConflictNotice error={create.error} />}
-          </form>
+          <GroupCreateForm
+            groups={groups}
+            atLimit={atLimit}
+            maximum={maximum}
+            onCreate={props.onCreate}
+            onLoadTemplate={props.onLoadTemplate}
+          />
         )}
       </section>
 
+      <PolicyMapTable groups={groups} base={base} onOpen={props.onOpen} />
+
       {canConfigure && groups && endpoints && (
-        <MovePanel groups={groups} endpoints={endpoints} onMove={props.onMove} />
+        <MovePanel groups={groups} endpoints={endpoints} base={base} onMove={props.onMove} />
       )}
 
       {renaming && (
@@ -299,15 +294,482 @@ export function GroupsSection(props: GroupsSectionProps) {
   );
 }
 
+// ======================================================================== mapa de políticas
+
+/** Resumen de una política en una celda: reglas, documentos y USB. */
+function IncludesCell({ map }: { readonly map: DlpPolicyMap | null }) {
+  if (!map) return <span className="b89Dlp__hint">No disponible</span>;
+  return <span>{policyIncludesSentence(map)}</span>;
+}
+
+/** Una fila del mapa: un control de la política y su valor en una columna. */
+interface MapRow {
+  readonly key: string;
+  readonly label: string;
+  readonly hint?: string;
+  readonly value: (map: DlpPolicyMap) => { readonly on: boolean; readonly text: string };
+}
+
+const RULE_ROWS = (advanced: boolean): MapRow[] =>
+  DLP_RULES.filter((rule) => rule.advanced === advanced).map((rule) => ({
+    key: rule.id,
+    label: rule.label,
+    hint: rule.hint,
+    value: (map) => {
+      const on = map.enabledRuleIds.includes(rule.id);
+      return { on, text: on ? 'Activa' : 'No' };
+    },
+  }));
+
+const MAP_SECTIONS: readonly { readonly title: string; readonly rows: readonly MapRow[] }[] = [
+  { title: 'Reglas básicas', rows: RULE_ROWS(false) },
+  { title: 'Reglas avanzadas', rows: RULE_ROWS(true) },
+  {
+    title: 'Documentos y dispositivos',
+    rows: [
+      {
+        key: 'fingerprints',
+        label: 'Documentos protegidos (huella exacta)',
+        value: (map) => ({ on: map.fingerprintCount > 0, text: documentsLabel(map) }),
+      },
+      {
+        key: 'quarantine',
+        label: 'Cuarentena de copias exactas',
+        value: (map) => {
+          const on = map.quarantineExactFingerprints && map.fingerprintCount > 0;
+          return { on, text: on ? 'Activa' : 'No' };
+        },
+      },
+      {
+        key: 'usb',
+        label: 'Memorias y discos USB',
+        value: (map) => {
+          const mode = usbModeOfMap(map);
+          return { on: mode !== 'off', text: USB_MODE_LABEL[mode] };
+        },
+      },
+    ],
+  },
+];
+
+/**
+ * Todas las políticas frente a todos los grupos: cada fila es un control (las 11 reglas,
+ * documentos, cuarentena y USB) y cada columna lo que reciben de verdad sus equipos.
+ */
+export function PolicyMapTable({
+  groups,
+  base,
+  onOpen,
+}: {
+  readonly groups: readonly DlpGroup[];
+  readonly base: DlpPolicyMap | null;
+  readonly onOpen: (group: DlpGroup | null) => void;
+}) {
+  const columns: { group: DlpGroup | null; map: DlpPolicyMap | null }[] = [
+    { group: null, map: base },
+    ...groups.map((group) => ({ group, map: effectivePolicyMap(group, base) })),
+  ];
+  return (
+    <section className="b89Panel" aria-labelledby="b89-dlp-policy-map">
+      <div className="b89Panel__header">
+        <h2 id="b89-dlp-policy-map">Mapa de políticas</h2>
+        <span className="b89Panel__meta">{DLP_RULES.length} reglas · documentos · USB</span>
+      </div>
+      <p className="b89Dlp__groupIntro">
+        Qué controles reciben los equipos de cada grupo. Los grupos que heredan muestran la política
+        base. Abre un grupo para cambiar su política.
+      </p>
+      <div className="b89TableScroll">
+        <table className="b89Dlp__table b89Dlp__policyMap">
+          <thead>
+            <tr>
+              <th scope="col">Control</th>
+              {columns.map(({ group }) => (
+                <th scope="col" key={group?.id ?? 'base'}>
+                  <EuiButtonEmpty
+                    size="xs"
+                    flush="left"
+                    onClick={() => onOpen(group)}
+                    aria-label={
+                      group ? `Abrir la política de ${group.name}` : 'Abrir la política base'
+                    }
+                  >
+                    {group ? group.name : 'Política base'}
+                  </EuiButtonEmpty>
+                  <small>
+                    {!group
+                      ? `${UNASSIGNED_GROUP_LABEL} y herederos`
+                      : group.inherited
+                        ? 'Hereda la base'
+                        : 'Política propia'}
+                  </small>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          {MAP_SECTIONS.map((section) => (
+            <tbody key={section.title}>
+              <tr className="b89Dlp__policyMapSection">
+                <th scope="colgroup" colSpan={columns.length + 1}>
+                  {section.title}
+                </th>
+              </tr>
+              {section.rows.map((row) => (
+                <tr key={row.key}>
+                  <th scope="row" title={row.hint}>
+                    {row.label}
+                  </th>
+                  {columns.map(({ group, map }) => {
+                    if (!map) {
+                      return (
+                        <td key={group?.id ?? 'base'} className="b89Dlp__policyMapCell">
+                          —
+                        </td>
+                      );
+                    }
+                    const cell = row.value(map);
+                    return (
+                      <td
+                        key={group?.id ?? 'base'}
+                        className={`b89Dlp__policyMapCell${cell.on ? ' b89Dlp__policyMapCell--on' : ''}`}
+                      >
+                        {cell.on && <span aria-hidden="true">✓ </span>}
+                        {cell.text}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          ))}
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// ======================================================================== crear un grupo
+
+const USB_CHOICES: readonly Exclude<UsbMode, 'defender'>[] = ['off', 'read-only', 'block'];
+
+/** Lo que el formulario permite elegir de la política inicial. */
+export interface PolicyChoice {
+  readonly rules: readonly string[];
+  readonly keepDocuments: boolean;
+  readonly quarantine: boolean;
+  readonly usb: UsbMode;
+}
+
+export function choiceOf(template: DlpPolicyDocument): PolicyChoice {
+  return {
+    rules: DLP_RULES.map((rule) => rule.id).filter((id) => template.enabledRuleIds.includes(id)),
+    keepDocuments: template.fingerprintsSha256.length > 0,
+    quarantine: template.quarantineExactFingerprints,
+    usb: usbModeOf(template.usbControl),
+  };
+}
+
+/** Documento que se publica al crear: lo elegido sobre la plantilla. */
+export function documentFromChoice(
+  template: DlpPolicyDocument,
+  choice: PolicyChoice,
+): DlpPolicyDocument {
+  const fingerprints = choice.keepDocuments ? [...template.fingerprintsSha256] : [];
+  return {
+    policyVersion: template.policyVersion,
+    enabledRuleIds: [...choice.rules],
+    fingerprintsSha256: fingerprints,
+    quarantineExactFingerprints: choice.quarantine && fingerprints.length > 0,
+    usbControl: usbPolicyForMode(choice.usb, template.usbControl),
+  };
+}
+
+function GroupCreateForm({
+  groups,
+  atLimit,
+  maximum,
+  onCreate,
+  onLoadTemplate,
+}: {
+  readonly groups: readonly DlpGroup[];
+  readonly atLimit: boolean;
+  readonly maximum: number;
+  readonly onCreate: GroupsSectionProps['onCreate'];
+  readonly onLoadTemplate: GroupsSectionProps['onLoadTemplate'];
+}) {
+  const [name, setName] = useState('');
+  const [own, setOwn] = useState(false);
+  const [source, setSource] = useState('');
+  const [template, setTemplate] = useState<DlpPolicyDocument | null>(null);
+  const [choice, setChoice] = useState<PolicyChoice | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const create = useAction();
+  const request = useRef(0);
+
+  /** Cambiar el origen vuelve a copiar sus controles; solo cuenta la última respuesta. */
+  const loadTemplate = (sourceId: string) => {
+    const current = ++request.current;
+    setSource(sourceId);
+    setProblem(null);
+    setLoadError(null);
+    setLoading(true);
+    onLoadTemplate(sourceId || null).then(
+      (loaded) => {
+        if (current !== request.current) return;
+        setTemplate(loaded);
+        setChoice(choiceOf(loaded));
+        setLoading(false);
+      },
+      (error: unknown) => {
+        if (current !== request.current) return;
+        setLoadError(error);
+        setLoading(false);
+      },
+    );
+  };
+
+  const trimmed = name.trim();
+  const sources = groups.filter((group) => !group.inherited);
+  const sourceName = source ? groupNameOf(groups, source) : 'la política base';
+  const document = own && template && choice ? documentFromChoice(template, choice) : null;
+  const ready = !own || (Boolean(document) && !loading);
+  const update = (next: Partial<PolicyChoice>) =>
+    setChoice((previous) => (previous ? { ...previous, ...next } : previous));
+
+  const submit = () => {
+    if (!trimmed || atLimit || !ready) return;
+    if (
+      document &&
+      document.enabledRuleIds.length === 0 &&
+      document.fingerprintsSha256.length === 0 &&
+      !document.usbControl.enabled
+    ) {
+      setProblem('Activa al menos una regla, conserva documentos o restringe el USB.');
+      return;
+    }
+    setProblem(null);
+    void create.run(
+      () => onCreate(trimmed, document),
+      () => {
+        setName('');
+        setOwn(false);
+        setTemplate(null);
+        setChoice(null);
+        setSource('');
+      },
+    );
+  };
+
+  return (
+    <form
+      className="b89Dlp__groupCreate"
+      aria-labelledby="b89-dlp-group-create"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <h3 id="b89-dlp-group-create">Nuevo grupo</h3>
+      <EuiFormRow
+        label="Nombre"
+        helpText={
+          atLimit
+            ? `Se alcanzó el máximo de ${maximum} grupos. Archiva uno vacío para crear otro.`
+            : undefined
+        }
+      >
+        <EuiFieldText
+          value={name}
+          maxLength={GROUP_NAME_MAX}
+          placeholder="Finanzas"
+          disabled={atLimit}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </EuiFormRow>
+
+      <fieldset className="b89Dlp__groupPolicyChoice" disabled={atLimit}>
+        <legend>Política del grupo</legend>
+        <EuiRadio
+          id="b89-dlp-create-inherit"
+          name="b89-dlp-create-policy"
+          label="Heredar la política base (recibe también sus cambios futuros)"
+          checked={!own}
+          onChange={() => setOwn(false)}
+        />
+        <EuiRadio
+          id="b89-dlp-create-own"
+          name="b89-dlp-create-policy"
+          label="Política propia: elegir qué incluye"
+          checked={own}
+          onChange={() => {
+            setOwn(true);
+            if (!template) loadTemplate(source);
+          }}
+        />
+      </fieldset>
+
+      {own && (
+        <div className="b89Dlp__groupPicker">
+          <EuiFormRow
+            label="Partir de"
+            helpText="Copia sus controles; luego activa o quita lo que necesites."
+          >
+            <EuiSelect
+              value={source}
+              onChange={(event) => loadTemplate(event.target.value)}
+              options={[
+                { value: '', text: 'Política base' },
+                ...sources.map((group) => ({ value: group.id, text: group.name })),
+              ]}
+            />
+          </EuiFormRow>
+          {Boolean(loadError) && <ErrorCallout error={loadError} />}
+          {loading && <EuiLoadingContent lines={3} />}
+          {!loading && template && choice && (
+            <PolicyPicker
+              template={template}
+              choice={choice}
+              sourceName={sourceName}
+              onChange={update}
+            />
+          )}
+        </div>
+      )}
+
+      {document && (
+        <p className="b89Dlp__groupRollout" aria-live="polite">
+          Incluirá: {policyIncludesSentence(policyMapOf(document))}
+        </p>
+      )}
+      <EuiButton
+        type="submit"
+        size="s"
+        isLoading={create.busy}
+        isDisabled={!trimmed || atLimit || !ready || loading}
+      >
+        {own ? 'Crear grupo con esta política' : 'Crear grupo'}
+      </EuiButton>
+      {problem && (
+        <p className="b89Dlp__error" role="alert">
+          {problem}
+        </p>
+      )}
+      {Boolean(create.error) && <GroupConflictNotice error={create.error} />}
+    </form>
+  );
+}
+
+/** Todos los controles de la política, para elegirlos al crear el grupo. */
+export function PolicyPicker({
+  template,
+  choice,
+  sourceName,
+  onChange,
+}: {
+  readonly template: DlpPolicyDocument;
+  readonly choice: PolicyChoice;
+  readonly sourceName: string;
+  readonly onChange: (next: Partial<PolicyChoice>) => void;
+}) {
+  const documents = template.fingerprintsSha256.length;
+  const toggle = (id: string, on: boolean) =>
+    onChange({
+      rules: DLP_RULES.map((rule) => rule.id).filter((rule) =>
+        rule === id ? on : choice.rules.includes(rule),
+      ),
+    });
+  const usbOptions: UsbMode[] = [
+    ...USB_CHOICES,
+    ...(usbModeOf(template.usbControl) === 'defender' ? (['defender'] as const) : []),
+  ];
+  const renderRules = (advanced: boolean) => (
+    <ul className="b89Dlp__pickerRules">
+      {DLP_RULES.filter((rule) => rule.advanced === advanced).map((rule) => (
+        <li key={rule.id}>
+          <EuiCheckbox
+            id={`b89-dlp-create-${rule.id}`}
+            label={rule.label}
+            checked={choice.rules.includes(rule.id)}
+            onChange={(event) => toggle(rule.id, event.target.checked)}
+          />
+          <small>{rule.hint}</small>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="b89Dlp__picker">
+      <fieldset>
+        <legend>
+          Reglas básicas · {choice.rules.filter((id) => !isAdvanced(id)).length} de{' '}
+          {DLP_RULES.filter((rule) => !rule.advanced).length}
+        </legend>
+        {renderRules(false)}
+      </fieldset>
+      <fieldset>
+        <legend>
+          Reglas avanzadas · {choice.rules.filter(isAdvanced).length} de{' '}
+          {DLP_RULES.filter((rule) => rule.advanced).length}
+        </legend>
+        <p className="b89Dlp__hint">
+          Pueden dar falsos positivos. DNI y RUC son datos personales: actívalos solo con aprobación
+          de privacidad.
+        </p>
+        {renderRules(true)}
+      </fieldset>
+      <fieldset>
+        <legend>Documentos y dispositivos</legend>
+        <EuiCheckbox
+          id="b89-dlp-create-documents"
+          label={
+            documents > 0
+              ? `Proteger ${documents === 1 ? 'el documento' : `los ${documents} documentos`} de ${sourceName}`
+              : `${sourceName[0]!.toUpperCase()}${sourceName.slice(1)} no tiene documentos protegidos`
+          }
+          checked={choice.keepDocuments}
+          disabled={documents === 0}
+          onChange={(event) => onChange({ keepDocuments: event.target.checked })}
+        />
+        <EuiCheckbox
+          id="b89-dlp-create-quarantine"
+          label="Poner en cuarentena las copias exactas de esos documentos"
+          checked={choice.quarantine && choice.keepDocuments}
+          disabled={!choice.keepDocuments}
+          onChange={(event) => onChange({ quarantine: event.target.checked })}
+        />
+        <EuiFormRow label="Memorias y discos USB">
+          <EuiSelect
+            value={choice.usb}
+            onChange={(event) => onChange({ usb: event.target.value as UsbMode })}
+            options={usbOptions.map((mode) => ({ value: mode, text: USB_MODE_LABEL[mode] }))}
+          />
+        </EuiFormRow>
+        <p className="b89Dlp__hint">
+          Documentos nuevos se registran después, en la política del grupo.
+        </p>
+      </fieldset>
+    </div>
+  );
+}
+
+const ADVANCED_RULES = new Set(DLP_RULES.filter((rule) => rule.advanced).map((rule) => rule.id));
+function isAdvanced(id: string): boolean {
+  return ADVANCED_RULES.has(id);
+}
+
 // ======================================================================== traslado de equipos
 
 function MovePanel({
   groups,
   endpoints,
+  base,
   onMove,
 }: {
   readonly groups: readonly DlpGroup[];
   readonly endpoints: readonly DlpEndpoint[];
+  readonly base: DlpPolicyMap | null;
   readonly onMove: GroupsSectionProps['onMove'];
 }) {
   const [query, setQuery] = useState('');
@@ -435,6 +897,10 @@ function MovePanel({
               : 'la política base'}
             . Los equipos sin conexión la aplicarán al reconectarse.
           </p>
+          {(() => {
+            const map = effectivePolicyMap(targetGroup ?? null, base);
+            return map && <p>Incluye: {policyIncludesSentence(map)}.</p>;
+          })()}
           <ul className="b89Dlp__moveList">
             {chosen.map((endpoint) => (
               <li key={endpoint.id}>

@@ -14,6 +14,8 @@ export interface DlpGroupRow {
   readonly name: string;
   readonly inherited: boolean;
   readonly metadataRevision: number;
+  /** Política propia publicada; `null` = hereda la base. */
+  readonly document: unknown;
 }
 
 export interface DlpGroupDetailRow {
@@ -134,7 +136,7 @@ export class PrismaDlpPolicyStore {
   public async groups(tenantId: string): Promise<readonly DlpGroupRow[]> {
     return this.client.$queryRaw<DlpGroupRow[]>`
       SELECT "id", "name", "metadata_revision" AS "metadataRevision",
-             "document" IS NULL AS "inherited"
+             "document" IS NULL AS "inherited", "document"
         FROM "dlp_groups" WHERE "tenant_id" = ${tenantId} AND NOT "archived"
        ORDER BY lower("name"), "id"`;
   }

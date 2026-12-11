@@ -1222,3 +1222,15 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   typecheck b89_ops OK (TS 4.0.2, OUI 1.19.0).
 - Revisión pedida a Codex: copy y disposición de la sección «Grupos»; si la ficha del equipo debe mostrar su
   grupo en «Equipos».
+
+### Claude · 2026-12-11 · RabbitDLP: mapa de políticas y política al crear un grupo
+
+- Pedido del dueño: al crear grupos no quedaba claro qué políticas incluían ni se podían elegir.
+- `GET /dlp/groups` ahora trae `base` y `policy` por grupo (reglas, número de documentos, cuarentena y
+  modo USB; sin huellas ni SIDs; `null` = hereda). `POST /dlp/groups` acepta `policy` opcional: se valida
+  antes de crear y se publica en el acto.
+- Consola («Grupos»): columna «Qué incluye», «Mapa de políticas» (11 reglas + documentos + cuarentena +
+  USB × base y cada grupo) y formulario de creación con «Heredar la base» o «Política propia» partiendo
+  de la base u otro grupo, con todas las reglas, documentos, cuarentena y USB.
+- Verificación: API DLP 64/64, plugin 703/703, typecheck b89_ops OK, PGlite 12/12, integración Postgres 17 1/1.
+- Revisión pedida a Codex: copy del mapa y del formulario.

@@ -13,7 +13,10 @@ import type {
   DlpEndpoint,
   DlpEnrollmentStatus,
   DlpEnrollmentToken,
+  DlpGroup,
   DlpPolicy,
+  DlpPolicyDocument,
+  DlpPolicyMap,
   DlpUsbControlGroup,
   DlpUsbControlPolicy,
 } from '../api/dlp';
@@ -598,6 +601,58 @@ export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' |
   if (one.confirmed) return 'Confirmada';
   if (one.offline) return 'Sin conexión';
   return 'Pendiente';
+}
+
+// ------------------------------------------------------------------ mapa de políticas
+
+/** Lo que incluye un documento de política, en la forma que devuelve la lista de grupos. */
+export function policyMapOf(policy: DlpPolicyDocument): DlpPolicyMap {
+  return {
+    policyVersion: policy.policyVersion,
+    enabledRuleIds: [...policy.enabledRuleIds],
+    fingerprintCount: policy.fingerprintsSha256.length,
+    quarantineExactFingerprints: policy.quarantineExactFingerprints,
+    usbControl: {
+      enabled: policy.usbControl.enabled,
+      engine: policy.usbControl.engine,
+      access: policy.usbControl.access,
+    },
+  };
+}
+
+/**
+ * Política que reciben de verdad los equipos de un grupo: la base si hereda, la propia si no.
+ * `null` si no se pudo leer (grupo propio sin mapa o base aún sin cargar).
+ */
+export function effectivePolicyMap(
+  group: DlpGroup | null,
+  base: DlpPolicyMap | null,
+): DlpPolicyMap | null {
+  if (!group || group.inherited) return base;
+  return group.policy ?? null;
+}
+
+/** Modo USB de un mapa (sin grupos ni licencia: solo lo que se ve). */
+export function usbModeOfMap(map: DlpPolicyMap): UsbMode {
+  return usbModeOf({ ...map.usbControl, supportedPlanConfirmed: false, allowedGroups: [] });
+}
+
+export function documentsLabel(map: DlpPolicyMap): string {
+  if (map.fingerprintCount === 0) return 'Ninguno';
+  return `${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`;
+}
+
+/** «7 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura». */
+export function policyIncludesSentence(map: DlpPolicyMap): string {
+  const rules = DLP_RULES.filter((rule) => map.enabledRuleIds.includes(rule.id)).length;
+  const parts = [`${rules} de ${DLP_RULES.length} reglas`];
+  if (map.fingerprintCount > 0) {
+    parts.push(
+      `${documentsLabel(map)} ${map.quarantineExactFingerprints ? '(cuarentena)' : '(solo alerta)'}`,
+    );
+  }
+  parts.push(`USB: ${USB_MODE_LABEL[usbModeOfMap(map)]}`);
+  return parts.join(' · ');
 }
 
 // ------------------------------------------------------------------ instalación

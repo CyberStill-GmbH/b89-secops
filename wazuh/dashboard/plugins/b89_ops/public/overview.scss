@@ -1757,6 +1757,105 @@ a.b89Kpi__chip {
   min-height: 32px;
 }
 
+.b89Dlp__groupIntro {
+  margin: 0 0 $ouiSizeS;
+  color: $ouiTextSubduedColor;
+  font-size: $ouiFontSizeS;
+  line-height: 1.5;
+}
+
+// Mapa de políticas: una fila por control, una columna por grupo.
+.b89Dlp__policyMap {
+  th[scope='row'] {
+    min-width: 220px;
+    font-weight: $ouiFontWeightRegular;
+  }
+
+  thead th {
+    min-width: 120px;
+    vertical-align: bottom;
+  }
+
+  .b89Dlp__policyMapSection th {
+    padding-top: $ouiSize;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+    font-weight: $ouiFontWeightMedium;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+}
+
+.b89Dlp__policyMapCell {
+  color: $ouiTextSubduedColor;
+  white-space: nowrap;
+}
+
+.b89Dlp__policyMapCell--on {
+  color: $ouiColorSuccessText;
+  font-weight: $ouiFontWeightMedium;
+}
+
+// Crear un grupo: nombre, origen de la política y todos sus controles.
+.b89Dlp__groupCreate {
+  display: grid;
+  gap: $ouiSizeM;
+  max-width: 880px;
+  margin-top: $ouiSizeL;
+  padding-top: $ouiSize;
+  border-top: 1px solid $ouiBorderColor;
+
+  h3 {
+    margin: 0;
+    font-size: $ouiFontSizeM;
+    font-weight: $ouiFontWeightMedium;
+  }
+
+  > .euiButton {
+    justify-self: start;
+  }
+}
+
+.b89Dlp__groupPolicyChoice,
+.b89Dlp__picker fieldset {
+  display: grid;
+  gap: $ouiSizeS;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    margin-bottom: $ouiSizeXS;
+    font-weight: $ouiFontWeightMedium;
+  }
+}
+
+.b89Dlp__picker {
+  display: grid;
+  gap: $ouiSizeL;
+  margin-top: $ouiSizeM;
+}
+
+.b89Dlp__pickerRules {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: $ouiSizeS $ouiSizeL;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  small {
+    display: block;
+    margin: 2px 0 0 24px;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+
+  @media (max-width: $b89OvMobile) {
+    grid-template-columns: 1fr;
+  }
+}
+
 .b89Dlp__import {
   display: inline-flex;
   flex-wrap: wrap;

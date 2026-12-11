@@ -115,6 +115,10 @@ describe.skipIf(!url)('distribución de políticas por grupo en PostgreSQL', () 
         }),
       ).toBe(false);
       expect(await store.groupHistory(tenant, group)).toHaveLength(1);
+      // La lista lleva el documento propio para el mapa de políticas de la consola.
+      expect(await store.groups(tenant)).toEqual([
+        expect.objectContaining({ id: group, inherited: false, document: { mode: 'propia' } }),
+      ]);
       expect(await store.groupPolicy(randomUUID(), group)).toBeUndefined();
     } finally {
       await store.close();
