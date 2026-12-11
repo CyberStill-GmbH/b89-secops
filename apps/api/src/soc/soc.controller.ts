@@ -320,14 +320,13 @@ export class SocController {
         const group = groups.get(alert.id);
         return {
           ...alertView(alert, actor.capabilities),
-          // Etapa C: la consola agrupa filas con el mismo `group.id`; P1/P2 nunca se colapsan.
-          // `collapsible: false` (P1/P2): la consola la muestra como fila propia siempre.
+          // En P1/P2 solo se agrupan coincidencias de huella fina.
           group: group
             ? {
                 id: group.id,
                 alertCount: group.alertCount,
                 coarse: group.level === 'coarse',
-                collapsible: isCollapsible(alert.priority),
+                collapsible: isCollapsible(alert.priority, group.level),
               }
             : null,
         };
@@ -501,7 +500,7 @@ export class SocController {
       ...(body.confirmCoarse === undefined ? {} : { confirmCoarse: body.confirmCoarse }),
     });
     if (
-      !result.ok &&
+      !result.ok && result.code === 'INVALID_COMMAND' &&
       (result.reason.startsWith('CLOSURE_') || result.reason.startsWith('GROUP_'))
     ) {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['group', result.reason]);

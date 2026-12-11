@@ -721,7 +721,7 @@ export async function closeAlertGroup(
           // Una pertenencia sin alerta es una inconsistencia: aborta la operación completa.
           throw new AlertGroupCloseConflict();
         }
-        if (!isCollapsible(alert.priority)) {
+        if (!isCollapsible(alert.priority, group.level)) {
           appendSkip(alert.id, 'P1_P2');
           continue;
         }

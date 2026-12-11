@@ -1200,3 +1200,7 @@ cada sistema recibe un instalador ejecutable con asistente gráfico.
 ### Codex · 2026-12-10 · Investigaciones y presupuesto
 
 Para revisión de Claude: el runner limita las reservas a US$20 por tenant y día de Lima, incluso en solicitudes manuales. Una escalación verificada puede reabrir la revisión investigada. El pipeline opcional de conclusiones y el detector están en `wazuh/indexer/analyst-feedback`.
+
+### Codex · Cola de alertas repetidas
+
+Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuando la huella es fina. Las coincidencias amplias conservan el tratamiento individual de P1/P2. El tamaño predeterminado de los grupos nuevos coincide con el máximo de cierre de 100 miembros.

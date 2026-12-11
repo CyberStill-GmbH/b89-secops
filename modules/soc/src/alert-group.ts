@@ -3,7 +3,7 @@
  *
  * Alertas con la misma huella dentro de una ventana forman un grupo con contador, primera y
  * última vez vista. El grupo **no oculta nada**: cada alerta sigue existiendo con su estado y su
- * prioridad; la consola decide cómo mostrarlo (P1/P2 nunca se colapsan). La API propaga acciones
+ * prioridad; la consola decide cómo mostrarlo (P1/P2 solo se colapsan con huella fina). La API propaga acciones
  * de ciclo de vida entre miembros de huella fina; esta función pura no cierra ni baja prioridad.
  *
  * Reglas (función pura, sin reloj ni base):
@@ -48,7 +48,7 @@ export interface AlertGroupingPolicy {
   readonly maxAlerts?: number;
 }
 
-export const DEFAULT_GROUP_MAX_ALERTS = 500;
+export const DEFAULT_GROUP_MAX_ALERTS = 100;
 
 export const DEFAULT_ALERT_GROUPING_POLICY: AlertGroupingPolicy = Object.freeze({
   windowMs: 24 * 60 * 60 * 1000,
@@ -65,13 +65,13 @@ export const ALERT_GROUPING_LIMITS = Object.freeze({
 });
 
 /**
- * Prioridades que la consola nunca colapsa dentro de un grupo: cada alerta P1/P2 se muestra como
+ * Prioridades que la consola conserva por separado en grupos de huella gruesa. Cada P1/P2 tiene
  * su propia fila aunque comparta huella con otras. El backend nunca omite alertas por agruparlas.
  */
-export const NEVER_COLLAPSED_PRIORITIES: readonly Priority[] = Object.freeze(['P1', 'P2']);
+export const COARSE_INDIVIDUAL_PRIORITIES: readonly Priority[] = Object.freeze(['P1', 'P2']);
 
-export function isCollapsible(priority: Priority): boolean {
-  return !NEVER_COLLAPSED_PRIORITIES.includes(priority);
+export function isCollapsible(priority: Priority, level: AlertGroup['level'] = 'coarse'): boolean {
+  return level === 'fine' || !COARSE_INDIVIDUAL_PRIORITIES.includes(priority);
 }
 
 export interface GroupableAlert {

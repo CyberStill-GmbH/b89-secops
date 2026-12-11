@@ -419,6 +419,11 @@ export function AlertsView({
 
   const queueRows = useMemo(() => collapseVisibleGroups(items), [items]);
 
+  const openRow = (alert: AlertQueueRow) => {
+    if (alert.group?.collapsible && alert.group.alertCount > 1) setGroupAlert(alert);
+    else onSelect(alert.id);
+  };
+
   const columns: Array<EuiBasicTableColumn<AlertQueueRow>> = [
     {
       field: 'priority',
@@ -435,7 +440,7 @@ export function AlertsView({
         <AlertQueueTitle
           alert={alert}
           basePath={basePath}
-          onOpen={onSelect}
+          onOpen={() => openRow(alert)}
           onShowGroup={(group) => setGroupAlert(group)}
           groupVisibleCount={alert.groupVisibleCount}
           expandedGroupId={groupAlert?.id}
@@ -531,10 +536,16 @@ export function AlertsView({
                     {groupDetails.group.coarse
                       ? 'Coinciden por regla y entidad; esta agrupación es amplia y no confirma por sí sola que los eventos sean duplicados.'
                       : 'Comparten la misma huella de señal. La agrupación organiza la cola y no descarta eventos.'}
-                    {['P1', 'P2'].includes(groupDetails.group.highestPriority)
+                    {groupDetails.group.coarse && ['P1', 'P2'].includes(groupDetails.group.highestPriority)
                       ? ' Las alertas P1/P2 se conservan como filas independientes.'
                       : ''}
                   </p>
+                  <details>
+                    <summary>Ver alertas del grupo ({groupDetails.alertIds.length})</summary>
+                    <ul>{groupDetails.alertIds.map((id) => (
+                      <li key={id}><button type="button" className="b89LinkButton" onClick={() => onSelect(id)}>{id}</button></li>
+                    ))}</ul>
+                  </details>
                   {groupDetails.group.alertCount > groupDetails.alertIds.length && (
                     <p className="b89Muted">
                       El detalle devuelve {groupDetails.alertIds.length} de {groupDetails.group.alertCount} miembros como máximo.
@@ -564,7 +575,7 @@ export function AlertsView({
             tableLayout="auto"
             rowProps={(alert) => ({
               // Ayuda para el ratón; con teclado se abre con el botón del título.
-              onClick: () => onSelect(alert.id),
+              onClick: () => openRow(alert),
               className: `b89Row b89Row--p${alert.priority.slice(1)}${
                 alert.id === selectedId ? ' euiTableRow-isSelected' : ''
               }`,
@@ -596,11 +607,7 @@ export function AlertsView({
           alertId={selectedId}
           basePath={basePath}
           onClose={() => onSelect(null)}
-          onChanged={(updated) =>
-            setItems((current) =>
-              current.map((alert) => (alert.id === updated.id ? updated : alert)),
-            )
-          }
+          onChanged={() => page.reload()}
         />
       )}
     </B89Page>
@@ -764,7 +771,7 @@ function GroupCloseControls({
           <EuiText size="s" color="subdued">
             <p>
               Se revisará todo el grupo, aunque parte no aparezca en los filtros actuales. La misma
-              conclusión y evidencia se aplicará a las alertas elegibles. P1/P2, alertas de
+              conclusión y evidencia se aplicará a las alertas elegibles. Las P1/P2 de coincidencia amplia, las alertas de
               incidentes y alertas asignadas a otra persona se conservarán y aparecerán como
               omitidas.
             </p>
