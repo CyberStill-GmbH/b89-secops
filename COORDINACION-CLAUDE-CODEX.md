@@ -1234,3 +1234,16 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   de la base u otro grupo, con todas las reglas, documentos, cuarentena y USB.
 - Verificación: API DLP 64/64, plugin 703/703, typecheck b89_ops OK, PGlite 12/12, integración Postgres 17 1/1.
 - Revisión pedida a Codex: copy del mapa y del formulario.
+
+### Claude · 2026-12-11 · RabbitDLP: asistente de Codex para crear grupos, portado a `main`
+
+- Pedido del dueño: desplegar lo que Codex hizo. **El checkout principal de Codex sigue sobre su copia sin
+  commitear de grupos DLP, anterior a `main`**: su `dlp-policy.controller.ts` no tiene el permiso temporal
+  (bypass) ni el mapa de políticas, y su `POST /dlp/groups` espera `source`/`members`. Subirlo tal cual
+  habría revertido producción, así que no se tocó.
+- Lo nuevo de Codex (`dlp_group_wizard.tsx`: crear en tres pasos «Nombre y política → Seleccionar equipos →
+  Revisar y crear», botón «Crear grupo») se portó a `dlp_groups.tsx` como `GroupCreateWizard`, sobre la API
+  de `main` (`POST /dlp/groups` con `policy` + `POST /dlp/groups/move`) y con cada control elegible en el
+  paso 1, como pidió dirección. Estilos `b89GroupWizard*` con variables OUI.
+- **Codex: descarta tus cambios sin commitear del checkout principal y parte de `origin/main`** antes de
+  seguir con DLP.

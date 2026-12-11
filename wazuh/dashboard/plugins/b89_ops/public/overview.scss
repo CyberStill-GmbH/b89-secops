@@ -1821,24 +1821,86 @@ a.b89Kpi__chip {
   overflow-y: auto;
 }
 
-// Crear un grupo: nombre, origen de la política y todos sus controles.
-.b89Dlp__groupCreate {
+// Asistente para crear un grupo (diseño de Codex): pasos a la izquierda, contenido a la derecha.
+.b89GroupWizard {
   display: grid;
-  gap: $ouiSizeM;
-  max-width: 880px;
-  margin-top: $ouiSizeL;
-  padding-top: $ouiSize;
-  border-top: 1px solid $ouiBorderColor;
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr);
+  gap: $ouiSizeL;
+
+  @media (max-width: $b89OvMobile) {
+    grid-template-columns: 1fr;
+  }
 
   h3 {
-    margin: 0;
-    font-size: $ouiFontSizeM;
+    margin: 0 0 $ouiSizeM;
+    font-size: $ouiFontSizeL;
+    font-weight: $ouiFontWeightSemiBold;
+
+    &:focus {
+      outline: none;
+    }
+  }
+}
+
+.b89GroupWizard__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: $ouiSizeS;
+    padding: $ouiSizeS 0;
+    color: $ouiTextSubduedColor;
+  }
+
+  li[aria-current] {
+    border-bottom: 2px solid $ouiColorPrimary;
+    color: $ouiTextColor;
+    font-weight: $ouiFontWeightBold;
+  }
+
+  span {
+    display: inline-grid;
+    width: 24px;
+    height: 24px;
+    place-items: center;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.b89GroupWizard__body {
+  display: grid;
+  gap: $ouiSizeM;
+  min-width: 0;
+}
+
+.b89GroupWizard__summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: $ouiSizeS $ouiSize;
+  margin: 0;
+
+  dt {
+    color: $ouiTextSubduedColor;
     font-weight: $ouiFontWeightMedium;
   }
 
-  > .euiButton {
-    justify-self: start;
+  dd {
+    margin: 0;
   }
+}
+
+.b89GroupWizard__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: $ouiSizeS;
+  padding-top: $ouiSizeM;
+  border-top: 1px solid $ouiBorderColor;
 }
 
 .b89Dlp__groupPolicyChoice,

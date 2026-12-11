@@ -13,7 +13,7 @@
  * estático; `dlp_view` hace las llamadas a la API.
  */
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EuiBadge,
   EuiButton,
@@ -126,6 +126,7 @@ export function GroupsSection(props: GroupsSectionProps) {
   const [renaming, setRenaming] = useState<DlpGroup | null>(null);
   const [newName, setNewName] = useState('');
   const [archiving, setArchiving] = useState<DlpGroup | null>(null);
+  const [creating, setCreating] = useState(false);
   const rename = useAction();
   const archive = useAction();
 
@@ -133,6 +134,18 @@ export function GroupsSection(props: GroupsSectionProps) {
   if (!groups || !endpoints) return <EuiLoadingContent lines={3} />;
 
   const atLimit = groups.length >= maximum;
+  if (creating && canConfigure) {
+    return (
+      <GroupCreateWizard
+        groups={groups}
+        endpoints={endpoints}
+        onCreate={props.onCreate}
+        onLoadTemplate={props.onLoadTemplate}
+        onCancel={() => setCreating(false)}
+        onCreated={() => setCreating(false)}
+      />
+    );
+  }
   const rows: { group: DlpGroup | null; members: DlpEndpoint[] }[] = [
     { group: null, members: groupMembers(endpoints, null) },
     ...groups.map((group) => ({ group, members: groupMembers(endpoints, group.id) })),
@@ -146,6 +159,22 @@ export function GroupsSection(props: GroupsSectionProps) {
           <span className="b89Panel__meta">
             {groups.length} {groups.length === 1 ? 'grupo' : 'grupos'}
           </span>
+          {canConfigure && (
+            <EuiButton
+              size="s"
+              fill
+              iconType="plusInCircle"
+              isDisabled={atLimit}
+              title={
+                atLimit
+                  ? `Se alcanzó el máximo de ${maximum} grupos. Archiva uno vacío para crear otro.`
+                  : undefined
+              }
+              onClick={() => setCreating(true)}
+            >
+              Crear grupo
+            </EuiButton>
+          )}
         </div>
         <p className="b89Dlp__groupIntro">
           Cada equipo recibe la política de su grupo. Los equipos sin grupo y los grupos sin
@@ -232,16 +261,6 @@ export function GroupsSection(props: GroupsSectionProps) {
             </tbody>
           </table>
         </div>
-        {canConfigure && (
-          <GroupCreateForm
-            groups={groups}
-            endpoints={endpoints}
-            atLimit={atLimit}
-            maximum={maximum}
-            onCreate={props.onCreate}
-            onLoadTemplate={props.onLoadTemplate}
-          />
-        )}
       </section>
 
       <PolicyMapTable groups={groups} base={base} onOpen={props.onOpen} />
@@ -492,32 +511,56 @@ export function documentFromChoice(
   };
 }
 
-function GroupCreateForm({
-  groups,
-  endpoints,
-  atLimit,
-  maximum,
-  onCreate,
-  onLoadTemplate,
-}: {
+export const WIZARD_STEPS = [
+  'Nombre y política',
+  'Seleccionar equipos',
+  'Revisar y crear',
+] as const;
+
+export interface GroupCreateWizardProps {
   readonly groups: readonly DlpGroup[];
   readonly endpoints: readonly DlpEndpoint[];
-  readonly atLimit: boolean;
-  readonly maximum: number;
   readonly onCreate: GroupsSectionProps['onCreate'];
   readonly onLoadTemplate: GroupsSectionProps['onLoadTemplate'];
-}) {
-  const [name, setName] = useState('');
-  const [own, setOwn] = useState(false);
+  readonly onCancel: () => void;
+  readonly onCreated: () => void;
+  /** Solo para pruebas de marcado estático. */
+  readonly initialStep?: number;
+  readonly initialState?: {
+    readonly name?: string;
+    readonly template?: DlpPolicyDocument;
+    readonly memberIds?: readonly string[];
+  };
+}
+
+/**
+ * Crear un grupo en tres pasos (diseño de Codex): nombre y política (heredar la base o una propia
+ * con cada control elegible), equipos de cualquier grupo y un resumen antes de crear.
+ */
+export function GroupCreateWizard(props: GroupCreateWizardProps) {
+  const { groups, endpoints, onLoadTemplate, initialState } = props;
+  const [step, setStep] = useState(props.initialStep ?? 0);
+  const [name, setName] = useState(initialState?.name ?? '');
+  const [own, setOwn] = useState(Boolean(initialState?.template));
   const [source, setSource] = useState('');
-  const [template, setTemplate] = useState<DlpPolicyDocument | null>(null);
-  const [choice, setChoice] = useState<PolicyChoice | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [memberIds, setMemberIds] = useState<ReadonlySet<string>>(new Set());
+  const [template, setTemplate] = useState<DlpPolicyDocument | null>(
+    initialState?.template ?? null,
+  );
+  const [choice, setChoice] = useState<PolicyChoice | null>(
+    initialState?.template ? choiceOf(initialState.template) : null,
+  );
+  const [memberIds, setMemberIds] = useState<ReadonlySet<string>>(
+    new Set(initialState?.memberIds ?? []),
+  );
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const create = useAction();
   const request = useRef(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, [step]);
 
   /** Cambiar el origen vuelve a copiar sus controles; solo cuenta la última respuesta. */
   const loadTemplate = (sourceId: string) => {
@@ -542,162 +585,195 @@ function GroupCreateForm({
   };
 
   const trimmed = name.trim();
+  const duplicate = groups.some((group) => group.name.toLowerCase() === trimmed.toLowerCase());
   const fleet = activeFleet(endpoints, groups);
   const members = fleet.filter((endpoint) => memberIds.has(endpoint.id));
   const sources = groups.filter((group) => !group.inherited);
   const sourceName = source ? groupNameOf(groups, source) : 'la política base';
   const document = own && template && choice ? documentFromChoice(template, choice) : null;
-  const ready = !own || (Boolean(document) && !loading);
   const update = (next: Partial<PolicyChoice>) =>
     setChoice((previous) => (previous ? { ...previous, ...next } : previous));
 
-  const submit = () => {
-    if (!trimmed || atLimit || !ready) return;
-    if (members.length > GROUP_MOVE_MAX) {
-      setProblem(`Elige como máximo ${GROUP_MOVE_MAX} equipos; agrega el resto después.`);
+  /** Lo que impide avanzar desde el paso actual, en una frase; `null` si se puede. */
+  const blocker = (): string | null => {
+    if (step === 0) {
+      if (!trimmed) return 'Escribe el nombre del grupo.';
+      if (duplicate) return 'Ya existe un grupo con ese nombre.';
+      if (own && (loading || !document)) return 'Espera a que cargue la política de origen.';
+      if (
+        document &&
+        document.enabledRuleIds.length === 0 &&
+        document.fingerprintsSha256.length === 0 &&
+        !document.usbControl.enabled
+      ) {
+        return 'Activa al menos una regla, conserva documentos o restringe el USB.';
+      }
+    }
+    if (step === 1 && members.length > GROUP_MOVE_MAX) {
+      return `Elige como máximo ${GROUP_MOVE_MAX} equipos; agrega el resto después.`;
+    }
+    return null;
+  };
+
+  const next = () => {
+    const reason = blocker();
+    setProblem(reason);
+    if (reason) return;
+    if (step < WIZARD_STEPS.length - 1) {
+      setStep(step + 1);
       return;
     }
-    if (
-      document &&
-      document.enabledRuleIds.length === 0 &&
-      document.fingerprintsSha256.length === 0 &&
-      !document.usbControl.enabled
-    ) {
-      setProblem('Activa al menos una regla, conserva documentos o restringe el USB.');
-      return;
-    }
-    setProblem(null);
-    void create.run(
-      () => onCreate(trimmed, document, members),
-      () => {
-        setName('');
-        setMemberIds(new Set());
-        setOwn(false);
-        setTemplate(null);
-        setChoice(null);
-        setSource('');
-      },
-    );
+    void create.run(() => props.onCreate(trimmed, document, members), props.onCreated);
   };
 
   return (
-    <form
-      className="b89Dlp__groupCreate"
-      aria-labelledby="b89-dlp-group-create"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      <h3 id="b89-dlp-group-create">Nuevo grupo</h3>
-      <EuiFormRow
-        label="Nombre"
-        helpText={
-          atLimit
-            ? `Se alcanzó el máximo de ${maximum} grupos. Archiva uno vacío para crear otro.`
-            : undefined
-        }
-      >
-        <EuiFieldText
-          value={name}
-          maxLength={GROUP_NAME_MAX}
-          placeholder="Finanzas"
-          disabled={atLimit}
-          onChange={(event) => setName(event.target.value)}
-        />
-      </EuiFormRow>
+    <section className="b89Panel b89GroupWizard" aria-label="Crear grupo DLP">
+      <ol className="b89GroupWizard__steps">
+        {WIZARD_STEPS.map((label, index) => (
+          <li key={label} aria-current={index === step ? 'step' : undefined}>
+            <span>{index + 1}</span>
+            {label}
+          </li>
+        ))}
+      </ol>
+      <div className="b89GroupWizard__body">
+        <h3 ref={heading} tabIndex={-1}>
+          {WIZARD_STEPS[step]}
+        </h3>
 
-      <fieldset className="b89Dlp__groupPolicyChoice" disabled={atLimit}>
-        <legend>Política del grupo</legend>
-        <EuiRadio
-          id="b89-dlp-create-inherit"
-          name="b89-dlp-create-policy"
-          label="Heredar la política base (recibe también sus cambios futuros)"
-          checked={!own}
-          onChange={() => setOwn(false)}
-        />
-        <EuiRadio
-          id="b89-dlp-create-own"
-          name="b89-dlp-create-policy"
-          label="Política propia: elegir qué incluye"
-          checked={own}
-          onChange={() => {
-            setOwn(true);
-            if (!template) loadTemplate(source);
-          }}
-        />
-      </fieldset>
+        {step === 0 && (
+          <>
+            <EuiFormRow
+              label="Nombre del grupo"
+              isInvalid={duplicate}
+              error={duplicate ? 'Ya existe un grupo con ese nombre.' : undefined}
+            >
+              <EuiFieldText
+                value={name}
+                maxLength={GROUP_NAME_MAX}
+                placeholder="Por ejemplo, Finanzas"
+                isInvalid={duplicate}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </EuiFormRow>
+            <fieldset className="b89Dlp__groupPolicyChoice">
+              <legend>Política de protección</legend>
+              <EuiRadio
+                id="b89-dlp-create-inherit"
+                name="b89-dlp-create-policy"
+                label="Heredar la política base: el grupo recibe también los cambios que publiques en la base"
+                checked={!own}
+                onChange={() => setOwn(false)}
+              />
+              <EuiRadio
+                id="b89-dlp-create-own"
+                name="b89-dlp-create-policy"
+                label="Política propia: elegir qué incluye, control por control"
+                checked={own}
+                onChange={() => {
+                  setOwn(true);
+                  if (!template) loadTemplate(source);
+                }}
+              />
+            </fieldset>
+            {own && (
+              <div className="b89Dlp__groupPicker">
+                <EuiFormRow
+                  label="Partir de"
+                  helpText="Copia sus controles; luego activa o quita lo que necesites."
+                >
+                  <EuiSelect
+                    value={source}
+                    onChange={(event) => loadTemplate(event.target.value)}
+                    options={[
+                      { value: '', text: 'Política base' },
+                      ...sources.map((group) => ({ value: group.id, text: group.name })),
+                    ]}
+                  />
+                </EuiFormRow>
+                {Boolean(loadError) && (
+                  <ErrorCallout error={loadError} onRetry={() => loadTemplate(source)} />
+                )}
+                {loading && <EuiLoadingContent lines={3} />}
+                {!loading && template && choice && (
+                  <PolicyPicker
+                    template={template}
+                    choice={choice}
+                    sourceName={sourceName}
+                    onChange={update}
+                  />
+                )}
+              </div>
+            )}
+          </>
+        )}
 
-      {own && (
-        <div className="b89Dlp__groupPicker">
-          <EuiFormRow
-            label="Partir de"
-            helpText="Copia sus controles; luego activa o quita lo que necesites."
-          >
-            <EuiSelect
-              value={source}
-              onChange={(event) => loadTemplate(event.target.value)}
-              options={[
-                { value: '', text: 'Política base' },
-                ...sources.map((group) => ({ value: group.id, text: group.name })),
-              ]}
+        {step === 1 && (
+          <>
+            <p className="b89Dlp__hint">
+              Elige hasta {GROUP_MOVE_MAX} equipos, de «Sin asignar» o de otro grupo, o continúa con
+              el grupo vacío. Recibirán su política al sincronizar.
+            </p>
+            <p role="status">{members.length} seleccionados</p>
+            <EndpointPicker
+              idPrefix="b89-dlp-create-member"
+              candidates={fleet}
+              groups={groups}
+              selected={memberIds}
+              onToggle={(id) => setMemberIds((previous) => toggled(previous, id))}
             />
-          </EuiFormRow>
-          {Boolean(loadError) && <ErrorCallout error={loadError} />}
-          {loading && <EuiLoadingContent lines={3} />}
-          {!loading && template && choice && (
-            <PolicyPicker
-              template={template}
-              choice={choice}
-              sourceName={sourceName}
-              onChange={update}
-            />
+          </>
+        )}
+
+        {step === 2 && (
+          <dl className="b89GroupWizard__summary">
+            <dt>Nombre</dt>
+            <dd>{trimmed}</dd>
+            <dt>Política</dt>
+            <dd>
+              {document
+                ? `Propia, a partir de ${sourceName}: ${policyIncludesSentence(policyMapOf(document))}`
+                : 'Hereda la política base'}
+            </dd>
+            <dt>Equipos</dt>
+            <dd>
+              {members.length === 0 ? (
+                'Ninguno por ahora'
+              ) : (
+                <ul className="b89Dlp__moveList">
+                  {members.map((endpoint) => (
+                    <li key={endpoint.id}>
+                      {endpoint.hostname}: {groupNameOf(groups, endpoint.groupId)} → {trimmed}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </dd>
+          </dl>
+        )}
+
+        {problem && (
+          <p className="b89Dlp__error" role="alert">
+            {problem}
+          </p>
+        )}
+        {Boolean(create.error) && <GroupConflictNotice error={create.error} />}
+
+        <footer className="b89GroupWizard__footer">
+          <EuiButtonEmpty onClick={props.onCancel} isDisabled={create.busy}>
+            Cancelar
+          </EuiButtonEmpty>
+          {step > 0 && (
+            <EuiButtonEmpty onClick={() => setStep(step - 1)} isDisabled={create.busy}>
+              Atrás
+            </EuiButtonEmpty>
           )}
-        </div>
-      )}
-
-      <fieldset className="b89Dlp__groupPolicyChoice" disabled={atLimit}>
-        <legend>Equipos del grupo (opcional) · {members.length} elegidos</legend>
-        <p className="b89Dlp__hint">
-          Pasan a este grupo al crearlo, desde «Sin asignar» u otro grupo. También puedes agregarlos
-          después.
-        </p>
-        <EndpointPicker
-          idPrefix="b89-dlp-create-member"
-          candidates={fleet}
-          groups={groups}
-          selected={memberIds}
-          onToggle={(id) => setMemberIds((previous) => toggled(previous, id))}
-        />
-      </fieldset>
-
-      {(document || members.length > 0) && (
-        <p className="b89Dlp__groupRollout" aria-live="polite">
-          {document
-            ? `Incluirá: ${policyIncludesSentence(policyMapOf(document))}`
-            : 'Heredará la política base'}
-          {members.length > 0 &&
-            ` · ${members.length} ${members.length === 1 ? 'equipo' : 'equipos'}: ${members
-              .slice(0, 5)
-              .map((endpoint) => endpoint.hostname)
-              .join(', ')}${members.length > 5 ? '…' : ''}`}
-        </p>
-      )}
-      <EuiButton
-        type="submit"
-        size="s"
-        isLoading={create.busy}
-        isDisabled={!trimmed || atLimit || !ready || loading}
-      >
-        {own ? 'Crear grupo con esta política' : 'Crear grupo'}
-      </EuiButton>
-      {problem && (
-        <p className="b89Dlp__error" role="alert">
-          {problem}
-        </p>
-      )}
-      {Boolean(create.error) && <GroupConflictNotice error={create.error} />}
-    </form>
+          <EuiButton fill isLoading={create.busy} isDisabled={loading} onClick={next}>
+            {step === WIZARD_STEPS.length - 1 ? 'Crear grupo' : 'Siguiente'}
+          </EuiButton>
+        </footer>
+      </div>
+    </section>
   );
 }
 

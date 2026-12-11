@@ -15,6 +15,7 @@ import {
   choiceOf,
   documentFromChoice,
   GroupPublishModal,
+  GroupCreateWizard,
   GroupMembersPanel,
   GroupScopeHeader,
   GroupsSection,
@@ -204,6 +205,65 @@ describe('DLP · crear un grupo con su política', () => {
   });
 });
 
+describe('DLP · asistente para crear un grupo (tres pasos)', () => {
+  const wizard = (
+    initialStep: number,
+    initialState?: Parameters<typeof GroupCreateWizard>[0]['initialState'],
+  ) =>
+    renderToStaticMarkup(
+      <GroupCreateWizard
+        groups={[FINANZAS, VENTAS]}
+        endpoints={FLEET}
+        onCreate={asyncNoop}
+        onLoadTemplate={async () => TEMPLATE}
+        onCancel={noop}
+        onCreated={noop}
+        initialStep={initialStep}
+        initialState={initialState}
+      />,
+    );
+
+  it('paso 1: nombre y política, heredada o propia con todos los controles', () => {
+    const html = wizard(0, { name: 'Legal', template: TEMPLATE });
+    expect(html).toContain('Nombre y política');
+    expect(html).toContain('Seleccionar equipos');
+    expect(html).toContain('Revisar y crear');
+    expect(html).toContain('Heredar la política base');
+    expect(html).toContain('Política propia: elegir qué incluye');
+    for (const rule of DLP_RULES) expect(html).toContain(rule.label);
+    expect(html).toContain('Memorias y discos USB');
+    expect(html).toContain('Siguiente');
+    expect(html).not.toContain('Atrás');
+  });
+
+  it('marca un nombre repetido', () => {
+    expect(wizard(0, { name: 'finanzas' })).toContain('Ya existe un grupo con ese nombre.');
+  });
+
+  it('paso 2: equipos de cualquier grupo, con su grupo actual', () => {
+    const html = wizard(1, { name: 'Legal', memberIds: ['PC-LIBRE'] });
+    expect(html).toContain('1 seleccionados');
+    expect(html).toContain('b89-dlp-create-member-PC-LIBRE');
+    expect(html).toContain('b89-dlp-create-member-PC-FIN-1');
+    expect(html).not.toContain('PC-FIN-OLD');
+    expect(html).toContain('Atrás');
+  });
+
+  it('paso 3: resumen de nombre, política y traslados antes de crear', () => {
+    const html = wizard(2, {
+      name: 'Legal',
+      template: TEMPLATE,
+      memberIds: ['PC-LIBRE', 'PC-FIN-1'],
+    });
+    expect(html).toContain('Legal');
+    expect(html).toContain('Propia, a partir de la política base: 2 de 11 reglas');
+    expect(html).toContain('PC-LIBRE: Sin asignar → Legal');
+    expect(html).toContain('PC-FIN-1: Finanzas → Legal');
+    expect(html).toContain('Crear grupo');
+    expect(wizard(2, { name: 'Legal' })).toContain('Hereda la política base');
+  });
+});
+
 describe('DLP · lista de grupos', () => {
   const section = (canConfigure: boolean) =>
     renderToStaticMarkup(
@@ -237,11 +297,7 @@ describe('DLP · lista de grupos', () => {
     expect(html).toContain('2 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura');
     expect(html).toContain('2 de 11 reglas · USB: Sin restricción');
     expect(html).toContain('Mapa de políticas');
-    expect(html).toContain('Heredar la política base');
-    expect(html).toContain('Política propia: elegir qué incluye');
-    // Al crear se eligen también sus equipos, de cualquier grupo.
-    expect(html).toContain('Equipos del grupo (opcional)');
-    expect(html).toContain('b89-dlp-create-member-PC-LIBRE');
+    expect(html).toContain('Crear grupo');
   });
 
   it('quien solo lee ve los grupos pero no puede crear, mover, renombrar ni archivar', () => {
