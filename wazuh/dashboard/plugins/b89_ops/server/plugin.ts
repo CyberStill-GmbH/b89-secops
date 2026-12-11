@@ -370,12 +370,14 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
     // «Bitbucket y Jira»: postura y auditoría de Atlassian (30 días) con la identidad de quien
     // mira. Sin parámetros del navegador: la consulta es fija y acotada.
     router.get(
-      { path: ATLASSIAN_ACTIVITY_ROUTE, validate: false },
-      async (context, _request, response) => {
+      { path: ATLASSIAN_ACTIVITY_ROUTE, validate: { query: schema.object({
+        source: schema.maybe(schema.oneOf([schema.literal('bitbucket'), schema.literal('jira')])),
+      }) } },
+      async (context, request, response) => {
         try {
           const result = await currentUser(context).search({
             index: 'wazuh-alerts-*',
-            body: atlassianActivityQuery(),
+            body: atlassianActivityQuery(request.query.source),
           });
           return response.ok({ body: parseAtlassianActivity(result.body), headers: json });
         } catch (error) {

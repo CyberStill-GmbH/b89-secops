@@ -117,12 +117,6 @@ export const NAV_PLACEMENT: Readonly<Record<string, NavPlacement>> = {
     title: 'Contención nocturna (SOAR)',
     tooltip: 'IPs que B89 bloquea de noche en Cloudflare, por qué y cuándo se liberan',
   },
-  'b89-atlassian': {
-    category: 'investigation',
-    order: 19.5,
-    title: 'Bitbucket y Jira',
-    tooltip: 'Postura del código (repos públicos, ramas sin protección, admins) y auditoría de Jira',
-  },
   'threat-hunting': { category: 'investigation', order: 20, title: 'Búsqueda de amenazas' },
   // OSD 2.19 registra `data-explorer` oculto y `discover` visible (redirige al primero): solo se
   // ve una entrada. Ambas llevan el mismo título por si un despliegue muestra la otra.
@@ -166,6 +160,8 @@ export const NAV_PLACEMENT: Readonly<Record<string, NavPlacement>> = {
   'nist-800-53': { category: 'compliance', order: 60, title: 'NIST 800-53' },
   tsc: { category: 'compliance', order: 70, title: 'TSC (SOC 2)' },
   // Integraciones
+  'b89-bitbucket': { category: 'integrations', order: 20, title: 'Bitbucket', tooltip: 'Exposición de repositorios y protecciones de rama' },
+  'b89-jira': { category: 'integrations', order: 30, title: 'Jira', tooltip: 'Auditoría y cambios de privilegios' },
   'b89-integrations': {
     category: 'integrations',
     order: 10,

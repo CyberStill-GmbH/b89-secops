@@ -11,7 +11,7 @@
  * en `opensearch_dashboards.yml`.
  */
 
-import { ATLASSIAN_APP_PATH } from './atlassian';
+
 import type { PlatformHealth } from './platform_health';
 import { TRAFFIC_APP_PATH } from './cloudflare_traffic';
 
@@ -104,7 +104,7 @@ export function dashboardHref(id: string): string {
 
 export function providerDashboardPath(id: ProviderId): string {
   return id === 'bitbucket' || id === 'jira'
-    ? ATLASSIAN_APP_PATH
+    ? `/app/b89-${id}`
     : dashboardHref(PROVIDER_DASHBOARDS[id]);
 }
 
