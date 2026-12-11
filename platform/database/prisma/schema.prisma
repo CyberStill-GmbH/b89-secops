@@ -1283,6 +1283,8 @@ model AiAnalystSettings {
   tenantId  String   @id @map("tenant_id") @db.Text
   document  Json     @db.JsonB
   revision  Int      @default(1)
+  /// Revisión de entrega (secuencia `dlp_generation`, trigger `stamp_policy`). Ver docs/32.
+  generation Int     @default(0)
   updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
   updatedBy String   @map("updated_by") @db.Text
 
@@ -1326,6 +1328,40 @@ model CloudflareIpReview {
   @@map("cloudflare_ip_reviews")
 }
 
+/// Grupo de política RabbitDLP (docs/32). `document` NULL = hereda la política base.
+model DlpGroup {
+  tenantId         String                @map("tenant_id")
+  id               String
+  name             String                @db.VarChar(80)
+  archived         Boolean               @default(false)
+  metadataRevision Int                   @default(0) @map("metadata_revision")
+  document         Json?                 @db.JsonB
+  generation       Int                   @default(0)
+  draft            Json?                 @db.JsonB
+  draftRevision    Int                   @default(0) @map("draft_revision")
+  updatedAt        DateTime              @default(now()) @map("updated_at") @db.Timestamptz
+  updatedBy        String                @map("updated_by")
+  endpoints        DlpEndpoint[]
+  publications     DlpGroupPublication[]
+
+  @@id([tenantId, id])
+  @@map("dlp_groups")
+}
+
+/// Historial inmutable de publicaciones de un grupo (trigger `group_publication`).
+model DlpGroupPublication {
+  tenantId    String   @map("tenant_id")
+  groupId     String   @map("group_id")
+  generation  Int
+  document    Json?    @db.JsonB
+  publishedBy String   @map("published_by")
+  publishedAt DateTime @map("published_at") @db.Timestamptz
+  group       DlpGroup @relation(fields: [tenantId, groupId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([tenantId, groupId, generation])
+  @@map("dlp_group_publications")
+}
+
 model DlpEndpoint {
   id                  String    @id @db.Text
   tenantId            String    @map("tenant_id") @db.Text
@@ -1360,7 +1396,13 @@ model DlpEndpoint {
   bypassAcknowledgedAt DateTime? @map("bypass_acknowledged_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
+  /// Grupo de política (docs/32); NULL = «Sin asignar», recibe la base.
+  groupId             String?   @map("group_id")
+  assignmentRevision  Int       @default(0) @map("assignment_revision")
+  group               DlpGroup? @relation(fields: [tenantId, groupId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction, map: "dlp_endpoints_group_fkey")
+
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")
+  @@index([tenantId, groupId], map: "dlp_group_members")
   @@map("dlp_endpoints")
 }
 

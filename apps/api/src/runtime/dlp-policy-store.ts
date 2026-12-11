@@ -20,6 +20,14 @@ export interface DlpEndpointRecord {
   readonly usbControlStatus: string | null;
   readonly usbControlCode: string | null;
   readonly usbControlCheckedAt: Date | null;
+  /** Grupo de política (docs/32); `null` = «Sin asignar», recibe la política base. */
+  readonly groupId?: string | null;
+  /** Revisión del traslado: el control optimista al mover el equipo de grupo. */
+  readonly assignmentRevision?: number;
+  /** El grupo del equipo no tiene publicación propia (o no tiene grupo): recibe la base. */
+  readonly inheritsBase?: boolean;
+  /** Revisión de entrega que le corresponde ahora (crece por equipo; ver `effectivePolicy`). */
+  readonly desiredRevision?: number;
   /**
    * Último resumen de escaneo que envió el agente, ya normalizado por la API (solo contadores y
    * horas). Opcional para stores anteriores; la API lo revalida antes de exponerlo.
@@ -98,7 +106,96 @@ export const DLP_STORAGE_CODES = Object.freeze([
 ] as const);
 export type DlpStorageCode = (typeof DLP_STORAGE_CODES)[number];
 
+/** Grupo de política DLP (docs/32). Un equipo pertenece como máximo a uno. */
+export interface DlpGroupRecord {
+  readonly id: string;
+  readonly name: string;
+  /** Sin publicación propia: sus equipos reciben la política base. */
+  readonly inherited: boolean;
+  /** Control optimista de nombre y archivo. */
+  readonly metadataRevision: number;
+}
+
+export interface DlpGroupDetail {
+  readonly name: string;
+  readonly inherited: boolean;
+  readonly draft: unknown;
+  readonly draftRevision: number;
+  /**
+   * Huella de la membresía (ids y revisiones de asignación). Publicar exige la misma huella que
+   * vio la vista previa: si alguien movió equipos entretanto, el alcance confirmado ya no vale.
+   */
+  readonly scope: string;
+}
+
+export interface DlpGroupPublicationRecord {
+  readonly generation: number;
+  readonly publishedAt: Date;
+  readonly publishedBy: string;
+  /** Publicación que devolvió el grupo a la política base. */
+  readonly inherited: boolean;
+}
+
+/** Tope de grupos activos por tenant: la consola los lista completos. */
+export const DLP_GROUPS_MAXIMUM = 200;
+/** Tope de equipos por traslado (selección explícita, todo o nada). */
+export const DLP_GROUP_MOVE_MAXIMUM = 100;
+
 export interface DlpPolicyStore {
+  groups(tenantId: string): Promise<readonly DlpGroupRecord[]>;
+  /** `false` si el nombre ya existe entre los activos o se alcanzó `DLP_GROUPS_MAXIMUM`. */
+  createGroup(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly name: string;
+    readonly actor: string;
+    readonly at: Date;
+  }): Promise<boolean>;
+  /** Renombra o archiva. Archivar exige el grupo sin equipos ni claves de enrolamiento vigentes. */
+  editGroup(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly name: string;
+    readonly archive: boolean;
+    readonly expectedRevision: number;
+  }): Promise<boolean>;
+  /** Mueve todos los equipos indicados o ninguno (revisión de asignación desactualizada). */
+  moveMembers(input: {
+    readonly tenantId: string;
+    readonly groupId: string | null;
+    readonly members: readonly { readonly id: string; readonly revision: number }[];
+  }): Promise<boolean>;
+  /** Política vigente del grupo: la propia o, si hereda, la base con la revisión que corresponde. */
+  groupPolicy(tenantId: string, id: string): Promise<DlpPolicyRecord | undefined>;
+  groupDetail(tenantId: string, id: string): Promise<DlpGroupDetail | undefined>;
+  saveGroupDraft(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly document: unknown;
+    readonly expectedDraftRevision: number;
+  }): Promise<boolean>;
+  groupHistory(tenantId: string, id: string): Promise<readonly DlpGroupPublicationRecord[]>;
+  groupPublication(
+    tenantId: string,
+    id: string,
+    generation: number,
+  ): Promise<{ readonly document: unknown } | undefined>;
+  /**
+   * Publica `document` (o vuelve a heredar con `null`). Falla si cambió la revisión publicada,
+   * el borrador o la membresía (`scope`) desde la vista previa.
+   */
+  publishGroup(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly document: unknown;
+    readonly expectedRevision: number;
+    readonly expectedDraftRevision: number;
+    readonly scope: string;
+    readonly actor: string;
+    readonly at: Date;
+  }): Promise<boolean>;
+  /** Lo que recibe el agente: política de su grupo (o la base) con su revisión de entrega. */
+  effectivePolicy(tenantId: string, endpointId: string): Promise<DlpPolicyRecord | undefined>;
   policy(tenantId: string): Promise<DlpPolicyRecord | undefined>;
   putPolicy(
     tenantId: string,
@@ -108,6 +205,7 @@ export interface DlpPolicyStore {
     updatedAt: Date,
   ): Promise<boolean>;
   issueEnrollmentToken(input: {
+    groupId?: string;
     id: string;
     tenantId: string;
     tokenHash: string;

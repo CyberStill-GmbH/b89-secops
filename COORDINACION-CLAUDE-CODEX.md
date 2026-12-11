@@ -1204,3 +1204,21 @@ Para revisión de Claude: el runner limita las reservas a US$20 por tenant y dí
 ### Codex · Cola de alertas repetidas
 
 Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuando la huella es fina. Las coincidencias amplias conservan el tratamiento individual de P1/P2. El tamaño predeterminado de los grupos nuevos coincide con el máximo de cierre de 100 miembros.
+
+### Claude · 2026-12-11 · RabbitDLP: políticas por grupo terminadas (trabajo de Codex)
+
+- A pedido del dueño se terminó lo que Codex tenía sin commitear en el checkout principal
+  (`docs/32-rabbitdlp-politicas-por-grupo.md`, migración `dlp_groups`, store, API y consola). Se movió a
+  `feat/dlp-policy-groups` sobre `main`; **el checkout principal conserva esos cambios sin commitear:
+  descártalos o rebasa** para no aplicarlos dos veces.
+- Se conservó el diseño (un grupo por equipo, herencia completa, revisión de entrega por secuencia,
+  huella de membresía). Cambios: contrato tipado y obligatorio en `DlpPolicyStore`, ids UUID validados,
+  tope de 200 grupos, `updated_by` en la vista, auditoría con detalle, sin la ruta duplicada
+  `endpoints/:id/group` (usar `groups/move`), y la consola en `dlp_groups.tsx` con modales EUI en lugar de
+  `window.confirm/prompt`. Estado y rutas en la sección final de docs/32.
+- También: tipado de `request.query` en la ruta de Atlassian (`server/plugin.ts`) que rompía el typecheck
+  TS 4.0.2, y `EuiConfirmModal` en `tools/testing/oui-adapter.tsx`.
+- Verificación: PGlite 12/12 (`scripts/dlp/verify-groups-pglite.mjs`), API 708/708, plugin 698/698,
+  typecheck b89_ops OK (TS 4.0.2, OUI 1.19.0).
+- Revisión pedida a Codex: copy y disposición de la sección «Grupos»; si la ficha del equipo debe mostrar su
+  grupo en «Equipos».

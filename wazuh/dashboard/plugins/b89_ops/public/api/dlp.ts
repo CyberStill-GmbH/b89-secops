@@ -54,6 +54,14 @@ export interface DlpAgentVersion {
 }
 
 export interface DlpEndpoint {
+  /** Grupo de política (docs/32); `null` = «Sin asignar». Ausente en APIs anteriores. */
+  readonly groupId?: string | null;
+  /** Revisión del traslado (control optimista al moverlo de grupo). */
+  readonly assignmentRevision?: number;
+  /** Recibe la política base (sin grupo, o su grupo la hereda). */
+  readonly inheritsBase?: boolean;
+  /** Revisión que le corresponde ahora; `currentRevision` menor = pendiente de aplicar. */
+  readonly desiredRevision?: number;
   readonly id: string;
   readonly hostname: string;
   readonly agentId: string | null;
@@ -146,8 +154,12 @@ export async function getDlpEndpoints(api: B89ApiClient): Promise<DlpEndpointsRe
   return api.get<DlpEndpointsResponse>('/dlp/endpoints');
 }
 
-export async function createDlpEnrollmentToken(api: B89ApiClient): Promise<DlpEnrollmentToken> {
-  return api.post<DlpEnrollmentToken>('/dlp/enrollment-tokens', {});
+/** `groupId`: grupo de política del equipo al conectarse; sin él queda «Sin asignar». */
+export async function createDlpEnrollmentToken(
+  api: B89ApiClient,
+  groupId?: string | null,
+): Promise<DlpEnrollmentToken> {
+  return api.post<DlpEnrollmentToken>('/dlp/enrollment-tokens', groupId ? { groupId } : {});
 }
 
 export async function getDlpEnrollmentStatus(api: B89ApiClient, id: string): Promise<DlpEnrollmentStatus> {
@@ -228,4 +240,125 @@ export async function getDlpFindings(
 
 function window_fetch(...args: Parameters<typeof fetch>): ReturnType<typeof fetch> {
   return globalThis.fetch(...args);
+}
+
+// ------------------------------------------------------------- grupos de política (docs/32)
+
+export interface DlpGroup {
+  readonly id: string;
+  readonly name: string;
+  /** Sin publicación propia: sus equipos reciben la política base. */
+  readonly inherited: boolean;
+  readonly metadataRevision: number;
+}
+
+export type DlpPolicyDocument = Pick<
+  DlpPolicy,
+  'policyVersion' | 'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'
+>;
+
+export interface DlpGroupPublication {
+  readonly generation: number;
+  readonly publishedAt: string;
+  readonly publishedBy: string;
+  readonly inherited: boolean;
+}
+
+export interface DlpGroupPolicy extends DlpPolicy {
+  readonly group: { readonly id: string; readonly name: string };
+  readonly inherited: boolean;
+  /** Huella de la membresía: publicar exige la misma que vio la vista previa. */
+  readonly scope: string;
+  readonly draft: DlpPolicyDocument | null;
+  readonly draftRevision: number;
+  readonly history: readonly DlpGroupPublication[];
+  readonly canManage: boolean;
+  readonly endpointCount: number;
+}
+
+export interface DlpGroupPreview {
+  readonly scope: string;
+  readonly stale: boolean;
+  readonly impact: {
+    readonly enrolledEndpoints: number;
+    readonly online: number;
+    readonly offline: number;
+  };
+}
+
+const groupPath = (id: string) => `/dlp/groups/${encodeURIComponent(id)}`;
+
+export async function listDlpGroups(api: B89ApiClient): Promise<readonly DlpGroup[]> {
+  return (await api.get<{ items: readonly DlpGroup[] }>('/dlp/groups')).items;
+}
+
+export async function createDlpGroup(api: B89ApiClient, name: string): Promise<{ id: string; name: string }> {
+  return api.post('/dlp/groups', { name });
+}
+
+/** Renombra (`archive: false`) o archiva un grupo vacío. */
+export async function editDlpGroup(
+  api: B89ApiClient,
+  group: DlpGroup,
+  change: { readonly name: string; readonly archive: boolean },
+): Promise<void> {
+  await api.put(groupPath(group.id), { ...change, expectedRevision: group.metadataRevision });
+}
+
+/** Traslado todo o nada; `groupId: null` devuelve los equipos a «Sin asignar». */
+export async function moveDlpEndpoints(
+  api: B89ApiClient,
+  groupId: string | null,
+  endpoints: readonly DlpEndpoint[],
+): Promise<void> {
+  await api.post('/dlp/groups/move', {
+    groupId,
+    members: endpoints.map((endpoint) => ({
+      id: endpoint.id,
+      expectedRevision: endpoint.assignmentRevision ?? 0,
+    })),
+  });
+}
+
+export async function getDlpGroupPolicy(api: B89ApiClient, id: string): Promise<DlpGroupPolicy> {
+  return api.get<DlpGroupPolicy>(`${groupPath(id)}/policy`);
+}
+
+export async function previewDlpGroupPolicy(
+  api: B89ApiClient,
+  id: string,
+  document: DlpPolicyDocument & { readonly expectedRevision: number },
+): Promise<DlpGroupPreview> {
+  return api.post<DlpGroupPreview>(`${groupPath(id)}/policy/preview`, document);
+}
+
+export async function saveDlpGroupDraft(
+  api: B89ApiClient,
+  id: string,
+  document: DlpPolicyDocument & { readonly draftRevision: number },
+): Promise<{ draftRevision: number }> {
+  return api.put(`${groupPath(id)}/draft`, document);
+}
+
+/** Publica `document`, o con `inherit` devuelve el grupo a la política base. */
+export async function publishDlpGroupPolicy(
+  api: B89ApiClient,
+  policy: DlpGroupPolicy,
+  scope: string,
+  document: DlpPolicyDocument | { readonly inherit: true },
+): Promise<DlpGroupPolicy> {
+  return api.put<DlpGroupPolicy>(`${groupPath(policy.group.id)}/policy`, {
+    ...document,
+    expectedRevision: policy.revision,
+    draftRevision: policy.draftRevision,
+    scope,
+  });
+}
+
+export async function getDlpGroupPublication(
+  api: B89ApiClient,
+  id: string,
+  generation: number,
+): Promise<(DlpPolicyDocument & { readonly inherited: false }) | { readonly inherited: true }> {
+  return api.get(`${groupPath(id)}/publications/${generation}`);
 }

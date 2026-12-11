@@ -512,9 +512,92 @@ export function rolloutProgress(
 ): { applied: number; total: number } {
   const active = endpoints.filter((endpoint) => endpointHealth(endpoint) !== 'revoked');
   return {
-    applied: active.filter((endpoint) => (endpoint.currentRevision ?? -1) >= revision).length,
+    // Con grupos (docs/32) cada equipo tiene su propia revisión vigente.
+    applied: active.filter(
+      (endpoint) => (endpoint.currentRevision ?? -1) >= (endpoint.desiredRevision ?? revision),
+    ).length,
     total: active.length,
   };
+}
+
+// ------------------------------------------------------------------ grupos de política
+
+/** Rótulo de los equipos sin grupo: reciben la política base. */
+export const UNASSIGNED_GROUP_LABEL = 'Sin asignar';
+
+export function groupNameOf(
+  groups: readonly { readonly id: string; readonly name: string }[],
+  id: string | null | undefined,
+): string {
+  if (!id) return UNASSIGNED_GROUP_LABEL;
+  return groups.find((group) => group.id === id)?.name ?? 'Grupo archivado';
+}
+
+/** Equipos activos (no revocados) de un grupo; `null` = «Sin asignar». */
+export function groupMembers(
+  endpoints: readonly DlpEndpoint[],
+  groupId: string | null,
+): DlpEndpoint[] {
+  return endpoints.filter(
+    (endpoint) => endpointHealth(endpoint) !== 'revoked' && (endpoint.groupId ?? null) === groupId,
+  );
+}
+
+export interface GroupRollout {
+  readonly total: number;
+  /** Confirmó la revisión que le corresponde. */
+  readonly confirmed: number;
+  /** Conectado, aún sin confirmar. */
+  readonly pending: number;
+  /** Sin conexión: la aplicará al volver. */
+  readonly offline: number;
+  /** Windows informó un conflicto o error del control USB. */
+  readonly failed: number;
+}
+
+/** Estado de aplicación de un grupo, cada equipo en una sola categoría. */
+export function groupRollout(members: readonly DlpEndpoint[]): GroupRollout {
+  const counts = { total: 0, confirmed: 0, pending: 0, offline: 0, failed: 0 };
+  for (const endpoint of members) {
+    const health = endpointHealth(endpoint);
+    if (health === 'revoked') continue;
+    counts.total += 1;
+    const applied =
+      endpoint.currentRevision !== null &&
+      endpoint.desiredRevision !== undefined &&
+      endpoint.currentRevision >= endpoint.desiredRevision;
+    if (endpoint.usbControlStatus === 'error' || endpoint.usbControlStatus === 'conflict') {
+      counts.failed += 1;
+    } else if (applied) {
+      counts.confirmed += 1;
+    } else if (health === 'offline' || health === 'never') {
+      counts.offline += 1;
+    } else {
+      counts.pending += 1;
+    }
+  }
+  return counts;
+}
+
+/** «12 equipos · 8 confirmados · 3 pendientes · 1 con error» (omite los ceros). */
+export function groupRolloutSentence(rollout: GroupRollout): string {
+  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const parts = [plural(rollout.total, 'equipo', 'equipos')];
+  if (rollout.total === 0) return parts[0]!;
+  if (rollout.confirmed) parts.push(plural(rollout.confirmed, 'confirmado', 'confirmados'));
+  if (rollout.pending) parts.push(plural(rollout.pending, 'pendiente', 'pendientes'));
+  if (rollout.offline) parts.push(`${rollout.offline} sin conexión`);
+  if (rollout.failed) parts.push(`${rollout.failed} con error`);
+  return parts.join(' · ');
+}
+
+/** Estado de un equipo dentro de su grupo, en texto (no solo color). */
+export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' | 'Sin conexión' | 'Con error' {
+  const one = groupRollout([endpoint]);
+  if (one.failed) return 'Con error';
+  if (one.confirmed) return 'Confirmada';
+  if (one.offline) return 'Sin conexión';
+  return 'Pendiente';
 }
 
 // ------------------------------------------------------------------ instalación

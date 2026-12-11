@@ -40,6 +40,8 @@ Fuentes del repositorio: [agente y empaquetado](../infra/wazuh/endpoint/ferrispe
 
 ### 2. Regla de ocho dígitos y agrupación de flota
 
+La propuesta posterior amplía el filtro de inventario a un alcance editable de política. [Arquitectura de políticas por grupo](32-rabbitdlp-politicas-por-grupo.md)
+
 - Crear una regla optativa separada de la regla contextual existente. Evaluar texto y celdas de XLSX, incluyendo valores con cero inicial cuando el formato visible lo preserve. Definir en la política cómo se tratan valores numéricos, cadenas y límites entre celdas.
 - Probar ocho dígitos, con y sin etiqueta, secuencias de siete y nueve, fórmulas, números con formato y documentos benignos. Acordar con Privacidad el umbral de falsos positivos antes de aplicar bloqueo. Mantener la regla apagada por defecto.
 - Resolver grupos por identidad verificada del agente Wazuh y respetar la visibilidad de los equipos. Mostrar un estado explícito si falta el dato, permitir ver equipos sin grupo y especificar cómo se muestran membresías múltiples. El alcance de la política global no depende de estos filtros.

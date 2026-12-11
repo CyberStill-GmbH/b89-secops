@@ -201,7 +201,7 @@ export function endpointImpact(
     online,
     offline: receiving.length - online,
     pendingPublishedRevision: receiving.filter(
-      (endpoint) => endpoint.appliedRevision < publishedRevision,
+      (endpoint) => endpoint.appliedRevision < (endpoint.desiredRevision ?? publishedRevision),
     ).length,
     confirmedRevisions: [...revisions.entries()]
       .sort((a, b) => b[0] - a[0])

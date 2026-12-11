@@ -18,9 +18,11 @@ import {
   EuiButtonEmpty,
   EuiCallOut,
   EuiFieldText,
+  EuiFormRow,
   EuiIcon,
   EuiLoadingContent,
   EuiLoadingSpinner,
+  EuiSelect,
   EuiSwitch,
   EuiTextArea,
   EuiToolTip,
@@ -32,19 +34,33 @@ import type {
   DlpBypassGrant,
   DlpEndpoint,
   DlpEnrollmentToken,
+  DlpGroup,
+  DlpGroupPolicy,
+  DlpGroupPreview,
   DlpPolicy,
+  DlpPolicyDocument,
   DlpUsbControlPolicy,
 } from '../api/dlp';
 import {
   cancelDlpEnrollmentToken,
   createDlpEnrollmentToken,
+  createDlpGroup,
+  editDlpGroup,
   endDlpBypass,
   getDlpEndpoints,
+  getDlpGroupPolicy,
+  getDlpGroupPublication,
   grantDlpBypass,
   getDlpPolicy,
+  listDlpGroups,
+  moveDlpEndpoints,
+  previewDlpGroupPolicy,
+  publishDlpGroupPolicy,
   revokeDlpEndpoint,
+  saveDlpGroupDraft,
   saveDlpPolicy,
 } from '../api/dlp';
+import { GroupPublishModal, GroupScopeHeader, GroupsSection } from './dlp_groups';
 import { B89Page, useConsole } from './console_context';
 import type { FleetSummary, InstallInput, InstallOs, PolicyDiff, UsbMode, WizardState } from './dlp_model';
 import {
@@ -64,11 +80,13 @@ import {
   nextVersion,
   parseFingerprints,
   fingerprintDocument,
+  groupMembers,
   policyDiff,
   rolloutProgress,
   sortEndpoints,
   summarizeFleet,
   normalizeUsbGroups,
+  UNASSIGNED_GROUP_LABEL,
   offlineSteps,
   USB_MODE_LABEL,
   usbModeOf,
@@ -83,7 +101,7 @@ import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
 import { activeBypass, BypassModal, BypassStatus } from './dlp_bypass';
 import { DlpAlertsSection } from './dlp_alerts';
 
-const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Política', 'Instalación'] as const;
+const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Grupos', 'Política', 'Instalación'] as const;
 type DlpSection = (typeof DLP_SECTIONS)[number];
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 import { detectorLabel } from './dlp_model';
@@ -421,7 +439,7 @@ function EndpointRow({
         {health !== 'revoked' && <BypassStatus bypass={endpoint.bypass} now={now} />}
         {lagging && (
           <small>
-            Tiene la revisión {endpoint.currentRevision}; la vigente es {policyRevision}.
+            Tiene la revisión {endpoint.currentRevision}; la vigente es {endpoint.desiredRevision ?? policyRevision}.
           </small>
         )}
         {action && <small>{action}</small>}
@@ -1584,14 +1602,52 @@ function FindingsLoader({ basePath, enrolledEndpoints, totalEndpointCount }: { b
 
 // ======================================================================== pantalla
 
+/**
+ * La pantalla se monta de nuevo al entrar o salir de un grupo (`key`): el editor de política es el
+ * mismo para la base y para cada grupo, y así nunca arrastra estado de un alcance a otro.
+ */
 export function DlpView() {
+  const [scope, setScope] = useState<{ group: DlpGroup | null; section: DlpSection }>({
+    group: null,
+    section: 'Alertas',
+  });
+  return (
+    <DlpWorkspace
+      key={scope.group?.id ?? 'base'}
+      group={scope.group}
+      initial={scope.section}
+      onScope={(group, section) => setScope({ group, section })}
+    />
+  );
+}
+
+function DlpWorkspace({
+  group,
+  initial,
+  onScope,
+}: {
+  readonly group: DlpGroup | null;
+  readonly initial: DlpSection;
+  readonly onScope: (group: DlpGroup | null, section: DlpSection) => void;
+}) {
   const { api, can, basePath } = useConsole();
   const canRead = can('dlp.read');
   const canConfigure = can('dlp.configure');
   const logoutHref = `${basePath}${LOGOUT_PATH}`;
 
   // «Alertas» primero: es lo que alguien tiene que mirar. «Monitoreo» son los conteos del SIEM.
-  const [section, setSection] = useState<DlpSection>('Alertas');
+  const [section, setSection] = useState<DlpSection>(initial);
+  const [groups, setGroups] = useState<readonly DlpGroup[] | null>(null);
+  const [groupsError, setGroupsError] = useState<unknown>(null);
+  /** Grupo en el que quedará el próximo equipo que se conecte (`''` = «Sin asignar»). */
+  const [enrollGroup, setEnrollGroup] = useState('');
+  /** Política del grupo abierto (con alcance, borrador e historial); `null` en la base. */
+  const [groupPolicy, setGroupPolicy] = useState<DlpGroupPolicy | null>(null);
+  const [groupPublish, setGroupPublish] = useState<{
+    readonly scope: string;
+    readonly impact: DlpGroupPreview['impact'];
+    readonly changes: readonly string[];
+  } | null>(null);
   const [policy, setPolicy] = useState<DlpPolicy | null>(null);
   const [policyError, setPolicyError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -1645,16 +1701,31 @@ export function DlpView() {
     setConflict(false);
   };
 
+  /** Lleva un documento (borrador o publicación anterior) al editor, sin publicarlo. */
+  const loadIntoEditor = (document: DlpPolicyDocument) => {
+    setRules([...document.enabledRuleIds]);
+    setFingerprintsText(document.fingerprintsSha256.join('\n'));
+    setQuarantineExactFingerprints(document.quarantineExactFingerprints);
+    setUsbControl(document.usbControl);
+  };
+
+  const groupId = group?.id ?? null;
   const loadPolicy = useCallback(async () => {
     setPolicyError(null);
     try {
-      applyPolicy(await getDlpPolicy(api));
+      if (groupId) {
+        const data = await getDlpGroupPolicy(api, groupId);
+        setGroupPolicy(data);
+        applyPolicy(data);
+      } else {
+        applyPolicy(await getDlpPolicy(api));
+      }
     } catch (error) {
       setPolicyError(error);
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, groupId]);
 
   const loadEndpoints = useCallback(async () => {
     try {
@@ -1667,14 +1738,45 @@ export function DlpView() {
     }
   }, [api]);
 
+  const loadGroups = useCallback(async () => {
+    try {
+      setGroups(await listDlpGroups(api));
+      setGroupsError(null);
+    } catch (error) {
+      setGroupsError(error);
+    }
+  }, [api]);
+  useEffect(() => {
+    if (canRead && !group && (section === 'Grupos' || section === 'Instalación')) void loadGroups();
+  }, [section, canRead, group, loadGroups]);
+
+  /** Tras crear, renombrar, archivar o mover: lista y equipos frescos (también si falló por 409). */
+  const groupAction = async (action: () => Promise<void>) => {
+    try {
+      await action();
+    } finally {
+      await Promise.all([loadGroups(), loadEndpoints()]);
+    }
+  };
+
   useEffect(() => {
     if (!canRead) return;
     void loadPolicy();
     void loadEndpoints();
   }, [canRead, loadPolicy, loadEndpoints]);
 
+  // Equipos que recibe la política que se edita: los del grupo, o los que heredan la base.
+  const scopedEndpoints = useMemo(
+    () =>
+      endpoints === null
+        ? null
+        : group
+          ? groupMembers(endpoints, group.id)
+          : endpoints.filter((endpoint) => endpoint.inheritsBase !== false),
+    [endpoints, group],
+  );
   // Mientras una revisión recién guardada se distribuye, se consulta más seguido (5 min máx.).
-  const progress = policy && endpoints ? rolloutProgress(endpoints, policy.revision) : null;
+  const progress = policy && scopedEndpoints ? rolloutProgress(scopedEndpoints, policy.revision) : null;
   const fastPoll = Boolean(
     rollout && progress && progress.applied < progress.total && now - rollout.at < 5 * 60_000,
   );
@@ -1742,7 +1844,7 @@ export function DlpView() {
   const createToken = async () => {
     dispatch({ type: 'creating' });
     try {
-      const token = await createDlpEnrollmentToken(api);
+      const token = await createDlpEnrollmentToken(api, enrollGroup || null);
       if (mounted.current) dispatch({ type: 'created', token });
     } catch (error) {
       if (mounted.current) dispatch({ type: 'createFailed', error });
@@ -1808,23 +1910,42 @@ export function DlpView() {
     return true;
   };
 
+  /** Documento que está en el editor, tal como se envía a la API. */
+  const editedDocument = (): DlpPolicyDocument | null =>
+    policy && {
+      policyVersion: nextVersion(policy.policyVersion),
+      enabledRuleIds: rules,
+      fingerprintsSha256: parsed.values,
+      quarantineExactFingerprints,
+      usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
+    };
+
+  /** Alcance confirmado en la vista previa del grupo: publicar exige el mismo. */
+  const publishScope = useRef<string | null>(null);
+
   /** Guarda y distribuye. Lanza el error para que quien llama decida dónde mostrarlo. */
   const persistPolicy = async () => {
-    if (!policy) return;
+    const document = editedDocument();
+    if (!policy || !document) return;
     const changes = describeDiff(diff);
     setActionError(null);
     setSaving(true);
     setFingerprintError(null);
     setSaveStepUp(false);
     try {
-      const updated = await saveDlpPolicy(api, {
-        expectedRevision: policy.revision,
-        policyVersion: nextVersion(policy.policyVersion),
-        enabledRuleIds: rules,
-        fingerprintsSha256: parsed.values,
-        quarantineExactFingerprints,
-        usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
-      });
+      let updated: DlpPolicy;
+      if (groupPolicy) {
+        const published = await publishDlpGroupPolicy(
+          api,
+          groupPolicy,
+          publishScope.current ?? groupPolicy.scope,
+          document,
+        );
+        setGroupPolicy(published);
+        updated = published;
+      } else {
+        updated = await saveDlpPolicy(api, { expectedRevision: policy.revision, ...document });
+      }
       applyPolicy(updated);
       setRollout({ revision: updated.revision, changes, at: Date.now() });
       void loadEndpoints();
@@ -1833,9 +1954,9 @@ export function DlpView() {
     }
   };
 
-  const save = async () => {
-    if (!policy || !validatePolicy()) return;
-    // Quitar protección (reglas, documentos, cuarentena, USB) pide confirmación escrita.
+  /** Quitar protección (reglas, documentos, cuarentena, USB) pide confirmación escrita. */
+  const confirmOrPersist = async () => {
+    if (!policy) return;
     const reductions = protectionReductions(
       policy,
       rules,
@@ -1854,6 +1975,43 @@ export function DlpView() {
       else if (isStepUp(error)) setSaveStepUp(true);
       else setActionError(error);
     }
+  };
+
+  /** En un grupo: vista previa con el alcance real antes de publicar (docs/32). */
+  const previewGroupPublish = async () => {
+    const document = editedDocument();
+    if (!groupPolicy || !document) return;
+    setActionError(null);
+    try {
+      const preview = await previewDlpGroupPolicy(api, groupPolicy.group.id, {
+        ...document,
+        expectedRevision: groupPolicy.revision,
+      });
+      if (preview.stale) {
+        setConflict(true);
+        return;
+      }
+      setGroupPublish({ scope: preview.scope, impact: preview.impact, changes: describeDiff(diff) });
+    } catch (error) {
+      if (isStepUp(error)) setSaveStepUp(true);
+      else setActionError(error);
+    }
+  };
+
+  const confirmGroupPublish = async () => {
+    if (!groupPublish || saving) return;
+    publishScope.current = groupPublish.scope;
+    setGroupPublish(null);
+    await confirmOrPersist();
+  };
+
+  const save = async () => {
+    if (!policy || !validatePolicy()) return;
+    if (groupPolicy) {
+      await previewGroupPublish();
+      return;
+    }
+    await confirmOrPersist();
   };
 
   const confirmReduction = async () => {
@@ -2006,7 +2164,10 @@ export function DlpView() {
         {Boolean(actionError) && <ErrorCallout error={actionError} />}
 
         <nav className="b89Dlp__navigation" aria-label="Secciones de RabbitDLP">
-          {DLP_SECTIONS.filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
+          {/* Dentro de un grupo solo se edita su política; el resto es de toda la flota. */}
+          {DLP_SECTIONS.filter((name) =>
+            group ? name === 'Política' : name !== 'Instalación' || canConfigure,
+          ).map((name) => (
             <button type="button" key={name} aria-current={section === name ? 'page' : undefined}
               onClick={() => setSection(name)}>
               {name}
@@ -2015,16 +2176,84 @@ export function DlpView() {
           ))}
         </nav>
         <header className="b89Dlp__pageHeading">
-          <h2>{section === 'Instalación' ? 'Instalar y conectar' : section}</h2>
+          <h2>
+            {section === 'Instalación'
+              ? 'Instalar y conectar'
+              : section === 'Política'
+                ? group
+                  ? `Política de ${group.name}`
+                  : 'Política base'
+                : section}
+          </h2>
           <p>{{
             Alertas: 'Lo que RabbitDLP encontró y hay que revisar. Abre cada alerta, investígala o pide a Bunny un resumen o un informe.',
             Monitoreo: 'Conteos del SIEM por regla y por equipo, fallas del agente y cambios de archivos (FIM) en el periodo elegido.',
+            Grupos: 'Organiza los equipos en grupos y publica una política distinta en cada uno.',
             Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
-            Política: 'Revisa las reglas, las huellas de documentos y el control USB antes de distribuir cambios.',
+            Política: group
+              ? 'Lo que publiques aquí llega solo a los equipos de este grupo.'
+              : 'Llega a los equipos sin grupo y a los grupos que la heredan. Revisa reglas, huellas y control USB antes de distribuir.',
             Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
           }[section]}</p>
         </header>
-        <div hidden={section === 'Política' || section === 'Instalación'}>
+        {groupPolicy && endpoints && (
+          <GroupScopeHeader
+            policy={groupPolicy}
+            members={groupMembers(endpoints, groupPolicy.group.id)}
+            canConfigure={canConfigure}
+            dirty={hasChanges(diff)}
+            onBack={() => onScope(null, 'Grupos')}
+            onSaveDraft={async () => {
+              const document = editedDocument();
+              if (!document || !validatePolicy()) return;
+              const saved = await saveDlpGroupDraft(api, groupPolicy.group.id, {
+                ...document,
+                draftRevision: groupPolicy.draftRevision,
+              });
+              setGroupPolicy({ ...groupPolicy, draft: document, draftRevision: saved.draftRevision });
+            }}
+            onRestoreDraft={() => {
+              if (groupPolicy.draft) loadIntoEditor(groupPolicy.draft);
+            }}
+            onInherit={async () => {
+              const preview = await previewDlpGroupPolicy(api, groupPolicy.group.id, {
+                ...(editedDocument() ?? groupPolicy),
+                expectedRevision: groupPolicy.revision,
+              });
+              const updated = await publishDlpGroupPolicy(api, groupPolicy, preview.scope, {
+                inherit: true,
+              });
+              setGroupPolicy(updated);
+              applyPolicy(updated);
+              setRollout({ revision: updated.revision, changes: ['Vuelve a la política base'], at: Date.now() });
+              void loadEndpoints();
+            }}
+            onLoadPublication={async (generation) => {
+              const publication = await getDlpGroupPublication(api, groupPolicy.group.id, generation);
+              if (!publication.inherited) loadIntoEditor(publication);
+            }}
+          />
+        )}
+        {section === 'Grupos' && !group && (
+          <GroupsSection
+            groups={groups}
+            groupsError={groupsError}
+            endpoints={endpoints}
+            canConfigure={canConfigure}
+            onOpen={(target) => onScope(target, 'Política')}
+            onCreate={(name) => groupAction(async () => void (await createDlpGroup(api, name)))}
+            onRename={(target, name) =>
+              groupAction(() => editDlpGroup(api, target, { name, archive: false }))
+            }
+            onArchive={(target) =>
+              groupAction(() => editDlpGroup(api, target, { name: target.name, archive: true }))
+            }
+            onMove={(destination, selected) =>
+              groupAction(() => moveDlpEndpoints(api, destination, selected))
+            }
+          />
+        )}
+        <div hidden={section === 'Política' || section === 'Instalación' || section === 'Grupos'}>
           {endpoints === null && !endpointsError ? (
             <EuiLoadingContent lines={2} />
           ) : (
@@ -2071,6 +2300,23 @@ export function DlpView() {
         )}
 
         {canConfigure && section === 'Instalación' && (
+          <>
+            {groups && groups.length > 0 && (
+              <EuiFormRow
+                label="Grupo del equipo al conectarse"
+                helpText="Lo fija la clave de un solo uso: el equipo no puede elegir su grupo."
+              >
+                <EuiSelect
+                  value={enrollGroup}
+                  disabled={wizard.step !== 'closed'}
+                  onChange={(event) => setEnrollGroup(event.target.value)}
+                  options={[
+                    { value: '', text: `${UNASSIGNED_GROUP_LABEL} (política base)` },
+                    ...groups.map((item) => ({ value: item.id, text: item.name })),
+                  ]}
+                />
+              </EuiFormRow>
+            )}
           <ConnectWizard
             state={wizard}
             install={install}
@@ -2081,6 +2327,7 @@ export function DlpView() {
             onCancel={() => void cancelToken()}
             onClose={() => dispatch({ type: 'close' })}
           />
+          </>
         )}
 
         {section === 'Equipos' && endpoints !== null && (
@@ -2153,6 +2400,17 @@ export function DlpView() {
         </div>
       </div>
 
+      {groupPublish && group && (
+        <GroupPublishModal
+          groupName={group.name}
+          impact={groupPublish.impact}
+          changes={groupPublish.changes}
+          busy={saving}
+          error={null}
+          onCancel={() => setGroupPublish(null)}
+          onConfirm={() => void confirmGroupPublish()}
+        />
+      )}
       {revokeTarget && (
         <TypedConfirmModal
           key={revokeTarget.id}
