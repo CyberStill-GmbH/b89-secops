@@ -44,6 +44,9 @@ describe('Servicios en el inicio', () => {
     expect(html).toContain('aria-label="Bitbucket Cloud"');
     expect(html).toContain('aria-label="Jira Cloud"');
     expect(html).toContain('Ver actividad');
+    // Logotipo de cada proveedor, no el monograma con sus iniciales.
+    expect(html).toContain('src="/b/ui/b89/bitbucket.svg"');
+    expect(html).toContain('src="/b/ui/b89/jira.svg"');
     for (const id of ['bitbucket', 'jira'] as const) {
       expect(integrationLinks(integrationSpec(id), '/b'))
         .toContainEqual({ label: 'Ver actividad', href: `/b/app/b89-${id}` });
