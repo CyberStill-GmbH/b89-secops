@@ -1,0 +1,25 @@
+# OpenSearch Dev Tools. Revisar mapping antes de agregar.
+GET wazuh-alerts-*/_field_caps?fields=data.cloudflare.*,data.office365.*,rule.id,rule.level,timestamp
+
+GET wazuh-alerts-*/_search
+{
+  "size": 0,
+  "query": {"range":{"timestamp":{"gte":"now-15m"}}},
+  "aggs": {
+    "http":{"filter":{"exists":{"field":"data.cloudflare.http.client_ip"}}},
+    "ips":{"terms":{"field":"data.cloudflare.http.client_ip","size":10}},
+    "acciones":{"terms":{"field":"data.cloudflare.http.security_action","size":30}},
+    "firewall":{"terms":{"field":"data.cloudflare.firewall.action","size":30}},
+    "latidos":{"filters":{"filters":{"cf":{"term":{"rule.id":"101980"}},"sp":{"term":{"rule.id":"101981"}}}}}
+  }
+}
+
+GET wazuh-alerts-*/_search
+{
+  "size":0,
+  "query":{"range":{"timestamp":{"gte":"now-8d/d","lt":"now/d","time_zone":"America/Lima"}}},
+  "aggs":{"dias":{"date_histogram":{"field":"timestamp","calendar_interval":"day","time_zone":"America/Lima"},"aggs":{
+    "cola":{"filter":{"range":{"rule.level":{"gte":4}}}},
+    "criticas":{"filters":{"filters":{"contencion":{"term":{"rule.id":"101517"}},"owasp":{"term":{"rule.id":"110010"}},"exposicion":{"term":{"rule.id":"110030"}},"p1_referencia":{"terms":{"rule.id":["101548","101531","100535","100504"]}}}}}
+  }}}
+}
