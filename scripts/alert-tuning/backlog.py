@@ -18,6 +18,8 @@ def evaluar(row,now):
         for k in ('status','origin_status','edge_response_status','origin_response_status'):
             if k in d:
                 v=str(d[k])
+                if k in ('origin_status','origin_response_status') and v=='0':
+                    continue  # Cloudflare recibió respuesta HTTP solo en el borde.
                 if len(v)!=3 or not v.isascii() or not v.isdigit() or v[0] not in '34':return 'respuesta'
     return 'candidata'
 if __name__=='__main__':

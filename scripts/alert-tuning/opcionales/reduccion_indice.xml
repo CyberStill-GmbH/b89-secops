@@ -1,0 +1,14 @@
+<group name="b89,tuning,">
+  <rule id="110003" level="0">
+    <if_sid>102024</if_sid>
+    <field name="cloudflare.http.verified_bot_category" type="pcre2">(?i)^Search Engine Crawler$</field>
+    <description>B89: bot SEO verificado por Cloudflare en API de pagos (silenciado; bloquear en Cloudflare).</description>
+    <group>cloudflare,verified_bot,</group>
+  </rule>
+  <rule id="110005" level="0">
+    <if_sid>91537</if_sid>
+    <field name="office365.Operation" type="pcre2">^(?:FileAccessed|FileAccessedExtended|FilePreviewed|PageViewed)$</field>
+    <description>B89: lectura rutinaria de archivos en SharePoint (silenciado; descargas/borrados/compartidos se conservan).</description>
+    <group>m365,routine,</group>
+  </rule>
+</group>
