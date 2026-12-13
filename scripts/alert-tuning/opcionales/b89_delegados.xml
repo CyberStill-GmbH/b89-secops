@@ -1,0 +1,9 @@
+<group name="b89,tuning,">
+  <rule id="110007" level="3">
+    <if_sid>100533</if_sid>
+    <field name="office365.LogonType" type="pcre2">^2$</field>
+    <list field="office365.UserId" lookup="match_key">etc/lists/b89-m365-delegados-aprobados</list>
+    <description>B89: acceso a buzón por delegado aprobado (baja a nivel 3). Delegados NO aprobados siguen en nivel 5.</description>
+    <group>m365,delegate,</group>
+  </rule>
+</group>

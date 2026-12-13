@@ -1,0 +1,12 @@
+<group name="b89,tuning,">
+  <rule id="110001" level="0">
+    <if_sid>101980</if_sid>
+    <description>B89: heartbeat de integración cloudflare (silenciado; monitorear salud de la integración aparte).</description>
+    <group>heartbeat,</group>
+  </rule>
+  <rule id="110002" level="0">
+    <if_sid>101981</if_sid>
+    <description>B89: heartbeat de integración sharepoint-audit (silenciado; monitorear salud de la integración aparte).</description>
+    <group>heartbeat,</group>
+  </rule>
+</group>

@@ -1,0 +1,10 @@
+<group name="b89,tuning,">
+  <rule id="110004" level="0">
+    <if_sid>100531</if_sid>
+    <field name="office365.LogonType" type="pcre2">^0$</field>
+    <field name="office365.MailboxOwnerUPN" type="pcre2">(?i)^owner@example[.]invalid$</field>
+    <field name="office365.UserId" type="pcre2">(?i)^owner@example[.]invalid$</field>
+    <description>B89: auditoría rutinaria del propietario sobre su propio buzón (silenciado).</description>
+    <group>m365,routine,</group>
+  </rule>
+</group>
