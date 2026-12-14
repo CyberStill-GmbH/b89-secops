@@ -2,8 +2,9 @@
 
 One installer per platform, so nobody has to extract a ZIP or type a command:
 
-* Windows: ``RabbitDLP-Setup-windows-<arch>.exe``, the Inno Setup wizard (``rabbitdlp-setup.iss``)
-  compiled with ``ISCC`` around the verified ZIP. Needs ``RABBITDLP_ISCC``: the command (the path
+* Windows: ``RabbitDLP-Setup-windows.exe``, one Inno Setup wizard for x64 and ARM64 that extracts
+  only the native payload (docs/33), plus ``RabbitDLP-Setup-windows-<arch>.exe`` per architecture
+  (``rabbitdlp-setup.iss`` compiled with ``ISCC`` around the verified ZIPs). Needs ``RABBITDLP_ISCC``: the command (the path
   of ISCC.exe, or ``wine <ISCC.exe>``), plus ``RABBITDLP_ISCC_PATHS=wine`` so file paths are
   passed as ``Z:\\...``. The API image compiles it this way in its own stage.
 * macOS: ``RabbitDLP-Setup-macos-<arch>.pkg``, a product archive the macOS Installer opens with
@@ -48,6 +49,30 @@ INSTALLER_MEDIA_TYPE = {
     "pkg": "application/octet-stream",
     "run": "application/x-sh",
 }
+
+
+WINDOWS_BOOTSTRAPPER_FILE = "RabbitDLP-Setup-windows.exe"
+
+
+def pe_has_authenticode(data: bytes) -> bool:
+    """True when a PE image carries a certificate table (IMAGE_DIRECTORY_ENTRY_SECURITY), i.e. an
+    Authenticode signature was embedded. Structural check only: the chain is verified on Windows
+    (Get-AuthenticodeSignature) by the signing pipeline, never inferred here."""
+    try:
+        if data[:2] != b"MZ":
+            return False
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe:pe + 4] != b"PE\0\0":
+            return False
+        optional = pe + 24
+        magic = struct.unpack_from("<H", data, optional)[0]
+        directories = optional + (96 if magic == 0x10B else 112 if magic == 0x20B else -1)
+        if directories < optional:
+            return False
+        address, size = struct.unpack_from("<II", data, directories + 4 * 8)
+        return address > 0 and size > 8 and address + size <= len(data)
+    except struct.error:
+        return False
 
 
 def installer_file_name(platform: str) -> str:
@@ -134,7 +159,9 @@ tar -xzf "$WORK/payload.tar.gz" -C "$WORK/rabbitdlp"
 rm -f "$WORK/payload.tar.gz"
 chmod 0755 "$WORK" "$WORK/rabbitdlp"
 status=0
-sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
+# El nombre del archivo puede llevar la autorizacion de un solo uso de la descarga de un clic
+# (RabbitDLP-Setup_<servidor>_<autorizacion>.run); el asistente lo interpreta.
+RABBITDLP_INSTALLER_NAME="$(basename "$SELF")" sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
 exit "$status"
 """
 
@@ -308,15 +335,17 @@ def build_macos_pkg(zip_path: pathlib.Path, output: pathlib.Path, *, platform: s
         "</installer-gui-script>\n").encode("utf-8")
     welcome = _html_page(f"RabbitDLP {version}", [
         "Este asistente instala RabbitDLP, la protección de datos de B89 para endpoints.",
-        "Antes de continuar necesitas el agente Wazuh de este Mac conectado, Python 3 "
-        "(Command Line Tools de Xcode) y, si es una instalación nueva, una clave de inscripción de un solo uso "
-        "creada en <b>DLP de endpoints → Conectar un equipo</b> de la consola B89.",
-        "Al final de la instalación se te pedirá elegir las carpetas aprobadas, la URL de la consola y la clave.",
+        "Antes de continuar necesitas el agente Wazuh de este Mac conectado y Python 3 "
+        "(Command Line Tools de Xcode).",
+        "Si descargaste el instalador con <b>Descargar RabbitDLP</b> en la consola B89, ya viene autorizado: "
+        "solo se te pedirá un alias opcional. Si no, al final se te pedirá el alcance, la URL de la consola y "
+        "una clave de inscripción de un solo uso.",
     ])
     readme = _html_page("Antes de instalar", [
-        "RabbitDLP solo inspecciona las carpetas locales que apruebes (incluidas sus subcarpetas) y envía sus "
-        "hallazgos al agente Wazuh. Detecta contenido según la política asignada en la consola B89.",
-        "Si RabbitDLP ya está instalado, este paquete lo <b>actualiza</b> y conserva las carpetas, la inscripción, "
+        "RabbitDLP empieza en modo detección con la política base: revisa el disco de arranque sin sistema, "
+        "aplicaciones, <code>~/Library</code>, cachés ni volúmenes externos (o solo las carpetas que apruebes), "
+        "no envía el contenido de los archivos y envía sus hallazgos al agente Wazuh.",
+        "Si RabbitDLP ya está instalado, este paquete lo <b>actualiza</b> y conserva el alcance, la inscripción, "
         "los eventos y la cuarentena; no pide clave.",
         "Para quitarlo: <code>sudo /opt/b89/ferrispector/uninstall.sh</code> y revoca el equipo en la consola.",
         "Registro de instalación: <code>/Library/Logs/B89/rabbitdlp-setup.log</code>.",
@@ -378,6 +407,36 @@ def build_windows_exe(zip_path: pathlib.Path, output: pathlib.Path, *, platform:
             tool_path(ROOT / "rabbitdlp-setup.iss"),
         ]
         subprocess.run(command, check=True, cwd=ROOT, timeout=900)
+        produced = work / f"{base_name}.exe"
+        if not produced.is_file():
+            raise RuntimeError(f"ISCC did not produce {produced.name}")
+        output.write_bytes(produced.read_bytes())
+
+
+def build_windows_bootstrapper(payloads: dict[str, pathlib.Path], output: pathlib.Path, *, version: str,
+                               iscc: list[str], path_style: str = "native") -> None:
+    """One wizard for x64 and ARM64 (``RabbitDLP-Setup-windows.exe``) around both verified ZIPs."""
+    if set(payloads) != {"x64", "arm64"}:
+        raise ValueError("The Windows bootstrapper needs the x64 and ARM64 payloads.")
+
+    def tool_path(path: pathlib.Path) -> str:
+        if path_style == "wine":
+            return "Z:" + str(path.resolve()).replace("/", "\\")
+        return str(path.resolve())
+
+    with tempfile.TemporaryDirectory(prefix="b89-rabbitdlp-iscc-") as temporary:
+        work = pathlib.Path(temporary)
+        defines = []
+        for architecture, source in sorted(payloads.items()):
+            payload = work / f"RabbitDLP-Windows-{architecture}-payload.zip"
+            payload.write_bytes(source.read_bytes())
+            label = "X64" if architecture == "x64" else "Arm64"
+            defines += [f"/DPayload{label}Path={tool_path(payload)}",
+                        f"/DPayload{label}Sha256={sha256(payload.read_bytes())}"]
+        base_name = output.stem
+        command = [*iscc, "/Q", f"/DAppVersion={version}", *defines, f"/DOutputDirectory={tool_path(work)}",
+                   f"/F{base_name}", tool_path(ROOT / "rabbitdlp-setup.iss")]
+        subprocess.run(command, check=True, cwd=ROOT, timeout=1800)
         produced = work / f"{base_name}.exe"
         if not produced.is_file():
             raise RuntimeError(f"ISCC did not produce {produced.name}")

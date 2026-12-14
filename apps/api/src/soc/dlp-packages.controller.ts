@@ -127,10 +127,34 @@ export interface DlpPackageRelease {
   readonly sbomSha256: string | null;
 }
 
+/** Nombre del instalador único de Windows (x64 y ARM64 en un solo ejecutable). */
+export const DLP_WINDOWS_BOOTSTRAPPER_FILE = 'RabbitDLP-Setup-windows.exe';
+
+/**
+ * Lo que la descarga de un clic (`POST /api/dlp/installers/:target/provisioned`) puede servir:
+ * el instalador único de Windows (`windows`) y el instalador nativo de cada plataforma.
+ */
+export interface DlpProvisioningItem {
+  readonly target: string;
+  readonly os: 'windows' | 'macos' | 'linux';
+  /** Arquitecturas que cubre (`windows` cubre x64 y arm64). */
+  readonly architectures: readonly ('x64' | 'arm64')[];
+  readonly installer: DlpInstallerKind;
+  readonly fileName: string | null;
+  readonly sha256: string | null;
+  readonly size: number | null;
+  /** Firmado con Authenticode por el gancho de firma de la release; nunca se infiere. */
+  readonly signed: boolean;
+  readonly accepted: boolean;
+  readonly status: DlpPackageStatus;
+}
+
 export interface DlpPackageCatalog {
   readonly schema: typeof DLP_PACKAGE_CATALOG_SCHEMA;
   readonly release: DlpPackageRelease | null;
   readonly items: readonly DlpPackageItem[];
+  /** Destinos de la descarga de un clic; vacío en imágenes sin manifiesto. */
+  readonly provisioning: readonly DlpProvisioningItem[];
 }
 
 type Json = Record<string, unknown>;
@@ -212,6 +236,7 @@ export async function readDlpPackageCatalog(directory: string): Promise<DlpPacka
       schema: DLP_PACKAGE_CATALOG_SCHEMA,
       release: null,
       items: DLP_PACKAGE_PLATFORMS.map((platform) => unavailable(platform, 'no-release-manifest')),
+      provisioning: [],
     };
   }
   if (
@@ -225,6 +250,7 @@ export async function readDlpPackageCatalog(directory: string): Promise<DlpPacka
       schema: DLP_PACKAGE_CATALOG_SCHEMA,
       release: null,
       items: DLP_PACKAGE_PLATFORMS.map((platform) => unavailable(platform, 'no-release-manifest')),
+      provisioning: [],
     };
   }
   const productVersion = text(manifest['productVersion'])!;
@@ -292,7 +318,84 @@ export async function readDlpPackageCatalog(directory: string): Promise<DlpPacka
       };
     }),
   );
-  return { schema: DLP_PACKAGE_CATALOG_SCHEMA, release, items };
+  const provisioning: DlpProvisioningItem[] = [
+    await windowsBootstrapper(directory, manifest['bootstrappers'], items),
+    ...items.map((item): DlpProvisioningItem => {
+      const entry = entries.get(item.platform);
+      const installer = isRecord(entry?.['installer']) ? entry['installer'] : undefined;
+      return {
+        target: item.platform,
+        os: item.os,
+        architectures: [item.architecture],
+        installer: item.installer,
+        fileName: item.accepted ? item.fileName : null,
+        sha256: item.accepted ? item.sha256 : null,
+        size: item.accepted ? item.size : null,
+        signed: installer?.['signed'] === true,
+        accepted: item.accepted,
+        status: item.status,
+      };
+    }),
+  ];
+  return { schema: DLP_PACKAGE_CATALOG_SCHEMA, release, items, provisioning };
+}
+
+/**
+ * Instalador único de Windows: solo se acepta si el archivo servido coincide con el manifiesto y
+ * cada carga útil que lleva dentro es exactamente el paquete aceptado de su arquitectura.
+ */
+async function windowsBootstrapper(
+  directory: string,
+  value: unknown,
+  items: readonly DlpPackageItem[],
+): Promise<DlpProvisioningItem> {
+  const base = {
+    target: 'windows',
+    os: 'windows' as const,
+    architectures: ['x64', 'arm64'] as const,
+    installer: 'exe' as const,
+  };
+  const none = (status: DlpPackageStatus, signed = false): DlpProvisioningItem => ({
+    ...base,
+    fileName: null,
+    sha256: null,
+    size: null,
+    signed,
+    accepted: false,
+    status,
+  });
+  const entry = Array.isArray(value)
+    ? value.find((candidate) => isRecord(candidate) && candidate['target'] === 'windows')
+    : undefined;
+  if (!isRecord(entry)) return none('not-built');
+  const signed = entry['signed'] === true;
+  const expected = text(entry['sha256']);
+  const payloads = Array.isArray(entry['payloads']) ? entry['payloads'] : [];
+  if (entry['file'] !== DLP_WINDOWS_BOOTSTRAPPER_FILE || !expected || !SHA256.test(expected)) {
+    return none('no-installer', signed);
+  }
+  for (const architecture of base.architectures) {
+    const platform = `windows-${architecture}`;
+    const item = items.find((candidate) => candidate.platform === platform);
+    const payload = payloads.find(
+      (candidate) => isRecord(candidate) && candidate['platform'] === platform,
+    );
+    if (!item?.accepted || !isRecord(payload) || payload['sha256'] !== item.packageSha256) {
+      return none('contract-failed', signed);
+    }
+  }
+  const served = await fileDigest(join(directory, DLP_WINDOWS_BOOTSTRAPPER_FILE));
+  if (!served) return none('missing', signed);
+  if (served.sha256 !== expected) return none('integrity-mismatch', signed);
+  return {
+    ...base,
+    fileName: DLP_WINDOWS_BOOTSTRAPPER_FILE,
+    sha256: served.sha256,
+    size: served.size,
+    signed,
+    accepted: true,
+    status: 'available',
+  };
 }
 
 @Controller('api/dlp/packages')

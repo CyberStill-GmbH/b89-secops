@@ -14,7 +14,11 @@ import type { IncomingRequest } from '../src/http/http-contracts.js';
 import {
   DLP_GROUPS_MAXIMUM,
   type DlpBypassRecord,
+  type DlpDeviceFacts,
   type DlpEndpointRecord,
+  type DlpEnrollmentSource,
+  type DlpLifecycleNoticeClaim,
+  type DlpLifecycleNoticeResult,
   type DlpGroupPublicationRecord,
   type DlpPolicyRecord,
   type DlpPolicyStore,
@@ -44,10 +48,26 @@ type GroupRow = {
   publications: (DlpGroupPublicationRecord & { document: unknown })[];
 };
 
+type NoticeRow = {
+  tenantId: string;
+  endpointId: string;
+  kind: 'endpoint-connected';
+  state: 'pending' | 'sent' | 'failed';
+  attempts: number;
+  nextAttemptAt: Date;
+  leaseOwner: string | null;
+  leaseUntil: Date | null;
+  sentAt: Date | null;
+  lastError: string | null;
+  createdAt: Date;
+};
+
 /** Mismas reglas que `PrismaDlpPolicyStore` (y la migración `dlp_groups`), sin PostgreSQL. */
 export class MemoryDlpStore implements DlpPolicyStore {
   public row: DlpPolicyRecord | undefined;
   public readonly rows = new Map<string, Row>();
+  /** `dlp_lifecycle_notices`: clave «endpointId:kind». */
+  public readonly notices = new Map<string, NoticeRow>();
   public readonly groupRows = new Map<string, GroupRow>();
   /** Secuencia `dlp_generation`: numera publicaciones y traslados. */
   private sequence = 0;
@@ -296,7 +316,9 @@ export class MemoryDlpStore implements DlpPolicyStore {
     tokenHash: string;
     expiresAt: Date;
     now: Date;
+    source?: DlpEnrollmentSource;
   }) {
+    if (input.source === 'download' && input.groupId) return false;
     for (const [id, row] of this.rows) {
       if (!row.enrolledAt && row.enrollmentExpiresAt <= input.now) this.rows.delete(id);
     }
@@ -318,7 +340,124 @@ export class MemoryDlpStore implements DlpPolicyStore {
       enrollmentExpiresAt: input.expiresAt,
       groupId: input.groupId ?? null,
       assignmentRevision: 0,
+      enrollmentSource: input.source ?? 'console',
+      firstContactAt: null,
     });
+    return true;
+  }
+
+  public async pendingEnrollment(input: { tenantId: string; tokenHash: string; at: Date }) {
+    const row = [...this.rows.values()].find(
+      (candidate) =>
+        candidate.tenantId === input.tenantId &&
+        candidate.tokenHash === input.tokenHash &&
+        !candidate.enrolledAt &&
+        candidate.credentialVersion === 0 &&
+        candidate.enrollmentExpiresAt > input.at,
+    );
+    return row ? { id: row.id, expiresAt: row.enrollmentExpiresAt } : undefined;
+  }
+
+  public async recordFirstContact(input: { tenantId: string; endpointId: string; at: Date }) {
+    const row = this.rows.get(input.endpointId);
+    if (
+      !row ||
+      row.tenantId !== input.tenantId ||
+      row.firstContactAt ||
+      !row.enrolledAt ||
+      row.revokedAt
+    ) {
+      return false;
+    }
+    row.firstContactAt = input.at;
+    const key = `${row.id}:endpoint-connected`;
+    if (this.notices.has(key)) return false;
+    this.notices.set(key, {
+      tenantId: row.tenantId,
+      endpointId: row.id,
+      kind: 'endpoint-connected',
+      state: 'pending',
+      attempts: 0,
+      nextAttemptAt: input.at,
+      leaseOwner: null,
+      leaseUntil: null,
+      sentAt: null,
+      lastError: null,
+      createdAt: input.at,
+    });
+    return true;
+  }
+
+  public async claimLifecycleNotices(input: {
+    owner: string;
+    at: Date;
+    leaseMs: number;
+    limit: number;
+    maxAttempts: number;
+  }) {
+    const claims: DlpLifecycleNoticeClaim[] = [];
+    const due = [...this.notices.values()]
+      .filter(
+        (notice) =>
+          notice.state === 'pending' &&
+          notice.nextAttemptAt <= input.at &&
+          (!notice.leaseUntil || notice.leaseUntil <= input.at) &&
+          notice.attempts < input.maxAttempts,
+      )
+      .sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime())
+      .slice(0, input.limit);
+    for (const notice of due) {
+      const row = this.rows.get(notice.endpointId);
+      if (!row) continue;
+      notice.attempts += 1;
+      notice.leaseOwner = input.owner;
+      notice.leaseUntil = new Date(input.at.getTime() + input.leaseMs);
+      claims.push({
+        tenantId: notice.tenantId,
+        endpointId: notice.endpointId,
+        kind: notice.kind,
+        attempt: notice.attempts,
+        createdAt: notice.createdAt,
+        hostname: row.hostname,
+        displayName: row.displayName ?? null,
+        osFamily: row.osFamily ?? null,
+        osVersion: row.osVersion ?? null,
+        architecture: row.architecture ?? null,
+        chassisType: row.chassisType ?? null,
+        agentVersion: row.agentVersion ?? null,
+        groupName: row.groupId ? (this.groupRows.get(row.groupId)?.name ?? null) : null,
+        enrollmentSource: row.enrollmentSource ?? 'console',
+        firstContactAt: row.firstContactAt ?? null,
+      });
+    }
+    return claims;
+  }
+
+  public async finishLifecycleNotice(input: {
+    tenantId: string;
+    endpointId: string;
+    kind: 'endpoint-connected';
+    owner: string;
+    attempt: number;
+    result: DlpLifecycleNoticeResult;
+  }) {
+    const notice = this.notices.get(`${input.endpointId}:${input.kind}`);
+    if (
+      !notice ||
+      notice.tenantId !== input.tenantId ||
+      notice.state !== 'pending' ||
+      notice.leaseOwner !== input.owner ||
+      notice.attempts !== input.attempt
+    ) {
+      return false;
+    }
+    const result = input.result;
+    notice.state = result.state === 'retry' ? 'pending' : result.state;
+    notice.sentAt = result.state === 'sent' ? result.at : null;
+    if (result.state === 'retry') notice.nextAttemptAt = result.nextAttemptAt;
+    notice.lastError = result.state === 'sent' ? null : result.error.slice(0, 64);
+    notice.leaseOwner = null;
+    notice.leaseUntil = null;
     return true;
   }
 
@@ -328,6 +467,7 @@ export class MemoryDlpStore implements DlpPolicyStore {
     credentialHash: string;
     hostname: string;
     agentId: string;
+    device?: DlpDeviceFacts;
     at: Date;
   }) {
     const row = [...this.rows.values()].find(
@@ -348,6 +488,11 @@ export class MemoryDlpStore implements DlpPolicyStore {
       enrolledAt: input.at,
       lastSeenAt: input.at,
       enrollmentExpiresAt: input.at,
+      displayName: input.device?.displayName ?? null,
+      osFamily: input.device?.osFamily ?? null,
+      osVersion: input.device?.osVersion ?? null,
+      architecture: input.device?.architecture ?? null,
+      chassisType: input.device?.chassisType ?? null,
     });
     return { ...row };
   }
@@ -461,10 +606,19 @@ export class MemoryDlpStore implements DlpPolicyStore {
       .filter((row) => row.enrolledAt)
       .map((row) => {
         const group = row.groupId ? this.groupRows.get(row.groupId) : undefined;
+        const notice = this.notices.get(`${row.id}:endpoint-connected`);
         return {
           ...row,
           inheritsBase: !group || group.document === null,
           desiredRevision: this.effective(row).revision,
+          connectionNotice: notice
+            ? {
+                state: notice.state,
+                attempts: notice.attempts,
+                sentAt: notice.sentAt,
+                lastError: notice.lastError,
+              }
+            : null,
         };
       });
   }
@@ -495,8 +649,13 @@ export function harness(
     auditActions.push(event.action);
     return append(event);
   };
+  const lifecycleKicks = { count: 0 };
   const runtime = {
     tenantId: TENANT,
+    consoleBaseUrl: 'https://b89.example.test',
+    kickDlpLifecycleNotices: () => {
+      lifecycleKicks.count += 1;
+    },
     dlpPolicyStore: store,
     audit,
     now: () => now,
@@ -519,7 +678,10 @@ export function harness(
       options.packagesDirectory ?? '/nonexistent-b89-packages',
     ),
     store,
+    audit,
     auditActions,
+    lifecycleKicks,
+    now: () => now,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
     },

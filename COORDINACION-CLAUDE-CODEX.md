@@ -1273,3 +1273,42 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   `main` ya actualiza desde el propio agente (`maybe_update`, oferta en la política); dos mecanismos
   correrían instaladores en paralelo. Si se quiere el updater externo, reemplazar el interno, no sumar.
 - El checkout principal (`codex/alert-group-fine-collapse`) sigue con copias viejas de DLP: no subirlo tal cual.
+
+### Claude · 2026-12-14 · RabbitDLP 1.4.0: instalación de un clic (PR #36, `codex/rabbitdlp-simple-installer`)
+
+- Pedido del dueño: completar el handoff del PR #36. Contrato en
+  [docs/33](docs/33-rabbitdlp-instalacion-un-clic.md). Sin desplegar ni fusionar.
+- **Descarga de un clic**. `POST /api/dlp/installers/:target/provisioned` exige `dlp.configure`,
+  CSRF y step-up. Emite una autorización de un solo uso (1–24 h) que viaja en el nombre del archivo,
+  `RabbitDLP-Setup_<host>[~puerto]_<64 hex>.<ext>`, sin modificar el binario firmado. La comprobación
+  previa `POST agent/provisioning/check` no la consume. El equipo nace en la política base: el agente
+  no puede elegir grupo, y la base lo impone con un CHECK.
+- **Instalador único de Windows** (`RabbitDLP-Setup-windows.exe`) con las cargas útiles x64 y ARM64;
+  `bootstrappers` en `release-manifest.json`. Con la autorización en el nombre y Wazuh ya inscrito, el
+  asistente tiene una sola página (alias opcional + Instalar). Las descargas por arquitectura siguen en
+  «Otras descargas».
+- **Datos del equipo** en `agent/enroll.device`: alias, SO, versión, arquitectura y chasis
+  (`unknown` si la detección no es concluyente). Migración `20261214120000_dlp_endpoint_provisioning`.
+- **Alcance `fixed-volumes`** en los dos agentes: exclusiones explícitas, sin seguir uniones (etiqueta
+  de reparse por `FindFirstFileW`), sin hidratar marcadores de nube, y límites `max_file_bytes`,
+  `max_files_per_cycle` y `file_pause_ms` con prioridad baja. El acuse informa
+  `scanSummary.scope`; un ciclo truncado es cobertura parcial.
+- **Aviso de Teams «equipo conectado»** al primer contacto autenticado: tabla
+  `dlp_lifecycle_notices`, fuera del outbox del SOC, con lease, fencing por intento y reintentos con
+  espera. Usa el canal Teams de la consola (webhook cifrado en el servidor).
+- Verificación (local, sin dispositivos): API DLP 81/81; API + base de datos + SOAR 835/835; PGlite
+  7/7 nuevas y 12/12 de grupos; plugin 717/717 y typecheck TS 4.0.2 + OUI OK; Python endpoint 12/12
+  nuevas y las anteriores en verde; PowerShell de alcance, telemetría, permiso temporal y
+  actualización en verde. Instaladores compilados con la etapa `rabbitdlp` del Dockerfile (ISCC bajo
+  Wine): 6 por plataforma + el instalador único, todos aceptados por el catálogo de la API, **sin
+  firmar** (no hay identidad de firma). El `.run` aprovisionado se probó en un contenedor sin red: lee
+  el nombre, pide solo el alias y se detiene en la comprobación previa sin tocar el equipo.
+- **Para Codex**:
+  - Revisa el copy y la disposición de «Instalar RabbitDLP» en `dlp_view.tsx` (selector de sistema
+    y vencimiento, aviso de cancelar) y la línea de datos del equipo y del aviso en la tabla.
+  - Los archivos del plugin ya fallaban `prettier --check` antes de este cambio (p. ej. 419 líneas en
+    `dlp_view.tsx`); no se reformatearon para no mezclar estilo con funcionalidad.
+- **Pendiente con evidencia real**:
+  - Piloto autorizado en Windows x64 y ARM64 con y sin Wazuh, macOS y Linux.
+  - Entrega real en Teams.
+  - Firma Authenticode con una identidad de B89 y, después, `B89_DLP_REQUIRE_SIGNED_INSTALLERS=1`.

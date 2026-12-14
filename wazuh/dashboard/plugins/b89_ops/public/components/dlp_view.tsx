@@ -40,10 +40,12 @@ import type {
   DlpPolicy,
   DlpPolicyDocument,
   DlpPolicyMap,
+  DlpProvisioningTarget,
   DlpUsbControlPolicy,
 } from '../api/dlp';
 import {
   cancelDlpEnrollmentToken,
+  downloadDlpProvisionedInstaller,
   createDlpEnrollmentToken,
   createDlpGroup,
   editDlpGroup,
@@ -71,6 +73,12 @@ import { B89Page, useConsole } from './console_context';
 import type { FleetSummary, InstallInput, InstallOs, PolicyDiff, UsbMode, WizardState } from './dlp_model';
 import {
   agentVersionLabel,
+  connectionNoticeLabel,
+  deviceSummary,
+  endpointDisplayName,
+  INSTALLER_CHOICES,
+  PROVISIONING_TTL_OPTIONS,
+  suggestedInstaller,
   newestAgentVersion,
   checkEnrollment,
   describeDiff,
@@ -229,32 +237,79 @@ const INSTALLER_GROUPS = [
 ] as const;
 
 /**
- * Descargas solo para administradores. Cada sistema recibe un instalador con asistente gráfico
- * (.exe, .pkg o .run) que lleva dentro el motor y las reglas verificadas.
+ * Descarga única de RabbitDLP (docs/33), solo para administradores. Cada descarga emite una
+ * autorización de un solo uso con vencimiento corto y política base, que viaja en el nombre del
+ * archivo: el equipo se conecta sin clave. Se puede cancelar mientras no se use. Las descargas por
+ * arquitectura con clave de la consola quedan como alternativa (despliegues manuales).
  */
 function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api'] }) {
+  const suggested = useMemo(
+    () => suggestedInstaller(typeof navigator === 'undefined' ? {} : (navigator as Navigator & { userAgentData?: { platform?: string } })),
+    [],
+  );
+  const [target, setTarget] = useState<DlpProvisioningTarget>(suggested);
+  const [ttlHours, setTtlHours] = useState(8);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [downloaded, setDownloaded] = useState<{ filename: string; sha256: string } | null>(null);
-  const download = async (platform: string, arch: string) => {
-    const target = `${platform}-${arch}`;
+  const [downloaded, setDownloaded] = useState<{
+    filename: string;
+    sha256: string;
+    provisioningId: string | null;
+    expiresAt: string | null;
+    cancelled: boolean;
+  } | null>(null);
+  const save = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+  const downloadProvisioned = async () => {
     setDownloading(target);
     setError(null);
     try {
-      const result = await api.download(`/dlp/installers/${target}`);
-      setDownloaded({ filename: result.filename, sha256: result.sha256 });
-      const url = URL.createObjectURL(result.blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = result.filename;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      const result = await downloadDlpProvisionedInstaller(api, target, ttlHours);
+      setDownloaded({
+        filename: result.filename,
+        sha256: result.sha256,
+        provisioningId: result.provisioningId,
+        expiresAt: result.expiresAt,
+        cancelled: false,
+      });
+      save(result.blob, result.filename);
     } catch (reason) {
       setError(reason);
     } finally {
       setDownloading(null);
     }
   };
+  const downloadManual = async (platform: string, arch: string) => {
+    const manual = `${platform}-${arch}`;
+    setDownloading(manual);
+    setError(null);
+    try {
+      const result = await api.download(`/dlp/installers/${manual}`);
+      setDownloaded({ filename: result.filename, sha256: result.sha256, provisioningId: null, expiresAt: null, cancelled: false });
+      save(result.blob, result.filename);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setDownloading(null);
+    }
+  };
+  const cancel = async () => {
+    if (!downloaded?.provisioningId) return;
+    setError(null);
+    try {
+      await cancelDlpEnrollmentToken(api, downloaded.provisioningId);
+      setDownloaded({ ...downloaded, cancelled: true });
+    } catch (reason) {
+      setError(reason);
+    }
+  };
+  const choice = INSTALLER_CHOICES.find((item) => item.target === target) ?? INSTALLER_CHOICES[0]!;
 
   return (
     <section className="b89Panel b89Dlp__downloads" aria-labelledby="b89-dlp-downloads">
@@ -262,49 +317,98 @@ function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api']
         <div>
           <h2 id="b89-dlp-downloads">Instalar RabbitDLP</h2>
           <p>
-            Descarga el instalador para el equipo que vas a proteger: un asistente que se abre con
-            doble clic. La clave de conexión se crea aparte.
+            Descarga el instalador y ábrelo en el equipo que vas a proteger. Ya viene autorizado:
+            no hace falta clave. El equipo entra con la política base y en modo detección; después
+            puedes moverlo a un grupo.
           </p>
         </div>
       </div>
       {error && <ErrorCallout error={error} />}
-      <div className="b89Dlp__downloadOptions">
-        {INSTALLER_GROUPS.map((group) => (
-          <details className="b89Dlp__downloadCard" key={group.platform}>
-            <summary>
-              <span>{group.label}</span>
-              <span className="b89Muted">{group.kind} · elegir arquitectura</span>
-            </summary>
-            <div className="b89Dlp__downloadChoices">
-              {(group.options as ReadonlyArray<{ arch: string; label: string }>).map((option) => {
-                const target = `${group.platform}-${option.arch}`;
-                return (
-                  <EuiButton
-                    key={target}
-                    size="s"
-                    iconType="download"
-                    isLoading={downloading === target}
-                    isDisabled={Boolean(downloading)}
-                    onClick={() => void download(group.platform, option.arch)}
-                  >
-                    {option.label}
-                  </EuiButton>
-                );
-              })}
-            </div>
-          </details>
-        ))}
+      <div className="b89Dlp__oneClick">
+        <label className="b89Dlp__oneClickField">
+          <span>Sistema del equipo</span>
+          <select value={target} onChange={(event) => setTarget(event.target.value as DlpProvisioningTarget)}>
+            {INSTALLER_CHOICES.map((item) => (
+              <option key={item.target} value={item.target}>
+                {item.label}
+                {item.target === suggested ? ' (este navegador)' : ''}
+              </option>
+            ))}
+          </select>
+          <small className="b89Muted">{choice.detail}</small>
+        </label>
+        <label className="b89Dlp__oneClickField">
+          <span>La autorización vence en</span>
+          <select value={ttlHours} onChange={(event) => setTtlHours(Number(event.target.value))}>
+            {PROVISIONING_TTL_OPTIONS.map((option) => (
+              <option key={option.hours} value={option.hours}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <small className="b89Muted">Sirve para un solo equipo.</small>
+        </label>
+        <EuiButton
+          fill
+          iconType="download"
+          isLoading={downloading === target}
+          isDisabled={Boolean(downloading)}
+          onClick={() => void downloadProvisioned()}
+        >
+          Descargar RabbitDLP
+        </EuiButton>
       </div>
       {downloaded && (
-        <p className="b89Dlp__downloaded" role="status">
-          {downloaded.filename} descargado. SHA-256: <Mono>{downloaded.sha256}</Mono>
-        </p>
+        <div className="b89Dlp__downloaded" role="status">
+          <p>
+            <span data-b89-no-translate="">{downloaded.filename}</span> descargado. SHA-256: <Mono>{downloaded.sha256}</Mono>
+          </p>
+          {downloaded.provisioningId && downloaded.expiresAt && !downloaded.cancelled && (
+            <p>
+              Quien tenga este archivo puede conectar un equipo hasta que se use o hasta el{' '}
+              <Timestamp iso={downloaded.expiresAt} focusable={false} />. No lo publiques; si ya no lo
+              necesitas,{' '}
+              <EuiButtonEmpty size="xs" onClick={() => void cancel()}>
+                cancela la autorización
+              </EuiButtonEmpty>
+              .
+            </p>
+          )}
+          {downloaded.cancelled && <p>Autorización cancelada: ese instalador ya no puede conectar equipos.</p>}
+        </div>
       )}
-      <p className="b89Dlp__downloadNote">
-        El asistente instala el motor y las reglas iniciales, pide las carpetas aprobadas y conecta
-        el equipo con una clave de un solo uso. Si RabbitDLP ya está instalado, lo actualiza y
-        conserva su conexión.
-      </p>
+      <details className="b89Dlp__downloadNote">
+        <summary>Otras descargas (con clave de la consola)</summary>
+        <p>
+          Para despliegues manuales: instaladores por arquitectura que piden la URL de B89 y una
+          clave de «Conectar un equipo». Si RabbitDLP ya está instalado, cualquier instalador lo
+          actualiza y conserva su conexión.
+        </p>
+        <div className="b89Dlp__downloadOptions">
+          {INSTALLER_GROUPS.map((group) => (
+            <div className="b89Dlp__downloadCard" key={group.platform}>
+              <span>{group.label}</span>
+              <div className="b89Dlp__downloadChoices">
+                {(group.options as ReadonlyArray<{ arch: string; label: string }>).map((option) => {
+                  const manual = `${group.platform}-${option.arch}`;
+                  return (
+                    <EuiButton
+                      key={manual}
+                      size="s"
+                      iconType="download"
+                      isLoading={downloading === manual}
+                      isDisabled={Boolean(downloading)}
+                      onClick={() => void downloadManual(group.platform, option.arch)}
+                    >
+                      {option.label}
+                    </EuiButton>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </details>
     </section>
   );
 }
@@ -429,8 +533,12 @@ function EndpointRow({
     <tr data-health={health}>
       <th scope="row">
         <span className="b89Dlp__host" data-b89-no-translate="">
-          {endpoint.hostname}
+          {endpointDisplayName(endpoint)}
         </span>
+        {endpoint.displayName?.trim() && (
+          <small data-b89-no-translate="">Equipo {endpoint.hostname}</small>
+        )}
+        {deviceSummary(endpoint) && <small>{deviceSummary(endpoint)}</small>}
         {endpoint.enrolledAt && (
           <small>
             Conectado <Timestamp iso={endpoint.enrolledAt} focusable={false} />
@@ -444,6 +552,11 @@ function EndpointRow({
       <td data-label="Estado">
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
         {health !== 'revoked' && <BypassStatus bypass={endpoint.bypass} now={now} />}
+        {connectionNoticeLabel(endpoint) && (
+          <small className={`b89Dlp__count b89Dlp__count--${connectionNoticeLabel(endpoint)!.tone}`}>
+            {connectionNoticeLabel(endpoint)!.text}
+          </small>
+        )}
         {lagging && (
           <small>
             Tiene la revisión {endpoint.currentRevision}; la vigente es {endpoint.desiredRevision ?? policyRevision}.
@@ -546,7 +659,9 @@ export function EndpointList({
   const visible = active.filter(
     (endpoint) =>
       (effectiveFilter === 'all' || needsAttention(endpoint)) &&
-      (!needle || endpoint.hostname.toLowerCase().includes(needle)),
+      (!needle ||
+        endpoint.hostname.toLowerCase().includes(needle) ||
+        (endpoint.displayName ?? '').toLowerCase().includes(needle)),
   );
   const newestVersion = newestAgentVersion(active);
   const table = (rows: readonly DlpEndpoint[]) => (

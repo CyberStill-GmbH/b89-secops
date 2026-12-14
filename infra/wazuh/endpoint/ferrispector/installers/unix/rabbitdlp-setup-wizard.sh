@@ -1,8 +1,10 @@
 #!/bin/sh
 # Asistente de instalación de RabbitDLP para Linux (lo lanza el instalador .run).
 #
-# Corre como la persona que abrió el instalador y solo pide datos: carpetas aprobadas, URL de la
-# consola B89 y clave de inscripción de un solo uso. La parte que modifica el equipo
+# Corre como la persona que abrió el instalador y solo pide datos. Con la descarga de un clic
+# (docs/33) el nombre del archivo trae el servidor y una autorización de un solo uso
+# (RabbitDLP-Setup_<servidor>[~puerto]_<64 hex>.run): el asistente solo confirma y, si se quiere,
+# pide un alias. Sin ella pide el alcance (volúmenes fijos o carpetas), la URL y la clave. La parte que modifica el equipo
 # (rabbitdlp-setup-root.sh) se eleva con pkexec (diálogo gráfico de contraseña) o sudo, y recibe
 # la clave por la entrada estándar: nunca en la línea de órdenes ni en un archivo del usuario.
 #
@@ -34,6 +36,25 @@ pick_ui() {
   done
   printf none
 }
+
+# Descarga de un clic: servidor y autorización en el nombre del instalador (mismo patrón que
+# PROVISIONED_FILE_NAME de la API; admite el sufijo « (1)» de los navegadores).
+PROVISION_URL=''
+PROVISION_TOKEN=''
+parse_installer_name() {
+  name="$1"
+  printf '%s' "$name" | grep -Eq '^RabbitDLP-Setup_[A-Za-z0-9.-]{1,253}(~[0-9]{1,5})?_[0-9A-Fa-f]{64}( ?\([0-9]{1,3}\))?\.run$' || return 1
+  rest="${name#RabbitDLP-Setup_}"
+  server="${rest%%_*}"
+  rest="${rest#*_}"
+  PROVISION_TOKEN="$(printf '%s' "$rest" | cut -c1-64 | tr 'A-F' 'a-f')"
+  host="${server%%~*}"
+  port=''
+  case "$server" in *~*) port="${server#*~}" ;; esac
+  host="$(printf '%s' "$host" | tr 'A-Z' 'a-z')"
+  if [ -n "$port" ]; then PROVISION_URL="https://$host:$port"; else PROVISION_URL="https://$host"; fi
+}
+[ -z "${RABBITDLP_INSTALLER_NAME:-}" ] || parse_installer_name "$RABBITDLP_INSTALLER_NAME" || true
 
 UI="$(pick_ui)"
 case "$UI" in
@@ -129,24 +150,58 @@ Puedes actualizarlo a la versión $VERSION. Se conservan las carpetas aprobadas,
   else
     exit 0
   fi
+elif [ -n "$PROVISION_TOKEN" ]; then
+  info 'Bienvenida' "Este instalador de RabbitDLP $VERSION ya viene autorizado para conectar este equipo con B89 ($PROVISION_URL).
+
+RabbitDLP empieza en modo detección con la política base: revisa los discos locales fijos (sin sistema, programas ni cachés), no envía el contenido de los archivos y no mueve nada salvo que un administrador lo apruebe en la política.
+
+La autorización sirve una sola vez y vence en pocas horas."
 else
   info 'Bienvenida' "Este asistente instala RabbitDLP $VERSION, la protección de datos de B89 para endpoints.
 
 Necesitarás:
 • El agente Wazuh de este equipo conectado (ya detectado).
-• Una o más carpetas locales aprobadas para vigilar.
 • La URL de la consola B89 y una clave de inscripción de un solo uso creada en «DLP de endpoints → Conectar un equipo».
+  (Si descargas el instalador desde la consola con «Descargar RabbitDLP», no hace falta clave.)
 
-RabbitDLP detecta contenido según la política asignada. Solo inspecciona las carpetas que elijas."
+RabbitDLP detecta contenido según la política asignada y no envía el contenido de los archivos."
 fi
 
 ROOTS_FILE="$(mktemp)"
 trap 'rm -f "$ROOTS_FILE"' EXIT HUP INT TERM
 CONTROL_URL=''
 TOKEN=''
+SCOPE=fixed-volumes
+DISPLAY_NAME=''
 
-if [ "$MODE" = install ]; then
+ask_display_name() {
   while :; do
+    DISPLAY_NAME="$(ask_text 'Nombre del equipo' "Alias para reconocer este equipo en la consola (opcional, hasta 64 caracteres).
+El nombre real del equipo ($(hostname 2>/dev/null || echo 'este equipo')) se conserva igualmente." "$DISPLAY_NAME")" || DISPLAY_NAME=''
+    DISPLAY_NAME="$(printf '%s' "$DISPLAY_NAME" | tr -d '\000-\037<>' | cut -c1-64)"
+    break
+  done
+}
+
+if [ "$MODE" = install ] && [ -n "$PROVISION_TOKEN" ]; then
+  CONTROL_URL="$PROVISION_URL"
+  TOKEN="$PROVISION_TOKEN"
+  PROVISION_TOKEN=''
+  ask_display_name
+  ask_yes 'Resumen' "Se instalará RabbitDLP $VERSION y se conectará a $CONTROL_URL.
+
+Alcance: discos locales fijos, en modo detección.
+Alias: ${DISPLAY_NAME:-(sin alias)}
+
+A continuación el sistema pedirá la contraseña de administrador." 'Instalar' 'Cancelar' || exit 0
+elif [ "$MODE" = install ]; then
+  if ! ask_yes 'Alcance' "¿Qué debe revisar RabbitDLP?
+
+• Discos locales fijos (recomendado): todo el disco interno, sin sistema, programas, cachés ni medios extraíbles.
+• Carpetas elegidas: solo las carpetas que apruebes a continuación." 'Discos locales fijos' 'Elegir carpetas'; then
+    SCOPE=folders
+  fi
+  [ "$SCOPE" = fixed-volumes ] || while :; do
     folder="$(ask_folder 'Selecciona una carpeta local aprobada para vigilar')" || folder=''
     if [ -n "$folder" ]; then
       case "$folder" in
@@ -190,11 +245,14 @@ $(sed 's/^/• /' "$ROOTS_FILE")
     [ -n "$TOKEN" ] && break
     info 'Conectar con B89' 'Pega la clave de inscripción creada en DLP de endpoints.'
   done
+  ask_display_name
 
+  if [ "$SCOPE" = fixed-volumes ]; then SCOPE_TEXT='Discos locales fijos (sin sistema, programas ni cachés)'; else SCOPE_TEXT="Carpetas aprobadas:
+$(sed 's/^/• /' "$ROOTS_FILE")"; fi
   ask_yes 'Resumen' "Se instalará RabbitDLP $VERSION.
 
-Carpetas aprobadas:
-$(sed 's/^/• /' "$ROOTS_FILE")
+$SCOPE_TEXT
+Alias: ${DISPLAY_NAME:-(sin alias)}
 
 Consola B89: $CONTROL_URL
 Clave de inscripción: se usa una vez y no se guarda.
@@ -210,7 +268,12 @@ fi
 
 set -- "$PAYLOAD_DIR/rabbitdlp-setup-root.sh" "$PAYLOAD_DIR" "$MODE"
 if [ "$MODE" = install ]; then
-  while IFS= read -r root; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done < "$ROOTS_FILE"
+  if [ "$SCOPE" = fixed-volumes ]; then
+    set -- "$@" --scope fixed-volumes
+  else
+    while IFS= read -r root; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done < "$ROOTS_FILE"
+  fi
+  [ -z "$DISPLAY_NAME" ] || set -- "$@" --display-name "$DISPLAY_NAME"
   set -- "$@" --control-plane-url "$CONTROL_URL"
 fi
 

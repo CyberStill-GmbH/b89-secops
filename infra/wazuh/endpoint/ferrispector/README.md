@@ -6,6 +6,17 @@ RabbitDLP es el producto de endpoints de B89; Ferrispector es su motor local YAR
 
 El paquete usa la política `policy/starter-credentials.yar`: seis detectores de credenciales activos por defecto y cinco reglas avanzadas optativas. DNI/RUC requieren aprobación de privacidad; las reglas avanzadas pueden elevar falsos positivos. `policy/fingerprints.sha256` es un catálogo inicialmente vacío con una huella SHA-256 aprobada por línea. El administrador gestiona reglas activas y fingerprints desde **DLP de endpoints** en la consola. Desde la versión 1.3.1 los cambios del servidor se consultan cada 5 segundos: con la revisión ya confirmada, la API responde «sin cambios» sin reenviar el catálogo, y cada 30 segundos el agente pide la política completa (que trae también el permiso temporal y la oferta de actualización). Esa consulta es también el latido: sin ella durante 2 minutos, el equipo aparece «Sin conexión». El endpoint informa la revisión como aplicada solo después de confirmar el acuse. La regla optativa de ocho dígitos llega en `extendedEnabledRuleIds` y el agente la confirma en `extendedAppliedRuleIds`.
 
+## Instalación de un clic (1.4.0)
+
+En **DLP de endpoints → Instalar RabbitDLP**, **Descargar RabbitDLP** entrega un instalador ya
+autorizado. Para Windows es un único `.exe` que sirve para x64 y ARM64. La autorización es de un
+solo uso, vence en 1–24 h y viaja en el nombre del archivo
+(`RabbitDLP-Setup_<host>_<64 hex>.exe|pkg|run`), así que la firma no cambia. El equipo entra con
+la política base, en modo detección, y revisa los volúmenes locales fijos con exclusiones
+explícitas y límites de recursos. Al primer contacto se envía a Teams el aviso «equipo conectado»,
+que no es una alerta del SOC. Contrato completo:
+[docs/33](../../../../docs/33-rabbitdlp-instalacion-un-clic.md).
+
 ## Conectar un equipo desde la consola
 
 En **DLP de endpoints → Conectar un equipo**: (1) crea la clave (un solo uso, vence en 30 minutos); (2) elige el sistema, descarga su instalador y ábrelo con doble clic; el asistente pide las carpetas aprobadas y, cuando lo indique, pega la URL de la consola y la clave que muestra la pantalla; (3) la consola detecta sola cuándo el equipo se conecta. «Cancelar y anular la clave» invalida una clave sin usar.

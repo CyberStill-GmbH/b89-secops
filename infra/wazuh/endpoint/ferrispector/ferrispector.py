@@ -46,8 +46,31 @@ LIMITS = {
     "coverage_failed_files_threshold": (5, 1, 1000000),
     "coverage_inaccessible_roots_threshold": (1, 1, 256),
     "coverage_inaccessible_dirs_threshold": (1, 1, 1000000),
+    # Resource limits for the inspection scope (docs/33). Files above max_file_bytes are skipped
+    # and counted; a cycle stops after max_files_per_cycle newly examined files (the cache lets the
+    # next cycle continue) and pauses file_pause_ms between examined files.
+    "max_file_bytes": (256 * 1024 * 1024, 1024 * 1024, 4 * 1024 ** 3),
+    "max_files_per_cycle": (50000, 100, 5000000),
+    "file_pause_ms": (0, 0, 1000),
+    "volume_rescan_minutes": (60, 5, 1440),
 }
-SKIP_REASONS = ("symlink", "reparse_point", "not_regular", "policy_not_ready", "vanished")
+SKIP_REASONS = ("symlink", "reparse_point", "not_regular", "policy_not_ready", "vanished", "too_large", "offline")
+SCOPE_MODES = ("folders", "fixed-volumes")
+# Local fixed volumes: block-device file systems that are not removable media or network shares.
+LINUX_FIXED_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "bcachefs", "ntfs3"}
+# Built-in exclusions in fixed-volumes mode: operating system, applications, package caches, the
+# agent itself and removable/network mount points. Explicit `exclude_paths` add to these.
+UNIX_SYSTEM_EXCLUSIONS = {
+    "linux": ("/proc", "/sys", "/dev", "/run", "/boot", "/usr", "/etc", "/var", "/opt", "/snap",
+              "/lib", "/lib32", "/lib64", "/libx32", "/bin", "/sbin", "/tmp", "/lost+found",
+              "/media", "/mnt", "/nix", "/efi"),
+    "macos": ("/System", "/Library", "/Applications", "/private", "/usr", "/bin", "/sbin", "/opt",
+              "/cores", "/dev", "/Volumes", "/Network", "/.vol", "/.fseventsd", "/.Spotlight-V100",
+              "/.DocumentRevisions-V100", "/.MobileBackups", "/.Trashes", "/nix"),
+}
+# Directory names excluded anywhere in fixed-volumes mode (caches and dependency trees).
+EXCLUDED_DIRECTORY_NAMES = {"node_modules", ".cache", ".Trash", ".npm", ".gradle", ".m2", ".rustup",
+                            "__pycache__", ".venv"}
 STORAGE_REPEAT_SECONDS = 3600
 # In-process storage telemetry: never persisted, never contains paths.
 STORAGE = {"events_write_failures": 0, "rotation_failed": False, "quarantine_blocked": None,
@@ -189,11 +212,14 @@ def report_storage(config, now=None):
     return health
 
 
-def new_scan(trigger, roots_configured, state):
+def new_scan(trigger, roots_configured, state, scope=None):
+    scope = scope or {"mode": "folders", "exclusions": 0}
     return {"trigger": trigger, "started_at": utc_now(), "started": time.monotonic(),
             "roots_configured": roots_configured, "roots_inaccessible": 0, "directories_inaccessible": 0,
             "files_examined": 0, "files_failed": 0, "files_cache_hits": 0,
             "skipped": {reason: 0 for reason in SKIP_REASONS},
+            "scope_mode": scope["mode"], "scope_exclusions": scope["exclusions"],
+            "directories_excluded": 0, "truncated": False,
             "policy_revision": int(state.get("revision") or 0), "policy_sha256": state.get("policy_sha256") or ""}
 
 
@@ -228,7 +254,13 @@ def scan_summary_event(config, scan, storage):
              "files_failed": scan["files_failed"], "files_cache_hits": scan["files_cache_hits"],
              "policy_revision": scan["policy_revision"], "policy_sha256": scan["policy_sha256"],
              "coverage_status": "complete" if reason == "none" else "degraded", "coverage_reason": reason,
-             "storage_status": storage["storage_status"], "storage_code": storage["storage_code"] or "none"}
+             "storage_status": storage["storage_status"], "storage_code": storage["storage_code"] or "none",
+             "scope_mode": scan.get("scope_mode", "folders"), "scope_exclusions": scan.get("scope_exclusions", 0),
+             "directories_excluded": scan.get("directories_excluded", 0),
+             "scan_truncated": bool(scan.get("truncated"))}
+    if scan.get("truncated") and reason == "none":
+        event["coverage_status"] = "degraded"
+        event["coverage_reason"] = "cycle_limit"
     for name, value in scan["skipped"].items():
         event["skipped_" + name] = value
     return event
@@ -245,9 +277,15 @@ def api_scan_summary(event):
             "skippedByReason": {"symlink": event["skipped_symlink"], "reparsePoint": event["skipped_reparse_point"],
                                 "notRegular": event["skipped_not_regular"],
                                 "policyNotReady": event["skipped_policy_not_ready"],
-                                "vanished": event["skipped_vanished"]},
+                                "vanished": event["skipped_vanished"],
+                                "tooLarge": event.get("skipped_too_large", 0),
+                                "offline": event.get("skipped_offline", 0)},
             "policyRevision": event["policy_revision"], "storageStatus": event["storage_status"],
-            "storageCode": None if event["storage_code"] == "none" else event["storage_code"]}
+            "storageCode": None if event["storage_code"] == "none" else event["storage_code"],
+            "scope": {"mode": event.get("scope_mode", "folders"), "volumes": event["roots_configured"],
+                      "exclusions": event.get("scope_exclusions", 0),
+                      "directoriesExcluded": event.get("directories_excluded", 0),
+                      "truncated": bool(event.get("scan_truncated"))}}
 
 
 def finish_scan(config, state, scan, last):
@@ -841,6 +879,11 @@ def process_file(config, path, state):
         key = str(path)
         if state.setdefault("files", {}).get(key) == signature:
             return "cache_hit"
+        if info.st_size > limit(config, "max_file_bytes"):
+            return "too_large"
+        # macOS iCloud / File Provider placeholders: reading them would download the content.
+        if getattr(info, "st_flags", 0) & getattr(stat, "SF_DATALESS", 0x40000000) and sys.platform == "darwin":
+            return "offline"
         if config.get("control_plane_url") and not state.get("remote_policy_ready"):
             return "policy_not_ready"
         digest = hashlib.sha256()
@@ -901,25 +944,154 @@ def process_file(config, path, state):
         return "failed"
 
 
+def host_os():
+    return "macos" if sys.platform == "darwin" else "linux"
+
+
+def _removable(device):
+    """True when /sys says the block device (or its parent disk) is removable media."""
+    name = os.path.basename(os.path.realpath(device))
+    for candidate in (name, re.sub(r"(p?\d+)$", "", name)):
+        try:
+            if Path("/sys/class/block", candidate, "removable").read_text().strip() == "1":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def fixed_volumes(config, mounts_path="/proc/self/mounts", system=None):
+    """Mount points of approved local fixed volumes. Linux: block-device file systems that are not
+    removable and not under a system exclusion; macOS: the startup volume (its data volume is
+    reached through the firmlinks under /). `approved_volumes` in the config narrows the list."""
+    system = system or host_os()
+    if system == "macos":
+        found = ["/"]
+    else:
+        found = []
+        try:
+            lines = Path(mounts_path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        excluded = UNIX_SYSTEM_EXCLUSIONS["linux"]
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            device, mount, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
+            if fstype not in LINUX_FIXED_FS or not device.startswith("/dev/"):
+                continue
+            if mount != "/" and any(mount == item or mount.startswith(item + "/") for item in excluded):
+                continue
+            if _removable(device) or mount in found:
+                continue
+            found.append(mount)
+    approved = config.get("approved_volumes")
+    if isinstance(approved, list) and approved:
+        allowed = {str(item).rstrip("/") or "/" for item in approved}
+        found = [mount for mount in found if (mount.rstrip("/") or "/") in allowed]
+    return sorted(found)
+
+
+def scope_exclusions(config, system=None):
+    """Absolute path prefixes never inspected. Built-in system exclusions apply in fixed-volumes
+    mode; `exclude_paths` (explicit, from the installer or an administrator) apply in both modes."""
+    system = system or host_os()
+    paths = []
+    if config.get("scope_mode") == "fixed-volumes":
+        paths.extend(UNIX_SYSTEM_EXCLUSIONS[system])
+    for item in config.get("exclude_paths") or []:
+        if isinstance(item, str) and (item.startswith("/") or os.path.isabs(item)) and not any(ord(char) < 32 for char in item):
+            paths.append(item.rstrip("/" + os.sep) or "/")
+    # The agent's own state, events and quarantine are never inspected.
+    for key in ("events_path", "state_path"):
+        if config.get(key):
+            paths.append(os.path.dirname(str(config[key])))
+    if config.get("quarantine_path"):
+        paths.append(str(config["quarantine_path"]).rstrip("/" + os.sep))
+    return sorted(set(path for path in paths if path))
+
+
+def excluded(path, exclusions):
+    text = str(path)
+    for item in exclusions:
+        if item in ("/", ""):
+            continue
+        base = item.rstrip("/" + os.sep)
+        if text == base or text.startswith(base + "/") or text.startswith(base + os.sep):
+            return True
+    return False
+
+
+def scope_roots(config):
+    if config.get("scope_mode") == "fixed-volumes":
+        return fixed_volumes(config)
+    return list(config.get("watch_roots") or [])
+
+
 def walk(config, state, tick=lambda: None, scan=None):
-    scan = scan if scan is not None else new_scan("periodic", len(config["watch_roots"]), state)
+    volume_mode = config.get("scope_mode") == "fixed-volumes"
+    roots = scope_roots(config)
+    exclusions = scope_exclusions(config)
+    if scan is None:
+        scan = new_scan("periodic", len(roots), state,
+                        {"mode": config.get("scope_mode", "folders"), "exclusions": len(exclusions)})
+    scan["roots_configured"] = len(roots)
+    budget = limit(config, "max_files_per_cycle")
+    pause = limit(config, "file_pause_ms") / 1000.0
 
     def unreadable(_error):
         scan["directories_inaccessible"] += 1
 
-    for root in config["watch_roots"]:
+    for root in roots:
         if Path(root).is_symlink() or not os.path.isdir(root) or not os.access(root, os.R_OK | os.X_OK):
             # Unmounted volume, removed folder or lost permission: report the gap, keep running.
+            scan["roots_inaccessible"] += 1
+            continue
+        try:
+            root_device = os.stat(root).st_dev
+        except OSError:
             scan["roots_inaccessible"] += 1
             continue
         for directory, dirs, files in os.walk(root, topdown=True, onerror=unreadable, followlinks=False):
             linked = [name for name in dirs if (Path(directory) / name).is_symlink()]
             scan["skipped"]["symlink"] += len(linked)
-            dirs[:] = [name for name in dirs if name not in linked]
+            kept = []
+            for name in dirs:
+                if name in linked:
+                    continue
+                child = Path(directory) / name
+                # macOS: ~/Library holds application data and caches, not user documents.
+                home_library = (name == "Library" and host_os() == "macos"
+                                and str(Path(directory).parent) == "/Users")
+                if excluded(child, exclusions) or (volume_mode and (name in EXCLUDED_DIRECTORY_NAMES or home_library)):
+                    scan["directories_excluded"] += 1
+                    continue
+                if volume_mode:
+                    # Another mount is its own approved volume (or not approved): never cross into it.
+                    try:
+                        if os.stat(child, follow_symlinks=False).st_dev != root_device:
+                            scan["directories_excluded"] += 1
+                            continue
+                    except OSError:
+                        scan["directories_inaccessible"] += 1
+                        continue
+                kept.append(name)
+            dirs[:] = kept
             for name in files:
                 path = Path(directory) / name
-                record_outcome(scan, "symlink" if path.is_symlink() else process_file(config, path, state))
+                if exclusions and excluded(path, exclusions):
+                    continue
+                outcome = "symlink" if path.is_symlink() else process_file(config, path, state)
+                record_outcome(scan, outcome)
                 tick()
+                if outcome in ("examined", "failed"):
+                    budget -= 1
+                    if pause:
+                        time.sleep(pause)
+                    if budget <= 0:
+                        scan["truncated"] = True
+                        return scan
     return scan
 
 
@@ -929,12 +1101,21 @@ def run(config_path):
     config = load_json(config_path)
     if config.get("schema_version") != 2:
         raise SystemExit("Configuración v1 reutiliza el token de inscripción; reinstala Ferrispector con un token nuevo.")
-    roots = config.get("watch_roots")
-    if not isinstance(roots, list) or not roots:
+    mode = config.get("scope_mode", "folders")
+    if mode not in SCOPE_MODES:
+        raise SystemExit("El alcance configurado no es válido.")
+    roots = config.get("watch_roots") or []
+    if mode == "folders" and (not isinstance(roots, list) or not roots):
         raise SystemExit("No hay carpetas aprobadas configuradas.")
     for root in roots:
         if not isinstance(root, str) or not Path(root).is_absolute():
             raise SystemExit("Una carpeta aprobada no es válida.")
+    if mode == "fixed-volumes":
+        # Lower CPU and I/O priority: whole-volume inspection must not slow the user's work.
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     # A root that is missing now (unmounted volume, removed folder) no longer stops the service:
     # each cycle counts it as inaccessible and reports degraded coverage (rule 101124).
     state_path = Path(config["state_path"])
@@ -982,7 +1163,9 @@ def run(config_path):
             revision = state.get("revision")
             if trigger == "periodic" and revision != before:
                 trigger = "policy-change"
-            scan = walk(config, state, tick, new_scan(trigger, len(roots), state))
+            scan = walk(config, state, tick, new_scan(
+                trigger, len(scope_roots(config)), state,
+                {"mode": mode, "exclusions": len(scope_exclusions(config))}))
             finish_scan(config, state, scan, last_summary)
             try:
                 atomic_json(state_path, state)
@@ -991,7 +1174,12 @@ def run(config_path):
                 diagnostic(config, "STATE_WRITE_FAILED", error)
             # The next cycle is a full rescan if the policy changed while this one ran.
             trigger = "policy-change" if state.get("revision") != revision else "periodic"
-            deadline = time.monotonic() + 30
+            # Whole volumes are walked less often (no file-system watcher on Unix); a cycle that
+            # stopped at its file budget continues soon, the cache skipping what it already saw.
+            wait = 30
+            if mode == "fixed-volumes" and not scan.get("truncated"):
+                wait = limit(config, "volume_rescan_minutes") * 60
+            deadline = time.monotonic() + wait
             while time.monotonic() < deadline:
                 time.sleep(min(POLICY_POLL_SECONDS, max(0, deadline - time.monotonic())))
                 tick()
@@ -1006,8 +1194,9 @@ def run(config_path):
             heartbeat_thread.join(timeout=21)
 
 
-def read_token_file(path):
-    """One-shot key handed over by a graphical installer: read once, then removed."""
+def read_token_file(path, consume=True):
+    """One-shot key handed over by a graphical installer: read once, then removed. The pre-check
+    (`check-provisioning`) reads it without removing it so the installation can still use it."""
     target = Path(path)
     try:
         info = target.lstat()
@@ -1015,13 +1204,108 @@ def read_token_file(path):
             raise SystemExit("El archivo temporal de la clave debe pertenecer a root y tener permisos 0600.")
         return target.read_text(encoding="utf-8").strip()
     finally:
+        if consume:
+            try:
+                target.unlink()
+            except FileNotFoundError:
+                pass
+
+
+CHASSIS_BY_DMI = {
+    # SMBIOS System Enclosure types (DSP0134 7.4.1).
+    **{code: "desktop" for code in (3, 4, 5, 6, 7, 15, 16, 24, 35, 36)},
+    **{code: "laptop" for code in (8, 9, 10, 12, 14, 31, 32)},
+    **{code: "tablet" for code in (11, 30)},
+    **{code: "server" for code in (17, 23, 25, 28, 29)},
+}
+VIRTUAL_VENDORS = ("vmware", "virtualbox", "qemu", "kvm", "xen", "hyper-v", "microsoft corporation virtual",
+                   "parallels", "bochs", "amazon ec2", "google compute engine", "openstack")
+
+
+def _read(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def device_facts(display_name=None, system=None, dmi_root="/sys/class/dmi/id"):
+    """What the installer declares about this endpoint (docs/33). Anything not detected with
+    confidence is reported as 'unknown'; nothing here identifies a person or reads user files."""
+    system = system or host_os()
+    machine = platform.machine().lower()
+    architecture = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64",
+                    "i386": "x86", "i686": "x86"}.get(machine, "unknown")
+    chassis = "unknown"
+    version = ""
+    if system == "linux":
+        product = (_read(f"{dmi_root}/sys_vendor") + " " + _read(f"{dmi_root}/product_name")).lower()
+        if any(vendor in product for vendor in VIRTUAL_VENDORS):
+            chassis = "virtual"
+        else:
+            try:
+                chassis = CHASSIS_BY_DMI.get(int(_read(f"{dmi_root}/chassis_type")), "unknown")
+            except ValueError:
+                chassis = "unknown"
+        release = {}
+        for line in _read("/etc/os-release").splitlines():
+            key, _, value = line.partition("=")
+            release[key] = value.strip().strip('"')
+        version = " ".join(item for item in (release.get("ID", ""), release.get("VERSION_ID", "")) if item)
+    else:
+        version = platform.mac_ver()[0]
         try:
-            target.unlink()
-        except FileNotFoundError:
-            pass
+            model = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.model"], capture_output=True, text=True,
+                                   timeout=5, check=False).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            model = ""
+        # Newer models report «MacNN,N» for every form factor: a built-in battery is the reliable
+        # laptop signal; without either signal the chassis stays unknown.
+        try:
+            battery = "InternalBattery" in subprocess.run(["/usr/bin/pmset", "-g", "batt"], capture_output=True,
+                                                          text=True, timeout=5, check=False).stdout
+        except (OSError, subprocess.SubprocessError):
+            battery = False
+        if model.startswith(("VMware", "Parallels", "VirtualMac")):
+            chassis = "virtual"
+        elif model.startswith("MacBook") or battery:
+            chassis = "laptop"
+        elif model.startswith(("iMac", "Macmini", "MacPro")):
+            chassis = "desktop"
+    version = re.sub(r"[^A-Za-z0-9 ._()+-]", "", version)[:64]
+    facts = {"osFamily": system, "architecture": architecture, "chassisType": chassis}
+    if version:
+        facts["osVersion"] = version
+    name = re.sub(r"[\x00-\x1f\x7f<>]", "", (display_name or "")).strip()[:64]
+    if name:
+        facts["displayName"] = name
+    return facts
 
 
-def enroll(config_path, url, token_file=None):
+def check_provisioning(url, token_file):
+    """Fail before changing the endpoint if the one-time authorization is unknown, used or expired."""
+    url = url.rstrip("/")
+    token = read_token_file(token_file, consume=False)
+    if not token:
+        raise SystemExit("No se proporcionó la autorización de instalación.")
+    try:
+        response = request_json(url + "/api/dlp/agent/provisioning/check", method="POST", token=token, body={})
+    except urllib.error.HTTPError as error:
+        token = ""
+        if error.code in (401, 403, 404):
+            raise SystemExit("La autorización de este instalador ya se usó, venció o fue cancelada. "
+                             "Descarga un instalador nuevo desde «DLP de endpoints» en la consola B89.")
+        raise SystemExit("La consola B89 no respondió a la comprobación de la autorización (HTTP %d)." % error.code)
+    except (urllib.error.URLError, OSError, ValueError):
+        token = ""
+        raise SystemExit("No se pudo contactar con la consola B89 para comprobar la autorización.")
+    token = ""
+    if response.get("valid") is not True:
+        raise SystemExit("La autorización de este instalador no es válida.")
+    print("Autorización de instalación vigente hasta", response.get("expiresAt", "sin dato"))
+
+
+def enroll(config_path, url, token_file=None, display_name=None):
     if os.geteuid() != 0:
         raise SystemExit("Ejecuta la instalación como administrador.")
     url = url.rstrip("/")
@@ -1040,7 +1324,8 @@ def enroll(config_path, url, token_file=None):
     endpoint_credential = ""
     try:
         response = request_json(url + "/api/dlp/agent/enroll", method="POST", token=token,
-                                body={"hostname": hostname, "agentId": agent_id})
+                                body={"hostname": hostname, "agentId": agent_id,
+                                      "device": device_facts(display_name)})
         endpoint_credential = response.get("endpointCredential")
         if (not response.get("endpointId") or not isinstance(endpoint_credential, str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{40,64}", endpoint_credential)):
@@ -1063,7 +1348,10 @@ def main():
     initialize.add_argument("--config", required=True)
     initialize.add_argument("--release", required=True)
     initialize.add_argument("--data", required=True)
-    initialize.add_argument("--watch-root", action="append", required=True)
+    initialize.add_argument("--watch-root", action="append", default=[])
+    initialize.add_argument("--scope", choices=SCOPE_MODES, default="folders")
+    initialize.add_argument("--exclude-path", action="append", default=[])
+    initialize.add_argument("--display-name")
     initialize.add_argument("--control-plane-url")
     initialize.add_argument("--enrollment-token-file")
     service = sub.add_parser("run")
@@ -1072,6 +1360,10 @@ def main():
     enrollment.add_argument("--config", required=True)
     enrollment.add_argument("--url", required=True)
     enrollment.add_argument("--enrollment-token-file")
+    enrollment.add_argument("--display-name")
+    precheck = sub.add_parser("check-provisioning")
+    precheck.add_argument("--url", required=True)
+    precheck.add_argument("--token-file", required=True)
     restore = sub.add_parser("restore")
     restore.add_argument("--config", required=True)
     restore.add_argument("--id", required=True)
@@ -1081,6 +1373,15 @@ def main():
     if args.action == "init":
         if os.geteuid() != 0:
             raise SystemExit("Ejecuta la instalación como administrador.")
+        if args.scope == "folders" and not args.watch_root:
+            raise SystemExit("Indica al menos una carpeta aprobada o usa --scope fixed-volumes.")
+        if args.scope == "fixed-volumes" and args.watch_root:
+            raise SystemExit("--watch-root no se combina con --scope fixed-volumes.")
+        excludes = []
+        for value in args.exclude_path:
+            if not value.startswith("/") or any(ord(char) < 32 for char in value):
+                raise SystemExit("Cada exclusión debe ser una ruta absoluta.")
+            excludes.append(value.rstrip("/") or "/")
         roots = []
         for value in args.watch_root:
             path = Path(value).expanduser()
@@ -1094,17 +1395,29 @@ def main():
                   "fingerprints_path": str(data / "fingerprints.sha256"), "events_path": str(data / "events.jsonl"),
                   "state_path": str(data / "state.json"), "quarantine_path": str(data / "quarantine"),
                   "yara_path": str(Path(args.release) / "bin/yr"),
-                  "watch_roots": roots, "include_subdirectories": True, "reconcile_interval_minutes": 1}
+                  "watch_roots": roots, "include_subdirectories": True, "reconcile_interval_minutes": 1,
+                  "scope_mode": args.scope, "exclude_paths": excludes}
+        if args.scope == "fixed-volumes":
+            # Detection-first defaults for whole volumes (docs/33): bounded file size and work per
+            # cycle, a short pause between files and an hourly full pass.
+            config.update({"max_file_bytes": 64 * 1024 * 1024, "max_files_per_cycle": 50000,
+                           "file_pause_ms": 5, "volume_rescan_minutes": 60})
+            if not fixed_volumes(config):
+                raise SystemExit("No se encontró ningún volumen local fijo para inspeccionar.")
         import shutil
         shutil.copy2(Path(args.release, 'policy/fingerprints.sha256'), data / 'fingerprints.sha256')
         atomic_json(args.config, config)
         if args.control_plane_url:
-            enroll(args.config, args.control_plane_url, args.enrollment_token_file)
+            enroll(args.config, args.control_plane_url, args.enrollment_token_file, args.display_name)
         print("Configuración local creada.")
     elif args.action == "run":
         run(args.config)
     elif args.action == "enroll":
-        enroll(args.config, args.url, args.enrollment_token_file)
+        enroll(args.config, args.url, args.enrollment_token_file, args.display_name)
+    elif args.action == "check-provisioning":
+        if os.geteuid() != 0:
+            raise SystemExit("Ejecuta la comprobación como administrador.")
+        check_provisioning(args.url, args.token_file)
     elif args.action == "restore":
         if os.geteuid() != 0:
             raise SystemExit("La restauración necesita permisos de administrador.")

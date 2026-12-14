@@ -1,10 +1,17 @@
+# Local Windows build of the RabbitDLP wizard. -Architecture universal (default) builds the single
+# installer for x64 and ARM64 that the one-click download serves (docs/33); x64/arm64 build the
+# per-architecture wizard. -SignToolCommand passes an Inno Setup sign tool command line (for example
+# 'signtool.exe sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /sha1 THUMBPRINT $f')
+# so the installer and its uninstaller are Authenticode-signed; the result is then verified.
 [CmdletBinding()]
 param(
-  [ValidateSet('x64', 'arm64')]
-  [string] $Architecture = 'x64',
+  [ValidateSet('universal', 'x64', 'arm64')]
+  [string] $Architecture = 'universal',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $AppVersion = '1.1.1',
+  [string] $AppVersion = '1.4.0',
+
+  [string] $SignToolCommand,
 
   [string] $OutputDirectory,
 
@@ -37,36 +44,49 @@ if (-not $InnoCompiler -or -not (Test-Path -LiteralPath $InnoCompiler -PathType 
 }
 
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('rabbitdlp-build-' + [guid]::NewGuid().ToString('N'))
-$payloadPath = Join-Path $temporaryRoot ("RabbitDLP-Windows-$Architecture-payload.zip")
 $packageBuilder = Join-Path $root 'build-windows-package.ps1'
 $setupSource = Join-Path $root 'rabbitdlp-setup.iss'
 $setupName = "RabbitDLP-Setup-Windows-$Architecture-$AppVersion.exe"
+$payloadArchitectures = if ($Architecture -eq 'universal') { @('x64', 'arm64') } else { @($Architecture) }
 $setupPath = Join-Path $OutputDirectory $setupName
 $compileOutputDirectory = Join-Path $temporaryRoot 'compiled'
 $compiledSetupPath = Join-Path $compileOutputDirectory $setupName
 
 try {
   New-Item -ItemType Directory -Path $temporaryRoot, $compileOutputDirectory -Force | Out-Null
-  & $packageBuilder -Architecture $Architecture -ProductVersion $AppVersion -OutputPath $payloadPath
-  $payloadSha256 = (Get-FileHash -LiteralPath $payloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  $payloadShaPath = $payloadPath + '.sha256'
-  if (Test-Path -LiteralPath $payloadShaPath) { Remove-Item -LiteralPath $payloadShaPath -Force }
+  $defines = @("/DAppVersion=$AppVersion", "/DOutputDirectory=$compileOutputDirectory")
+  foreach ($payloadArchitecture in $payloadArchitectures) {
+    $payloadPath = Join-Path $temporaryRoot ("RabbitDLP-Windows-$payloadArchitecture-payload.zip")
+    & $packageBuilder -Architecture $payloadArchitecture -ProductVersion $AppVersion -OutputPath $payloadPath
+    $payloadSha256 = (Get-FileHash -LiteralPath $payloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $payloadShaPath = $payloadPath + '.sha256'
+    if (Test-Path -LiteralPath $payloadShaPath) { Remove-Item -LiteralPath $payloadShaPath -Force }
+    if ($Architecture -eq 'universal') {
+      $label = if ($payloadArchitecture -eq 'x64') { 'X64' } else { 'Arm64' }
+      $defines += @("/DPayload${label}Path=$payloadPath", "/DPayload${label}Sha256=$payloadSha256")
+    }
+    else {
+      $defines += @("/DArchitecture=$Architecture", "/DPayloadPath=$payloadPath", "/DPayloadSha256=$payloadSha256")
+    }
+  }
+  if ($SignToolCommand) {
+    $defines += @('/DSignToolCommand=1', "/Srabbitdlp=$SignToolCommand")
+  }
 
   Push-Location $root
   try {
-    & $InnoCompiler `
-      "/DAppVersion=$AppVersion" `
-      "/DArchitecture=$Architecture" `
-      "/DPayloadPath=$payloadPath" `
-      "/DPayloadSha256=$payloadSha256" `
-      "/DOutputDirectory=$compileOutputDirectory" `
-      $setupSource
+    & $InnoCompiler @defines $setupSource
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE." }
   }
   finally { Pop-Location }
 
   if (-not (Test-Path -LiteralPath $compiledSetupPath -PathType Leaf)) { throw 'The RabbitDLP installer was not produced.' }
   Move-Item -LiteralPath $compiledSetupPath -Destination $setupPath -Force
+  $signature = Get-AuthenticodeSignature -LiteralPath $setupPath
+  if ($SignToolCommand -and $signature.Status -ne 'Valid') {
+    throw "The RabbitDLP installer signature is not valid ($($signature.Status))."
+  }
+  Write-Output ("Authenticode: {0}" -f $(if ($signature.Status -eq 'NotSigned') { 'sin firmar (no se configuró -SignToolCommand)' } else { $signature.Status }))
   $setupSha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
   Set-Content -LiteralPath ($setupPath + '.sha256') -Value ($setupSha256 + '  ' + [IO.Path]::GetFileName($setupPath)) -Encoding ascii
   Write-Output "Created $setupPath (RabbitDLP $AppVersion, $Architecture, SHA-256: $setupSha256)."

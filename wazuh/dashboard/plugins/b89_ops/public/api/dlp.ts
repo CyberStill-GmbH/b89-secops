@@ -78,6 +78,59 @@ export interface DlpEndpoint {
   readonly agent?: DlpAgentVersion | null;
   /** Permiso temporal vigente o el último concedido (null u omitido si nunca hubo). */
   readonly bypass?: DlpBypass | null;
+  /** Alias visible que se dio al instalar (docs/33); el hostname real sigue en `hostname`. */
+  readonly displayName?: string | null;
+  /** Datos que declaró el instalador; `null` en equipos inscritos antes de RabbitDLP 1.4. */
+  readonly device?: DlpDeviceFacts | null;
+  readonly enrollmentSource?: 'console' | 'download';
+  /** Primer contacto autenticado con la credencial del equipo. */
+  readonly firstContactAt?: string | null;
+  /** Aviso de Teams «equipo conectado» (no es una alerta del SOC). */
+  readonly connectionNotice?: DlpConnectionNotice | null;
+}
+
+export interface DlpDeviceFacts {
+  readonly osFamily: 'windows' | 'macos' | 'linux' | 'unknown' | null;
+  readonly osVersion: string | null;
+  readonly architecture: 'x64' | 'arm64' | 'x86' | 'unknown' | null;
+  readonly chassisType: 'desktop' | 'laptop' | 'tablet' | 'server' | 'virtual' | 'unknown' | null;
+}
+
+export interface DlpConnectionNotice {
+  readonly state: 'pending' | 'sent' | 'failed';
+  readonly attempts: number;
+  readonly sentAt: string | null;
+  readonly lastError: string | null;
+}
+
+/** Destinos de la descarga de un clic: `windows` es el instalador único x64 + ARM64. */
+export type DlpProvisioningTarget =
+  | 'windows'
+  | 'windows-x64'
+  | 'windows-arm64'
+  | 'macos-x64'
+  | 'macos-arm64'
+  | 'linux-x64'
+  | 'linux-arm64';
+
+export interface DlpProvisionedDownload {
+  readonly blob: Blob;
+  readonly filename: string;
+  readonly sha256: string;
+  readonly provisioningId: string | null;
+  readonly expiresAt: string | null;
+}
+
+/**
+ * Instalador con autorización de un solo uso (vence en `ttlHours`, 1–24) y política base.
+ * Exige `dlp.configure` y un inicio de sesión reciente.
+ */
+export async function downloadDlpProvisionedInstaller(
+  api: B89ApiClient,
+  target: DlpProvisioningTarget,
+  ttlHours: number,
+): Promise<DlpProvisionedDownload> {
+  return api.downloadProvisioned(`/dlp/installers/${target}/provisioned`, { ttlHours });
 }
 
 /** Controles que un permiso temporal puede suspender en un equipo. */

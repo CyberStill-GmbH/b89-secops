@@ -66,7 +66,60 @@ export interface DlpEndpointRow {
   /** Permiso temporal vigente o el último concedido (null si nunca hubo). */
   readonly bypass: DlpBypassRow | null;
   readonly enrollmentExpiresAt: Date;
+  /** Datos del equipo declarados por el instalador (docs/33); null en equipos anteriores. */
+  readonly displayName: string | null;
+  readonly osFamily: 'windows' | 'macos' | 'linux' | 'unknown' | null;
+  readonly osVersion: string | null;
+  readonly architecture: 'x64' | 'arm64' | 'x86' | 'unknown' | null;
+  readonly chassisType: 'desktop' | 'laptop' | 'tablet' | 'server' | 'virtual' | 'unknown' | null;
+  readonly enrollmentSource: 'console' | 'download';
+  readonly firstContactAt: Date | null;
+  /** Aviso «equipo conectado» (solo en `endpoints`). */
+  readonly connectionNotice?: DlpLifecycleNoticeStateRow | null;
 }
+
+export interface DlpLifecycleNoticeStateRow {
+  readonly state: 'pending' | 'sent' | 'failed';
+  readonly attempts: number;
+  readonly sentAt: Date | null;
+  readonly lastError: string | null;
+}
+
+export interface DlpDeviceFactsInput {
+  readonly displayName: string | null;
+  readonly osFamily: 'windows' | 'macos' | 'linux' | 'unknown';
+  readonly osVersion: string | null;
+  readonly architecture: 'x64' | 'arm64' | 'x86' | 'unknown';
+  readonly chassisType: 'desktop' | 'laptop' | 'tablet' | 'server' | 'virtual' | 'unknown';
+}
+
+export interface DlpLifecycleNoticeClaimRow {
+  readonly tenantId: string;
+  readonly endpointId: string;
+  readonly kind: 'endpoint-connected';
+  readonly attempt: number;
+  readonly createdAt: Date;
+  readonly hostname: string | null;
+  readonly displayName: string | null;
+  readonly osFamily: DlpDeviceFactsInput['osFamily'] | null;
+  readonly osVersion: string | null;
+  readonly architecture: DlpDeviceFactsInput['architecture'] | null;
+  readonly chassisType: DlpDeviceFactsInput['chassisType'] | null;
+  readonly agentVersion: string | null;
+  readonly groupName: string | null;
+  readonly enrollmentSource: 'console' | 'download';
+  readonly firstContactAt: Date | null;
+}
+
+export type DlpLifecycleNoticeResultInput =
+  | { readonly state: 'sent'; readonly at: Date }
+  | { readonly state: 'retry'; readonly nextAttemptAt: Date; readonly error: string }
+  | { readonly state: 'failed'; readonly error: string };
+
+/** Columnas de equipo comunes a todas las lecturas de `dlp_endpoints` (sin alias de tabla). */
+const DEVICE_COLUMNS = Prisma.raw(`"display_name" AS "displayName", "os_family" AS "osFamily",
+             "os_version" AS "osVersion", "architecture", "chassis_type" AS "chassisType",
+             "enrollment_source" AS "enrollmentSource", "first_contact_at" AS "firstContactAt"`);
 
 export interface DlpBypassRow {
   readonly id: string;
@@ -79,7 +132,10 @@ export interface DlpBypassRow {
   readonly acknowledgedAt: Date | null;
 }
 
-type RawEndpointRow = Omit<DlpEndpointRow, 'bypass'> & { readonly bypass: unknown };
+type RawEndpointRow = Omit<DlpEndpointRow, 'bypass' | 'connectionNotice'> & {
+  readonly bypass: unknown;
+  readonly connectionNotice?: unknown;
+};
 
 function dateOf(value: unknown): Date | null {
   if (typeof value !== 'string' && !(value instanceof Date)) return null;
@@ -93,10 +149,13 @@ function bypassOf(value: unknown): DlpBypassRow | null {
   const raw = value as Record<string, unknown>;
   const grantedAt = dateOf(raw['grantedAt']);
   const expiresAt = dateOf(raw['expiresAt']);
-  if (typeof raw['id'] !== 'string' || !Array.isArray(raw['controls']) || !grantedAt || !expiresAt) return null;
+  if (typeof raw['id'] !== 'string' || !Array.isArray(raw['controls']) || !grantedAt || !expiresAt)
+    return null;
   return {
     id: raw['id'],
-    controls: raw['controls'].filter((c): c is 'usb' | 'quarantine' => c === 'usb' || c === 'quarantine'),
+    controls: raw['controls'].filter(
+      (c): c is 'usb' | 'quarantine' => c === 'usb' || c === 'quarantine',
+    ),
     reason: typeof raw['reason'] === 'string' ? raw['reason'] : '',
     grantedBy: typeof raw['grantedBy'] === 'string' ? raw['grantedBy'] : '',
     grantedAt,
@@ -106,8 +165,26 @@ function bypassOf(value: unknown): DlpBypassRow | null {
   };
 }
 
+function noticeOf(value: unknown): DlpLifecycleNoticeStateRow | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const state = raw['state'];
+  if (state !== 'pending' && state !== 'sent' && state !== 'failed') return null;
+  return {
+    state,
+    attempts: typeof raw['attempts'] === 'number' ? raw['attempts'] : 0,
+    sentAt: dateOf(raw['sentAt']),
+    lastError: typeof raw['lastError'] === 'string' ? raw['lastError'] : null,
+  };
+}
+
 function endpointRow(row: RawEndpointRow): DlpEndpointRow {
-  return { ...row, bypass: bypassOf(row.bypass) };
+  const { connectionNotice, ...rest } = row;
+  return {
+    ...rest,
+    bypass: bypassOf(row.bypass),
+    ...(connectionNotice === undefined ? {} : { connectionNotice: noticeOf(connectionNotice) }),
+  };
 }
 
 /** PostgreSQL state for the active DLP policy and endpoint credentials. Tokens are stored hashed. */
@@ -243,7 +320,10 @@ export class PrismaDlpPolicyStore {
     return count === 1;
   }
 
-  public async groupHistory(tenantId: string, id: string): Promise<readonly DlpGroupPublicationRow[]> {
+  public async groupHistory(
+    tenantId: string,
+    id: string,
+  ): Promise<readonly DlpGroupPublicationRow[]> {
     return this.client.$queryRaw<DlpGroupPublicationRow[]>`
       SELECT "generation", "published_at" AS "publishedAt", "published_by" AS "publishedBy",
              "document" IS NULL AS "inherited"
@@ -288,7 +368,10 @@ export class PrismaDlpPolicyStore {
     return count === 1;
   }
 
-  public async effectivePolicy(tenantId: string, endpointId: string): Promise<DlpPolicyRow | undefined> {
+  public async effectivePolicy(
+    tenantId: string,
+    endpointId: string,
+  ): Promise<DlpPolicyRow | undefined> {
     const rows = await this.client.$queryRaw<DlpPolicyRow[]>`
       SELECT "tenant_id" AS "tenantId", "document", "revision", "updated_at" AS "updatedAt",
              "updated_by" AS "updatedBy"
@@ -313,12 +396,13 @@ export class PrismaDlpPolicyStore {
     updatedAt: Date,
   ): Promise<boolean> {
     const encoded = JSON.stringify(document);
-    const count = expectedRevision === 0
-      ? await this.client.$executeRaw`
+    const count =
+      expectedRevision === 0
+        ? await this.client.$executeRaw`
           INSERT INTO "dlp_policies" ("tenant_id", "document", "revision", "updated_at", "updated_by")
           VALUES (${tenantId}, ${encoded}::jsonb, 1, ${updatedAt}, ${updatedBy})
           ON CONFLICT ("tenant_id") DO NOTHING`
-      : await this.client.$executeRaw`
+        : await this.client.$executeRaw`
           UPDATE "dlp_policies"
              SET "document" = ${encoded}::jsonb, "revision" = "revision" + 1,
                  "updated_at" = ${updatedAt}, "updated_by" = ${updatedBy}
@@ -333,14 +417,18 @@ export class PrismaDlpPolicyStore {
     readonly tokenHash: string;
     readonly expiresAt: Date;
     readonly now: Date;
+    readonly source?: 'console' | 'download';
   }): Promise<boolean> {
+    const source = input.source ?? 'console';
+    // Una autorización de descarga siempre deja el equipo en la política base (docs/33).
+    if (source === 'download' && input.groupId) return false;
     // Runtime DB role deliberately has no table-wide DELETE permission. The narrowly scoped
     // SECURITY DEFINER function removes only expired, unclaimed enrollment tokens for this tenant.
     await this.client.$queryRaw`
       SELECT public.dlp_cleanup_expired_enrollment_tokens(${input.tenantId})`;
     const inserted = await this.client.$queryRaw<{ id: string }[]>`
-      INSERT INTO "dlp_endpoints" ("id", "tenant_id", "token_hash", "enrollment_expires_at", "group_id")
-      SELECT ${input.id}, ${input.tenantId}, ${input.tokenHash}, ${input.expiresAt}, ${input.groupId ?? null}
+      INSERT INTO "dlp_endpoints" ("id", "tenant_id", "token_hash", "enrollment_expires_at", "group_id", "enrollment_source")
+      SELECT ${input.id}, ${input.tenantId}, ${input.tokenHash}, ${input.expiresAt}, ${input.groupId ?? null}, ${source}
        WHERE (${input.groupId ?? null}::text IS NULL OR EXISTS(SELECT 1 FROM dlp_groups WHERE NOT archived AND tenant_id=${input.tenantId} AND id=${input.groupId ?? null})) AND (SELECT COUNT(*) FROM "dlp_endpoints" WHERE "tenant_id" = ${input.tenantId}) < 5000
       RETURNING "id"`;
     return inserted.length === 1;
@@ -352,12 +440,17 @@ export class PrismaDlpPolicyStore {
     readonly credentialHash: string;
     readonly hostname: string;
     readonly agentId: string;
+    readonly device?: DlpDeviceFactsInput;
     readonly at: Date;
   }): Promise<DlpEndpointRow | undefined> {
+    const device = input.device;
     const rows = await this.client.$queryRaw<RawEndpointRow[]>`
       UPDATE "dlp_endpoints"
          SET "token_hash" = ${input.credentialHash}, "credential_version" = 1,
              "hostname" = ${input.hostname}, "agent_id" = ${input.agentId},
+             "display_name" = ${device?.displayName ?? null}, "os_family" = ${device?.osFamily ?? null},
+             "os_version" = ${device?.osVersion ?? null}, "architecture" = ${device?.architecture ?? null},
+             "chassis_type" = ${device?.chassisType ?? null},
              "enrolled_at" = ${input.at}, "last_seen_at" = ${input.at},
              "enrollment_expires_at" = ${input.at}
        WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
@@ -375,7 +468,7 @@ export class PrismaDlpPolicyStore {
                    'grantedBy', "bypass_granted_by", 'grantedAt', "bypass_granted_at",
                    'expiresAt', "bypass_expires_at", 'endedAt', "bypass_ended_at",
                    'acknowledgedAt', "bypass_acknowledged_at") END AS "bypass",
-                 "enrollment_expires_at" AS "enrollmentExpiresAt"`;
+                 "enrollment_expires_at" AS "enrollmentExpiresAt", ${DEVICE_COLUMNS}`;
     return rows[0] && endpointRow(rows[0]);
   }
 
@@ -397,7 +490,7 @@ export class PrismaDlpPolicyStore {
                    'grantedBy', "bypass_granted_by", 'grantedAt', "bypass_granted_at",
                    'expiresAt', "bypass_expires_at", 'endedAt', "bypass_ended_at",
                    'acknowledgedAt', "bypass_acknowledged_at") END AS "bypass",
-             "enrollment_expires_at" AS "enrollmentExpiresAt"
+             "enrollment_expires_at" AS "enrollmentExpiresAt", ${DEVICE_COLUMNS}
         FROM "dlp_endpoints" WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id}`;
     return rows[0] && endpointRow(rows[0]);
   }
@@ -443,7 +536,7 @@ export class PrismaDlpPolicyStore {
                    'grantedBy', "bypass_granted_by", 'grantedAt', "bypass_granted_at",
                    'expiresAt', "bypass_expires_at", 'endedAt', "bypass_ended_at",
                    'acknowledgedAt', "bypass_acknowledged_at") END AS "bypass",
-                 "enrollment_expires_at" AS "enrollmentExpiresAt"`;
+                 "enrollment_expires_at" AS "enrollmentExpiresAt", ${DEVICE_COLUMNS}`;
     return rows[0] && endpointRow(rows[0]);
   }
 
@@ -528,12 +621,113 @@ export class PrismaDlpPolicyStore {
     return count === 1;
   }
 
+  /** Autorización de inscripción pendiente, sin consumirla (comprobación previa del instalador). */
+  public async pendingEnrollment(input: {
+    readonly tenantId: string;
+    readonly tokenHash: string;
+    readonly at: Date;
+  }): Promise<{ readonly id: string; readonly expiresAt: Date } | undefined> {
+    const rows = await this.client.$queryRaw<{ id: string; expiresAt: Date }[]>`
+      SELECT "id", "enrollment_expires_at" AS "expiresAt" FROM "dlp_endpoints"
+       WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
+         AND "enrolled_at" IS NULL AND "credential_version" = 0
+         AND "enrollment_expires_at" > ${input.at}`;
+    return rows[0];
+  }
+
+  /**
+   * Primer contacto autenticado: fija `first_contact_at` y encola el aviso en la misma sentencia.
+   * La condición `first_contact_at IS NULL` y la clave primaria del aviso lo deduplican aunque dos
+   * réplicas atiendan a la vez el primer latido y la primera consulta de política.
+   */
+  public async recordFirstContact(input: {
+    readonly tenantId: string;
+    readonly endpointId: string;
+    readonly at: Date;
+  }): Promise<boolean> {
+    const rows = await this.client.$queryRaw<{ endpointId: string }[]>`
+      WITH first AS (
+        UPDATE "dlp_endpoints" SET "first_contact_at" = ${input.at}
+         WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.endpointId}
+           AND "first_contact_at" IS NULL AND "enrolled_at" IS NOT NULL AND "revoked_at" IS NULL
+        RETURNING "tenant_id", "id")
+      INSERT INTO "dlp_lifecycle_notices"
+             ("tenant_id", "endpoint_id", "kind", "state", "attempts", "next_attempt_at", "created_at")
+      SELECT "tenant_id", "id", 'endpoint-connected', 'pending', 0, ${input.at}, ${input.at} FROM first
+      ON CONFLICT DO NOTHING
+      RETURNING "endpoint_id" AS "endpointId"`;
+    return rows.length === 1;
+  }
+
+  /** Reclama avisos vencidos con lease; `SKIP LOCKED` reparte el trabajo entre réplicas. */
+  public async claimLifecycleNotices(input: {
+    readonly owner: string;
+    readonly at: Date;
+    readonly leaseMs: number;
+    readonly limit: number;
+    readonly maxAttempts: number;
+  }): Promise<readonly DlpLifecycleNoticeClaimRow[]> {
+    const leaseUntil = new Date(input.at.getTime() + input.leaseMs);
+    return this.client.$queryRaw<DlpLifecycleNoticeClaimRow[]>`
+      WITH due AS (
+        SELECT n."tenant_id", n."endpoint_id", n."kind" FROM "dlp_lifecycle_notices" n
+         WHERE n."state" = 'pending' AND n."next_attempt_at" <= ${input.at}
+           AND (n."lease_until" IS NULL OR n."lease_until" <= ${input.at})
+           AND n."attempts" < ${input.maxAttempts}
+         ORDER BY n."next_attempt_at" ASC
+         LIMIT ${input.limit}
+         FOR UPDATE SKIP LOCKED)
+      UPDATE "dlp_lifecycle_notices" n
+         SET "attempts" = n."attempts" + 1, "lease_owner" = ${input.owner}, "lease_until" = ${leaseUntil}
+        FROM due
+        JOIN "dlp_endpoints" e ON e."tenant_id" = due."tenant_id" AND e."id" = due."endpoint_id"
+        LEFT JOIN "dlp_groups" g ON g."tenant_id" = e."tenant_id" AND g."id" = e."group_id"
+       WHERE n."tenant_id" = due."tenant_id" AND n."endpoint_id" = due."endpoint_id" AND n."kind" = due."kind"
+      RETURNING n."tenant_id" AS "tenantId", n."endpoint_id" AS "endpointId", n."kind" AS "kind",
+                n."attempts" AS "attempt", n."created_at" AS "createdAt",
+                e."hostname" AS "hostname", e."display_name" AS "displayName",
+                e."os_family" AS "osFamily", e."os_version" AS "osVersion",
+                e."architecture" AS "architecture", e."chassis_type" AS "chassisType",
+                e."agent_version" AS "agentVersion", g."name" AS "groupName",
+                e."enrollment_source" AS "enrollmentSource", e."first_contact_at" AS "firstContactAt"`;
+  }
+
+  /** Cierra un intento solo si este despachador conserva el lease de ese intento. */
+  public async finishLifecycleNotice(input: {
+    readonly tenantId: string;
+    readonly endpointId: string;
+    readonly kind: 'endpoint-connected';
+    readonly owner: string;
+    readonly attempt: number;
+    readonly result: DlpLifecycleNoticeResultInput;
+  }): Promise<boolean> {
+    const result = input.result;
+    const state = result.state === 'retry' ? 'pending' : result.state;
+    const sentAt = result.state === 'sent' ? result.at : null;
+    const nextAttemptAt = result.state === 'retry' ? result.nextAttemptAt : null;
+    const error = result.state === 'sent' ? null : result.error.slice(0, 64);
+    const count = await this.client.$executeRaw`
+      UPDATE "dlp_lifecycle_notices"
+         SET "state" = ${state}, "sent_at" = ${sentAt},
+             "next_attempt_at" = COALESCE(${nextAttemptAt}::timestamptz, "next_attempt_at"),
+             "last_error" = ${error}, "lease_owner" = NULL, "lease_until" = NULL
+       WHERE "tenant_id" = ${input.tenantId} AND "endpoint_id" = ${input.endpointId}
+         AND "kind" = ${input.kind} AND "state" = 'pending'
+         AND "lease_owner" = ${input.owner} AND "attempts" = ${input.attempt}`;
+    return count === 1;
+  }
+
   public async endpoints(tenantId: string): Promise<readonly DlpEndpointRow[]> {
     const rows = await this.client.$queryRaw<RawEndpointRow[]>`
       SELECT NOT EXISTS (SELECT 1 FROM "dlp_groups" g WHERE g."tenant_id" = e."tenant_id"
                             AND g."id" = e."group_id" AND g."document" IS NOT NULL) AS "inheritsBase",
              e."group_id" AS "groupId", e."assignment_revision" AS "assignmentRevision",
              (SELECT v."revision" FROM "dlp_effective_policy" v WHERE v."id" = e."id") AS "desiredRevision",
+             (SELECT jsonb_build_object('state', n."state", 'attempts', n."attempts",
+                       'sentAt', n."sent_at", 'lastError', n."last_error")
+                FROM "dlp_lifecycle_notices" n
+               WHERE n."tenant_id" = e."tenant_id" AND n."endpoint_id" = e."id"
+                 AND n."kind" = 'endpoint-connected') AS "connectionNotice",
              "id", "tenant_id" AS "tenantId", "hostname", "agent_id" AS "agentId",
              "enrolled_at" AS "enrolledAt", "last_seen_at" AS "lastSeenAt",
              "revoked_at" AS "revokedAt",
@@ -547,7 +741,7 @@ export class PrismaDlpPolicyStore {
                    'grantedBy', "bypass_granted_by", 'grantedAt', "bypass_granted_at",
                    'expiresAt', "bypass_expires_at", 'endedAt', "bypass_ended_at",
                    'acknowledgedAt', "bypass_acknowledged_at") END AS "bypass",
-             "enrollment_expires_at" AS "enrollmentExpiresAt"
+             "enrollment_expires_at" AS "enrollmentExpiresAt", ${DEVICE_COLUMNS}
         FROM "dlp_endpoints" e WHERE "tenant_id" = ${tenantId} AND "enrolled_at" IS NOT NULL
        ORDER BY "hostname" ASC LIMIT 5000`;
     return rows.map(endpointRow);

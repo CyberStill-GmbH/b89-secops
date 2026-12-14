@@ -1362,6 +1362,26 @@ model DlpGroupPublication {
   @@map("dlp_group_publications")
 }
 
+/// Aviso de ciclo de vida de RabbitDLP (docs/33): hoy «equipo conectado» por Teams. No es una
+/// alerta del SIEM ni usa el outbox del SOC. Uno por equipo y tipo (deduplicado por la clave).
+model DlpLifecycleNotice {
+  tenantId      String    @map("tenant_id")
+  endpointId    String    @map("endpoint_id")
+  kind          String    @db.VarChar(32)
+  state         String    @default("pending") @db.VarChar(16)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @map("next_attempt_at") @db.Timestamptz(3)
+  leaseOwner    String?   @map("lease_owner")
+  leaseUntil    DateTime? @map("lease_until") @db.Timestamptz(3)
+  sentAt        DateTime? @map("sent_at") @db.Timestamptz(3)
+  lastError     String?   @map("last_error") @db.VarChar(64)
+  createdAt     DateTime  @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, endpointId, kind])
+  @@index([nextAttemptAt], map: "dlp_lifecycle_notices_due_idx")
+  @@map("dlp_lifecycle_notices")
+}
+
 model DlpEndpoint {
   id                  String    @id @db.Text
   tenantId            String    @map("tenant_id") @db.Text
@@ -1394,6 +1414,15 @@ model DlpEndpoint {
   bypassExpiresAt      DateTime? @map("bypass_expires_at") @db.Timestamptz(3)
   bypassEndedAt        DateTime? @map("bypass_ended_at") @db.Timestamptz(3)
   bypassAcknowledgedAt DateTime? @map("bypass_acknowledged_at") @db.Timestamptz(3)
+  // Instalación de un clic (docs/33): datos del equipo, origen de la autorización y primer contacto.
+  // Ver migración 20261214120000.
+  displayName         String?   @map("display_name") @db.VarChar(64)
+  osFamily            String?   @map("os_family") @db.VarChar(16)
+  osVersion           String?   @map("os_version") @db.VarChar(64)
+  architecture        String?   @db.VarChar(16)
+  chassisType         String?   @map("chassis_type") @db.VarChar(16)
+  enrollmentSource    String    @default("console") @map("enrollment_source") @db.VarChar(16)
+  firstContactAt      DateTime? @map("first_contact_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   /// Grupo de política (docs/32); NULL = «Sin asignar», recibe la base.

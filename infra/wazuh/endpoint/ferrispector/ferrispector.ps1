@@ -168,9 +168,15 @@ $script:FerrispectorLimits = @{
   coverage_failed_files_threshold = @(5, 1, 1000000)
   coverage_inaccessible_roots_threshold = @(1, 1, 256)
   coverage_inaccessible_dirs_threshold = @(1, 1, 1000000)
+  # Resource limits of the inspection scope (docs/33): files above max_file_bytes are skipped and
+  # counted; a cycle stops after max_files_per_cycle newly examined files (the cache lets the next
+  # cycle continue) and waits file_pause_ms between examined files.
+  max_file_bytes = @(256MB, 1MB, 4GB)
+  max_files_per_cycle = @(50000, 100, 5000000)
+  file_pause_ms = @(0, 0, 1000)
 }
 $script:StorageFlags = @{ EventWriteFailures = 0; RotationFailed = $false; QuarantineBlocked = $null; LastStatus = $null; LastCode = $null; LastEmitted = [DateTime]::MinValue }
-$script:SkipReasons = @('symlink', 'reparse_point', 'not_regular', 'policy_not_ready', 'vanished')
+$script:SkipReasons = @('symlink', 'reparse_point', 'not_regular', 'policy_not_ready', 'vanished', 'too_large', 'offline')
 
 function Get-FerrispectorLimit {
   param([Parameter(Mandatory = $true)][string] $Name)
@@ -287,6 +293,7 @@ function New-FerrispectorScan {
     roots_configured = @($script:WatchRoots).Count; roots_inaccessible = 0; directories_inaccessible = 0
     files_examined = 0; files_failed = 0; files_cache_hits = 0; skipped = $skipped
     policy_revision = $revision; policy_sha256 = [string]$script:PolicyHash
+    directories_excluded = 0; truncated = $false
   }
 }
 
@@ -310,6 +317,7 @@ function Complete-FerrispectorScan {
   if ($Scan.roots_inaccessible -ge (Get-FerrispectorLimit 'coverage_inaccessible_roots_threshold')) { $reason = 'roots_inaccessible' }
   elseif ($Scan.files_failed -ge (Get-FerrispectorLimit 'coverage_failed_files_threshold')) { $reason = 'read_failures' }
   elseif ($Scan.directories_inaccessible -ge (Get-FerrispectorLimit 'coverage_inaccessible_dirs_threshold')) { $reason = 'directories_inaccessible' }
+  if ($reason -eq 'none' -and $Scan.truncated) { $reason = 'cycle_limit' }
   $coverage = if ($reason -eq 'none') { 'complete' } else { 'degraded' }
   $completedAt = [DateTime]::UtcNow.ToString('o')
   $skippedTotal = [long]0
@@ -324,6 +332,8 @@ function Complete-FerrispectorScan {
     files_cache_hits = $Scan.files_cache_hits; policy_revision = $Scan.policy_revision; policy_sha256 = $Scan.policy_sha256
     coverage_status = $coverage; coverage_reason = $reason
     storage_status = $storage.storage_status; storage_code = if ($storage.storage_code) { $storage.storage_code } else { 'none' }
+    scope_mode = $script:ScopeMode; scope_exclusions = $script:ExclusionCount
+    directories_excluded = $Scan.directories_excluded; scan_truncated = [bool]$Scan.truncated
   }
   foreach ($reasonName in $script:SkipReasons) { $event['skipped_' + $reasonName] = $Scan.skipped[$reasonName] }
   $script:LastScanSummary = [ordered]@{
@@ -335,9 +345,13 @@ function Complete-FerrispectorScan {
     skippedByReason = [ordered]@{
       symlink = $Scan.skipped['symlink']; reparsePoint = $Scan.skipped['reparse_point']
       notRegular = $Scan.skipped['not_regular']; policyNotReady = $Scan.skipped['policy_not_ready']
-      vanished = $Scan.skipped['vanished']
+      vanished = $Scan.skipped['vanished']; tooLarge = $Scan.skipped['too_large']; offline = $Scan.skipped['offline']
     }
     policyRevision = $Scan.policy_revision; storageStatus = $storage.storage_status; storageCode = $storage.storage_code
+    scope = [ordered]@{
+      mode = $script:ScopeMode; volumes = $Scan.roots_configured; exclusions = $script:ExclusionCount
+      directoriesExcluded = $Scan.directories_excluded; truncated = [bool]$Scan.truncated
+    }
   }
   $status = "$coverage/$($storage.storage_status)"
   $interval = Get-FerrispectorLimit 'scan_summary_interval_minutes'
@@ -859,8 +873,165 @@ function Sync-FerrispectorPolicy {
   }
 }
 
+# --- Alcance de inspección (docs/33) ---------------------------------------------------------
+# `folders`: solo las carpetas aprobadas (instalaciones anteriores). `fixed-volumes`: los volúmenes
+# locales fijos NTFS/ReFS (no extraíbles, no USB, no de red), menos las exclusiones explícitas del
+# sistema, los programas, los perfiles técnicos y las cachés. Nunca se sigue un enlace ni un
+# punto de unión, ni se leen marcadores de nube sin contenido local (forzaría su descarga).
+$script:CloudOfflineAttributes = 0x00001000 -bor 0x00040000 -bor 0x00400000
+# Windows PowerShell 5.1 does not report LinkType reliably for raw DirectoryInfo objects (it is
+# empty even for C:\Documents and Settings), so the reparse tag comes from FindFirstFileW.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class B89ReparseTag
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FindData
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Accessed;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Written;
+        public uint SizeHigh;
+        public uint SizeLow;
+        public uint Reserved0;
+        public uint Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string ShortName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string name, out FindData data);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool FindClose(IntPtr handle);
+
+    public static uint Get(string path)
+    {
+        FindData data;
+        var target = path.StartsWith(@"\\") ? path : @"\\?\" + path;
+        var handle = FindFirstFileW(target, out data);
+        if (handle == new IntPtr(-1)) return 0;
+        FindClose(handle);
+        return (data.Attributes & 0x400) != 0 ? data.Reserved0 : 0;
+    }
+
+    /// Cloud Files (OneDrive and other sync providers): IO_REPARSE_TAG_CLOUD_* = 0x9000x01A.
+    public static bool IsCloud(string path)
+    {
+        return (Get(path) & 0xF000FFFF) == 0x9000001A;
+    }
+}
+'@
+
+function Test-FerrispectorUsbVolume {
+  param([Parameter(Mandatory = $true)][string] $DriveLetter)
+  if (-not (Get-Command -Name 'Get-Partition' -ErrorAction SilentlyContinue)) { return $false }
+  try {
+    $disk = Get-Partition -DriveLetter $DriveLetter -ErrorAction Stop | Get-Disk -ErrorAction Stop
+    return ([string]$disk.BusType -in @('USB', 'SD', 'MMC', '1394'))
+  }
+  catch { return $false }
+}
+
+function Get-FerrispectorFixedVolumes {
+  $approved = @()
+  if ($script:FerrispectorConfig -and $script:FerrispectorConfig.approved_volumes) {
+    $approved = @($script:FerrispectorConfig.approved_volumes | ForEach-Object { ([string]$_).TrimEnd('\').ToUpperInvariant() + '\' })
+  }
+  $volumes = [Collections.Generic.List[string]]::new()
+  foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+    try {
+      if ($drive.DriveType -ne [IO.DriveType]::Fixed -or -not $drive.IsReady) { continue }
+      if ([string]$drive.DriveFormat -notin @('NTFS', 'ReFS')) { continue }
+      $root = $drive.RootDirectory.FullName.ToUpperInvariant()
+      if ($approved.Count -gt 0 -and $approved -notcontains $root) { continue }
+      if (Test-FerrispectorUsbVolume -DriveLetter $root.Substring(0, 1)) { continue }
+      $volumes.Add($root)
+    }
+    catch { }
+  }
+  return $volumes.ToArray()
+}
+
+function Get-FerrispectorScopeRoots {
+  # Callers wrap the result in @(): one root must still be an array.
+  if ($script:ScopeMode -eq 'fixed-volumes') { return @(Get-FerrispectorFixedVolumes) }
+  return @($script:FerrispectorConfig.watch_roots | ForEach-Object { [IO.Path]::GetFullPath([string]$_) } | Select-Object -Unique)
+}
+
+function New-FerrispectorExclusionPattern {
+  # Prefijos explícitos (sin rutas de red) más, en volúmenes fijos, las exclusiones integradas.
+  $prefixes = [Collections.Generic.List[string]]::new()
+  if ($script:ScopeMode -eq 'fixed-volumes') {
+    foreach ($value in @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData)) {
+      if ($value) { $prefixes.Add([string]$value) }
+    }
+  }
+  if ($script:DataRoot) { $prefixes.Add([string]$script:DataRoot) }
+  foreach ($value in @($script:FerrispectorConfig.exclude_paths)) {
+    $text = [string]$value
+    if ($text -and -not $text.StartsWith('\\') -and [IO.Path]::IsPathRooted($text)) { $prefixes.Add($text) }
+  }
+  $alternatives = [Collections.Generic.List[string]]::new()
+  foreach ($prefix in ($prefixes | Select-Object -Unique)) {
+    try { $full = [IO.Path]::GetFullPath($prefix).TrimEnd('\') } catch { continue }
+    $alternatives.Add('^' + [regex]::Escape($full) + '(?:\\|$)')
+  }
+  $builtIn = @()
+  if ($script:ScopeMode -eq 'fixed-volumes') {
+    $builtIn = @(
+      '^[A-Za-z]:\\(?:\$Recycle\.Bin|System Volume Information|Recovery|\$WinREAgent|\$SysReset|\$Windows\.~BT|\$Windows\.~WS|\$GetCurrent|Windows\.old|PerfLogs|Config\.Msi|MSOCache|OneDriveTemp)(?:\\|$)',
+      '^[A-Za-z]:\\(?:pagefile|hiberfil|swapfile)\.sys$',
+      '^[A-Za-z]:\\Users\\(?:Default|Default User|All Users)(?:\\|$)',
+      '^[A-Za-z]:\\Users\\[^\\]+\\(?:AppData|\.cache|NTUSER\.DAT[^\\]*|ntuser\.[^\\]*)(?:\\|$)',
+      '\\(?:node_modules|__pycache__|\.venv)(?:\\|$)'
+    )
+  }
+  foreach ($pattern in $builtIn) { $alternatives.Add($pattern) }
+  $script:ExclusionCount = $alternatives.Count
+  if ($alternatives.Count -eq 0) { return $null }
+  return [regex]::new(($alternatives -join '|'), [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')
+}
+
+function Test-FerrispectorExcluded {
+  param([Parameter(Mandatory = $true)][string] $Path)
+  return [bool]($script:ExclusionPattern -and $script:ExclusionPattern.IsMatch($Path))
+}
+
+function Invoke-FerrispectorScopedFile {
+  # One file inside the scope: exclusions, cloud placeholders, size limit, cache, then the scan.
+  # Returns the outcome for the cycle summary.
+  param([Parameter(Mandatory = $true)][IO.FileInfo] $Item)
+  if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
+    Sync-FerrispectorPolicy
+  }
+  $path = $Item.FullName
+  if (([int]$Item.Attributes -band $script:CloudOfflineAttributes) -ne 0) { return 'offline' }
+  if (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return 'reparse_point' }
+  if ($Item.Length -gt (Get-FerrispectorLimit 'max_file_bytes')) { return 'too_large' }
+  $signature = "$($Item.Length):$($Item.LastWriteTimeUtc.Ticks)"
+  if ($script:LastScanned[$path] -eq $signature) { return 'cache_hit' }
+  try {
+    Invoke-FerrispectorScan -Path $path
+    $script:LastScanned[$path] = $signature
+    return $script:LastScanOutcome
+  }
+  catch {
+    Write-FerrispectorEvent @{
+      integration = 'b89_ferrispector'
+      event_type = 'scan_error'
+      file_sha256 = ''
+      error_code = 'FILE_SCAN_FAILED'
+    }
+    return 'failed'
+  }
+}
+
 function Invoke-FerrispectorReconciliation {
-  # A full pass over the approved roots is one scan cycle for the summary (rules 101123-101124).
+  # A full pass over the scope is one scan cycle for the summary (rules 101123-101124).
   # Event-driven scans between passes keep producing their own match/scan_error events.
   $trigger = 'periodic'
   if ($script:ScanCycles -eq 0) { $trigger = 'startup' }
@@ -868,40 +1039,50 @@ function Invoke-FerrispectorReconciliation {
   elseif ($script:PolicyRescanNeeded) { $trigger = 'policy-change' }
   $script:NextScanTrigger = $null
   $script:ScanCycles++
+  # Volumes can appear or disappear between passes (a fixed disk added, a volume taken offline).
+  if ($script:ScopeMode -eq 'fixed-volumes') { $script:WatchRoots = @(Get-FerrispectorScopeRoots) }
   $scan = New-FerrispectorScan -Trigger $trigger
+  $budget = Get-FerrispectorLimit 'max_files_per_cycle'
+  $pause = [int](Get-FerrispectorLimit 'file_pause_ms')
   foreach ($root in $script:WatchRoots) {
     if (-not (Test-Path -LiteralPath $root -PathType Container)) { $scan.roots_inaccessible++; continue }
-    $listErrors = $null
-    Get-ChildItem -LiteralPath $root -File -Force -Recurse -ErrorAction SilentlyContinue -ErrorVariable listErrors | ForEach-Object {
-      # Reconciliation is synchronous. Keep the control-plane heartbeat alive between files so
-      # a large initial scan does not make a healthy Windows endpoint look disconnected.
-      if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
-        Sync-FerrispectorPolicy
-      }
-      if (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Add-FerrispectorScanOutcome $scan 'reparse_point'; return }
-      $path = $_.FullName
-      $signature = "$($_.Length):$($_.LastWriteTimeUtc.Ticks)"
-      if ($script:LastScanned[$path] -eq $signature) { Add-FerrispectorScanOutcome $scan 'cache_hit'; return }
-      try {
-        Invoke-FerrispectorScan -Path $path
-        Add-FerrispectorScanOutcome $scan $script:LastScanOutcome
-        $script:LastScanned[$path] = $signature
-        if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
-          Sync-FerrispectorPolicy
-        }
-      }
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($root)
+    while ($pending.Count -gt 0) {
+      $directory = $pending.Pop()
+      try { $entries = [IO.DirectoryInfo]::new($directory).GetFileSystemInfos() }
       catch {
-        Add-FerrispectorScanOutcome $scan 'failed'
-        Write-FerrispectorEvent @{
-          integration = 'b89_ferrispector'
-          event_type = 'scan_error'
-          file_sha256 = ''
-          error_code = 'FILE_SCAN_FAILED'
+        # Unreadable folders are counted; their names are never logged.
+        $scan.directories_inaccessible++
+        continue
+      }
+      foreach ($entry in $entries) {
+        if (Test-FerrispectorExcluded -Path $entry.FullName) {
+          if ($entry -is [IO.DirectoryInfo]) { $scan.directories_excluded++ }
+          continue
+        }
+        if ($entry -is [IO.DirectoryInfo]) {
+          # Junctions, symbolic links and any other reparse point are never followed; only
+          # cloud-synced folders (OneDrive and similar) are walked.
+          if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -and
+              -not [B89ReparseTag]::IsCloud($entry.FullName)) {
+            Add-FerrispectorScanOutcome $scan 'reparse_point'
+            continue
+          }
+          $pending.Push($entry.FullName)
+          continue
+        }
+        $outcome = Invoke-FerrispectorScopedFile -Item $entry
+        Add-FerrispectorScanOutcome $scan $outcome
+        if ($outcome -eq 'examined' -or $outcome -eq 'failed') {
+          $budget--
+          if ($pause -gt 0) { Start-Sleep -Milliseconds $pause }
+          if ($budget -le 0) { $scan.truncated = $true; break }
         }
       }
+      if ($scan.truncated) { break }
     }
-    # Unreadable subfolders surface as listing errors: count them, never log their names.
-    if ($listErrors) { $scan.directories_inaccessible += @($listErrors).Count }
+    if ($scan.truncated) { break }
   }
   Complete-FerrispectorScan -Scan $scan
 }
@@ -930,6 +1111,9 @@ $script:RulesPath = [IO.Path]::GetFullPath([string]$config.rules_path)
 $script:EventPath = [IO.Path]::GetFullPath([string]$config.events_path)
 $script:FingerprintCatalogPath = [IO.Path]::GetFullPath([string]$config.fingerprints_path)
 $script:DataRoot = Split-Path -Parent ([IO.Path]::GetFullPath($ConfigPath))
+$script:ScopeMode = if ([string]$config.scope_mode -eq 'fixed-volumes') { 'fixed-volumes' } else { 'folders' }
+$script:ExclusionCount = 0
+$script:ExclusionPattern = New-FerrispectorExclusionPattern
 $script:RulesHash = (Get-FileHash -LiteralPath $script:RulesPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $script:ControlPlaneUrl = [string]$config.control_plane_url
 $script:AgentToken = [string]$config.agent_credential
@@ -969,11 +1153,19 @@ New-Item -ItemType Directory -Path (Split-Path -Parent $script:EventPath) -Force
 # without watching. The installer and the diagnostic run it to report the real error instead of
 # a bare scheduled-task result.
 if ($Mode -eq 'Check') {
-  $missingRoots = @($config.watch_roots | Where-Object { -not (Test-Path -LiteralPath ([string]$_) -PathType Container) })
-  if (@($config.watch_roots).Count -eq 0) { throw 'At least one explicitly approved watch root is required.' }
+  if ($script:ScopeMode -eq 'fixed-volumes') {
+    $volumes = @(Get-FerrispectorFixedVolumes)
+    if ($volumes.Count -eq 0) { throw 'No se encontró ningún volumen local fijo NTFS o ReFS para inspeccionar.' }
+    $missingRoots = @()
+  }
+  else {
+    $missingRoots = @($config.watch_roots | Where-Object { -not (Test-Path -LiteralPath ([string]$_) -PathType Container) })
+    if (@($config.watch_roots).Count -eq 0) { throw 'At least one explicitly approved watch root is required.' }
+    $volumes = @()
+  }
   & $script:YaraPath --version *> $null
   if ($LASTEXITCODE -ne 0) { throw "The YARA-X engine did not run (exit code $LASTEXITCODE)." }
-  Write-Output ('RABBITDLP_CHECK_OK roots_missing={0}' -f $missingRoots.Count)
+  Write-Output ('RABBITDLP_CHECK_OK roots_missing={0} scope={1} volumes={2}' -f $missingRoots.Count, $script:ScopeMode, $volumes.Count)
   exit 0
 }
 
@@ -983,9 +1175,13 @@ if ($Mode -eq 'Scan') {
   exit 0
 }
 
-$roots = @($config.watch_roots | ForEach-Object { [IO.Path]::GetFullPath([string]$_) } | Select-Object -Unique)
-if ($roots.Count -eq 0) { throw 'At least one explicitly approved watch root is required.' }
+$roots = @(Get-FerrispectorScopeRoots)
+if ($roots.Count -eq 0 -and $script:ScopeMode -ne 'fixed-volumes') { throw 'At least one explicitly approved watch root is required.' }
 $script:WatchRoots = $roots
+if ($script:ScopeMode -eq 'fixed-volumes') {
+  # Whole-volume inspection must not compete with the user's work; yr.exe inherits the class.
+  try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+}
 $script:LastScanned = @{}
 $script:ReconcileSentinel = '__B89_FERRISPECTOR_RECONCILE__'
 $reconcileMinutes = 60
@@ -993,6 +1189,7 @@ if ($config.reconcile_interval_minutes -is [int] -and $config.reconcile_interval
   $reconcileMinutes = [int]$config.reconcile_interval_minutes
 }
 $script:Pending = [System.Collections.Concurrent.BlockingCollection[string]]::new(1000)
+$script:WatcherData = @{ Queue = $script:Pending; Exclude = $script:ExclusionPattern }
 $script:Watchers = [Collections.Generic.List[IO.FileSystemWatcher]]::new()
 $script:Subscriptions = [Collections.Generic.List[object]]::new()
 $script:AttachedRoots = @{}
@@ -1028,15 +1225,21 @@ function Connect-FerrispectorWatchers {
       $watcher.InternalBufferSize = 65536
       foreach ($eventName in @('Created', 'Changed', 'Renamed')) {
         $identifier = 'Ferrispector-' + [guid]::NewGuid().ToString('N')
-        $subscription = Register-ObjectEvent -InputObject $watcher -EventName $eventName -SourceIdentifier $identifier -MessageData $script:Pending -Action {
+        $subscription = Register-ObjectEvent -InputObject $watcher -EventName $eventName -SourceIdentifier $identifier -MessageData $script:WatcherData -Action {
           $eventPath = $Event.SourceEventArgs.FullPath
-          try { $Event.MessageData.Add($eventPath, [Threading.CancellationToken]::None) } catch { }
+          $data = $Event.MessageData
+          # Excluded paths (system, programs, caches) never enter the queue: a watcher on a whole
+          # volume sees constant noise there.
+          if ($data.Exclude -and $data.Exclude.IsMatch($eventPath)) { return }
+          try {
+            if (-not $data.Queue.TryAdd($eventPath, 250)) { $null = $data.Queue.TryAdd('__B89_FERRISPECTOR_RECONCILE__', 250) }
+          } catch { }
         }
         $script:Subscriptions.Add($subscription)
       }
       $identifier = 'Ferrispector-' + [guid]::NewGuid().ToString('N')
-      $subscription = Register-ObjectEvent -InputObject $watcher -EventName Error -SourceIdentifier $identifier -MessageData $script:Pending -Action {
-        try { $Event.MessageData.Add('__B89_FERRISPECTOR_RECONCILE__', [Threading.CancellationToken]::None) } catch { }
+      $subscription = Register-ObjectEvent -InputObject $watcher -EventName Error -SourceIdentifier $identifier -MessageData $script:WatcherData -Action {
+        try { $null = $Event.MessageData.Queue.TryAdd('__B89_FERRISPECTOR_RECONCILE__', 1000) } catch { }
       }
       $script:Subscriptions.Add($subscription)
       $script:Watchers.Add($watcher)
@@ -1173,13 +1376,11 @@ try {
       elseif ($nextPath -ne $script:ReconcileSentinel) { $path = $nextPath }
       $nextPath = ''
     }
+    if (Test-FerrispectorExcluded -Path $path) { continue }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
     try {
-      $item = Get-Item -LiteralPath $path -Force
-      $signature = "$($item.Length):$($item.LastWriteTimeUtc.Ticks)"
-      if ($script:LastScanned[$path] -eq $signature) { continue }
-      Invoke-FerrispectorScan -Path $path
-      $script:LastScanned[$path] = $signature
+      $item = [IO.FileInfo]::new($path)
+      $null = Invoke-FerrispectorScopedFile -Item $item
       if ($script:ControlPlaneUrl -and ([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) {
         Sync-FerrispectorPolicy
       }

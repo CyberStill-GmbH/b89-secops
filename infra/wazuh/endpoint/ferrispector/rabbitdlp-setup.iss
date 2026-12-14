@@ -1,14 +1,50 @@
+; RabbitDLP para Windows. Dos modos de compilación:
+;   - Instalador único (docs/33): /DPayloadX64Path, /DPayloadX64Sha256, /DPayloadArm64Path y
+;     /DPayloadArm64Sha256. Un solo ejecutable para x64 y ARM64; al instalar se extrae solo la
+;     carga útil nativa y el instalador PowerShell vuelve a comprobar arquitectura y SHA-256.
+;   - Por arquitectura (compatibilidad): /DArchitecture=x64|arm64, /DPayloadPath, /DPayloadSha256.
+; La autorización de un solo uso de la descarga de un clic viaja en el nombre del archivo
+; (RabbitDLP-Setup_<servidor>[~puerto]_<64 hex>.exe): el binario firmado no cambia.
 #ifndef AppVersion
   #define AppVersion "1.1.1"
 #endif
-#ifndef Architecture
-  #define Architecture "x64"
-#endif
-#ifndef PayloadPath
-  #error PayloadPath must identify the built Windows payload ZIP.
-#endif
-#ifndef PayloadSha256
-  #error PayloadSha256 must contain the verified SHA-256 of the payload ZIP.
+#ifdef PayloadX64Path
+  #define Universal
+  #ifndef PayloadX64Sha256
+    #error PayloadX64Sha256 must contain the verified SHA-256 of the x64 payload ZIP.
+  #endif
+  #ifndef PayloadArm64Path
+    #error PayloadArm64Path must identify the ARM64 payload ZIP.
+  #endif
+  #ifndef PayloadArm64Sha256
+    #error PayloadArm64Sha256 must contain the verified SHA-256 of the ARM64 payload ZIP.
+  #endif
+  #define PayloadX64Name ExtractFileName(PayloadX64Path)
+  #define PayloadArm64Name ExtractFileName(PayloadArm64Path)
+  #define Architecture "universal"
+  ; Windows 11 ARM64 también es x64compatible; Windows 10 ARM64 entra por arm64.
+  #define AllowedArchitectures "x64compatible or arm64"
+  #define InstallArchitecture "x64compatible or arm64"
+#else
+  #ifndef Architecture
+    #define Architecture "x64"
+  #endif
+  #ifndef PayloadPath
+    #error PayloadPath must identify the built Windows payload ZIP.
+  #endif
+  #ifndef PayloadSha256
+    #error PayloadSha256 must contain the verified SHA-256 of the payload ZIP.
+  #endif
+  #define PayloadName ExtractFileName(PayloadPath)
+  #if Architecture == "x64"
+    #define AllowedArchitectures "x64os"
+    #define InstallArchitecture "x64os"
+  #elif Architecture == "arm64"
+    #define AllowedArchitectures "arm64"
+    #define InstallArchitecture "arm64"
+  #else
+    #error Architecture must be x64 or arm64.
+  #endif
 #endif
 #ifndef OutputDirectory
   #define OutputDirectory "..\..\..\..\dist\rabbitdlp"
@@ -16,16 +52,6 @@
 
 #define ProductName "RabbitDLP"
 #define PublisherName "B89"
-#define PayloadName ExtractFileName(PayloadPath)
-#if Architecture == "x64"
-  #define AllowedArchitectures "x64os"
-  #define InstallArchitecture "x64os"
-#elif Architecture == "arm64"
-  #define AllowedArchitectures "arm64"
-  #define InstallArchitecture "arm64"
-#else
-  #error Architecture must be x64 or arm64.
-#endif
 
 [Setup]
 AppId={{751C9C57-DA3F-4ED9-8EBE-52A8CB170158}
@@ -52,6 +78,12 @@ Compression=lzma2/max
 SolidCompression=yes
 OutputDir={#OutputDirectory}
 OutputBaseFilename=RabbitDLP-Setup-Windows-{#Architecture}-{#AppVersion}
+; Firma Authenticode opcional del instalador y su desinstalador (docs/33): el constructor define
+; SignToolCommand con una herramienta de firma configurada como «rabbitdlp» en ISCC (/S).
+#ifdef SignToolCommand
+SignTool=rabbitdlp
+SignedUninstaller=yes
+#endif
 VersionInfoCompany={#PublisherName}
 VersionInfoDescription=Instalador de RabbitDLP para Windows
 VersionInfoProductName={#ProductName}
@@ -64,7 +96,12 @@ RestartApplications=no
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Files]
+#ifdef Universal
+Source: "{#PayloadX64Path}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
+Source: "{#PayloadArm64Path}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
+#else
 Source: "{#PayloadPath}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
+#endif
 Source: "install-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "rabbitdlp-package-contract.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -83,9 +120,6 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -N
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\releases"
-
-[Run]
-Filename: "{code:GetDlpControlPlaneUrl}"; Description: "Abrir DLP de endpoints de B89"; Flags: postinstall shellexec skipifsilent nowait unchecked
 
 [Code]
 const
@@ -122,14 +156,24 @@ function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
 var
+  ConnectPage: TWizardPage;
+  ConnectNote: TNewStaticText;
+  AliasLabel: TNewStaticText;
+  AliasEdit: TNewEdit;
   WazuhPage: TInputQueryWizardPage;
   WazuhCredentialsPage: TInputQueryWizardPage;
   DlpPage: TInputQueryWizardPage;
   WatchPage: TWizardPage;
+  ScopeVolumes: TNewRadioButton;
+  ScopeFolders: TNewRadioButton;
   WatchRoots: TNewListBox;
   WatchRootNote: TNewStaticText;
   AddWatchRootButton: TNewButton;
   RemoveWatchRootButton: TNewButton;
+  Provisioned: Boolean;
+  ProvisionedUrl: String;
+  ProvisionedToken: String;
+  KeepScope: Boolean;
   QueuePage: TOutputProgressWizardPage;
   QueueList: TNewListBox;
   QueueTitles: array[1..7] of String;
@@ -241,6 +285,74 @@ begin
   Result := Copy(Rest, 1, EndAt - 1);
 end;
 
+function IsHexDigit(C: Char): Boolean;
+begin
+  Result := Pos(C, '0123456789abcdefABCDEF') > 0;
+end;
+
+{ Descarga de un clic: RabbitDLP-Setup_<host>[~puerto]_<64 hex>[ (n)].exe. Mismo contrato que
+  PROVISIONED_FILE_NAME en apps/api/src/soc/dlp-provisioning.ts. Un nombre que no encaja deja el
+  asistente en modo manual (URL y clave de la consola). }
+function ParseProvisionedName(const FileName: String; var Url, Token: String): Boolean;
+var
+  Name, Lower, Host, Port, Rest: String;
+  I, Separator: Integer;
+begin
+  Result := False;
+  Url := '';
+  Token := '';
+  Name := FileName;
+  Lower := Lowercase(Name);
+  if Copy(Lower, Length(Lower) - 3, 4) <> '.exe' then Exit;
+  Name := Copy(Name, 1, Length(Name) - 4);
+  { Sufijo de duplicado del navegador: «nombre (1)» o «nombre(1)». }
+  if (Length(Name) > 0) and (Name[Length(Name)] = ')') then begin
+    I := Length(Name) - 1;
+    while (I > 0) and (Pos(Name[I], '0123456789') > 0) do I := I - 1;
+    if (I > 0) and (Name[I] = '(') and (I < Length(Name) - 1) then begin
+      Name := Copy(Name, 1, I - 1);
+      if (Length(Name) > 0) and (Name[Length(Name)] = ' ') then Name := Copy(Name, 1, Length(Name) - 1);
+    end;
+  end;
+  if Lowercase(Copy(Name, 1, 16)) <> 'rabbitdlp-setup_' then Exit;
+  Rest := Copy(Name, 17, Length(Name));
+  Separator := Pos('_', Rest);
+  if Separator < 2 then Exit;
+  Host := Lowercase(Copy(Rest, 1, Separator - 1));
+  Token := Lowercase(Copy(Rest, Separator + 1, Length(Rest)));
+  if Length(Token) <> 64 then Exit;
+  for I := 1 to 64 do if not IsHexDigit(Token[I]) then Exit;
+  Port := '';
+  Separator := Pos('~', Host);
+  if Separator > 0 then begin
+    Port := Copy(Host, Separator + 1, Length(Host));
+    Host := Copy(Host, 1, Separator - 1);
+    if (Length(Port) < 1) or (Length(Port) > 5) or not HasOnlyAllowedCharacters(Port, '0123456789') then Exit;
+    if (StrToIntDef(Port, 0) < 1) or (StrToIntDef(Port, 0) > 65535) then Exit;
+  end;
+  if (Length(Host) < 1) or (Length(Host) > 253) or not IsValidManager(Host) then Exit;
+  Url := 'https://' + Host;
+  if Port <> '' then Url := Url + ':' + Port;
+  Result := True;
+end;
+
+function PayloadArchitecture: String;
+begin
+  if IsArm64 then Result := 'arm64' else Result := 'x64';
+end;
+
+procedure UpdateScopeControls;
+begin
+  WatchRoots.Enabled := ScopeFolders.Checked;
+  AddWatchRootButton.Enabled := ScopeFolders.Checked;
+  RemoveWatchRootButton.Enabled := ScopeFolders.Checked;
+end;
+
+procedure ScopeClick(Sender: TObject);
+begin
+  UpdateScopeControls;
+end;
+
 procedure AddWatchRootClick(Sender: TObject);
 var
   SelectedDirectory: String;
@@ -281,13 +393,64 @@ begin
     ClientKeyContents := '';
   end;
 
-  WazuhPage := CreateInputQueryPage(wpWelcome,
+  ExistingDlpUrl := ReadExistingDlpUrl;
+  ExistingDlpEnrollment := ExistingDlpUrl <> '';
+  { Autorización de la descarga de un clic: nombre del archivo o, en despliegues silenciosos
+    (Intune, GPO), /SERVER=https://host y /PROVISION=<64 hex>. }
+  Provisioned := ParseProvisionedName(ExtractFileName(ExpandConstant('{srcexe}')), ProvisionedUrl, ProvisionedToken);
+  if not Provisioned and (ExpandConstant('{param:PROVISION|}') <> '') then begin
+    ProvisionedUrl := Trim(ExpandConstant('{param:SERVER|}'));
+    ProvisionedToken := Lowercase(Trim(ExpandConstant('{param:PROVISION|}')));
+    Provisioned := (Copy(Lowercase(ProvisionedUrl), 1, 8) = 'https://') and (Length(ProvisionedToken) = 64);
+  end;
+  { Reparación o actualización del mismo equipo: se conserva su conexión y su alcance; la
+    autorización nueva no se consume (no se crea un equipo duplicado en la consola). }
+  KeepScope := ExistingDlpEnrollment and
+    ((not Provisioned) or (Lowercase(ProvisionedUrl) = Lowercase(ExistingDlpUrl)));
+
+  ConnectPage := CreateCustomPage(wpWelcome,
+    'Conectar este equipo con B89', 'RabbitDLP protege los datos de este equipo y avisa al SOC de B89.');
+  ConnectNote := TNewStaticText.Create(WizardForm);
+  ConnectNote.Parent := ConnectPage.Surface;
+  ConnectNote.Left := 0;
+  ConnectNote.Top := 0;
+  ConnectNote.Width := ConnectPage.SurfaceWidth;
+  ConnectNote.Height := ScaleY(110);
+  ConnectNote.AutoSize := False;
+  ConnectNote.WordWrap := True;
+  if KeepScope then
+    ConnectNote.Caption := 'Este equipo ya está conectado a ' + ExistingDlpUrl + '. RabbitDLP se actualizará o reparará y conservará su conexión, su alcance y su cuarentena.'
+  else if Provisioned then
+    ConnectNote.Caption := 'Este instalador ya viene autorizado para conectar el equipo con ' + ProvisionedUrl + '. ' +
+      'RabbitDLP empieza en modo detección con la política base: revisa los discos locales fijos (sin Windows, programas, perfiles técnicos ni cachés), ' +
+      'no envía el contenido de los archivos y no mueve nada salvo que un administrador lo apruebe. La autorización sirve una sola vez.'
+  else
+    ConnectNote.Caption := 'Necesitarás la URL de la consola B89 y una clave de inscripción de un solo uso de «DLP de endpoints → Conectar un equipo». ' +
+      'Si descargas el instalador con «Descargar RabbitDLP» en la consola, no hace falta clave.';
+  AliasLabel := TNewStaticText.Create(WizardForm);
+  AliasLabel.Parent := ConnectPage.Surface;
+  AliasLabel.Left := 0;
+  AliasLabel.Top := ConnectNote.Top + ConnectNote.Height + ScaleY(8);
+  AliasLabel.Width := ConnectPage.SurfaceWidth;
+  AliasLabel.Caption := 'Alias en la consola (opcional). El nombre real del equipo, ' + GetComputerNameString + ', se conserva:';
+  AliasEdit := TNewEdit.Create(WizardForm);
+  AliasEdit.Parent := ConnectPage.Surface;
+  AliasEdit.Left := 0;
+  AliasEdit.Top := AliasLabel.Top + AliasLabel.Height + ScaleY(6);
+  AliasEdit.Width := ConnectPage.SurfaceWidth;
+  AliasEdit.MaxLength := 64;
+  AliasEdit.Text := ExpandConstant('{param:ALIAS|}');
+  AliasLabel.Visible := not KeepScope;
+  AliasEdit.Visible := not KeepScope;
+
+  WazuhPage := CreateInputQueryPage(ConnectPage.ID,
     'Conexión con Wazuh', 'RabbitDLP envía sus alertas a un agente Wazuh instalado en este equipo.',
     'Indica el administrador que ya está configurado en Wazuh.');
   WazuhPage.Add('Administrador Wazuh (nombre de host o IP)', False);
   WazuhPage.Add('Grupo Wazuh (debe existir en el administrador)', False);
   WazuhPage.Add('Nombre de este equipo en Wazuh (opcional)', False);
-  WazuhPage.Values[1] := 'default';
+  WazuhPage.Values[1] := ExpandConstant('{param:WAZUHGROUP|default}');
+  WazuhPage.Values[0] := ExpandConstant('{param:WAZUHMANAGER|}');
   if WazuhAlreadyInstalled then WazuhPage.Values[0] := GetExistingWazuhManager;
 
   WazuhCredentialsPage := CreateInputQueryPage(WazuhPage.ID,
@@ -297,21 +460,36 @@ begin
   WazuhCredentialsPage.Values[0] := '';
 
   WatchPage := CreateCustomPage(WazuhCredentialsPage.ID,
-    'Carpetas protegidas', 'RabbitDLP solo inspecciona las carpetas que eliges aquí.');
+    'Qué revisa RabbitDLP', 'Elige el alcance de la inspección en este equipo.');
+  ScopeVolumes := TNewRadioButton.Create(WizardForm);
+  ScopeVolumes.Parent := WatchPage.Surface;
+  ScopeVolumes.Left := 0;
+  ScopeVolumes.Top := 0;
+  ScopeVolumes.Width := WatchPage.SurfaceWidth;
+  ScopeVolumes.Caption := 'Discos locales fijos (recomendado): sin Windows, programas, perfiles técnicos ni cachés';
+  ScopeVolumes.Checked := True;
+  ScopeVolumes.OnClick := @ScopeClick;
+  ScopeFolders := TNewRadioButton.Create(WizardForm);
+  ScopeFolders.Parent := WatchPage.Surface;
+  ScopeFolders.Left := 0;
+  ScopeFolders.Top := ScopeVolumes.Top + ScopeVolumes.Height + ScaleY(6);
+  ScopeFolders.Width := WatchPage.SurfaceWidth;
+  ScopeFolders.Caption := 'Solo las carpetas locales que apruebe (incluidas sus subcarpetas)';
+  ScopeFolders.OnClick := @ScopeClick;
   WatchRootNote := TNewStaticText.Create(WizardForm);
   WatchRootNote.Parent := WatchPage.Surface;
   WatchRootNote.Left := 0;
-  WatchRootNote.Top := ScaleY(4);
+  WatchRootNote.Top := ScopeFolders.Top + ScopeFolders.Height + ScaleY(8);
   WatchRootNote.Width := WatchPage.SurfaceWidth;
-  WatchRootNote.Height := ScaleY(34);
-  WatchRootNote.Caption := 'Añade carpetas locales aprobadas. Se incluyen sus subcarpetas; el disco completo no se vigila.';
+  WatchRootNote.Height := ScaleY(20);
+  WatchRootNote.Caption := 'Carpetas aprobadas (solo locales; no se admiten rutas de red):';
 
   WatchRoots := TNewListBox.Create(WizardForm);
   WatchRoots.Parent := WatchPage.Surface;
   WatchRoots.Left := 0;
-  WatchRoots.Top := ScaleY(42);
+  WatchRoots.Top := WatchRootNote.Top + WatchRootNote.Height + ScaleY(4);
   WatchRoots.Width := WatchPage.SurfaceWidth - ScaleX(100);
-  WatchRoots.Height := ScaleY(154);
+  WatchRoots.Height := ScaleY(110);
   WatchRoots.TabOrder := 0;
 
   AddWatchRootButton := TNewButton.Create(WizardForm);
@@ -331,9 +509,8 @@ begin
   RemoveWatchRootButton.Caption := 'Quitar';
   RemoveWatchRootButton.OnClick := @RemoveWatchRootClick;
   RemoveWatchRootButton.TabOrder := 2;
+  UpdateScopeControls;
 
-  ExistingDlpUrl := ReadExistingDlpUrl;
-  ExistingDlpEnrollment := ExistingDlpUrl <> '';
   if ExistingDlpEnrollment then
     DlpPage := CreateInputQueryPage(WatchPage.ID,
       'Conectar con B89', 'Este equipo ya está inscrito en DLP de endpoints.',
@@ -345,6 +522,11 @@ begin
   DlpPage.Add('URL HTTPS de la consola B89', False);
   DlpPage.Add('Clave de inscripción de DLP', True);
   if ExistingDlpEnrollment then DlpPage.Values[0] := ExistingDlpUrl;
+  if Provisioned and not KeepScope then begin
+    DlpPage.Values[0] := ProvisionedUrl;
+    DlpPage.Values[1] := ProvisionedToken;
+  end;
+  ProvisionedToken := '';
 
   QueuePage := CreateOutputProgressPage('Instalando RabbitDLP', 'Preparando la instalación...');
   QueuePage.SetProgress(0, 100);
@@ -356,13 +538,13 @@ begin
   QueueList.Height := QueuePage.SurfaceHeight - ScaleY(104);
   QueueList.TabOrder := 0;
 
-  QueueTitles[1] := 'Verificar paquete y arquitectura';
+  QueueTitles[1] := 'Verificar paquete, arquitectura y autorización';
   QueueTitles[2] := 'Conectar el agente Wazuh';
   QueueTitles[3] := 'Instalar motor y reglas';
-  QueueTitles[4] := 'Inscribir el equipo en DLP de B89';
+  QueueTitles[4] := 'Inscribir el equipo en B89 (política base)';
   QueueTitles[5] := 'Vincular la telemetría con Wazuh';
   QueueTitles[6] := 'Iniciar RabbitDLP en Windows';
-  QueueTitles[7] := 'RabbitDLP quedó instalado';
+  QueueTitles[7] := 'RabbitDLP quedó conectado';
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -373,6 +555,32 @@ begin
   Result := ((PageID = WazuhPage.ID) and WazuhAlreadyEnrolled and
     IsValidManager(Trim(WazuhPage.Values[0]))) or
     ((PageID = WazuhCredentialsPage.ID) and WazuhAlreadyEnrolled);
+  { Instalación de un clic: el servidor y la autorización ya están en el instalador y el alcance
+    por defecto son los discos locales fijos. Una reparación conserva conexión y alcance. }
+  if (PageID = WatchPage.ID) and (Provisioned or KeepScope) then Result := True;
+  if (PageID = DlpPage.ID) and (Provisioned or KeepScope) then Result := True;
+  if (PageID = wpReady) and (Provisioned or KeepScope) then Result := True;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  LastPage: Integer;
+begin
+  { Sin página de resumen en la instalación de un clic: el botón de la última página visible
+    instala. Con un agente Wazuh inscrito y su administrador detectado es la primera página. }
+  LastPage := WazuhCredentialsPage.ID;
+  if WazuhAlreadyEnrolled then begin
+    if IsValidManager(Trim(WazuhPage.Values[0])) then LastPage := ConnectPage.ID else LastPage := WazuhPage.ID;
+  end;
+  if (Provisioned or KeepScope) and (CurPageID = LastPage) then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if CurPageID = wpFinished then begin
+    if KeepScope then
+      WizardForm.FinishedLabel.Caption := 'RabbitDLP se actualizó y conserva su conexión con B89.'
+    else
+      WizardForm.FinishedLabel.Caption := 'RabbitDLP quedó instalado y conectado a ' + Trim(DlpPage.Values[0]) +
+        '. Empieza en modo detección con la política base; el equipo aparecerá en «DLP de endpoints» en menos de un minuto.';
+  end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -411,8 +619,15 @@ begin
       Exit;
     end;
   end;
+  if CurPageID = ConnectPage.ID then begin
+    if (Pos('<', AliasEdit.Text) > 0) or (Pos('>', AliasEdit.Text) > 0) then begin
+      MsgBox('El alias no puede contener < ni >.', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+  end;
   if CurPageID = WatchPage.ID then begin
-    if WatchRoots.Items.Count = 0 then begin
+    if ScopeFolders.Checked and (WatchRoots.Items.Count = 0) then begin
       MsgBox('Añade al menos una carpeta local aprobada.', mbError, MB_OK);
       Result := False;
       Exit;
@@ -434,16 +649,37 @@ begin
   end;
 end;
 
+{ Instalación silenciosa (/VERYSILENT): las páginas no se validan, así que se comprueba aquí que
+  hay servidor, autorización o conexión previa, y administrador Wazuh. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not IsValidManager(Trim(WazuhPage.Values[0])) then
+    Result := 'Falta el administrador Wazuh: este equipo no tiene un agente Wazuh inscrito. Usa /WAZUHMANAGER=host o el asistente.'
+  else if Copy(Lowercase(Trim(DlpPage.Values[0])), 1, 8) <> 'https://' then
+    Result := 'Falta la URL HTTPS de la consola B89.'
+  else if (Trim(DlpPage.Values[1]) = '') and not KeepScope then
+    Result := 'Falta la autorización de instalación. Descarga RabbitDLP desde «DLP de endpoints» en la consola B89.'
+  else if not Provisioned and not KeepScope and ScopeFolders.Checked and (WatchRoots.Items.Count = 0) then
+    Result := 'Añade al menos una carpeta local aprobada o elige los discos locales fijos.';
+end;
+
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
   I: Integer;
 begin
   Result := MemoDirInfo + NewLine + NewLine + 'Conexión de Wazuh:' + NewLine +
-    Space + Trim(WazuhPage.Values[0]) + NewLine + NewLine +
-    'Carpetas aprobadas:' + NewLine;
-  for I := 0 to WatchRoots.Items.Count - 1 do
-    Result := Result + Space + WatchRoots.Items[I] + NewLine;
+    Space + Trim(WazuhPage.Values[0]) + NewLine + NewLine;
+  if Trim(AliasEdit.Text) <> '' then
+    Result := Result + 'Alias en la consola:' + NewLine + Space + Trim(AliasEdit.Text) + NewLine + NewLine;
+  if ScopeVolumes.Checked then
+    Result := Result + 'Alcance:' + NewLine + Space + 'Discos locales fijos, en modo detección' + NewLine
+  else begin
+    Result := Result + 'Carpetas aprobadas:' + NewLine;
+    for I := 0 to WatchRoots.Items.Count - 1 do
+      Result := Result + Space + WatchRoots.Items[I] + NewLine;
+  end;
   Result := Result + NewLine + 'Consola de DLP:' + NewLine +
     Space + Trim(DlpPage.Values[0]) + NewLine +
     Space + 'Clave de inscripción: se consume una sola vez y no aparece en este resumen.';
@@ -454,6 +690,24 @@ begin
   Result := Trim(DlpPage.Values[0]);
 end;
 
+function PayloadSha256Value: String;
+begin
+#ifdef Universal
+  if PayloadArchitecture = 'arm64' then Result := '{#PayloadArm64Sha256}' else Result := '{#PayloadX64Sha256}';
+#else
+  Result := '{#PayloadSha256}';
+#endif
+end;
+
+function PayloadNameValue: String;
+begin
+#ifdef Universal
+  if PayloadArchitecture = 'arm64' then Result := '{#PayloadArm64Name}' else Result := '{#PayloadX64Name}';
+#else
+  Result := '{#PayloadName}';
+#endif
+end;
+
 function BuildSetupSettings: String;
 var
   I: Integer;
@@ -461,25 +715,39 @@ var
   SettingsJson: String;
   PasswordValue: String;
   AgentName: String;
+  ScopeValue: String;
+  PackagesJson: String;
+  TokenValue: String;
 begin
+  if KeepScope then ScopeValue := 'keep'
+  else if Provisioned or ScopeVolumes.Checked then ScopeValue := 'fixed-volumes'
+  else ScopeValue := 'folders';
+  { La autorización no se consume al reparar el mismo equipo. }
+  TokenValue := DlpPage.Values[1];
+  if KeepScope then TokenValue := '';
+  PackagesJson := '[{"architecture":"' + PayloadArchitecture + '","path":"' + JsonEscape(PayloadFilePath) + '","sha256":"' + PayloadSha256Value + '"}]';
   WatchJson := '[';
   for I := 0 to WatchRoots.Items.Count - 1 do begin
     if I > 0 then WatchJson := WatchJson + ',';
     WatchJson := WatchJson + '"' + JsonEscape(WatchRoots.Items[I]) + '"';
   end;
   WatchJson := WatchJson + ']';
+  if ScopeValue <> 'folders' then WatchJson := '[]';
   PasswordValue := '';
   if not WazuhAlreadyEnrolled then PasswordValue := WazuhCredentialsPage.Values[0];
   AgentName := Trim(WazuhPage.Values[2]);
   SettingsJson := '{' +
     '"packagePath":"' + JsonEscape(PayloadFilePath) + '",' +
-    '"packageSha256":"{#PayloadSha256}",' +
+    '"packageSha256":"' + PayloadSha256Value + '",' +
+    '"packages":' + PackagesJson + ',' +
+    '"scopeMode":"' + ScopeValue + '",' +
+    '"displayName":"' + JsonEscape(Trim(AliasEdit.Text)) + '",' +
     '"wazuhManager":"' + JsonEscape(Trim(WazuhPage.Values[0])) + '",' +
     '"wazuhAgentGroup":"' + JsonEscape(Trim(WazuhPage.Values[1])) + '",' +
     '"wazuhAgentName":"' + JsonEscape(AgentName) + '",' +
     '"watchRoots":' + WatchJson + ',' +
     '"dlpControlPlaneUrl":"' + JsonEscape(Trim(DlpPage.Values[0])) + '",' +
-    '"dlpEnrollmentToken":"' + JsonEscape(DlpPage.Values[1]) + '",' +
+    '"dlpEnrollmentToken":"' + JsonEscape(TokenValue) + '",' +
     '"wazuhRegistrationPassword":"' + JsonEscape(PasswordValue) + '"' +
     '}';
   Result := SettingsJson;
@@ -534,8 +802,8 @@ begin
   SetupSettingsPath := ExpandConstant('{tmp}\rabbitdlp-setup.json');
   SetupProgressPath := ExpandConstant('{tmp}\rabbitdlp-progress.txt');
   SetupErrorPath := SetupProgressPath + '.error';
-  PayloadFilePath := ExpandConstant('{tmp}\{#PayloadName}');
-  ExtractTemporaryFile('{#PayloadName}');
+  PayloadFilePath := ExpandConstant('{tmp}\') + PayloadNameValue;
+  ExtractTemporaryFile(PayloadNameValue);
   Settings := BuildSetupSettings;
   if not SaveStringToFile(SetupSettingsPath, Utf8Encode(Settings), False) then begin
     ErrorText := 'No se pudieron preparar los datos temporales de RabbitDLP.';
@@ -604,7 +872,7 @@ begin
       if not GetExitCodeProcess(ExecuteInfo.hProcess, ExitCode) then
         ErrorText := 'No se pudo confirmar que la instalación terminara correctamente.'
       else if ExitCode <> 0 then begin
-        ErrorText := 'RabbitDLP no pudo completar la instalación. Revisa la conexión con Wazuh, la consola B89 y las carpetas seleccionadas.';
+        ErrorText := 'RabbitDLP no pudo completar la instalación. Revisa la conexión con Wazuh, la consola B89 y el alcance elegido.';
         if LoadStringFromFile(SetupErrorPath, ErrorContents) then
           ErrorText := Utf8Decode(ErrorContents)
         else
