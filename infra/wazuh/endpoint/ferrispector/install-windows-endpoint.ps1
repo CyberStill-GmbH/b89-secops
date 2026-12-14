@@ -603,7 +603,10 @@ Assert-Administrator
 if ([string]::IsNullOrWhiteSpace($WazuhAgentGroup)) { $WazuhAgentGroup = 'default' }
 $script:RabbitDlpCloudProvisioned = [bool]($DlpControlPlaneUrl -and $DlpEnrollmentToken)
 # Con aprovisionamiento desde la nube el administrador puede llegar de la consola (más abajo).
-if ($WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$' -and -not ($script:RabbitDlpCloudProvisioned -and [string]::IsNullOrWhiteSpace($WazuhManager))) {
+# Vacío es lo normal desde 1.4.4: el administrador llega de la consola B89 (también al reparar, con la
+# autorización consultada sin consumir) o se toma del agente Wazuh ya instalado; se valida más abajo.
+# Aquí solo se rechaza uno escrito a mano (/WAZUHMANAGER=) que no sea un host o una IPv4.
+if (-not [string]::IsNullOrWhiteSpace($WazuhManager) -and $WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$') {
   throw 'WazuhManager must be a host name or IPv4 address.'
 }
 Write-RabbitDlpProgress -Step 1 -Percent 5 -Message 'Verificando el paquete y la arquitectura de Windows.'
