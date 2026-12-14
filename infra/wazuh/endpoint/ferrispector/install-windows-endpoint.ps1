@@ -697,7 +697,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
         if ($candidate.schema_version -eq 2 -and
             [string]$candidate.agent_credential -match '^[A-Za-z0-9_-]{40,64}$' -and
             [string]$candidate.agent_id -match '^[A-Za-z0-9_.-]{1,16}$' -and
-            ([string]$candidate.control_plane_url).TrimEnd('/') -eq $controlPlane.AbsoluteUri.TrimEnd('/')) {
+            ([string]$candidate.control_plane_url).Trim().TrimEnd('/').ToLowerInvariant() -eq $controlPlane.AbsoluteUri.TrimEnd('/').ToLowerInvariant()) {
           $existingEnrollment = $candidate
         }
       }

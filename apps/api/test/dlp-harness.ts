@@ -19,6 +19,7 @@ import {
   type DlpEnrollmentSource,
   type DlpLifecycleNoticeClaim,
   type DlpLifecycleNoticeResult,
+  type DlpProvisioningKeyRecord,
   type DlpGroupPublicationRecord,
   type DlpPolicyRecord,
   type DlpPolicyStore,
@@ -66,6 +67,8 @@ type NoticeRow = {
 export class MemoryDlpStore implements DlpPolicyStore {
   public row: DlpPolicyRecord | undefined;
   public readonly rows = new Map<string, Row>();
+  /** `dlp_provisioning_keys` (con el hash, que la API nunca devuelve). */
+  public readonly keys = new Map<string, DlpProvisioningKeyRecord & { tokenHash: string }>();
   /** `dlp_lifecycle_notices`: clave «endpointId:kind». */
   public readonly notices = new Map<string, NoticeRow>();
   public readonly groupRows = new Map<string, GroupRow>();
@@ -355,7 +358,106 @@ export class MemoryDlpStore implements DlpPolicyStore {
         candidate.credentialVersion === 0 &&
         candidate.enrollmentExpiresAt > input.at,
     );
-    return row ? { id: row.id, expiresAt: row.enrollmentExpiresAt } : undefined;
+    if (row) return { id: row.id, expiresAt: row.enrollmentExpiresAt, remaining: 1 };
+    const key = this.activeKey(input.tokenHash, input.at);
+    return key
+      ? { id: key.id, expiresAt: key.expiresAt, remaining: key.maxEnrollments - key.enrollments }
+      : undefined;
+  }
+
+  private activeKey(tokenHash: string, at: Date) {
+    return [...this.keys.values()].find(
+      (key) =>
+        key.tokenHash === tokenHash &&
+        !key.revokedAt &&
+        key.expiresAt > at &&
+        key.enrollments < key.maxEnrollments,
+    );
+  }
+
+  public async issueProvisioningKey(input: {
+    tenantId: string;
+    id: string;
+    tokenHash: string;
+    target: string;
+    maxEnrollments: number;
+    expiresAt: Date;
+    createdBy: string;
+    now: Date;
+  }) {
+    const active = [...this.keys.values()].filter(
+      (key) => !key.revokedAt && key.expiresAt > input.now,
+    );
+    if (active.length >= 100) return false;
+    this.keys.set(input.id, {
+      id: input.id,
+      tokenHash: input.tokenHash,
+      target: input.target,
+      maxEnrollments: input.maxEnrollments,
+      enrollments: 0,
+      expiresAt: input.expiresAt,
+      revokedAt: null,
+      createdBy: input.createdBy,
+      createdAt: input.now,
+    });
+    return true;
+  }
+
+  public async provisioningKeys(_tenantId: string, now: Date) {
+    const since = now.getTime() - 7 * 24 * 3_600_000;
+    return [...this.keys.values()]
+      .filter((key) => key.expiresAt.getTime() > since)
+      .map(({ tokenHash: _hash, ...key }) => ({ ...key }));
+  }
+
+  public async revokeProvisioningKey(input: { tenantId: string; id: string; at: Date }) {
+    const key = this.keys.get(input.id);
+    if (!key || key.revokedAt) return false;
+    this.keys.set(input.id, { ...key, revokedAt: input.at });
+    return true;
+  }
+
+  public async enrollWithProvisioningKey(input: {
+    tenantId: string;
+    tokenHash: string;
+    endpointId: string;
+    credentialHash: string;
+    hostname: string;
+    agentId: string;
+    device?: DlpDeviceFacts;
+    at: Date;
+  }) {
+    const key = this.activeKey(input.tokenHash, input.at);
+    if (!key) return undefined;
+    this.keys.set(key.id, { ...key, enrollments: key.enrollments + 1 });
+    const row: Row = {
+      id: input.endpointId,
+      tenantId: input.tenantId,
+      tokenHash: input.credentialHash,
+      hostname: input.hostname,
+      agentId: input.agentId,
+      enrolledAt: input.at,
+      lastSeenAt: input.at,
+      revokedAt: null,
+      appliedRevision: 0,
+      credentialVersion: 1,
+      policyVersion: null,
+      usbControlStatus: null,
+      usbControlCode: null,
+      usbControlCheckedAt: null,
+      enrollmentExpiresAt: input.at,
+      groupId: null,
+      assignmentRevision: 0,
+      enrollmentSource: 'download',
+      firstContactAt: null,
+      displayName: input.device?.displayName ?? null,
+      osFamily: input.device?.osFamily ?? null,
+      osVersion: input.device?.osVersion ?? null,
+      architecture: input.device?.architecture ?? null,
+      chassisType: input.device?.chassisType ?? null,
+    };
+    this.rows.set(row.id, row);
+    return { ...row };
   }
 
   public async recordFirstContact(input: { tenantId: string; endpointId: string; at: Date }) {

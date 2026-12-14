@@ -2431,3 +2431,521 @@ a.b89Kpi__chip {
   flex-wrap: wrap;
   gap: $ouiSizeXS;
 }
+
+// ---------------------------------------------------------------- Instalar RabbitDLP (docs/33)
+// Identidad B89: degradado fucsia → naranja de la marca, superficies de la consola y Satoshi.
+$b89InstallGradient: linear-gradient(135deg, #ff3d9a 0%, #ff5841 55%, #ff9a3d 100%);
+
+.b89Install {
+  display: grid;
+  gap: $ouiSize;
+  padding: $ouiSizeL;
+  border: 1px solid $ouiBorderColor;
+  border-radius: 16px;
+  background: $ouiColorEmptyShade;
+
+  @media (max-width: $b89OvMobile) {
+    padding: $ouiSize;
+  }
+
+  h3 {
+    margin: 0 0 $ouiSizeS;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+}
+
+.b89Install__hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 300px);
+  align-items: center;
+  gap: $ouiSizeL;
+  overflow: hidden;
+  padding: $ouiSizeL $ouiSizeXL;
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 140% at 100% 0%, rgba(#ff5899, 0.28) 0%, rgba(#ff5899, 0) 55%),
+    radial-gradient(90% 120% at 0% 100%, rgba(#ff9a3d, 0.18) 0%, rgba(#ff9a3d, 0) 60%),
+    #17171d;
+  color: #f7f5fb;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: $b89InstallGradient;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  h2 {
+    margin: $ouiSizeS 0 $ouiSizeXS;
+    font-size: 26px;
+    line-height: 1.15;
+    font-weight: 700;
+    color: #ffffff;
+  }
+
+  p {
+    max-width: 56ch;
+    margin: 0;
+    color: #c9c6d2;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  @media (max-width: $b89OvMobile) {
+    grid-template-columns: 1fr;
+    padding: $ouiSize;
+
+    .b89Install__art {
+      display: none;
+    }
+  }
+}
+
+.b89Install__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 999px;
+  background: rgba(#ffffff, 0.08);
+  color: #f7f5fb;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+
+  img {
+    border-radius: 50%;
+  }
+}
+
+.b89Install__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: $ouiSize 0 0;
+  padding: 0;
+  list-style: none;
+  color: #f7f5fb;
+  font-size: 13px;
+  font-weight: 500;
+
+  li::before {
+    content: '✓';
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: $b89InstallGradient;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+  }
+}
+
+.b89Install__art {
+  justify-self: end;
+  width: 100%;
+  max-width: 300px;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(#000000, 0.45);
+}
+
+.b89Install__steps {
+  display: grid;
+  gap: $ouiSizeS;
+}
+
+.b89Install__step {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: $ouiSize;
+  padding: $ouiSize;
+  border: 1px solid $ouiBorderColor;
+  border-radius: 12px;
+  background: $ouiPageBackgroundColor;
+}
+
+.b89Install__stepNumber {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: $b89InstallGradient;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 14px;
+  box-shadow: 0 6px 16px rgba(#ff5899, 0.35);
+}
+
+.b89Install__osGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: $ouiSizeS;
+
+  @media (max-width: $b89OvMobile) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.b89Install__os {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: $ouiSizeS;
+  align-items: center;
+  padding: $ouiSizeM $ouiSize;
+  border: 1px solid $ouiBorderColor;
+  border-radius: 12px;
+  background: $ouiColorEmptyShade;
+  color: $ouiTextColor;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    transform 120ms ease;
+
+  svg {
+    grid-row: 1 / span 2;
+    color: $ouiTextSubduedColor;
+  }
+
+  &:hover:not(:disabled) {
+    border-color: rgba(#ff5899, 0.6);
+    transform: translateY(-1px);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #119cff;
+    outline-offset: 2px;
+  }
+
+  &[data-selected='true'] {
+    border-color: #ff5899;
+    box-shadow:
+      0 0 0 1px #ff5899,
+      0 10px 24px rgba(#ff5899, 0.18);
+
+    svg {
+      color: #ff5899;
+    }
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
+.b89Install__osName {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.b89Install__osMeta {
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+}
+
+.b89Install__pill {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(#ff5899, 0.14);
+  color: #ff5899;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.b89Install__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $ouiSize $ouiSizeXL;
+
+  fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  legend {
+    margin-bottom: 6px;
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+    font-weight: 600;
+  }
+}
+
+.b89Install__segmented {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid $ouiBorderColor;
+  border-radius: 10px;
+  background: $ouiColorEmptyShade;
+
+  button {
+    min-width: 56px;
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: $ouiTextColor;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(#ff5899, 0.08);
+    }
+
+    &:focus-visible {
+      outline: 2px solid #119cff;
+      outline-offset: 1px;
+    }
+
+    &[aria-pressed='true'] {
+      background: $b89InstallGradient;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(#ff5899, 0.3);
+    }
+  }
+}
+
+.b89Install__step--action .euiButton.b89Install__download {
+  min-height: 44px;
+  padding: 0 $ouiSizeL;
+  border: 0;
+  background: $b89InstallGradient;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 10px 24px rgba(#ff5899, 0.3);
+
+  &:disabled {
+    background: $ouiColorLightShade;
+    box-shadow: none;
+  }
+}
+
+.b89Install__hint {
+  max-width: 70ch;
+  margin: $ouiSizeS 0 0;
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.b89Install__issued {
+  padding: $ouiSize;
+  border: 1px solid rgba(#5fb98a, 0.55);
+  border-radius: 12px;
+  background: rgba(#5fb98a, 0.08);
+}
+
+.b89Install__issuedHead {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  gap: $ouiSizeS;
+  align-items: center;
+
+  strong {
+    display: block;
+    font-size: 14px;
+  }
+
+  span {
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+}
+
+.b89Install__check {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #1f7a4d;
+  color: #ffffff !important;
+  font-size: 16px !important;
+  font-weight: 700;
+}
+
+.b89Install__issuedMeta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: $ouiSizeXS $ouiSizeL;
+  margin: $ouiSizeS 0 0 40px;
+
+  div {
+    display: contents;
+  }
+
+  dt {
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+}
+
+.b89Install__keys {
+  padding-top: $ouiSizeS;
+  border-top: 1px solid $ouiBorderColor;
+}
+
+.b89Install__keysHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+
+  span {
+    color: $ouiTextSubduedColor;
+    font-size: 12px;
+  }
+}
+
+.b89Install__empty {
+  margin: 0;
+  color: $ouiTextSubduedColor;
+  font-size: 13px;
+}
+
+.b89Install__keyList {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: grid;
+    grid-template-columns: 90px minmax(140px, 1fr) 120px 170px 80px;
+    align-items: center;
+    gap: $ouiSizeS;
+    min-height: 40px;
+    padding: 4px $ouiSizeS;
+    border-radius: 8px;
+    background: $ouiPageBackgroundColor;
+    font-size: 13px;
+
+    &:not([data-state='active']) {
+      opacity: 0.7;
+    }
+
+    @media (max-width: $b89OvMobile) {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+}
+
+.b89Install__keyOs {
+  font-weight: 700;
+}
+
+.b89Install__usage {
+  display: grid;
+  grid-template-columns: minmax(60px, 1fr) auto;
+  gap: $ouiSizeS;
+  align-items: center;
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+}
+
+.b89Install__usageBar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: $ouiColorLightShade;
+
+  span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: $b89InstallGradient;
+  }
+}
+
+.b89Install__state {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.b89Install__state--active {
+  background: rgba(#5fb98a, 0.16);
+  color: #1f7a4d;
+}
+
+.b89Install__state--exhausted,
+.b89Install__state--expired {
+  background: $ouiColorLightShade;
+  color: $ouiTextSubduedColor;
+}
+
+.b89Install__state--revoked {
+  background: rgba(#ff5f57, 0.14);
+  color: #c4302b;
+}
+
+.b89Install__keyDate {
+  color: $ouiTextSubduedColor;
+  font-size: 12px;
+}
+
+.b89Install__manual {
+  color: $ouiTextSubduedColor;
+  font-size: 13px;
+
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  p {
+    margin: $ouiSizeS 0;
+  }
+}
+
+.b89Install__manualGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $ouiSize $ouiSizeXL;
+
+  > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  strong {
+    margin-right: 6px;
+    color: $ouiTextColor;
+  }
+}

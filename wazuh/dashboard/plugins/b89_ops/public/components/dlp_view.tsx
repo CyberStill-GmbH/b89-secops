@@ -40,13 +40,10 @@ import type {
   DlpPolicy,
   DlpPolicyDocument,
   DlpPolicyMap,
-  DlpProvisioningTarget,
   DlpUsbControlPolicy,
 } from '../api/dlp';
 import {
   cancelDlpEnrollmentToken,
-  downloadDlpProvisionedInstaller,
-  startBrowserDownload,
   createDlpEnrollmentToken,
   createDlpGroup,
   editDlpGroup,
@@ -77,9 +74,6 @@ import {
   connectionNoticeLabel,
   deviceSummary,
   endpointDisplayName,
-  INSTALLER_CHOICES,
-  PROVISIONING_TTL_OPTIONS,
-  suggestedInstaller,
   newestAgentVersion,
   checkEnrollment,
   describeDiff,
@@ -116,6 +110,7 @@ import { getDlpFindings } from '../api/dlp';
 import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
 import { activeBypass, BypassModal, BypassStatus } from './dlp_bypass';
 import { DlpAlertsSection } from './dlp_alerts';
+import { InstallerDownloads } from './dlp_install';
 
 const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Grupos', 'Política', 'Instalación'] as const;
 type DlpSection = (typeof DLP_SECTIONS)[number];
@@ -205,204 +200,6 @@ export function revokeConsequences(hostname: string): string[] {
     'Para volver a protegerlo hay que reinstalar RabbitDLP con una clave de conexión nueva.',
     'RabbitDLP sigue instalado en el equipo; para quitarlo, desinstálalo allí. Sus hallazgos y alertas anteriores se conservan en el SIEM.',
   ];
-}
-
-const INSTALLER_GROUPS = [
-  {
-    platform: 'windows',
-    label: 'Windows',
-    kind: 'Asistente .exe',
-    options: [
-      { arch: 'x64', label: '64 bits · Intel o AMD' },
-      { arch: 'arm64', label: 'ARM64' },
-    ],
-  },
-  {
-    platform: 'macos',
-    label: 'macOS',
-    kind: 'Instalador .pkg',
-    options: [
-      { arch: 'arm64', label: 'Apple Silicon' },
-      { arch: 'x64', label: 'Intel' },
-    ],
-  },
-  {
-    platform: 'linux',
-    label: 'Linux',
-    kind: 'Asistente .run',
-    options: [
-      { arch: 'x64', label: '64 bits · Intel o AMD' },
-      { arch: 'arm64', label: 'ARM64' },
-    ],
-  },
-] as const;
-
-/**
- * Descarga única de RabbitDLP (docs/33), solo para administradores. Cada descarga emite una
- * autorización de un solo uso con vencimiento corto y política base, que viaja en el nombre del
- * archivo: el equipo se conecta sin clave. Se puede cancelar mientras no se use. Las descargas por
- * arquitectura con clave de la consola quedan como alternativa (despliegues manuales).
- */
-function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api'] }) {
-  const suggested = useMemo(
-    () => suggestedInstaller(typeof navigator === 'undefined' ? {} : (navigator as Navigator & { userAgentData?: { platform?: string } })),
-    [],
-  );
-  const [target, setTarget] = useState<DlpProvisioningTarget>(suggested);
-  const [ttlHours, setTtlHours] = useState(8);
-  const [downloading, setDownloading] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [downloaded, setDownloaded] = useState<{
-    filename: string;
-    sha256: string | null;
-    provisioningId: string | null;
-    expiresAt: string | null;
-    cancelled: boolean;
-  } | null>(null);
-  // Solo se espera a que la API emita la autorización (milisegundos); el archivo lo recibe el
-  // gestor de descargas del navegador en streaming, que empieza a mostrar el progreso al instante.
-  const downloadProvisioned = async () => {
-    setDownloading(target);
-    setError(null);
-    try {
-      const result = await downloadDlpProvisionedInstaller(api, target, ttlHours);
-      startBrowserDownload(api, result.downloadPath, result.filename);
-      setDownloaded({
-        filename: result.filename,
-        sha256: result.sha256,
-        provisioningId: result.provisioningId,
-        expiresAt: result.expiresAt,
-        cancelled: false,
-      });
-    } catch (reason) {
-      setError(reason);
-    } finally {
-      setDownloading(null);
-    }
-  };
-  const downloadManual = (platform: string, arch: string) => {
-    const manual = `${platform}-${arch}`;
-    setError(null);
-    startBrowserDownload(api, `/dlp/installers/${manual}`);
-    setDownloaded({ filename: `RabbitDLP-Setup-${manual}`, sha256: null, provisioningId: null, expiresAt: null, cancelled: false });
-  };
-  const cancel = async () => {
-    if (!downloaded?.provisioningId) return;
-    setError(null);
-    try {
-      await cancelDlpEnrollmentToken(api, downloaded.provisioningId);
-      setDownloaded({ ...downloaded, cancelled: true });
-    } catch (reason) {
-      setError(reason);
-    }
-  };
-  const choice = INSTALLER_CHOICES.find((item) => item.target === target) ?? INSTALLER_CHOICES[0]!;
-
-  return (
-    <section className="b89Panel b89Dlp__downloads" aria-labelledby="b89-dlp-downloads">
-      <div className="b89Panel__header">
-        <div>
-          <h2 id="b89-dlp-downloads">Instalar RabbitDLP</h2>
-          <p>
-            Descarga el instalador y ábrelo en el equipo que vas a proteger. Ya viene autorizado:
-            no hace falta clave. El equipo entra con la política base y en modo detección; después
-            puedes moverlo a un grupo.
-          </p>
-        </div>
-      </div>
-      {error && <ErrorCallout error={error} />}
-      <div className="b89Dlp__oneClick">
-        <label className="b89Dlp__oneClickField">
-          <span>Sistema del equipo</span>
-          <select value={target} onChange={(event) => setTarget(event.target.value as DlpProvisioningTarget)}>
-            {INSTALLER_CHOICES.map((item) => (
-              <option key={item.target} value={item.target}>
-                {item.label}
-                {item.target === suggested ? ' (este navegador)' : ''}
-              </option>
-            ))}
-          </select>
-          <small className="b89Muted">{choice.detail}</small>
-        </label>
-        <label className="b89Dlp__oneClickField">
-          <span>La autorización vence en</span>
-          <select value={ttlHours} onChange={(event) => setTtlHours(Number(event.target.value))}>
-            {PROVISIONING_TTL_OPTIONS.map((option) => (
-              <option key={option.hours} value={option.hours}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-          <small className="b89Muted">Sirve para un solo equipo.</small>
-        </label>
-        <EuiButton
-          fill
-          iconType="download"
-          isLoading={downloading === target}
-          isDisabled={Boolean(downloading)}
-          onClick={() => void downloadProvisioned()}
-        >
-          Descargar RabbitDLP
-        </EuiButton>
-      </div>
-      {downloaded && (
-        <div className="b89Dlp__downloaded" role="status">
-          <p>
-            Descarga iniciada: <span data-b89-no-translate="">{downloaded.filename}</span>
-            {downloaded.sha256 && (
-              <>
-                {' '}· SHA-256: <Mono>{downloaded.sha256}</Mono>
-              </>
-            )}
-          </p>
-          {downloaded.provisioningId && downloaded.expiresAt && !downloaded.cancelled && (
-            <p>
-              Quien tenga este archivo puede conectar un equipo hasta que se use o hasta el{' '}
-              <Timestamp iso={downloaded.expiresAt} focusable={false} />. No lo publiques; si ya no lo
-              necesitas,{' '}
-              <EuiButtonEmpty size="xs" onClick={() => void cancel()}>
-                cancela la autorización
-              </EuiButtonEmpty>
-              .
-            </p>
-          )}
-          {downloaded.cancelled && <p>Autorización cancelada: ese instalador ya no puede conectar equipos.</p>}
-        </div>
-      )}
-      <details className="b89Dlp__downloadNote">
-        <summary>Otras descargas (con clave de la consola)</summary>
-        <p>
-          Para despliegues manuales: instaladores por arquitectura que piden la URL de B89 y una
-          clave de «Conectar un equipo». Si RabbitDLP ya está instalado, cualquier instalador lo
-          actualiza y conserva su conexión.
-        </p>
-        <div className="b89Dlp__downloadOptions">
-          {INSTALLER_GROUPS.map((group) => (
-            <div className="b89Dlp__downloadCard" key={group.platform}>
-              <span>{group.label}</span>
-              <div className="b89Dlp__downloadChoices">
-                {(group.options as ReadonlyArray<{ arch: string; label: string }>).map((option) => {
-                  const manual = `${group.platform}-${option.arch}`;
-                  return (
-                    <EuiButton
-                      key={manual}
-                      size="s"
-                      iconType="download"
-                      isLoading={downloading === manual}
-                      isDisabled={Boolean(downloading)}
-                      onClick={() => downloadManual(group.platform, option.arch)}
-                    >
-                      {option.label}
-                    </EuiButton>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      </details>
-    </section>
-  );
 }
 
 /** La respuesta primero: cuántos equipos están protegidos y si hay algo que atender. */
@@ -2416,7 +2213,7 @@ function DlpWorkspace({
         </div>
         <div hidden={section !== 'Instalación'}>
           {canConfigure && (
-            <InstallerDownloads api={api} />
+            <InstallerDownloads api={api} basePath={basePath} />
           )}
         </div>
 

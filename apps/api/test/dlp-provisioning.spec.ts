@@ -192,29 +192,96 @@ describe('nombre del instalador aprovisionado', () => {
 });
 
 describe('descarga de un clic', () => {
-  it('emite una autorización de un solo uso, auditada, sin grupo y con el instalador verificado', async () => {
+  it('emite una clave de instalación con cupo, auditada y con el instalador verificado', async () => {
     await writeRelease();
     const { filename, parsed, headers, store, auditActions } = await provision('windows', {
-      ttlHours: 4,
+      ttlHours: 72,
+      maxEnrollments: 25,
     });
     expect(parsed?.url).toBe('https://b89.example.test');
     expect(parsed?.kind).toBe('exe');
     expect(headers['X-Content-SHA256']).toBe(sha(bootstrapper));
     const id = headers['X-RabbitDLP-Provisioning-Id']!;
-    const row = store.rows.get(id)!;
-    expect(row.enrollmentSource).toBe('download');
-    expect(row.groupId).toBeNull();
+    const key = store.keys.get(id)!;
+    expect(key).toMatchObject({
+      target: 'windows',
+      maxEnrollments: 25,
+      enrollments: 0,
+      revokedAt: null,
+    });
     // Solo se guarda el hash; el valor solo existe en el nombre del archivo.
-    expect(row.tokenHash).toBe(sha(parsed!.token));
-    expect(JSON.stringify([...store.rows.values()])).not.toContain(parsed!.token);
-    expect(row.enrollmentExpiresAt.toISOString()).toBe(
-      headers['X-RabbitDLP-Provisioning-Expires-At'],
-    );
-    expect(row.enrollmentExpiresAt.getTime() - new Date('2026-11-22T15:00:00.000Z').getTime()).toBe(
-      4 * 3_600_000,
+    expect(key.tokenHash).toBe(sha(parsed!.token));
+    expect(store.rows.size).toBe(0);
+    expect(key.expiresAt.toISOString()).toBe(headers['X-RabbitDLP-Provisioning-Expires-At']);
+    expect(key.expiresAt.getTime() - new Date('2026-11-22T15:00:00.000Z').getTime()).toBe(
+      72 * 3_600_000,
     );
     expect(auditActions).toContain('dlp.installer.provisioned_download');
     expect(filename).not.toContain('/');
+  });
+
+  it('un mismo instalador inscribe varios equipos hasta su cupo, cada uno con su credencial', async () => {
+    await writeRelease();
+    const context = await provision('windows', { maxEnrollments: 3 });
+    const token = context.parsed!.token;
+    const id = context.headers['X-RabbitDLP-Provisioning-Id']!;
+    expect(await context.controller.checkProvisioning(agent(token))).toMatchObject({
+      remaining: 3,
+    });
+    const credentials = new Set<string>();
+    for (const host of ['PC-1', 'PC-2', 'PC-3']) {
+      const enrolled = await context.controller.enrollAgent(agent(token), {
+        hostname: host,
+        agentId: host,
+        device: DEVICE,
+      });
+      credentials.add(enrolled.endpointCredential);
+      expect(context.store.rows.get(enrolled.endpointId)).toMatchObject({
+        hostname: host,
+        groupId: null,
+        enrollmentSource: 'download',
+      });
+    }
+    expect(credentials.size).toBe(3);
+    expect(
+      await failure(() =>
+        context.controller.enrollAgent(agent(token), { hostname: 'PC-4', agentId: 'a4' }),
+      ),
+    ).toBe(404);
+    expect(await failure(() => context.controller.checkProvisioning(agent(token)))).toBe(404);
+    const listed = await context.controller.provisioningKeys(console());
+    expect(listed.items.find((item) => item.id === id)).toMatchObject({
+      enrollments: 3,
+      maxEnrollments: 3,
+      state: 'exhausted',
+    });
+    expect(JSON.stringify(listed)).not.toContain(token);
+  });
+
+  it('revocar la clave detiene nuevas inscripciones y conserva los equipos ya inscritos', async () => {
+    await writeRelease();
+    const context = await provision('windows', { maxEnrollments: 10 });
+    const token = context.parsed!.token;
+    const first = await context.controller.enrollAgent(agent(token), {
+      hostname: 'PC-1',
+      agentId: 'a1',
+    });
+    const id = context.headers['X-RabbitDLP-Provisioning-Id']!;
+    expect(await context.controller.revokeProvisioningKey(console(), id)).toMatchObject({
+      revoked: true,
+    });
+    expect(
+      await failure(() =>
+        context.controller.enrollAgent(agent(token), { hostname: 'PC-2', agentId: 'a2' }),
+      ),
+    ).toBe(404);
+    expect(await failure(() => context.controller.revokeProvisioningKey(console(), id))).toBe(404);
+    expect(await context.controller.heartbeatAgent(agent(first.endpointCredential))).toMatchObject({
+      endpointId: first.endpointId,
+    });
+    expect(context.auditActions).toContain('dlp.installer.provisioning_key_revoked');
+    const listed = await context.controller.provisioningKeys(console());
+    expect(listed.items.find((item) => item.id === id)?.state).toBe('revoked');
   });
 
   it('cada descarga es una autorización distinta; hay instalador único por sistema y por arquitectura', async () => {
@@ -258,7 +325,7 @@ describe('descarga de un clic', () => {
     expect(
       await failure(() =>
         admin.controller.downloadProvisionedInstaller(console(), 'windows', reply().reply, {
-          ttlHours: 25,
+          ttlHours: 169,
         }),
       ),
     ).toBe(422);
@@ -339,7 +406,7 @@ describe('descarga inmediata por enlace (streaming)', () => {
     expect(link.sha256).toBe(sha(bootstrapper));
     expect(link.size).toBe(bootstrapper.byteLength);
     expect(parseProvisionedInstallerFileName(link.filename)?.kind).toBe('exe');
-    expect(context.store.rows.get(link.provisioningId)?.enrollmentSource).toBe('download');
+    expect(context.store.keys.get(link.provisioningId)?.maxEnrollments).toBe(50);
     const ticket = link.downloadPath.split('/').at(-1)!;
     const response = reply();
     const file = await context.controller.downloadTicket(console(), ticket, response.reply);
@@ -401,7 +468,10 @@ describe('descarga inmediata por enlace (streaming)', () => {
 describe('autorización e inscripción', () => {
   it('la comprobación previa no consume la autorización; usada, vencida o cancelada responde 404', async () => {
     await writeRelease();
-    const { controller, parsed, headers, advance } = await provision('windows', { ttlHours: 1 });
+    const { controller, parsed, advance } = await provision('windows', {
+      ttlHours: 1,
+      maxEnrollments: 1,
+    });
     const token = parsed!.token;
     expect(await controller.checkProvisioning(agent(token))).toMatchObject({ valid: true });
     expect(await controller.checkProvisioning(agent(token))).toMatchObject({ valid: true });
@@ -412,7 +482,7 @@ describe('autorización e inscripción', () => {
       agentId: 'a1b2c3d4e5f60718',
       device: DEVICE,
     });
-    expect(enrolled.endpointId).toBe(headers['X-RabbitDLP-Provisioning-Id']);
+    expect(enrolled.endpointId).toMatch(/^[0-9a-f-]{36}$/u);
     expect(await failure(() => controller.checkProvisioning(agent(token)))).toBe(404);
     expect(
       await failure(() =>
@@ -428,7 +498,7 @@ describe('autorización e inscripción', () => {
     advance(0);
 
     const cancelled = await provision('windows');
-    await cancelled.controller.cancelEnrollmentToken(
+    await cancelled.controller.revokeProvisioningKey(
       console(),
       cancelled.headers['X-RabbitDLP-Provisioning-Id']!,
     );

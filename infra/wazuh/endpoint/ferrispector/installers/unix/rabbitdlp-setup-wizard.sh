@@ -57,6 +57,10 @@ parse_installer_name() {
 [ -z "${RABBITDLP_INSTALLER_NAME:-}" ] || parse_installer_name "$RABBITDLP_INSTALLER_NAME" || true
 
 UI="$(pick_ui)"
+# Identidad B89 en los diálogos gráficos: icono de la marca y título del producto.
+ZICON=''
+[ ! -f "$PAYLOAD_DIR/rabbitdlp-mark.png" ] || ZICON="--window-icon=$PAYLOAD_DIR/rabbitdlp-mark.png"
+TITLE='RabbitDLP · B89'
 case "$UI" in
   relaunch:*)
     term="${UI#relaunch:}"
@@ -69,7 +73,7 @@ esac
 
 info() { # título, texto
   case "$UI" in
-    zenity) zenity --info --title="$TITLE" --width=480 --text="$2" 2>/dev/null || true ;;
+    zenity) zenity $ZICON --info --title="$TITLE" --width=480 --text="$2" 2>/dev/null || true ;;
     kdialog) kdialog --title "$TITLE" --msgbox "$2" 2>/dev/null || true ;;
     whiptail|dialog) "$UI" --title "$1" --msgbox "$2" 16 72 ;;
     text) printf '\n== %s ==\n%s\n\nPulsa Intro para continuar. ' "$1" "$2"; read -r _ ;;
@@ -78,7 +82,7 @@ info() { # título, texto
 
 fail() { # texto
   case "$UI" in
-    zenity) zenity --error --title="$TITLE" --width=520 --text="$1" 2>/dev/null || true ;;
+    zenity) zenity $ZICON --error --title="$TITLE" --width=520 --text="$1" 2>/dev/null || true ;;
     kdialog) kdialog --title "$TITLE" --error "$1" 2>/dev/null || true ;;
     whiptail|dialog) "$UI" --title 'Error' --msgbox "$1" 18 76 ;;
     text) printf '\nERROR: %s\n' "$1" >&2 ;;
@@ -88,7 +92,7 @@ fail() { # texto
 
 ask_yes() { # título, texto, botón sí, botón no → 0 sí
   case "$UI" in
-    zenity) zenity --question --title="$TITLE" --width=480 --ok-label="$3" --cancel-label="$4" --text="$2" 2>/dev/null ;;
+    zenity) zenity $ZICON --question --title="$TITLE" --width=480 --ok-label="$3" --cancel-label="$4" --text="$2" 2>/dev/null ;;
     kdialog) kdialog --title "$TITLE" --yes-label "$3" --no-label "$4" --yesno "$2" 2>/dev/null ;;
     whiptail|dialog) "$UI" --title "$1" --yes-button "$3" --no-button "$4" --yesno "$2" 16 72 2>/dev/null \
       || "$UI" --title "$1" --yes-label "$3" --no-label "$4" --yesno "$2" 16 72 ;;
@@ -100,7 +104,7 @@ ask_yes() { # título, texto, botón sí, botón no → 0 sí
 
 ask_text() { # título, texto, valor inicial → stdout; código ≠ 0 si cancela
   case "$UI" in
-    zenity) zenity --entry --title="$TITLE" --width=520 --text="$2" --entry-text="$3" 2>/dev/null ;;
+    zenity) zenity $ZICON --entry --title="$TITLE" --width=520 --text="$2" --entry-text="$3" 2>/dev/null ;;
     kdialog) kdialog --title "$TITLE" --inputbox "$2" "$3" 2>/dev/null ;;
     whiptail|dialog) "$UI" --title "$1" --inputbox "$2" 12 76 "$3" 3>&1 1>&2 2>&3 ;;
     text) printf '\n== %s ==\n%s\n[%s]: ' "$1" "$2" "$3" >&2; read -r value; printf '%s' "${value:-$3}" ;;
@@ -109,7 +113,7 @@ ask_text() { # título, texto, valor inicial → stdout; código ≠ 0 si cancel
 
 ask_secret() { # título, texto → stdout
   case "$UI" in
-    zenity) zenity --password --title="$2" 2>/dev/null ;;
+    zenity) zenity $ZICON --password --title="$2" 2>/dev/null ;;
     kdialog) kdialog --title "$TITLE" --password "$2" 2>/dev/null ;;
     whiptail|dialog) "$UI" --title "$1" --passwordbox "$2" 12 76 3>&1 1>&2 2>&3 ;;
     text)
@@ -121,7 +125,7 @@ ask_secret() { # título, texto → stdout
 
 ask_folder() { # texto → stdout
   case "$UI" in
-    zenity) zenity --file-selection --directory --title="$1" 2>/dev/null ;;
+    zenity) zenity $ZICON --file-selection --directory --title="$1" 2>/dev/null ;;
     kdialog) kdialog --title "$1" --getexistingdirectory "$HOME" 2>/dev/null ;;
     *) ask_text 'Carpetas protegidas' "$1 (ruta absoluta)" "${HOME:-/}" ;;
   esac
@@ -302,7 +306,7 @@ case "$UI" in
     ( run_root "$@" > "$OUTPUT" 2>&1; echo $? > "$OUTPUT.status" ) &
     worker=$!
     ( while kill -0 "$worker" 2>/dev/null; do echo '#Instalando RabbitDLP… '"$(tail -n 1 "$OUTPUT" 2>/dev/null | cut -c1-90)"; sleep 1; done; echo 100 ) \
-      | zenity --progress --title="$TITLE" --width=520 --pulsate --auto-close --no-cancel --text='Instalando RabbitDLP…' 2>/dev/null || true
+      | zenity $ZICON --progress --title="$TITLE" --width=520 --pulsate --auto-close --no-cancel --text='Instalando RabbitDLP…' 2>/dev/null || true
     wait "$worker" || true
     status="$(cat "$OUTPUT.status" 2>/dev/null || echo 1)"; rm -f "$OUTPUT.status" ;;
   kdialog)

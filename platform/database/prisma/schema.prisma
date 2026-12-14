@@ -1382,6 +1382,24 @@ model DlpLifecycleNotice {
   @@map("dlp_lifecycle_notices")
 }
 
+/// Clave de instalación de RabbitDLP para varios equipos (docs/33): tope y vencimiento, revocable.
+model DlpProvisioningKey {
+  tenantId       String    @map("tenant_id")
+  id             String
+  tokenHash      String    @unique(map: "dlp_provisioning_keys_token_hash_key") @map("token_hash")
+  target         String    @db.VarChar(16)
+  maxEnrollments Int       @map("max_enrollments")
+  enrollments    Int       @default(0)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdBy      String    @map("created_by")
+  createdAt      DateTime  @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, id])
+  @@index([tenantId, createdAt(sort: Desc)], map: "dlp_provisioning_keys_tenant_created_idx")
+  @@map("dlp_provisioning_keys")
+}
+
 model DlpEndpoint {
   id                  String    @id @db.Text
   tenantId            String    @map("tenant_id") @db.Text
@@ -1423,6 +1441,8 @@ model DlpEndpoint {
   chassisType         String?   @map("chassis_type") @db.VarChar(16)
   enrollmentSource    String    @default("console") @map("enrollment_source") @db.VarChar(16)
   firstContactAt      DateTime? @map("first_contact_at") @db.Timestamptz(3)
+  // Clave de instalación para varios equipos con la que se inscribió (migración 20261214190000).
+  provisioningKeyId   String?   @map("provisioning_key_id")
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   /// Grupo de política (docs/32); NULL = «Sin asignar», recibe la base.

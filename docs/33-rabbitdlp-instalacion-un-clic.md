@@ -62,7 +62,59 @@ El servidor que se escribe en el nombre es `B89_DLP_CONTROL_PLANE_URL`, o la URL
 esa variable no existe. Tiene que ser un origen HTTPS sin ruta. Si no lo es, la API responde 503
 y no emite nada.
 
-## Entrega: clic y descarga inmediata
+## Un instalador para varios equipos (1.4.1)
+
+Cada descarga emite una **clave de instalación** (`dlp_provisioning_keys`) en lugar de una
+autorización de un solo uso. Quien administra elige en la consola:
+
+- **Equipos:** 1, 10, 50, 200 o 1000 (la API admite de 1 a 1000).
+- **Vigencia:** 8 h, 1 día, 3 días o 7 días (como máximo 7 días).
+
+El mismo archivo sirve para ese cupo. En cada equipo:
+
+- `agent/enroll` consume un cupo y crea el equipo en una sola sentencia, así que dos
+  instalaciones a la vez no pueden pasarse del cupo.
+- El equipo recibe su propia credencial, revocable, y entra con la política base.
+
+La consola lista los instaladores emitidos con su uso («3/50 equipos») y su estado (activo, cupo
+completo, vencido o revocado), y permite revocarlos:
+
+- `GET /api/dlp/provisioning-keys` devuelve la lista, sin el valor de la clave.
+- `POST /api/dlp/provisioning-keys/:id/revoke` la revoca, con auditoría
+  `dlp.installer.provisioning_key_revoked`. Revocar impide nuevas inscripciones; los equipos ya
+  inscritos conservan su credencial.
+
+Además:
+
+- `agent/provisioning/check` devuelve `remaining`, el cupo que queda.
+- Las claves de un solo uso de «Conectar un equipo» siguen funcionando igual.
+- Migración: `20261214190000_dlp_provisioning_keys`.
+
+**Reparación sin duplicados:** el asistente reconoce como el mismo equipo una URL guardada con barra
+final o con otras mayúsculas.
+
+## Identidad visual (B89)
+
+**Consola.** La sección «Instalar RabbitDLP» (`dlp_install.tsx`) tiene:
+
+- Una cabecera con la ilustración y el degradado de B89.
+- Tres pasos numerados:
+  1. El sistema, con su tamaño de descarga.
+  2. El alcance: equipos y vigencia.
+  3. Descargar.
+- El resultado de la descarga y la lista de instaladores emitidos.
+
+**Windows.** El asistente usa `WizardStyle=modern dark` y el arte por DPI generado con
+`branding/make-installer-art.py` a partir de la marca de la consola:
+
+- La bienvenida es la página del clic, con la ilustración, lo que va a pasar y el alias.
+- Los textos de instalación y desinstalación son propios.
+- El diagnóstico de Windows tiene tema oscuro, cabecera ilustrada, resumen de estado y tarjetas
+  por comprobación.
+
+**macOS y Linux.** El `.pkg` lleva el fondo de marca (claro y oscuro) y los diálogos de Linux usan
+el icono B89.
+
 
 - La consola envía `POST …/provisioned` con `delivery: 'link'` y recibe `{ provisioningId,
   expiresAt, filename, sha256, size, downloadPath }`.

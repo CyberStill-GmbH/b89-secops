@@ -122,6 +122,21 @@ export interface DlpLifecycleNoticeClaim {
   readonly firstContactAt: Date | null;
 }
 
+/** Clave de instalación para varios equipos (docs/33). Solo se guarda su SHA-256. */
+export interface DlpProvisioningKeyRecord {
+  readonly id: string;
+  readonly target: string;
+  readonly maxEnrollments: number;
+  readonly enrollments: number;
+  readonly expiresAt: Date;
+  readonly revokedAt: Date | null;
+  readonly createdBy: string;
+  readonly createdAt: Date;
+}
+
+/** Tope de claves de instalación vigentes por tenant. */
+export const DLP_PROVISIONING_KEYS_MAXIMUM = 100;
+
 export type DlpLifecycleNoticeResult =
   | { readonly state: 'sent'; readonly at: Date }
   | { readonly state: 'retry'; readonly nextAttemptAt: Date; readonly error: string }
@@ -314,12 +329,46 @@ export interface DlpPolicyStore {
     /** Por defecto `console`. Una autorización `download` nunca lleva grupo: recibe la base. */
     source?: DlpEnrollmentSource;
   }): Promise<boolean>;
-  /** Autorización pendiente (sin usar ni vencer) por su hash, sin consumirla. */
+  /**
+   * Autorización vigente por su hash, sin consumirla: una clave de un solo uso de la consola o una
+   * clave de instalación con cupo. `remaining` es el cupo que le queda (1 en una de un solo uso).
+   */
   pendingEnrollment(input: {
     tenantId: string;
     tokenHash: string;
     at: Date;
-  }): Promise<{ readonly id: string; readonly expiresAt: Date } | undefined>;
+  }): Promise<
+    { readonly id: string; readonly expiresAt: Date; readonly remaining: number } | undefined
+  >;
+  /** Crea una clave de instalación; `false` si ya hay `DLP_PROVISIONING_KEYS_MAXIMUM` vigentes. */
+  issueProvisioningKey(input: {
+    tenantId: string;
+    id: string;
+    tokenHash: string;
+    target: string;
+    maxEnrollments: number;
+    expiresAt: Date;
+    createdBy: string;
+    now: Date;
+  }): Promise<boolean>;
+  /** Claves recientes (vigentes y las vencidas o revocadas de los últimos 7 días). */
+  provisioningKeys(tenantId: string, now: Date): Promise<readonly DlpProvisioningKeyRecord[]>;
+  revokeProvisioningKey(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
+  /**
+   * Inscribe un equipo nuevo con una clave de instalación: consume un cupo y crea el equipo (política
+   * base, sin grupo) en una sola sentencia. `undefined` si la clave no existe, venció, se revocó o
+   * agotó su cupo.
+   */
+  enrollWithProvisioningKey(input: {
+    tenantId: string;
+    tokenHash: string;
+    endpointId: string;
+    credentialHash: string;
+    hostname: string;
+    agentId: string;
+    device?: DlpDeviceFacts;
+    at: Date;
+  }): Promise<DlpEndpointRecord | undefined>;
   enrollEndpoint(input: {
     tenantId: string;
     tokenHash: string;

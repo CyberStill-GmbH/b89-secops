@@ -46,6 +46,13 @@
     #error Architecture must be x64 or arm64.
   #endif
 #endif
+; Solo para capturas del diseño (nunca en una release): admite el Wine de 32 bits de la imagen.
+#ifdef UiPreview
+  #undef AllowedArchitectures
+  #undef InstallArchitecture
+  #define AllowedArchitectures "x86compatible or x64compatible or arm64"
+  #define InstallArchitecture "x64compatible or arm64"
+#endif
 #ifndef OutputDirectory
   #define OutputDirectory "..\..\..\..\dist\rabbitdlp"
 #endif
@@ -65,10 +72,16 @@ DisableDirPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed={#AllowedArchitectures}
 ArchitecturesInstallIn64BitMode={#InstallArchitecture}
-WizardStyle=modern
-WizardImageFile=branding\rabbitdlp-wizard.bmp
-WizardSmallImageFile=branding\rabbitdlp-wizard-small.bmp
+; Identidad B89 (docs/33): tema oscuro nativo, ilustración y marca en cada escala de DPI
+; (branding/make-installer-art.py) y la bienvenida como página del clic.
+WizardStyle=modern dark
+WizardImageFile=branding\rabbitdlp-wizard-100.png,branding\rabbitdlp-wizard-125.png,branding\rabbitdlp-wizard-150.png,branding\rabbitdlp-wizard-175.png,branding\rabbitdlp-wizard-200.png
+WizardSmallImageFile=branding\rabbitdlp-wizard-small-100.png,branding\rabbitdlp-wizard-small-125.png,branding\rabbitdlp-wizard-small-150.png,branding\rabbitdlp-wizard-small-175.png,branding\rabbitdlp-wizard-small-200.png
+WizardImageStretch=no
+DisableWelcomePage=no
+DisableReadyMemo=no
 SetupIconFile=branding\rabbitdlp.ico
+AppVerName=RabbitDLP {#AppVersion}
 UninstallDisplayName=RabbitDLP
 UninstallDisplayIcon={app}\rabbitdlp.ico
 UninstallLogging=yes
@@ -95,6 +108,22 @@ RestartApplications=no
 [Languages]
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
+[Messages]
+SetupWindowTitle=RabbitDLP · B89
+UninstallAppFullTitle=Desinstalar RabbitDLP
+WelcomeLabel1=Protege este equipo con RabbitDLP
+FinishedHeadingLabel=RabbitDLP está protegiendo este equipo
+FinishedLabelNoIcons=RabbitDLP quedó instalado y conectado a B89.
+ClickFinish=Pulsa Finalizar para cerrar.
+WizardInstalling=Instalando RabbitDLP
+InstallingLabel=RabbitDLP se está instalando y conectando con B89. No apagues el equipo.
+WizardReady=Todo listo
+ReadyLabel1=RabbitDLP se instalará con estos datos.
+ReadyLabel2a=Pulsa Instalar para continuar.
+ConfirmUninstall=¿Quitar RabbitDLP de este equipo?%n%nSe conservan el agente Wazuh y los archivos en cuarentena. Para desconectarlo también de B89, revoca el equipo en «DLP de endpoints».
+UninstallStatusLabel=Quitando RabbitDLP de este equipo…
+UninstalledAll=RabbitDLP se quitó de este equipo. Revoca el equipo en «DLP de endpoints» de la consola B89 para cerrar su conexión.
+
 [Files]
 #ifdef Universal
 Source: "{#PayloadX64Path}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
@@ -108,6 +137,7 @@ Source: "branding\rabbitdlp.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "remove-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "diagnose-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "branding\rabbitdlp-diagnostic-header.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README-Windows.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -156,8 +186,8 @@ function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
 var
-  ConnectPage: TWizardPage;
   ConnectNote: TNewStaticText;
+  ConnectChips: TNewStaticText;
   AliasLabel: TNewStaticText;
   AliasEdit: TNewEdit;
   WazuhPage: TInputQueryWizardPage;
@@ -336,6 +366,15 @@ begin
   Result := True;
 end;
 
+{ La misma consola aunque una URL lleve barra final o mayúsculas (config.json guarda la que se
+  escribió a mano en instalaciones anteriores). }
+function NormalizedUrl(const Value: String): String;
+begin
+  Result := Lowercase(Trim(Value));
+  while (Length(Result) > 8) and (Result[Length(Result)] = '/') do
+    Result := Copy(Result, 1, Length(Result) - 1);
+end;
+
 function PayloadArchitecture: String;
 begin
   if IsArm64 then Result := 'arm64' else Result := 'x64';
@@ -406,44 +445,64 @@ begin
   { Reparación o actualización del mismo equipo: se conserva su conexión y su alcance; la
     autorización nueva no se consume (no se crea un equipo duplicado en la consola). }
   KeepScope := ExistingDlpEnrollment and
-    ((not Provisioned) or (Lowercase(ProvisionedUrl) = Lowercase(ExistingDlpUrl)));
+    ((not Provisioned) or (NormalizedUrl(ProvisionedUrl) = NormalizedUrl(ExistingDlpUrl)));
 
-  ConnectPage := CreateCustomPage(wpWelcome,
-    'Conectar este equipo con B89', 'RabbitDLP protege los datos de este equipo y avisa al SOC de B89.');
-  ConnectNote := TNewStaticText.Create(WizardForm);
-  ConnectNote.Parent := ConnectPage.Surface;
-  ConnectNote.Left := 0;
-  ConnectNote.Top := 0;
-  ConnectNote.Width := ConnectPage.SurfaceWidth;
-  ConnectNote.Height := ScaleY(110);
-  ConnectNote.AutoSize := False;
-  ConnectNote.WordWrap := True;
+  { Bienvenida = página del clic: ilustración B89 a la izquierda, qué va a pasar y el alias. }
+  WizardForm.WelcomeLabel2.AutoSize := False;
+  WizardForm.WelcomeLabel2.Height := ScaleY(96);
+  ConnectNote := WizardForm.WelcomeLabel2;
   if KeepScope then
-    ConnectNote.Caption := 'Este equipo ya está conectado a ' + ExistingDlpUrl + '. RabbitDLP se actualizará o reparará y conservará su conexión, su alcance y su cuarentena.'
+    ConnectNote.Caption := 'Este equipo ya está conectado a ' + ExistingDlpUrl + '.' + #13#10#13#10 +
+      'RabbitDLP se actualizará y conservará su conexión, su alcance y su cuarentena.'
   else if Provisioned then
-    ConnectNote.Caption := 'Este instalador ya viene autorizado para conectar el equipo con ' + ProvisionedUrl + '. ' +
-      'RabbitDLP empieza en modo detección con la política base: revisa los discos locales fijos (sin Windows, programas, perfiles técnicos ni cachés), ' +
-      'no envía el contenido de los archivos y no mueve nada salvo que un administrador lo apruebe. La autorización sirve una sola vez.'
+    ConnectNote.Caption := 'Este instalador ya viene autorizado por tu organización para conectar el equipo con B89 (' +
+      ProvisionedUrl + ').' + #13#10#13#10 +
+      'Revisa los discos locales del equipo en modo detección. No envía el contenido de tus archivos.'
   else
-    ConnectNote.Caption := 'Necesitarás la URL de la consola B89 y una clave de inscripción de un solo uso de «DLP de endpoints → Conectar un equipo». ' +
+    ConnectNote.Caption := 'Necesitarás la URL de la consola B89 y una clave de «DLP de endpoints → Conectar un equipo».' + #13#10#13#10 +
       'Si descargas el instalador con «Descargar RabbitDLP» en la consola, no hace falta clave.';
+  ConnectChips := TNewStaticText.Create(WizardForm);
+  ConnectChips.Parent := WizardForm.WelcomePage;
+  ConnectChips.Left := WizardForm.WelcomeLabel2.Left;
+  ConnectChips.Top := WizardForm.WelcomeLabel2.Top + WizardForm.WelcomeLabel2.Height + ScaleY(4);
+  ConnectChips.Width := WizardForm.WelcomeLabel2.Width;
+  ConnectChips.AutoSize := False;
+  ConnectChips.WordWrap := True;
+  ConnectChips.Height := ScaleY(30);
+  ConnectChips.Caption := '✓  Política base y solo detección' + #13#10 + '✓  Credencial propia, revocable desde la consola';
+  ConnectChips.Font.Style := [fsBold];
+  ConnectChips.Font.Color := $009958FF;
   AliasLabel := TNewStaticText.Create(WizardForm);
-  AliasLabel.Parent := ConnectPage.Surface;
-  AliasLabel.Left := 0;
-  AliasLabel.Top := ConnectNote.Top + ConnectNote.Height + ScaleY(8);
-  AliasLabel.Width := ConnectPage.SurfaceWidth;
-  AliasLabel.Caption := 'Alias en la consola (opcional). El nombre real del equipo, ' + GetComputerNameString + ', se conserva:';
+  AliasLabel.Parent := WizardForm.WelcomePage;
+  AliasLabel.Left := WizardForm.WelcomeLabel2.Left;
+  AliasLabel.Top := ConnectChips.Top + ConnectChips.Height + ScaleY(8);
+  AliasLabel.Width := WizardForm.WelcomeLabel2.Width;
+  AliasLabel.Caption := 'Nombre para mostrar en la consola (opcional)';
+  AliasLabel.Font.Style := [fsBold];
   AliasEdit := TNewEdit.Create(WizardForm);
-  AliasEdit.Parent := ConnectPage.Surface;
-  AliasEdit.Left := 0;
+  AliasEdit.Parent := WizardForm.WelcomePage;
+  AliasEdit.Left := WizardForm.WelcomeLabel2.Left;
   AliasEdit.Top := AliasLabel.Top + AliasLabel.Height + ScaleY(6);
-  AliasEdit.Width := ConnectPage.SurfaceWidth;
+  AliasEdit.Width := WizardForm.WelcomeLabel2.Width;
   AliasEdit.MaxLength := 64;
   AliasEdit.Text := ExpandConstant('{param:ALIAS|}');
+  ConnectChips.Visible := not KeepScope;
   AliasLabel.Visible := not KeepScope;
   AliasEdit.Visible := not KeepScope;
+  if not KeepScope then begin
+    with TNewStaticText.Create(WizardForm) do begin
+      Parent := WizardForm.WelcomePage;
+      Left := WizardForm.WelcomeLabel2.Left;
+      Top := AliasEdit.Top + AliasEdit.Height + ScaleY(4);
+      Width := WizardForm.WelcomeLabel2.Width;
+      AutoSize := False;
+      WordWrap := True;
+      Height := ScaleY(30);
+      Caption := 'Nombre real del equipo: ' + GetComputerNameString;
+    end;
+  end;
 
-  WazuhPage := CreateInputQueryPage(ConnectPage.ID,
+  WazuhPage := CreateInputQueryPage(wpWelcome,
     'Conexión con Wazuh', 'RabbitDLP envía sus alertas a un agente Wazuh instalado en este equipo.',
     'Indica el administrador que ya está configurado en Wazuh.');
   WazuhPage.Add('Administrador Wazuh (nombre de host o IP)', False);
@@ -570,7 +629,7 @@ begin
     instala. Con un agente Wazuh inscrito y su administrador detectado es la primera página. }
   LastPage := WazuhCredentialsPage.ID;
   if WazuhAlreadyEnrolled then begin
-    if IsValidManager(Trim(WazuhPage.Values[0])) then LastPage := ConnectPage.ID else LastPage := WazuhPage.ID;
+    if IsValidManager(Trim(WazuhPage.Values[0])) then LastPage := wpWelcome else LastPage := WazuhPage.ID;
   end;
   if (Provisioned or KeepScope) and (CurPageID = LastPage) then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
@@ -619,7 +678,7 @@ begin
       Exit;
     end;
   end;
-  if CurPageID = ConnectPage.ID then begin
+  if CurPageID = wpWelcome then begin
     if (Pos('<', AliasEdit.Text) > 0) or (Pos('>', AliasEdit.Text) > 0) then begin
       MsgBox('El alias no puede contener < ni >.', mbError, MB_OK);
       Result := False;
@@ -641,7 +700,7 @@ begin
       Exit;
     end;
     if (Trim(DlpPage.Values[1]) = '') and
-       not (ExistingDlpEnrollment and (Lowercase(Url) = Lowercase(ExistingDlpUrl))) then begin
+       not (ExistingDlpEnrollment and (NormalizedUrl(Url) = NormalizedUrl(ExistingDlpUrl))) then begin
       MsgBox('Pega la clave de inscripción de un solo uso.', mbError, MB_OK);
       Result := False;
       Exit;
@@ -913,8 +972,8 @@ begin
   end;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+procedure InitializeUninstallProgressForm();
 begin
-  if (CurUninstallStep = usDone) and not UninstallSilent then
-    MsgBox('RabbitDLP se quitó de este equipo. Para desconectarlo también de B89, revoca el equipo en DLP de endpoints.', mbInformation, MB_OK);
+  UninstallProgressForm.PageNameLabel.Caption := 'Desinstalando RabbitDLP';
+  UninstallProgressForm.PageDescriptionLabel.Caption := 'Se detiene el agente y se quitan el motor y sus tareas. Wazuh y la cuarentena se conservan.';
 end;

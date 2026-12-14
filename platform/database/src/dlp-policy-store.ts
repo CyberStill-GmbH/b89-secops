@@ -78,6 +78,17 @@ export interface DlpEndpointRow {
   readonly connectionNotice?: DlpLifecycleNoticeStateRow | null;
 }
 
+export interface DlpProvisioningKeyRow {
+  readonly id: string;
+  readonly target: string;
+  readonly maxEnrollments: number;
+  readonly enrollments: number;
+  readonly expiresAt: Date;
+  readonly revokedAt: Date | null;
+  readonly createdBy: string;
+  readonly createdAt: Date;
+}
+
 export interface DlpLifecycleNoticeStateRow {
   readonly state: 'pending' | 'sent' | 'failed';
   readonly attempts: number;
@@ -626,13 +637,106 @@ export class PrismaDlpPolicyStore {
     readonly tenantId: string;
     readonly tokenHash: string;
     readonly at: Date;
-  }): Promise<{ readonly id: string; readonly expiresAt: Date } | undefined> {
-    const rows = await this.client.$queryRaw<{ id: string; expiresAt: Date }[]>`
-      SELECT "id", "enrollment_expires_at" AS "expiresAt" FROM "dlp_endpoints"
+  }): Promise<{ readonly id: string; readonly expiresAt: Date; readonly remaining: number } | undefined> {
+    const rows = await this.client.$queryRaw<{ id: string; expiresAt: Date; remaining: number }[]>`
+      SELECT "id", "enrollment_expires_at" AS "expiresAt", 1 AS "remaining" FROM "dlp_endpoints"
        WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
          AND "enrolled_at" IS NULL AND "credential_version" = 0
-         AND "enrollment_expires_at" > ${input.at}`;
-    return rows[0];
+         AND "enrollment_expires_at" > ${input.at}
+      UNION ALL
+      SELECT "id", "expires_at", "max_enrollments" - "enrollments" FROM "dlp_provisioning_keys"
+       WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
+         AND "revoked_at" IS NULL AND "expires_at" > ${input.at}
+         AND "enrollments" < "max_enrollments"
+      LIMIT 1`;
+    const row = rows[0];
+    return row && { id: row.id, expiresAt: row.expiresAt, remaining: Number(row.remaining) };
+  }
+
+  public async issueProvisioningKey(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly tokenHash: string;
+    readonly target: string;
+    readonly maxEnrollments: number;
+    readonly expiresAt: Date;
+    readonly createdBy: string;
+    readonly now: Date;
+  }): Promise<boolean> {
+    const inserted = await this.client.$queryRaw<{ id: string }[]>`
+      INSERT INTO "dlp_provisioning_keys"
+             ("tenant_id", "id", "token_hash", "target", "max_enrollments", "expires_at", "created_by", "created_at")
+      SELECT ${input.tenantId}, ${input.id}, ${input.tokenHash}, ${input.target}, ${input.maxEnrollments},
+             ${input.expiresAt}, ${input.createdBy}, ${input.now}
+       WHERE (SELECT COUNT(*) FROM "dlp_provisioning_keys"
+               WHERE "tenant_id" = ${input.tenantId} AND "revoked_at" IS NULL
+                 AND "expires_at" > ${input.now}) < 100
+      RETURNING "id"`;
+    return inserted.length === 1;
+  }
+
+  public async provisioningKeys(tenantId: string, now: Date): Promise<readonly DlpProvisioningKeyRow[]> {
+    const since = new Date(now.getTime() - 7 * 24 * 60 * 60_000);
+    return this.client.$queryRaw<DlpProvisioningKeyRow[]>`
+      SELECT "id", "target", "max_enrollments" AS "maxEnrollments", "enrollments",
+             "expires_at" AS "expiresAt", "revoked_at" AS "revokedAt",
+             "created_by" AS "createdBy", "created_at" AS "createdAt"
+        FROM "dlp_provisioning_keys"
+       WHERE "tenant_id" = ${tenantId} AND ("expires_at" > ${since})
+       ORDER BY "created_at" DESC LIMIT 100`;
+  }
+
+  public async revokeProvisioningKey(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly at: Date;
+  }): Promise<boolean> {
+    const count = await this.client.$executeRaw`
+      UPDATE "dlp_provisioning_keys" SET "revoked_at" = ${input.at}
+       WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id} AND "revoked_at" IS NULL`;
+    return count === 1;
+  }
+
+  /** Consume un cupo y crea el equipo en la misma sentencia (sin carrera entre dos instalaciones). */
+  public async enrollWithProvisioningKey(input: {
+    readonly tenantId: string;
+    readonly tokenHash: string;
+    readonly endpointId: string;
+    readonly credentialHash: string;
+    readonly hostname: string;
+    readonly agentId: string;
+    readonly device?: DlpDeviceFactsInput;
+    readonly at: Date;
+  }): Promise<DlpEndpointRow | undefined> {
+    const device = input.device;
+    const rows = await this.client.$queryRaw<RawEndpointRow[]>`
+      WITH key AS (
+        UPDATE "dlp_provisioning_keys" SET "enrollments" = "enrollments" + 1
+         WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
+           AND "revoked_at" IS NULL AND "expires_at" > ${input.at}
+           AND "enrollments" < "max_enrollments"
+           AND (SELECT COUNT(*) FROM "dlp_endpoints" WHERE "tenant_id" = ${input.tenantId}) < 5000
+        RETURNING "id")
+      INSERT INTO "dlp_endpoints"
+             ("id", "tenant_id", "token_hash", "enrollment_expires_at", "credential_version",
+              "hostname", "agent_id", "enrolled_at", "last_seen_at", "enrollment_source",
+              "provisioning_key_id", "display_name", "os_family", "os_version", "architecture", "chassis_type")
+      SELECT ${input.endpointId}, ${input.tenantId}, ${input.credentialHash}, ${input.at}, 1,
+             ${input.hostname}, ${input.agentId}, ${input.at}, ${input.at}, 'download',
+             key."id", ${device?.displayName ?? null}, ${device?.osFamily ?? null}, ${device?.osVersion ?? null},
+             ${device?.architecture ?? null}, ${device?.chassisType ?? null}
+        FROM key
+      RETURNING "id", "tenant_id" AS "tenantId", "hostname", "agent_id" AS "agentId",
+                "enrolled_at" AS "enrolledAt", "last_seen_at" AS "lastSeenAt",
+                "revoked_at" AS "revokedAt",
+                "applied_revision" AS "appliedRevision", "credential_version" AS "credentialVersion", "policy_version" AS "policyVersion",
+                "usb_control_status" AS "usbControlStatus", "usb_control_code" AS "usbControlCode",
+                "usb_control_checked_at" AS "usbControlCheckedAt",
+                "last_scan" AS "lastScan", "last_scan_reported_at" AS "lastScanReportedAt",
+                "agent_version" AS "agentVersion", "agent_platform" AS "agentPlatform",
+                "agent_version_reported_at" AS "agentVersionReportedAt", NULL::jsonb AS "bypass",
+                "enrollment_expires_at" AS "enrollmentExpiresAt", ${DEVICE_COLUMNS}`;
+    return rows[0] && endpointRow(rows[0]);
   }
 
   /**

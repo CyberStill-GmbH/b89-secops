@@ -284,7 +284,11 @@ class WindowsWizardContractTest(unittest.TestCase):
         self.assertIn("{param:PROVISION|}", self.iss)
         self.assertIn("(PageID = wpReady) and (Provisioned or KeepScope)", self.iss)
         self.assertIn('#define AllowedArchitectures "x64compatible or arm64"', self.iss)
-        self.assertIn("WizardImageFile=branding\\rabbitdlp-wizard.bmp", self.iss)
+        self.assertIn("WizardStyle=modern dark", self.iss)
+        self.assertIn("WizardImageFile=branding\\rabbitdlp-wizard-100.png", self.iss)
+        for percent in (100, 125, 150, 175, 200):
+            self.assertTrue((ROOT / "branding" / f"rabbitdlp-wizard-{percent}.png").is_file())
+            self.assertTrue((ROOT / "branding" / f"rabbitdlp-wizard-small-{percent}.png").is_file())
         self.assertIn("AppPublisher={#PublisherName}", self.iss)
 
     def test_repair_keeps_the_existing_endpoint(self):

@@ -98,8 +98,11 @@ const ENROLLMENT_TTL_MS = 30 * 60_000;
  * Autorización de un solo uso que viaja en el nombre del instalador descargado (docs/33). Vence
  * antes que cualquier credencial: por defecto 8 h, como máximo 24 h, y se consume al inscribir.
  */
-const PROVISIONING_TTL_DEFAULT_HOURS = 8;
-const PROVISIONING_TTL_MAX_HOURS = 24;
+const PROVISIONING_TTL_DEFAULT_HOURS = 24;
+/** Un instalador sirve para varios equipos durante, como máximo, 7 días. */
+const PROVISIONING_TTL_MAX_HOURS = 7 * 24;
+const PROVISIONING_ENROLLMENTS_DEFAULT = 50;
+const PROVISIONING_ENROLLMENTS_MAX = 1_000;
 const DISPLAY_NAME_MAX = 64;
 /**
  * Ticket de descarga de un clic: el navegador abre la URL y su gestor de descargas recibe el
@@ -1410,6 +1413,16 @@ export class DlpPolicyController {
     ) {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['ttlHours']);
     }
+    const rawEnrollments = isRecord(body) ? body['maxEnrollments'] : undefined;
+    const maxEnrollments = rawEnrollments ?? PROVISIONING_ENROLLMENTS_DEFAULT;
+    if (
+      typeof maxEnrollments !== 'number' ||
+      !Number.isInteger(maxEnrollments) ||
+      maxEnrollments < 1 ||
+      maxEnrollments > PROVISIONING_ENROLLMENTS_MAX
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['maxEnrollments']);
+    }
     const origin = controlPlaneOrigin(
       process.env['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
     );
@@ -1441,13 +1454,16 @@ export class DlpPolicyController {
     const store = this.store(correlationId);
     let created: boolean;
     try {
-      created = await store.issueEnrollmentToken({
+      // Clave de instalación con cupo: el mismo archivo sirve para `maxEnrollments` equipos.
+      created = await store.issueProvisioningKey({
         id,
         tenantId: actor.tenantId,
         tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+        target,
+        maxEnrollments,
         expiresAt,
+        createdBy: actor.subjectId,
         now,
-        source: 'download',
       });
     } catch {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
@@ -1458,11 +1474,12 @@ export class DlpPolicyController {
         actor,
         correlationId,
         'dlp.installer.provisioned_download',
-        { type: 'dlp_endpoint', id },
+        { type: 'dlp_provisioning_key', id },
         {
           target,
           expiresAt: expiresAt.toISOString(),
           ttlHours,
+          maxEnrollments,
           installerSha256: sha256,
           signed: artifact.signed,
           policy: 'base',
@@ -1470,7 +1487,7 @@ export class DlpPolicyController {
       );
     } catch {
       await store
-        .cancelEnrollment({ tenantId: actor.tenantId, id, at: this.runtime.now() })
+        .revokeProvisioningKey({ tenantId: actor.tenantId, id, at: this.runtime.now() })
         .catch(() => false);
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
@@ -1491,6 +1508,7 @@ export class DlpPolicyController {
         correlationId,
         provisioningId: id,
         expiresAt: expiresAt.toISOString(),
+        maxEnrollments,
         filename,
         sha256,
         size,
@@ -1722,6 +1740,59 @@ export class DlpPolicyController {
    * sin consumirla, para fallar antes de tocar el equipo (Wazuh, motor, tarea). No revela nada
    * más que la vigencia; una autorización desconocida, usada o vencida responde igual (404).
    */
+  /** Claves de instalación recientes, con su cupo usado (sin el valor de la clave). */
+  @Get('provisioning-keys')
+  @Header('Cache-Control', 'no-store')
+  public async provisioningKeys(@Req() request: IncomingRequest) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure');
+    const now = this.runtime.now();
+    const keys = await this.store(correlationId).provisioningKeys(actor.tenantId, now);
+    return {
+      correlationId,
+      items: keys.map((key) => ({
+        id: key.id,
+        target: key.target,
+        maxEnrollments: key.maxEnrollments,
+        enrollments: key.enrollments,
+        expiresAt: key.expiresAt.toISOString(),
+        revokedAt: key.revokedAt?.toISOString() ?? null,
+        createdBy: key.createdBy,
+        createdAt: key.createdAt.toISOString(),
+        state: key.revokedAt
+          ? 'revoked'
+          : key.expiresAt.getTime() <= now.getTime()
+            ? 'expired'
+            : key.enrollments >= key.maxEnrollments
+              ? 'exhausted'
+              : 'active',
+      })),
+    };
+  }
+
+  /**
+   * Revoca una clave de instalación: ningún equipo nuevo puede usarla. Los equipos ya inscritos
+   * conservan su credencial. Sin inicio de sesión reciente: solo reduce acceso.
+   */
+  @Post('provisioning-keys/:id/revoke')
+  public async revokeProvisioningKey(@Req() request: IncomingRequest, @Param('id') id: string) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    if (!UUID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const revoked = await this.store(correlationId).revokeProvisioningKey({
+      tenantId: actor.tenantId,
+      id: id.toLowerCase(),
+      at: this.runtime.now(),
+    });
+    if (!revoked) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.installer.provisioning_key_revoked',
+      { type: 'dlp_provisioning_key', id: id.toLowerCase() },
+      {},
+    );
+    return { correlationId, id: id.toLowerCase(), revoked: true };
+  }
+
   @Post('agent/provisioning/check')
   @Header('Cache-Control', 'no-store')
   public async checkProvisioning(@Req() request: IncomingRequest) {
@@ -1734,7 +1805,12 @@ export class DlpPolicyController {
       at: this.runtime.now(),
     });
     if (!pending) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    return { correlationId, valid: true, expiresAt: pending.expiresAt.toISOString() };
+    return {
+      correlationId,
+      valid: true,
+      expiresAt: pending.expiresAt.toISOString(),
+      remaining: pending.remaining,
+    };
   }
 
   @Post('agent/enroll')
@@ -1755,15 +1831,30 @@ export class DlpPolicyController {
     // El agente no elige grupo ni política: aunque mande `groupId` se ignora (docs/32 y 33).
     const device = deviceFactsOf(body['device'], correlationId);
     const endpointCredential = randomBytes(32).toString('base64url');
-    const endpoint = await this.store(correlationId).enrollEndpoint({
-      tenantId: this.runtime.tenantId,
-      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
-      credentialHash: createHash('sha256').update(endpointCredential, 'utf8').digest('hex'),
-      hostname,
-      agentId,
-      ...(device ? { device } : {}),
-      at: this.runtime.now(),
-    });
+    const store = this.store(correlationId);
+    const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
+    const credentialHash = createHash('sha256').update(endpointCredential, 'utf8').digest('hex');
+    // Primero una clave de un solo uso de la consola; si no, una clave de instalación con cupo.
+    const endpoint =
+      (await store.enrollEndpoint({
+        tenantId: this.runtime.tenantId,
+        tokenHash,
+        credentialHash,
+        hostname,
+        agentId,
+        ...(device ? { device } : {}),
+        at: this.runtime.now(),
+      })) ??
+      (await store.enrollWithProvisioningKey({
+        tenantId: this.runtime.tenantId,
+        tokenHash,
+        endpointId: randomUUID(),
+        credentialHash,
+        hostname,
+        agentId,
+        ...(device ? { device } : {}),
+        at: this.runtime.now(),
+      }));
     if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     await recordAudit(this.runtime.audit, {
       id: randomUUID(),

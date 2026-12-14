@@ -266,6 +266,71 @@ await check('la lista de equipos expone el estado del aviso', async () => {
   assert(row.notice.state === 'sent' && row.notice.attempts === 2, JSON.stringify(row.notice));
 });
 
+const ENROLL_WITH_KEY = `
+  WITH key AS (
+    UPDATE "dlp_provisioning_keys" SET "enrollments" = "enrollments" + 1
+     WHERE "tenant_id" = $1 AND "token_hash" = $2
+       AND "revoked_at" IS NULL AND "expires_at" > $3
+       AND "enrollments" < "max_enrollments"
+       AND (SELECT COUNT(*) FROM "dlp_endpoints" WHERE "tenant_id" = $1) < 5000
+    RETURNING "id")
+  INSERT INTO "dlp_endpoints"
+         ("id", "tenant_id", "token_hash", "enrollment_expires_at", "credential_version",
+          "hostname", "agent_id", "enrolled_at", "last_seen_at", "enrollment_source",
+          "provisioning_key_id", "display_name", "os_family", "os_version", "architecture", "chassis_type")
+  SELECT $4, $1, $5, $3, 1, $6, 'a1', $3, $3, 'download', key."id", NULL, 'windows', NULL, 'x64', 'laptop'
+    FROM key
+  RETURNING "id", "enrollment_source" AS "source", "group_id" AS "groupId", NULL::jsonb AS "bypass"`;
+const PENDING = `
+  SELECT "id", "enrollment_expires_at" AS "expiresAt", 1 AS "remaining" FROM "dlp_endpoints"
+   WHERE "tenant_id" = $1 AND "token_hash" = $2 AND "enrolled_at" IS NULL AND "credential_version" = 0
+     AND "enrollment_expires_at" > $3
+  UNION ALL
+  SELECT "id", "expires_at", "max_enrollments" - "enrollments" FROM "dlp_provisioning_keys"
+   WHERE "tenant_id" = $1 AND "token_hash" = $2 AND "revoked_at" IS NULL AND "expires_at" > $3
+     AND "enrollments" < "max_enrollments"
+  LIMIT 1`;
+
+await check('una clave de instalación inscribe varios equipos hasta su cupo', async () => {
+  await db.query(
+    `INSERT INTO dlp_provisioning_keys (tenant_id, id, token_hash, target, max_enrollments, expires_at, created_by, created_at)
+     VALUES ($1, 'k1', repeat('f', 64), 'windows', 2, $2, 'admin', $3)`,
+    [T, later(24 * 3_600_000), now],
+  );
+  const pending = await one(PENDING, [T, 'f'.repeat(64), now]);
+  assert(pending && Number(pending.remaining) === 2, `pendiente ${JSON.stringify(pending)}`);
+  const a = (await db.query(ENROLL_WITH_KEY, [T, 'f'.repeat(64), now, 'ep-k1', '1'.repeat(64), 'PC-1'])).rows;
+  const b = (await db.query(ENROLL_WITH_KEY, [T, 'f'.repeat(64), now, 'ep-k2', '2'.repeat(64), 'PC-2'])).rows;
+  const c = (await db.query(ENROLL_WITH_KEY, [T, 'f'.repeat(64), now, 'ep-k3', '3'.repeat(64), 'PC-3'])).rows;
+  assert(a.length === 1 && b.length === 1 && c.length === 0, `inscritos ${a.length}/${b.length}/${c.length}`);
+  assert(a[0].source === 'download' && a[0].groupId === null, 'política base');
+  const key = await one(`SELECT enrollments FROM dlp_provisioning_keys WHERE id = 'k1'`);
+  assert(key.enrollments === 2, `cupo ${key.enrollments}`);
+  assert(!(await one(PENDING, [T, 'f'.repeat(64), now])), 'agotada sigue vigente');
+  const linked = await one(`SELECT count(*)::int AS n FROM dlp_endpoints WHERE provisioning_key_id = 'k1'`);
+  assert(linked.n === 2, 'equipos ligados a la clave');
+});
+
+await check('una clave revocada o vencida no inscribe y sus límites se validan', async () => {
+  await db.query(
+    `INSERT INTO dlp_provisioning_keys (tenant_id, id, token_hash, target, max_enrollments, expires_at, created_by, created_at)
+     VALUES ($1, 'k2', repeat('e', 64), 'linux', 5, $2, 'admin', $3)`,
+    [T, later(3_600_000), now],
+  );
+  await db.query(`UPDATE dlp_provisioning_keys SET revoked_at = $1 WHERE id = 'k2'`, [now]);
+  assert((await db.query(ENROLL_WITH_KEY, [T, 'e'.repeat(64), now, 'ep-k4', '4'.repeat(64), 'PC-4'])).rows.length === 0, 'revocada inscribe');
+  await rejects(
+    `INSERT INTO dlp_provisioning_keys (tenant_id, id, token_hash, target, max_enrollments, expires_at, created_by, created_at)
+     VALUES ($1, 'k3', repeat('d', 64), 'windows', 5, $2, 'admin', $3)`,
+    [T, later(8 * 24 * 3_600_000), now],
+  );
+  await rejects(
+    `INSERT INTO dlp_provisioning_keys (tenant_id, id, token_hash, target, max_enrollments, expires_at, created_by, created_at)
+     VALUES ($1, 'k4', repeat('c', 64), 'windows', 1001, $2, 'admin', $3)`,
+    [T, later(3_600_000), now],
+  );
+});
+
 let failed = 0;
 for (const [status, name, detail] of results) {
   console.log(`${status} ${name}${detail ? ` — ${detail}` : ''}`);

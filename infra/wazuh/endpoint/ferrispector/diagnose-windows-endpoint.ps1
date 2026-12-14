@@ -276,64 +276,92 @@ if (-not $Gui) {
 }
 
 # ------------------------------------------------------------------------------ ventana
+# Identidad B89 (docs/33): tinta #101014, superficies #17171d/#202027, texto #f7f5fb, acento fucsia
+# #ff5899 y la cabecera ilustrada de branding/make-installer-art.py. Cada comprobación es una
+# tarjeta con su estado; al elegirla se muestra cómo resolverla.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 
+function New-B89Color([string] $Hex) { [Drawing.ColorTranslator]::FromHtml($Hex) }
 $palette = @{
-  brand = [Drawing.Color]::FromArgb(76, 59, 207); ink = [Drawing.Color]::FromArgb(28, 28, 36)
-  muted = [Drawing.Color]::FromArgb(96, 98, 112); surface = [Drawing.Color]::FromArgb(247, 247, 251)
-  ok = [Drawing.Color]::FromArgb(22, 128, 61); warn = [Drawing.Color]::FromArgb(180, 108, 0)
-  fail = [Drawing.Color]::FromArgb(196, 40, 40); info = [Drawing.Color]::FromArgb(70, 90, 140)
-  okBg = [Drawing.Color]::FromArgb(230, 245, 235); warnBg = [Drawing.Color]::FromArgb(253, 243, 224)
-  failBg = [Drawing.Color]::FromArgb(252, 232, 232)
+  ink = New-B89Color '#101014'; surface = New-B89Color '#17171d'; raised = New-B89Color '#202027'
+  line = New-B89Color '#34343d'; text = New-B89Color '#f7f5fb'; muted = New-B89Color '#c9c6d2'
+  brand = New-B89Color '#ff5899'; brandText = New-B89Color '#ffffff'
+  ok = New-B89Color '#5fb98a'; warn = New-B89Color '#ffc136'; fail = New-B89Color '#ff5f57'; info = New-B89Color '#8fb3d9'
 }
 $statusText = @{ ok = 'Correcto'; warn = 'Aviso'; fail = 'Problema'; info = 'Información' }
+$statusGlyph = @{ ok = '✔'; warn = '▲'; fail = '✖'; info = 'ℹ' }
 $font = New-Object Drawing.Font('Segoe UI', 10)
-$bold = New-Object Drawing.Font('Segoe UI Semibold', 10)
+$bold = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
+$small = New-Object Drawing.Font('Segoe UI', 9)
 
 $form = New-Object Windows.Forms.Form
-$form.Text = 'Diagnóstico de RabbitDLP'
+$form.Text = 'RabbitDLP · Diagnóstico'
 $form.StartPosition = 'CenterScreen'
-$form.Size = New-Object Drawing.Size(900, 680)
-$form.MinimumSize = New-Object Drawing.Size(720, 520)
+$form.Size = New-Object Drawing.Size(900, 720)
+$form.MinimumSize = New-Object Drawing.Size(760, 560)
 $form.Font = $font
-$form.BackColor = [Drawing.Color]::White
+$form.BackColor = $palette.ink
+$form.ForeColor = $palette.text
 $iconPath = Join-Path $PSScriptRoot 'rabbitdlp.ico'
 if (Test-Path -LiteralPath $iconPath) { $form.Icon = New-Object Drawing.Icon($iconPath) }
 
-$header = New-Object Windows.Forms.Panel
-$header.Dock = 'Top'; $header.Height = 78; $header.BackColor = $palette.brand
-$title = New-Object Windows.Forms.Label
-$title.Text = 'Diagnóstico de RabbitDLP'; $title.ForeColor = [Drawing.Color]::White
-$title.Font = New-Object Drawing.Font('Segoe UI Semibold', 15); $title.AutoSize = $true; $title.Location = New-Object Drawing.Point(20, 12)
+# Cabecera ilustrada; si falta la imagen se dibuja una sobria con el mismo color.
+$header = New-Object Windows.Forms.PictureBox
+$header.Dock = 'Top'; $header.Height = 96; $header.BackColor = $palette.surface; $header.SizeMode = 'Zoom'
+$headerPath = Join-Path $PSScriptRoot 'rabbitdlp-diagnostic-header.png'
+if (Test-Path -LiteralPath $headerPath) {
+  $header.Image = [Drawing.Image]::FromFile($headerPath); $header.SizeMode = 'StretchImage'
+}
+else {
+  $fallback = New-Object Windows.Forms.Label
+  $fallback.Text = 'RabbitDLP · Diagnóstico'; $fallback.ForeColor = $palette.text; $fallback.Dock = 'Fill'
+  $fallback.Font = New-Object Drawing.Font('Segoe UI Semibold', 16); $fallback.Padding = New-Object Windows.Forms.Padding(22, 0, 0, 0)
+  $fallback.TextAlign = 'MiddleLeft'
+  $header.Controls.Add($fallback)
+}
+
+# Resumen: una tarjeta grande con el estado general.
+$summary = New-Object Windows.Forms.Panel
+$summary.Dock = 'Top'; $summary.Height = 86; $summary.Padding = New-Object Windows.Forms.Padding(20, 14, 20, 6); $summary.BackColor = $palette.ink
+$summaryCard = New-Object Windows.Forms.Panel
+$summaryCard.Dock = 'Fill'; $summaryCard.BackColor = $palette.surface
+$summaryAccent = New-Object Windows.Forms.Panel
+$summaryAccent.Dock = 'Left'; $summaryAccent.Width = 5; $summaryAccent.BackColor = $palette.brand
+$summaryIcon = New-Object Windows.Forms.Label
+$summaryIcon.Location = New-Object Drawing.Point(18, 12); $summaryIcon.Size = New-Object Drawing.Size(40, 40)
+$summaryIcon.Font = New-Object Drawing.Font('Segoe UI Symbol', 20); $summaryIcon.TextAlign = 'MiddleCenter'
+$summaryTitle = New-Object Windows.Forms.Label
+$summaryTitle.Location = New-Object Drawing.Point(66, 10); $summaryTitle.AutoSize = $true
+$summaryTitle.Font = New-Object Drawing.Font('Segoe UI Semibold', 13); $summaryTitle.ForeColor = $palette.text
 $subtitle = New-Object Windows.Forms.Label
-$subtitle.ForeColor = [Drawing.Color]::FromArgb(225, 222, 255); $subtitle.AutoSize = $true; $subtitle.Location = New-Object Drawing.Point(22, 46)
-$header.Controls.AddRange(@($title, $subtitle))
+$subtitle.Location = New-Object Drawing.Point(68, 38); $subtitle.AutoSize = $true; $subtitle.ForeColor = $palette.muted; $subtitle.Font = $small
+$summaryCard.Controls.AddRange(@($summaryIcon, $summaryTitle, $subtitle, $summaryAccent))
+$summary.Controls.Add($summaryCard)
 
-$banner = New-Object Windows.Forms.Label
-$banner.Dock = 'Top'; $banner.Height = 44; $banner.Padding = New-Object Windows.Forms.Padding(20, 0, 20, 0)
-$banner.TextAlign = 'MiddleLeft'; $banner.Font = New-Object Drawing.Font('Segoe UI Semibold', 11)
+# Tarjetas de comprobaciones.
+$cards = New-Object Windows.Forms.FlowLayoutPanel
+$cards.Dock = 'Fill'; $cards.FlowDirection = 'TopDown'; $cards.WrapContents = $false; $cards.AutoScroll = $true
+$cards.BackColor = $palette.ink; $cards.Padding = New-Object Windows.Forms.Padding(20, 6, 20, 6)
 
-$list = New-Object Windows.Forms.ListView
-$list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.HideSelection = $false
-$list.HeaderStyle = 'Nonclickable'; $list.BorderStyle = 'None'; $list.Dock = 'Fill'
-[void]$list.Columns.Add('Estado', 110)
-[void]$list.Columns.Add('Comprobación', 190)
-[void]$list.Columns.Add('Resultado', 540)
-
+# Detalle de la comprobación elegida.
+$detailPanel = New-Object Windows.Forms.Panel
+$detailPanel.Dock = 'Bottom'; $detailPanel.Height = 132; $detailPanel.Padding = New-Object Windows.Forms.Padding(20, 6, 20, 8); $detailPanel.BackColor = $palette.ink
 $detail = New-Object Windows.Forms.TextBox
-$detail.Multiline = $true; $detail.ReadOnly = $true; $detail.ScrollBars = 'Vertical'; $detail.Dock = 'Bottom'; $detail.Height = 120
-$detail.BackColor = $palette.surface; $detail.BorderStyle = 'None'; $detail.Font = $font
+$detail.Multiline = $true; $detail.ReadOnly = $true; $detail.ScrollBars = 'Vertical'; $detail.Dock = 'Fill'
+$detail.BackColor = $palette.raised; $detail.ForeColor = $palette.text; $detail.BorderStyle = 'None'; $detail.Font = $font
+$detailPanel.Controls.Add($detail)
 
 $buttons = New-Object Windows.Forms.FlowLayoutPanel
-$buttons.Dock = 'Bottom'; $buttons.Height = 56; $buttons.FlowDirection = 'RightToLeft'; $buttons.Padding = New-Object Windows.Forms.Padding(12, 10, 12, 10)
+$buttons.Dock = 'Bottom'; $buttons.Height = 60; $buttons.FlowDirection = 'RightToLeft'; $buttons.Padding = New-Object Windows.Forms.Padding(14, 12, 14, 10)
 $buttons.BackColor = $palette.surface
 function New-Button([string] $Text, [bool] $Primary = $false) {
   $button = New-Object Windows.Forms.Button
-  $button.Text = $Text; $button.AutoSize = $true; $button.Height = 34; $button.Padding = New-Object Windows.Forms.Padding(10, 0, 10, 0)
-  $button.FlatStyle = 'Flat'; $button.Margin = New-Object Windows.Forms.Padding(6, 0, 0, 0)
-  if ($Primary) { $button.BackColor = $palette.brand; $button.ForeColor = [Drawing.Color]::White; $button.FlatAppearance.BorderSize = 0 }
-  else { $button.BackColor = [Drawing.Color]::White; $button.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(200, 200, 210) }
+  $button.Text = $Text; $button.AutoSize = $true; $button.Height = 36; $button.Padding = New-Object Windows.Forms.Padding(12, 0, 12, 0)
+  $button.FlatStyle = 'Flat'; $button.Margin = New-Object Windows.Forms.Padding(8, 0, 0, 0); $button.Cursor = 'Hand'
+  $button.Font = New-Object Drawing.Font('Segoe UI Semibold', 9.75)
+  if ($Primary) { $button.BackColor = $palette.brand; $button.ForeColor = $palette.brandText; $button.FlatAppearance.BorderSize = 0 }
+  else { $button.BackColor = $palette.raised; $button.ForeColor = $palette.text; $button.FlatAppearance.BorderColor = $palette.line }
   $button
 }
 $closeButton = New-Button 'Cerrar'
@@ -343,27 +371,65 @@ $saveButton = New-Button 'Guardar informe…'
 $copyButton = New-Button 'Copiar informe'
 $buttons.Controls.AddRange(@($closeButton, $rerunButton, $repairButton, $saveButton, $copyButton))
 
-$form.Controls.Add($list)
-$form.Controls.Add($detail)
+$form.Controls.Add($cards)
+$form.Controls.Add($detailPanel)
 $form.Controls.Add($buttons)
-$form.Controls.Add($banner)
+$form.Controls.Add($summary)
 $form.Controls.Add($header)
 
 $script:Checks = @()
 $script:Lines = @()
+$script:SelectedCard = $null
 
-function Show-Detail {
-  if ($list.SelectedItems.Count -eq 0) { $detail.Text = 'Selecciona una comprobación para ver el detalle y cómo resolverlo.'; return }
-  $check = $list.SelectedItems[0].Tag
-  $text = "$($check.Area) · $($statusText[$check.Status])`r`n$($check.Summary)"
-  if ($check.Fix) { $text += "`r`n`r`nCómo resolverlo: $($check.Fix)" }
+function Set-Summary([string] $Status, [string] $Title) {
+  $color = $palette[$Status]
+  $summaryAccent.BackColor = $color; $summaryIcon.ForeColor = $color; $summaryIcon.Text = $statusGlyph[$Status]
+  $summaryTitle.Text = $Title
+}
+
+function Show-Detail($Check) {
+  if (-not $Check) { $detail.Text = 'Elige una comprobación para ver el detalle y cómo resolverla.'; return }
+  $text = "$($Check.Area) · $($statusText[$Check.Status])`r`n$($Check.Summary)"
+  if ($Check.Fix) { $text += "`r`n`r`nCómo resolverlo: $($Check.Fix)" }
   $detail.Text = $text
+}
+
+function Select-Card($Card) {
+  if ($script:SelectedCard) { $script:SelectedCard.BackColor = $palette.surface }
+  $script:SelectedCard = $Card
+  $Card.BackColor = $palette.raised
+  Show-Detail $Card.Tag
+}
+
+function New-CheckCard($Check) {
+  $card = New-Object Windows.Forms.Panel
+  $card.Width = [Math]::Max(600, $cards.ClientSize.Width - 46); $card.Height = 58
+  $card.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 8); $card.BackColor = $palette.surface; $card.Cursor = 'Hand'
+  $card.Tag = $Check
+  $accent = New-Object Windows.Forms.Panel
+  $accent.Dock = 'Left'; $accent.Width = 4; $accent.BackColor = $palette[$Check.Status]
+  $pill = New-Object Windows.Forms.Label
+  $pill.Text = "$($statusGlyph[$Check.Status])  $($statusText[$Check.Status])"; $pill.ForeColor = $palette[$Check.Status]
+  $pill.Font = $bold; $pill.Location = New-Object Drawing.Point(16, 18); $pill.Size = New-Object Drawing.Size(120, 22)
+  $area = New-Object Windows.Forms.Label
+  $area.Text = $Check.Area; $area.Font = $bold; $area.ForeColor = $palette.text
+  $area.Location = New-Object Drawing.Point(140, 8); $area.AutoSize = $true
+  $text = New-Object Windows.Forms.Label
+  $text.Text = $Check.Summary; $text.ForeColor = $palette.muted; $text.Font = $small; $text.AutoEllipsis = $true
+  $text.Location = New-Object Drawing.Point(140, 31); $text.Size = New-Object Drawing.Size(($card.Width - 156), 20)
+  $text.Anchor = 'Left, Top, Right'
+  $card.Controls.AddRange(@($pill, $area, $text, $accent))
+  foreach ($control in @($card, $pill, $area, $text)) {
+    $control.Add_Click({ param($sender) $target = $sender; while ($target -and -not ($target.Tag -is [psobject] -and $target.Tag.Area)) { $target = $target.Parent }; if ($target) { Select-Card $target } })
+  }
+  $card
 }
 
 function Update-Diagnosis {
   $form.UseWaitCursor = $true
-  $banner.BackColor = $palette.surface; $banner.ForeColor = $palette.muted; $banner.Text = 'Comprobando RabbitDLP en este equipo…'
-  $list.Items.Clear(); $detail.Text = ''
+  Set-Summary 'info' 'Comprobando RabbitDLP en este equipo…'
+  $subtitle.Text = 'Puede tardar unos segundos.'
+  $cards.Controls.Clear(); $detail.Text = ''; $script:SelectedCard = $null
   foreach ($button in @($rerunButton, $repairButton, $saveButton, $copyButton)) { $button.Enabled = $false }
   [Windows.Forms.Application]::DoEvents()
   try {
@@ -376,48 +442,42 @@ function Update-Diagnosis {
     $script:Lines = @(Format-RabbitDlpReport $script:Checks)
   }
   $order = @{ fail = 0; warn = 1; ok = 2; info = 3 }
-  foreach ($check in ($script:Checks | Sort-Object { $order[$_.Status] })) {
-    $item = New-Object Windows.Forms.ListViewItem(('●  ' + $statusText[$check.Status]))
-    $item.UseItemStyleForSubItems = $false
-    $item.ForeColor = $palette[$check.Status]; $item.Font = $bold
-    [void]$item.SubItems.Add($check.Area)
-    [void]$item.SubItems.Add($check.Summary)
-    $item.Tag = $check
-    [void]$list.Items.Add($item)
-  }
+  $cards.SuspendLayout()
+  foreach ($check in ($script:Checks | Sort-Object { $order[$_.Status] })) { [void]$cards.Controls.Add((New-CheckCard $check)) }
+  $cards.ResumeLayout()
   $failed = @($script:Checks | Where-Object Status -EQ 'fail').Count
   $warned = @($script:Checks | Where-Object Status -EQ 'warn').Count
-  if ($failed) { $banner.BackColor = $palette.failBg; $banner.ForeColor = $palette.fail; $banner.Text = "✖  $failed $(if ($failed -eq 1) { 'problema impide' } else { 'problemas impiden' }) que RabbitDLP proteja este equipo. $(if ($failed -eq 1) { 'Selecciónalo para ver cómo resolverlo.' } else { 'Selecciónalos para ver cómo resolverlos.' })" }
-  elseif ($warned) { $banner.BackColor = $palette.warnBg; $banner.ForeColor = $palette.warn; $banner.Text = "▲  RabbitDLP funciona, con $warned $(if ($warned -eq 1) { 'aviso' } else { 'avisos' }) que conviene revisar." }
-  else { $banner.BackColor = $palette.okBg; $banner.ForeColor = $palette.ok; $banner.Text = '✔  RabbitDLP funciona correctamente en este equipo.' }
+  if ($failed) { Set-Summary 'fail' "$failed $(if ($failed -eq 1) { 'problema impide' } else { 'problemas impiden' }) que RabbitDLP proteja este equipo" }
+  elseif ($warned) { Set-Summary 'warn' "RabbitDLP funciona, con $warned $(if ($warned -eq 1) { 'aviso' } else { 'avisos' }) por revisar" }
+  else { Set-Summary 'ok' 'RabbitDLP protege este equipo' }
   $subtitle.Text = "$env:COMPUTERNAME · comprobado el $([DateTime]::Now.ToString('dd/MM/yyyy HH:mm'))"
   foreach ($button in @($rerunButton, $saveButton, $copyButton)) { $button.Enabled = $true }
   $repairButton.Enabled = [bool](Get-RabbitDlpTask)
-  if ($list.Items.Count) { $list.Items[0].Selected = $true }
-  Show-Detail
+  if ($cards.Controls.Count) { Select-Card $cards.Controls[0] } else { Show-Detail $null }
   $form.UseWaitCursor = $false
 }
 
-$list.Add_SelectedIndexChanged({ Show-Detail })
-$list.Add_Resize({ $list.Columns[2].Width = [Math]::Max(240, $list.ClientSize.Width - $list.Columns[0].Width - $list.Columns[1].Width - 4) })
+$cards.Add_Resize({
+    foreach ($card in $cards.Controls) { $card.Width = [Math]::Max(600, $cards.ClientSize.Width - 46) }
+  })
 $closeButton.Add_Click({ $form.Close() })
 $rerunButton.Add_Click({ Update-Diagnosis })
 $copyButton.Add_Click({
     [Windows.Forms.Clipboard]::SetText(($script:Lines -join "`r`n"))
-    $banner.Text = 'Informe copiado. Pégalo en el ticket o mensaje para el SOC (no contiene la credencial del equipo).'
+    $subtitle.Text = 'Informe copiado. Pégalo en el ticket o mensaje para el SOC (no contiene la credencial del equipo).'
   })
 $saveButton.Add_Click({
     $dialog = New-Object Windows.Forms.SaveFileDialog
     $dialog.Filter = 'Texto (*.txt)|*.txt'; $dialog.FileName = "RabbitDLP-diagnostico-$env:COMPUTERNAME.txt"
     $dialog.InitialDirectory = [Environment]::GetFolderPath('Desktop')
     if ($dialog.ShowDialog($form) -eq 'OK') {
-      try { [void](Save-RabbitDlpReport $script:Lines $dialog.FileName); $banner.Text = "Informe guardado en $($dialog.FileName)" }
+      try { [void](Save-RabbitDlpReport $script:Lines $dialog.FileName); $subtitle.Text = "Informe guardado en $($dialog.FileName)" }
       catch { [void][Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'No se pudo guardar', 'OK', 'Error') }
     }
   })
 $repairButton.Add_Click({
     $answer = [Windows.Forms.MessageBox]::Show($form,
-      'Se volverá a registrar la tarea RabbitDLP con la configuración recomendada y se iniciará. No cambia la credencial, las carpetas ni la política. ¿Continuar?',
+      'Se volverá a registrar la tarea RabbitDLP con la configuración recomendada y se iniciará. No cambia la credencial, el alcance ni la política. ¿Continuar?',
       'Reparar tarea', 'YesNo', 'Question')
     if ($answer -ne 'Yes') { return }
     try {

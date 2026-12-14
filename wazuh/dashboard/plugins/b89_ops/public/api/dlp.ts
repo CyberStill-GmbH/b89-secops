@@ -119,6 +119,8 @@ export type DlpProvisioningTarget =
 export interface DlpProvisionedDownload {
   readonly provisioningId: string;
   readonly expiresAt: string;
+  /** Cuántos equipos puede inscribir este instalador. */
+  readonly maxEnrollments: number;
   readonly filename: string;
   readonly sha256: string;
   readonly size: number;
@@ -135,9 +137,11 @@ export async function downloadDlpProvisionedInstaller(
   api: B89ApiClient,
   target: DlpProvisioningTarget,
   ttlHours: number,
+  maxEnrollments: number,
 ): Promise<DlpProvisionedDownload> {
   const result = await api.post<DlpProvisionedDownload>(`/dlp/installers/${target}/provisioned`, {
     ttlHours,
+    maxEnrollments,
     delivery: 'link',
   });
   if (!/^\/dlp\/installers\/downloads\/[0-9a-f]{64}$/u.test(result.downloadPath)) {
@@ -466,4 +470,48 @@ export async function getDlpGroupPublication(
   generation: number,
 ): Promise<(DlpPolicyDocument & { readonly inherited: false }) | { readonly inherited: true }> {
   return api.get(`${groupPath(id)}/publications/${generation}`);
+}
+
+// --------------------------------------------------------- claves de instalación (docs/33)
+
+/** Clave de instalación emitida por una descarga: sirve para varios equipos hasta su cupo. */
+export interface DlpProvisioningKey {
+  readonly id: string;
+  readonly target: string;
+  readonly maxEnrollments: number;
+  readonly enrollments: number;
+  readonly expiresAt: string;
+  readonly revokedAt: string | null;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly state: 'active' | 'exhausted' | 'expired' | 'revoked';
+}
+
+export async function listDlpProvisioningKeys(api: B89ApiClient): Promise<readonly DlpProvisioningKey[]> {
+  return (await api.get<{ items: readonly DlpProvisioningKey[] }>('/dlp/provisioning-keys')).items;
+}
+
+export async function revokeDlpProvisioningKey(api: B89ApiClient, id: string): Promise<void> {
+  await api.post(`/dlp/provisioning-keys/${encodeURIComponent(id)}/revoke`, {});
+}
+
+/** Instaladores aprovisionables del catálogo verificado (tamaño y disponibilidad por sistema). */
+export interface DlpInstallerArtifact {
+  readonly target: string;
+  readonly os: 'windows' | 'macos' | 'linux';
+  readonly architectures: readonly string[];
+  readonly installer: 'exe' | 'pkg' | 'run';
+  readonly size: number | null;
+  readonly signed: boolean;
+  readonly accepted: boolean;
+}
+
+export async function getDlpInstallerArtifacts(
+  api: B89ApiClient,
+): Promise<{ readonly version: string | null; readonly items: readonly DlpInstallerArtifact[] }> {
+  const catalog = await api.get<{
+    release: { productVersion: string } | null;
+    provisioning?: readonly DlpInstallerArtifact[];
+  }>('/dlp/packages');
+  return { version: catalog.release?.productVersion ?? null, items: catalog.provisioning ?? [] };
 }

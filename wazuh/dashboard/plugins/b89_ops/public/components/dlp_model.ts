@@ -798,13 +798,15 @@ export interface InstallerChoice {
   readonly target: DlpProvisioningTarget;
   readonly label: string;
   readonly detail: string;
+  /** Tipo de archivo que se descarga. */
+  readonly kind: string;
 }
 
 /** Un instalador por sistema: cada uno lleva x64 y ARM64 e instala la versión nativa del equipo. */
 export const INSTALLER_CHOICES: readonly InstallerChoice[] = [
-  { target: 'windows', label: 'Windows', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
-  { target: 'macos', label: 'macOS', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
-  { target: 'linux', label: 'Linux', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
+  { target: 'windows', label: 'Windows', kind: '.exe', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
+  { target: 'macos', label: 'macOS', kind: '.pkg', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
+  { target: 'linux', label: 'Linux', kind: '.run', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
 ];
 
 /**
@@ -823,12 +825,39 @@ export function suggestedInstaller(agent: {
   return 'windows';
 }
 
-/** Validez de la autorización que se ofrece al descargar (la API admite 1–24 h). */
+/** Validez de la autorización que se ofrece al descargar (la API admite 1 h – 7 días). */
 export const PROVISIONING_TTL_OPTIONS: readonly { readonly hours: number; readonly label: string }[] = [
-  { hours: 1, label: '1 hora' },
   { hours: 8, label: '8 horas' },
-  { hours: 24, label: '24 horas' },
+  { hours: 24, label: '1 día' },
+  { hours: 72, label: '3 días' },
+  { hours: 168, label: '7 días' },
 ];
+
+/** Cuántos equipos puede inscribir un mismo instalador (la API admite 1–1000). */
+export const ENROLLMENT_LIMIT_OPTIONS: readonly number[] = [1, 10, 50, 200, 1000];
+
+/** «21,7 MB»; «—» si no se conoce. */
+export function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '—';
+  const megabytes = bytes / 1_000_000;
+  return megabytes >= 1
+    ? `${megabytes.toLocaleString('es-PE', { maximumFractionDigits: 1 })} MB`
+    : `${Math.max(1, Math.round(bytes / 1_000)).toLocaleString('es-PE')} kB`;
+}
+
+/** Estado legible de una clave de instalación. */
+export function provisioningKeyLabel(key: { readonly state: 'active' | 'exhausted' | 'expired' | 'revoked' }): string {
+  switch (key.state) {
+    case 'active':
+      return 'Activo';
+    case 'exhausted':
+      return 'Cupo completo';
+    case 'expired':
+      return 'Vencido';
+    default:
+      return 'Revocado';
+  }
+}
 
 /** Nombre que se muestra: el alias si lo hay; el hostname real siempre queda visible aparte. */
 export function endpointDisplayName(endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>): string {

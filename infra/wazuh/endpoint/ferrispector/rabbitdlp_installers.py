@@ -249,6 +249,9 @@ def _linux_payload(zip_path: pathlib.Path) -> bytes:
     entries = zip_entries(zip_path)
     for script in ("rabbitdlp-setup-wizard.sh", "rabbitdlp-setup-root.sh"):
         entries.append((script, (UNIX_DIR / script).read_bytes()))
+    mark = ROOT / "branding" / "rabbitdlp-mark.png"
+    if mark.is_file():
+        entries.append(("rabbitdlp-mark.png", mark.read_bytes()))
     return _tar_gz(sorted(entries))
 
 
@@ -421,6 +424,8 @@ def _build_macos_pkg(payloads: dict[str, pathlib.Path], output: pathlib.Path, *,
         '<installer-gui-script minSpecVersion="2">\n'
         "    <title>RabbitDLP</title>\n"
         "    <organization>io.b89</organization>\n"
+        '    <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="proportional"/>\n'
+        '    <background-darkAqua file="background.png" mime-type="image/png" alignment="bottomleft" scaling="proportional"/>\n'
         '    <welcome file="welcome.html" mime-type="text/html"/>\n'
         '    <readme file="readme.html" mime-type="text/html"/>\n'
         '    <license file="license.txt" mime-type="text/plain"/>\n'
@@ -455,8 +460,10 @@ def _build_macos_pkg(payloads: dict[str, pathlib.Path], output: pathlib.Path, *,
         "política confirmada en menos de un minuto.",
     ])
     resources: list[_XarFile] = []
+    background = ROOT / "branding" / "rabbitdlp-macos-background.png"
     for language in ("es.lproj", "en.lproj"):
         resources.append(_XarFile(language, children=[
+            *([_XarFile("background.png", background.read_bytes())] if background.is_file() else []),
             _XarFile("conclusion.html", conclusion),
             _XarFile("license.txt", notices or b"RabbitDLP (c) B89."),
             _XarFile("readme.html", readme),
