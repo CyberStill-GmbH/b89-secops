@@ -35,6 +35,7 @@ AppPublisher={#PublisherName}
 DefaultDirName={autopf}\B89\RabbitDLP
 DefaultGroupName=RabbitDLP
 DisableProgramGroupPage=yes
+DisableDirPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed={#AllowedArchitectures}
 ArchitecturesInstallIn64BitMode={#InstallArchitecture}
@@ -84,7 +85,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -N
 Type: filesandordirs; Name: "{app}\releases"
 
 [Run]
-Filename: "{code:GetDlpControlPlaneUrl}"; Description: "Abrir DLP de endpoints de B89"; Flags: postinstall shellexec skipifsilent nowait
+Filename: "{code:GetDlpControlPlaneUrl}"; Description: "Abrir DLP de endpoints de B89"; Flags: postinstall shellexec skipifsilent nowait unchecked
 
 [Code]
 const
@@ -366,7 +367,12 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = WazuhCredentialsPage.ID) and WazuhAlreadyEnrolled;
+  { An existing enrolled agent does not need manual manager, group or registration input.
+    Keep the advanced fallback visible when its manager cannot be detected. The PowerShell
+    installer independently verifies the manager before changing the endpoint. }
+  Result := ((PageID = WazuhPage.ID) and WazuhAlreadyEnrolled and
+    IsValidManager(Trim(WazuhPage.Values[0]))) or
+    ((PageID = WazuhCredentialsPage.ID) and WazuhAlreadyEnrolled);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
