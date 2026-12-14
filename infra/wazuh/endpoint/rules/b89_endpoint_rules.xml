@@ -18,8 +18,8 @@
     <group>b89_initial_access,b89_phishing_triage,</group>
   </rule>
   <!--
-    DLP de endpoints (Ferrispector). El agente escribe JSONL con integration=b89_ferrispector; nunca
-    rutas ni contenido. Corre en Windows, macOS y Linux: prefijo «B89 DLP:», no «B89 Windows:».
+    DLP de endpoints (Ferrispector). El agente escribe JSONL con integration=b89_ferrispector. Desde
+    1.4.1 (docs/33) incluye ruta, nombre, línea y un extracto ENMASCARADO; nunca el contenido en claro. Corre en Windows, macOS y Linux: prefijo «B89 DLP:», no «B89 Windows:».
     Hallazgos: 101110 (dato sensible, nivel 5), 101111 (credencial, nivel 8), 101112 (copia exacta de
     un documento protegido, nivel 10). Salud del agente: 101113-101118.
   -->
@@ -79,7 +79,7 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
   </rule>
-  <rule id="101116" level="6" frequency="20" timeframe="900">
+  <rule id="101116" level="6" frequency="20" timeframe="900" ignore="3600">
     <if_matched_sid>101115</if_matched_sid>
     <same_field>agent.id</same_field>
     <description>B89 DLP: Ferrispector falla al revisar muchos archivos del mismo equipo; la protección puede estar incompleta.</description>

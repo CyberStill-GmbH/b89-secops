@@ -1884,6 +1884,43 @@ export class DlpPolicyController {
     };
   }
 
+  /**
+   * Retirada tras una instalación fallida (docs/33): el instalador revierte el equipo y pide aquí,
+   * con la credencial recién emitida, que se revoque y se devuelva el cupo de su clave. Solo vale en
+   * las 2 h siguientes a la inscripción: no sirve para dar de baja equipos en servicio.
+   */
+  @Post('agent/withdraw')
+  public async withdrawAgent(@Req() request: IncomingRequest) {
+    const correlationId = correlationIdOf(request);
+    const token = bearer(request);
+    if (!token) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const store = this.store(correlationId);
+    const endpoint = await store.endpointByToken({
+      tenantId: this.runtime.tenantId,
+      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+      at: this.runtime.now(),
+    });
+    if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const withdrawn = await store.withdrawEndpoint({
+      tenantId: endpoint.tenantId,
+      id: endpoint.id,
+      at: this.runtime.now(),
+    });
+    if (!withdrawn) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await recordAudit(this.runtime.audit, {
+      id: randomUUID(),
+      tenantId: endpoint.tenantId,
+      occurredAt: this.runtime.now(),
+      actor: { id: 'system:ferrispector-agent', type: 'service' },
+      action: 'dlp.endpoint.install_withdrawn',
+      resource: { type: 'dlp_endpoint', id: endpoint.id },
+      outcome: 'succeeded',
+      correlationId,
+      metadata: { hostname: endpoint.hostname },
+    }).catch(() => undefined);
+    return { correlationId, endpointId: endpoint.id, withdrawn: true };
+  }
+
   @Get('agent/policy')
   @Header('Cache-Control', 'no-store')
   public async getAgentPolicy(@Req() request: IncomingRequest) {

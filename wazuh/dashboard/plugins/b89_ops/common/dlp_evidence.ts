@@ -6,8 +6,9 @@
  * Qué encontró RabbitDLP (Ferrispector), leído del documento original de Wazuh de una alerta
  * 101110-101112. Puro: lo usan el detalle de la alerta, la investigación y la pregunta a Bunny.
  *
- * Ferrispector nunca manda el contenido ni la ruta del archivo: solo el tipo de dato, la
- * extensión, el tamaño y las huellas. Esta lectura no inventa lo que no llega.
+ * Desde RabbitDLP 1.4.1 (docs/33, decisión del dueño) el agente envía la ruta, el nombre, la
+ * línea y un extracto ENMASCARADO de la coincidencia; nunca el archivo ni el dato en claro. Los
+ * agentes anteriores no los envían: esta lectura no inventa lo que no llega.
  */
 
 import { DLP_FINDING_RULES } from './dlp_findings';
@@ -31,6 +32,11 @@ export interface DlpEvidence {
   readonly fileSha256: string | null;
   readonly policySha256: string | null;
   readonly mitre: readonly string[];
+  /** Agentes ≥ 1.4.1: dónde está el archivo y qué coincidió (enmascarado). */
+  readonly fileName: string | null;
+  readonly filePath: string | null;
+  readonly matchLine: number | null;
+  readonly matchExcerpt: string | null;
 }
 
 /**
@@ -120,6 +126,10 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
     fileSha256: hash(data.file_sha256),
     policySha256: hash(data.policy_sha256),
     mitre,
+    fileName: text(data.file_name, 260),
+    filePath: text(data.file_path, 1024),
+    matchLine: size(data.match_line),
+    matchExcerpt: text(data.match_excerpt, 300),
   };
 }
 

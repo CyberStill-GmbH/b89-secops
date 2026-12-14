@@ -111,8 +111,9 @@ import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
 import { activeBypass, BypassModal, BypassStatus } from './dlp_bypass';
 import { DlpAlertsSection } from './dlp_alerts';
 import { InstallerDownloads } from './dlp_install';
+import { DlpInvestigateView } from './dlp_investigate_view';
 
-const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Grupos', 'Política', 'Instalación'] as const;
+const DLP_SECTIONS = ['Alertas', 'Investigar', 'Monitoreo', 'Equipos', 'Grupos', 'Política', 'Instalación'] as const;
 type DlpSection = (typeof DLP_SECTIONS)[number];
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 import { detectorLabel } from './dlp_model';
@@ -1389,6 +1390,12 @@ export function FindingsPanel({
                         </th>
                         <td>{detectorLabel(finding.detector)}</td>
                         <td>
+                          {finding.fileName && (
+                            <>
+                              <strong data-b89-no-translate="" title={finding.filePath ?? undefined}>{finding.fileName}</strong>
+                              <br />
+                            </>
+                          )}
                           {finding.extension ?? 'sin extensión'}
                           {finding.sha256 && (
                             <small>
@@ -2103,13 +2110,14 @@ function DlpWorkspace({
           </h2>
           <p>{{
             Alertas: 'Lo que RabbitDLP encontró y hay que revisar. Abre cada alerta, investígala o pide a Bunny un resumen o un informe.',
+            Investigar: 'Busca hallazgos por equipo, tipo de dato o archivo: ruta, línea y extracto enmascarado de cada coincidencia, con su historia y los equipos donde aparece el mismo archivo.',
             Monitoreo: 'Conteos del SIEM por regla y por equipo, fallas del agente y cambios de archivos (FIM) en el periodo elegido.',
             Grupos: 'Organiza los equipos en grupos y publica una política distinta en cada uno.',
             Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
             Política: group
               ? 'Sus equipos y los controles que reciben. Agrega o quita equipos, activa o desactiva cada control y publica: solo cambia este grupo.'
               : 'Llega a los equipos sin grupo y a los grupos que la heredan. Revisa reglas, huellas y control USB antes de distribuir.',
-            Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
+            Instalación: 'Descarga un instalador ya autorizado para tus equipos: se conectan solos con la política base.',
           }[section]}</p>
         </header>
         {groupPolicy && endpoints && (
@@ -2198,7 +2206,7 @@ function DlpWorkspace({
             }
           />
         )}
-        <div hidden={section === 'Política' || section === 'Instalación' || section === 'Grupos'}>
+        <div hidden={section === 'Política' || section === 'Instalación' || section === 'Grupos' || section === 'Investigar'}>
           {endpoints === null && !endpointsError ? (
             <EuiLoadingContent lines={2} />
           ) : (
@@ -2216,6 +2224,8 @@ function DlpWorkspace({
             <InstallerDownloads api={api} basePath={basePath} />
           )}
         </div>
+
+        {section === 'Investigar' && <DlpInvestigateView basePath={basePath} />}
 
         {section === 'Alertas' && (
           <DlpAlertsSection

@@ -131,6 +131,10 @@ Source: "{#PayloadArm64Path}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
 #else
 Source: "{#PayloadPath}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
 #endif
+; Instalación atómica (docs/33): el instalador corre desde {tmp} en PrepareToInstall, antes de
+; copiar nada; si falla, Setup aborta sin archivos ni desinstalador y el script ya revirtió el equipo.
+Source: "install-windows-endpoint.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+Source: "rabbitdlp-package-contract.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "install-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "rabbitdlp-package-contract.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "branding\rabbitdlp.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -204,6 +208,7 @@ var
   ProvisionedUrl: String;
   ProvisionedToken: String;
   KeepScope: Boolean;
+  LastInstallError: String;
   QueuePage: TOutputProgressWizardPage;
   QueueList: TNewListBox;
   QueueTitles: array[1..7] of String;
@@ -710,7 +715,7 @@ end;
 
 { Instalación silenciosa (/VERYSILENT): las páginas no se validan, así que se comprueba aquí que
   hay servidor, autorización o conexión previa, y administrador Wazuh. }
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function MissingInstallData: String;
 begin
   Result := '';
   if not IsValidManager(Trim(WazuhPage.Values[0])) then
@@ -858,15 +863,22 @@ var
 begin
   Result := False;
   ErrorText := '';
+#ifdef SimulateInstallFailure
+  { Solo pruebas de la instalación atómica (nunca en una release). }
+  LastInstallError := 'Fallo simulado del instalador de RabbitDLP.';
+  Exit;
+#endif
   SetupSettingsPath := ExpandConstant('{tmp}\rabbitdlp-setup.json');
   SetupProgressPath := ExpandConstant('{tmp}\rabbitdlp-progress.txt');
   SetupErrorPath := SetupProgressPath + '.error';
   PayloadFilePath := ExpandConstant('{tmp}\') + PayloadNameValue;
   ExtractTemporaryFile(PayloadNameValue);
+  ExtractTemporaryFile('install-windows-endpoint.ps1');
+  ExtractTemporaryFile('rabbitdlp-package-contract.ps1');
   Settings := BuildSetupSettings;
   if not SaveStringToFile(SetupSettingsPath, Utf8Encode(Settings), False) then begin
     ErrorText := 'No se pudieron preparar los datos temporales de RabbitDLP.';
-    MsgBox(ErrorText, mbError, MB_OK);
+    LastInstallError := ErrorText;
     Exit;
   end;
   Settings := '';
@@ -875,7 +887,7 @@ begin
     '"' + SetupSettingsPath + '" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F',
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, AclResult) or (AclResult <> 0) then begin
     DeleteFile(SetupSettingsPath);
-    MsgBox('Windows no pudo restringir los permisos de los datos temporales de RabbitDLP.', mbError, MB_OK);
+    LastInstallError := 'Windows no pudo restringir los permisos de los datos temporales de RabbitDLP.';
     Exit;
   end;
 
@@ -883,7 +895,7 @@ begin
      sys constant opened SysWOW64 PowerShell. sysnative is the native host on x64 and ARM64. *)
   PowerShellPath := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe');
   Parameters := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
-    '"' + ExpandConstant('{app}\install-windows-endpoint.ps1') + '"' +
+    '"' + ExpandConstant('{tmp}\install-windows-endpoint.ps1') + '"' +
     ' -SetupConfigPath "' + SetupSettingsPath + '"' +
     ' -ProgressFilePath "' + SetupProgressPath + '"';
 
@@ -915,7 +927,7 @@ begin
     WizardForm.CancelButton.Enabled := True;
     QueuePage.Hide;
     DeleteFile(SetupSettingsPath);
-    MsgBox('No se pudo iniciar el instalador de RabbitDLP.', mbError, MB_OK);
+    LastInstallError := 'No se pudo iniciar el instalador de RabbitDLP.';
     Exit;
   end;
 
@@ -950,7 +962,7 @@ begin
   end;
 
   if ErrorText <> '' then begin
-    MsgBox(ErrorText, mbError, MB_OK);
+    LastInstallError := ErrorText;
     Exit;
   end;
 
@@ -958,10 +970,18 @@ begin
   Result := True;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+{ Todo se instala y se comprueba aquí, antes de que Setup copie archivos o registre el
+  desinstalador. Un error deja el equipo como estaba y Setup termina mostrando el motivo. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  if (CurStep = ssPostInstall) and not RunRabbitDlpInstaller then
-    RaiseException('La instalación de RabbitDLP no se completó.');
+  Result := MissingInstallData;
+  if Result <> '' then Exit;
+  LastInstallError := '';
+  if not RunRabbitDlpInstaller then begin
+    Result := LastInstallError;
+    if Result = '' then Result := 'RabbitDLP no pudo completar la instalación.';
+    Result := Result + #13#10#13#10 + 'No se instaló nada en este equipo. Diagnóstico: C:\ProgramData\B89\RabbitDLP\Logs\install-last-error.txt';
+  end;
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);

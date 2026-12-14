@@ -35,7 +35,7 @@ Fuentes del repositorio: [agente y empaquetado](../infra/wazuh/endpoint/ferrispe
 ### 1. Registro local de documentos y huella por contenido
 
 - Mantener la huella exacta y el flujo de aprobación por revisión. Permitir elegir el documento en la consola. Validar tamaño, errores de lectura y duplicados. Guardar solo la huella por el flujo autorizado.
-- Versionar y normalizar texto de PDF textual y DOCX con la misma implementación en registro e inspección. Hacer explícitos los estados de análisis incompleto y formato no admitido. No distribuir ni registrar el contenido, las coincidencias textuales o el nombre del archivo. Tratar las huellas como metadatos sensibles y auditables.
+- Versionar y normalizar texto de PDF textual y DOCX con la misma implementación en registro e inspección. Hacer explícitos los estados de análisis incompleto y formato no admitido. No distribuir el contenido ni la coincidencia en claro: desde 1.4.2 el evento lleva ruta, nombre, línea y un extracto enmascarado (decisión del dueño, docs/33). Tratar las huellas como metadatos sensibles y auditables.
 - Probar original y copia renombrada, PDF y DOCX equivalentes con texto sintético, documento diferente, formato fuera de alcance y entrada inválida. Verificar despliegue mixto con agentes antiguos. La aceptación integral exige registrar en consola, aplicar una revisión, inspeccionar las copias y confirmar el hallazgo en Wazuh con el identificador correcto.
 
 ### 2. Regla de ocho dígitos y agrupación de flota

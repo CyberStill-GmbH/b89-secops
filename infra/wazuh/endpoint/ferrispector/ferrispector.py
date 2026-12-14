@@ -54,7 +54,8 @@ LIMITS = {
     "file_pause_ms": (0, 0, 1000),
     "volume_rescan_minutes": (60, 5, 1440),
 }
-SKIP_REASONS = ("symlink", "reparse_point", "not_regular", "policy_not_ready", "vanished", "too_large", "offline")
+SKIP_REASONS = ("symlink", "reparse_point", "not_regular", "policy_not_ready", "vanished", "too_large", "offline",
+                "locked")
 SCOPE_MODES = ("folders", "fixed-volumes")
 # Local fixed volumes: block-device file systems that are not removable media or network shares.
 LINUX_FIXED_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "bcachefs", "ntfs3"}
@@ -279,7 +280,8 @@ def api_scan_summary(event):
                                 "policyNotReady": event["skipped_policy_not_ready"],
                                 "vanished": event["skipped_vanished"],
                                 "tooLarge": event.get("skipped_too_large", 0),
-                                "offline": event.get("skipped_offline", 0)},
+                                "offline": event.get("skipped_offline", 0),
+                                "locked": event.get("skipped_locked", 0)},
             "policyRevision": event["policy_revision"], "storageStatus": event["storage_status"],
             "storageCode": None if event["storage_code"] == "none" else event["storage_code"],
             "scope": {"mode": event.get("scope_mode", "folders"), "volumes": event["roots_configured"],
@@ -865,6 +867,60 @@ def ack_body(state, revision, version):
     return body
 
 
+# Evidencia del hallazgo (docs/33): ruta, nombre, línea y extracto ENMASCARADO de la coincidencia.
+# Nunca el archivo ni la credencial en claro; en el contexto también se ocultan los tokens largos.
+BULLET = "\u2022"
+LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{16,}")
+
+
+def masked(text):
+    clean = re.sub(r"[\x00-\x1f\x7f]", " ", text or "")
+    if len(clean) <= 6:
+        return BULLET * len(clean)
+    keep = min(4, len(clean) // 4)
+    hidden = max(3, min(12, len(clean) - keep - 2))
+    return clean[:keep] + BULLET * hidden + clean[-2:]
+
+
+def protect_context(text):
+    clean = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", text))
+    return LONG_TOKEN.sub(lambda found: masked(found.group(0)), clean)
+
+
+def match_evidence(path, strings):
+    strings = [item for item in strings if isinstance(item, dict)]
+    if not strings:
+        return {}
+    first = strings[0]
+    offset = int(first.get("offset") or 0)
+    match = str(first.get("match") or "")
+    evidence = {"match_count": len(strings), "match_pattern": str(first.get("identifier") or "").lstrip("$"),
+                "match_offset": offset}
+    excerpt = "[" + masked(match) + "]"
+    try:
+        with open(path, "rb") as stream:
+            if offset <= 8 * 1024 * 1024:
+                evidence["match_line"] = stream.read(offset).count(b"\n") + 1
+            before = min(48, offset)
+            stream.seek(offset - before)
+            window = stream.read(min(4096, before + len(match.encode("utf-8")) + 48)).decode("utf-8", "replace")
+        at = window.find(match)
+        if at >= 0:
+            prefix = window[:at].rsplit("\n", 1)[-1]
+            suffix = window[at + len(match):].split("\n", 1)[0]
+            excerpt = protect_context(prefix) + excerpt + protect_context(suffix)
+    except (OSError, ValueError):
+        pass
+    excerpt = excerpt.strip()
+    evidence["match_excerpt"] = excerpt if len(excerpt) <= 220 else excerpt[:220] + "\u2026"
+    return evidence
+
+
+def file_facts(path, info):
+    return {"file_path": str(path), "file_name": path.name, "file_directory": str(path.parent),
+            "file_modified_at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")}
+
+
 def process_file(config, path, state):
     """Scan one file. Returns its outcome for the cycle summary: examined, failed, cache_hit or
     a skip reason from SKIP_REASONS."""
@@ -898,11 +954,11 @@ def process_file(config, path, state):
             fingerprint_event = {"event_type": "match", "endpoint": platform.node(),
                                  "yara_rule_id": "B89_DLP_EXACT_FILE_FINGERPRINT", "file_sha256": file_hash,
                                  "file_extension": extension, "file_size_bytes": info.st_size,
-                                 "policy_sha256": state["policy_sha256"]}
+                                 "policy_sha256": state["policy_sha256"], **file_facts(path, info)}
         # yr 1.x: --compiled-rules is a flag and RULES_PATH is variadic, so every option must come
         # before the two positionals; the old order made each scan fail with "unexpected argument".
         result = subprocess.run([config["yara_path"], "scan", "--compiled-rules",
-                                 "--output-format=ndjson", "-m", "-g", config["rules_path"], str(path)],
+                                 "--output-format=ndjson", "-s", "-m", "-g", config["rules_path"], str(path)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, check=False)
         if result.returncode:
@@ -913,12 +969,13 @@ def process_file(config, path, state):
             for line in result.stdout.splitlines():
                 try:
                     matched = json.loads(line)
-                    ids = {item.get("identifier") for item in matched.get("rules", []) if isinstance(item, dict)}
-                    for rule_id in sorted(ids & set(state["enabled_rule_ids"])):
+                    rules = {item.get("identifier"): item for item in matched.get("rules", []) if isinstance(item, dict)}
+                    for rule_id in sorted(set(rules) & set(state["enabled_rule_ids"])):
                         emit(config, {"event_type": "match", "endpoint": platform.node(),
                                       "yara_rule_id": rule_id, "file_sha256": file_hash,
                                       "file_extension": extension, "file_size_bytes": info.st_size,
-                                      "policy_sha256": state["policy_sha256"]})
+                                      "policy_sha256": state["policy_sha256"], **file_facts(path, info),
+                                      **match_evidence(path, rules[rule_id].get("strings") or [])})
                 except (ValueError, TypeError, AttributeError):
                     outcome = "failed"
                     emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
@@ -939,6 +996,10 @@ def process_file(config, path, state):
         return outcome
     except FileNotFoundError:
         return "vanished"  # Deleted or renamed between listing and reading: not a coverage gap.
+    except (PermissionError, BlockingIOError):
+        # Sin permiso o bloqueado: en volúmenes completos hay muchos y no son fallos del motor. Se
+        # cuentan en la cobertura sin un evento por archivo (evita cientos de alertas 101115/101116).
+        return "locked"
     except (OSError, ValueError, subprocess.SubprocessError):
         emit(config, {"event_type": "scan_error", "error_code": "FILE_SCAN_FAILED"})
         return "failed"

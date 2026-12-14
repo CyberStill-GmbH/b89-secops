@@ -697,6 +697,27 @@ export class PrismaDlpPolicyStore {
     return count === 1;
   }
 
+  public async withdrawEndpoint(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly at: Date;
+  }): Promise<boolean> {
+    const since = new Date(input.at.getTime() - 2 * 60 * 60_000);
+    const rows = await this.client.$queryRaw<{ n: number }[]>`
+      WITH ep AS (
+        UPDATE "dlp_endpoints" SET "revoked_at" = ${input.at}
+         WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id}
+           AND "revoked_at" IS NULL AND "enrolled_at" IS NOT NULL AND "enrolled_at" > ${since}
+        RETURNING "provisioning_key_id"),
+      quota AS (
+        UPDATE "dlp_provisioning_keys" k SET "enrollments" = k."enrollments" - 1
+          FROM ep
+         WHERE k."tenant_id" = ${input.tenantId} AND k."id" = ep."provisioning_key_id" AND k."enrollments" > 0
+        RETURNING k."id")
+      SELECT COUNT(*)::int AS "n" FROM ep`;
+    return Number(rows[0]?.n ?? 0) === 1;
+  }
+
   /** Consume un cupo y crea el equipo en la misma sentencia (sin carrera entre dos instalaciones). */
   public async enrollWithProvisioningKey(input: {
     readonly tenantId: string;

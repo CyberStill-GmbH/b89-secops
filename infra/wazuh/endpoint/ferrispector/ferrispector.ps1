@@ -176,7 +176,7 @@ $script:FerrispectorLimits = @{
   file_pause_ms = @(0, 0, 1000)
 }
 $script:StorageFlags = @{ EventWriteFailures = 0; RotationFailed = $false; QuarantineBlocked = $null; LastStatus = $null; LastCode = $null; LastEmitted = [DateTime]::MinValue }
-$script:SkipReasons = @('symlink', 'reparse_point', 'not_regular', 'policy_not_ready', 'vanished', 'too_large', 'offline')
+$script:SkipReasons = @('symlink', 'reparse_point', 'not_regular', 'policy_not_ready', 'vanished', 'too_large', 'offline', 'locked')
 
 function Get-FerrispectorLimit {
   param([Parameter(Mandatory = $true)][string] $Name)
@@ -345,7 +345,7 @@ function Complete-FerrispectorScan {
     skippedByReason = [ordered]@{
       symlink = $Scan.skipped['symlink']; reparsePoint = $Scan.skipped['reparse_point']
       notRegular = $Scan.skipped['not_regular']; policyNotReady = $Scan.skipped['policy_not_ready']
-      vanished = $Scan.skipped['vanished']; tooLarge = $Scan.skipped['too_large']; offline = $Scan.skipped['offline']
+      vanished = $Scan.skipped['vanished']; tooLarge = $Scan.skipped['too_large']; offline = $Scan.skipped['offline']; locked = $Scan.skipped['locked']
     }
     policyRevision = $Scan.policy_revision; storageStatus = $storage.storage_status; storageCode = $storage.storage_code
     scope = [ordered]@{
@@ -363,6 +363,91 @@ function Complete-FerrispectorScan {
   }
 }
 
+# --- Evidencia del hallazgo (docs/33) ----------------------------------------------------------
+# Decisión del dueño: el evento lleva la ruta, el nombre del archivo y la línea, y un extracto de la
+# coincidencia ENMASCARADO (p. ej. «ghp_12••••••••AB»). Nunca el archivo ni la credencial en claro:
+# el SIEM y Teams no deben convertirse en otra copia de la fuga. En el contexto alrededor de la
+# coincidencia también se enmascara cualquier token largo.
+function Get-FerrispectorMasked([string] $Text) {
+  if (-not $Text) { return '' }
+  $clean = $Text -replace '[\x00-\x1F\x7F]', ' '
+  if ($clean.Length -le 6) { return ([string][char]0x2022) * $clean.Length }
+  $keep = [Math]::Min(4, [Math]::Floor($clean.Length / 4))
+  $hidden = [Math]::Max(3, [Math]::Min(12, $clean.Length - $keep - 2))
+  return $clean.Substring(0, $keep) + (([string][char]0x2022) * $hidden) + $clean.Substring($clean.Length - 2)
+}
+
+function Protect-FerrispectorContext([string] $Text) {
+  $clean = ($Text -replace '[\x00-\x1F\x7F]', ' ') -replace '\s+', ' '
+  return [regex]::Replace($clean, '[A-Za-z0-9+/=_\-]{16,}', { param($found) Get-FerrispectorMasked $found.Value })
+}
+
+function Get-FerrispectorEvidence {
+  param([Parameter(Mandatory = $true)][string] $Path, $Strings)
+  $all = @($Strings | Where-Object { $_ })
+  if ($all.Count -eq 0) { return @{} }
+  $first = $all[0]
+  $offset = [long]$first.offset
+  $match = [string]$first.match
+  $evidence = [ordered]@{
+    match_count = $all.Count
+    match_pattern = ([string]$first.identifier).TrimStart('$')
+    match_offset = $offset
+  }
+  $excerpt = '[' + (Get-FerrispectorMasked $match) + ']'
+  try {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try {
+      # Número de línea (1 = primera), solo si la coincidencia está en los primeros 8 MB.
+      if ($offset -le 8MB) {
+        $lineNumber = 1; $remaining = $offset; $buffer = New-Object byte[] 65536
+        while ($remaining -gt 0) {
+          $read = $stream.Read($buffer, 0, [int][Math]::Min($buffer.Length, $remaining))
+          if ($read -le 0) { break }
+          for ($index = 0; $index -lt $read; $index++) { if ($buffer[$index] -eq 10) { $lineNumber++ } }
+          $remaining -= $read
+        }
+        $evidence['match_line'] = $lineNumber
+      }
+      $before = [long][Math]::Min(48, $offset)
+      $stream.Position = $offset - $before
+      $length = [int][Math]::Min(4096, $before + [Text.Encoding]::UTF8.GetByteCount($match) + 48)
+      $window = New-Object byte[] $length
+      $read = $stream.Read($window, 0, $length)
+      $text = [Text.Encoding]::UTF8.GetString($window, 0, $read)
+    }
+    finally { $stream.Dispose() }
+    $at = $text.IndexOf($match)
+    if ($at -ge 0) {
+      $prefix = $text.Substring(0, $at); $suffix = $text.Substring($at + $match.Length)
+      $prefix = $prefix.Substring($prefix.LastIndexOf("`n") + 1)
+      $newline = $suffix.IndexOf("`n"); if ($newline -ge 0) { $suffix = $suffix.Substring(0, $newline) }
+      $excerpt = (Protect-FerrispectorContext $prefix) + $excerpt + (Protect-FerrispectorContext $suffix)
+    }
+  }
+  catch { }
+  if ($excerpt.Length -gt 220) { $excerpt = $excerpt.Substring(0, 220) + [char]0x2026 }
+  $evidence['match_excerpt'] = $excerpt.Trim()
+  return $evidence
+}
+
+function Add-FerrispectorFileFacts([hashtable] $Event, [IO.FileInfo] $Item) {
+  $Event['file_path'] = $Item.FullName
+  $Event['file_name'] = $Item.Name
+  $Event['file_directory'] = $Item.DirectoryName
+  $Event['file_modified_at'] = $Item.LastWriteTimeUtc.ToString('o')
+}
+
+# SHA-256 con lectura compartida. Un archivo en uso lanza IOException (Get-FileHash la envolvía en
+# WriteErrorException y cada archivo bloqueado acababa como alerta de escaneo).
+function Get-FerrispectorSha256 {
+  param([Parameter(Mandatory = $true)][string] $Path)
+  $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+  finally { $sha.Dispose(); $stream.Dispose() }
+}
+
 function Invoke-FerrispectorScan {
   param([Parameter(Mandatory = $true)][string] $Path)
   $fullPath = [IO.Path]::GetFullPath($Path)
@@ -376,7 +461,7 @@ function Invoke-FerrispectorScan {
   if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }
   $script:LastScanOutcome = 'examined'
 
-  $fileHash = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $fileHash = Get-FerrispectorSha256 -Path $fullPath
   $fingerprintEvent = $null
   if ($script:FingerprintSet.ContainsKey($fileHash)) {
     $fingerprintEvent = @{
@@ -389,12 +474,14 @@ function Invoke-FerrispectorScan {
       file_size_bytes = [long]$item.Length
       policy_sha256 = $script:PolicyHash
     }
+    Add-FerrispectorFileFacts $fingerprintEvent $item
   }
 
   $ruleEvents = [Collections.Generic.List[hashtable]]::new()
   # yr 1.x: --compiled-rules is a flag and RULES_PATH is variadic, so all options go before the two
   # positionals. The old order failed every scan with "unexpected argument" (YARA_X_SCAN_FAILED).
-  $output = @(& $script:YaraPath scan --compiled-rules --output-format=ndjson -m -g $script:RulesPath $fullPath 2>$null)
+  # -s: cada coincidencia trae patrón, posición y texto; el agente solo envía su extracto enmascarado.
+  $output = @(& $script:YaraPath scan --compiled-rules --output-format=ndjson -s -m -g $script:RulesPath $fullPath 2>$null)
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) {
     $script:LastScanOutcome = 'failed'
@@ -423,7 +510,7 @@ function Invoke-FerrispectorScan {
     $ruleIds = @($ruleIds | Where-Object { $script:EnabledRuleIds.ContainsKey([string]$_) })
     if ($ruleIds.Count -eq 0) { continue }
     foreach ($ruleId in $ruleIds) {
-      $ruleEvents.Add(@{
+      $ruleEvent = @{
         integration = 'b89_ferrispector'
         event_type = 'match'
         endpoint = $env:COMPUTERNAME
@@ -432,7 +519,12 @@ function Invoke-FerrispectorScan {
         file_extension = $item.Extension.ToLowerInvariant()
         file_size_bytes = [long]$item.Length
         policy_sha256 = $script:PolicyHash
-      })
+      }
+      Add-FerrispectorFileFacts $ruleEvent $item
+      $strings = @($result.rules | Where-Object { [string]$_.identifier -eq [string]$ruleId } | ForEach-Object { $_.strings })
+      $evidence = Get-FerrispectorEvidence -Path $fullPath -Strings $strings
+      foreach ($key in @($evidence.Keys)) { $ruleEvent[$key] = $evidence[$key] }
+      $ruleEvents.Add($ruleEvent)
     }
   } }
 
@@ -1018,6 +1110,12 @@ function Invoke-FerrispectorScopedFile {
     Invoke-FerrispectorScan -Path $path
     $script:LastScanned[$path] = $signature
     return $script:LastScanOutcome
+  }
+  catch [System.UnauthorizedAccessException], [System.IO.IOException] {
+    # En uso por otro programa (Outlook, el registro del usuario…) o sin permiso de lectura: en un
+    # disco completo hay miles y no son fallos. Se cuentan en la cobertura, sin un evento por archivo
+    # (antes disparaban cientos de alertas 101115/101116).
+    return 'locked'
   }
   catch {
     Write-FerrispectorEvent @{

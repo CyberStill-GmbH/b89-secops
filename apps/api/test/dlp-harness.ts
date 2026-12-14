@@ -417,6 +417,25 @@ export class MemoryDlpStore implements DlpPolicyStore {
     return true;
   }
 
+  public async withdrawEndpoint(input: { tenantId: string; id: string; at: Date }) {
+    const row = this.rows.get(input.id);
+    if (
+      !row ||
+      row.tenantId !== input.tenantId ||
+      row.revokedAt ||
+      !row.enrolledAt ||
+      input.at.getTime() - row.enrolledAt.getTime() >= 2 * 3_600_000
+    ) {
+      return false;
+    }
+    row.revokedAt = input.at;
+    const keyId = row.provisioningKeyId;
+    const key = keyId ? this.keys.get(keyId) : undefined;
+    if (key && key.enrollments > 0)
+      this.keys.set(key.id, { ...key, enrollments: key.enrollments - 1 });
+    return true;
+  }
+
   public async enrollWithProvisioningKey(input: {
     tenantId: string;
     tokenHash: string;
@@ -450,6 +469,7 @@ export class MemoryDlpStore implements DlpPolicyStore {
       assignmentRevision: 0,
       enrollmentSource: 'download',
       firstContactAt: null,
+      provisioningKeyId: key.id,
       displayName: input.device?.displayName ?? null,
       osFamily: input.device?.osFamily ?? null,
       osVersion: input.device?.osVersion ?? null,

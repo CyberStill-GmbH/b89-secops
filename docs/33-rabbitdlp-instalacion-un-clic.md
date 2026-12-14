@@ -62,6 +62,68 @@ El servidor que se escribe en el nombre es `B89_DLP_CONTROL_PLANE_URL`, o la URL
 esa variable no existe. Tiene que ser un origen HTTPS sin ruta. Si no lo es, la API responde 503
 y no emite nada.
 
+## Instalación atómica y fin del ruido de escaneo (1.4.2)
+
+**Windows: o se instala todo o no se instala nada.**
+
+- El instalador PowerShell corre desde `{tmp}` en `PrepareToInstall`, antes de que Setup copie
+  archivos o registre el desinstalador. Si falla, Setup termina con el motivo y no queda nada.
+- El script revierte, como antes, la tarea, la configuración, `ossec.conf`, la release y los datos.
+- Además desinstala el agente Wazuh si lo instaló en ese intento.
+- Retira de la consola el equipo recién inscrito con `POST /api/dlp/agent/withdraw`, usando su
+  propia credencial. El equipo queda revocado, se devuelve el cupo del instalador y la retirada solo
+  vale en las 2 h siguientes a la inscripción.
+- Se verificó con el asistente real bajo Wine, forzando el fallo con la definición de prueba
+  `SimulateInstallFailure`: Setup terminó con error y no dejó ni la carpeta del programa ni el
+  desinstalador.
+
+**Archivos en uso o sin permiso.** En discos completos hay miles: Outlook, el registro del
+usuario, archivos del sistema abiertos. Antes, cada uno generaba un evento `scan_error`, que acababa
+en las alertas 101115 y 101116, a cientos.
+
+- Ahora se cuentan en el resumen de cobertura con el motivo `locked`, sin evento por archivo.
+- El SHA-256 se calcula con lectura compartida: `Get-FileHash` envolvía el bloqueo en
+  `WriteErrorException`.
+- La regla 101116 lleva `ignore="3600"`.
+
+## Evidencia de los hallazgos e «Investigar» (1.4.2)
+
+**Decisión del dueño (2026-12-14).** Sustituye a la regla anterior de no enviar rutas, nombres ni
+coincidencias (docs/31, «sin rutas ni contenido»).
+
+Cada evento `match` lleva ahora:
+
+| Campo | Qué es |
+| --- | --- |
+| `file_path`, `file_name`, `file_directory`, `file_modified_at` | Dónde está el archivo y cuándo se modificó. |
+| `match_count`, `match_pattern` | Cuántas coincidencias hubo y qué patrón de la regla saltó. |
+| `match_line`, `match_offset` | Línea (si la coincidencia está en los primeros 8 MB) y posición en bytes. |
+| `match_excerpt` | Extracto de la línea con la coincidencia **enmascarada** (`TOKEN=[ghp_••••••••••••AB] fin`). |
+
+Las salvaguardas del extracto:
+
+- En el contexto alrededor de la coincidencia también se ocultan los tokens de 16 o más
+  caracteres alfanuméricos.
+- El extracto se recorta a 220 caracteres.
+- **Nunca se envía el archivo ni el dato en claro**, para que el SIEM, Teams y Bunny no se
+  conviertan en otra copia de la fuga.
+- Las copias exactas de documentos protegidos llevan la ruta y el nombre, pero no extracto.
+
+El agente obtiene la coincidencia con `yr scan -s`.
+
+**Consola · Investigar** (`/app/b89-dlp`, sección «Investigar»; ruta del plugin
+`GET /api/b89_ops/dlp/investigate`):
+
+- **Filtros** acotados, sin DSL del navegador: periodo (1 h a 30 días), equipo, tipo de dato,
+  archivo (texto en el nombre o la ruta, sin distinguir mayúsculas), extensión, SHA-256 y carpeta.
+- **Resumen:** indicadores, línea de tiempo y rankings de equipos, tipos de dato, carpetas y
+  extensiones; un clic en un ranking filtra.
+- **Tabla de resultados:** archivo, carpeta y extracto de cada hallazgo.
+- **Panel de evidencia:** ruta copiable, línea y extracto, y pivotes: este archivo en todos los
+  equipos, todo en este equipo, esta carpeta y este tipo de dato.
+- **Evidencia en las alertas:** el panel de las alertas y la investigación genérica muestran el
+  nombre, la ruta y el extracto, y la API los incluye en los datos que reciben Bunny y los avisos.
+
 ## Un instalador para varios equipos (1.4.1)
 
 Cada descarga emite una **clave de instalación** (`dlp_provisioning_keys`) en lugar de una

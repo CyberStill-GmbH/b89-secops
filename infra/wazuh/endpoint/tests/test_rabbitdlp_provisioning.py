@@ -159,6 +159,30 @@ class ScopedWalkTest(unittest.TestCase):
         self.assertEqual(scan["scope_mode"], "fixed-volumes")
 
 
+class MatchEvidenceTest(unittest.TestCase):
+    """docs/33: path, name and line, and a MASKED excerpt; never the secret in clear."""
+
+    def test_excerpt_masks_the_match_and_long_tokens_in_context(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.env"
+            secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyzAB"
+            content = "APP=1\nSECRET=abcdefghijklmnopqrstu TOKEN=" + secret + " fin\n"
+            path.write_text(content, encoding="utf-8")
+            evidence = ferrispector.match_evidence(path, [{"identifier": "$classic", "offset": content.index("ghp_"), "match": secret}])
+            self.assertEqual(evidence["match_line"], 2)
+            self.assertEqual(evidence["match_pattern"], "classic")
+            self.assertNotIn(secret, evidence["match_excerpt"])
+            self.assertNotIn("abcdefghijklmnopqrstu", evidence["match_excerpt"])
+            self.assertIn("[ghp_" + "\u2022" * 12 + "AB]", evidence["match_excerpt"])
+            self.assertTrue(evidence["match_excerpt"].endswith(" fin"))
+            facts = ferrispector.file_facts(path, path.stat())
+            self.assertEqual((facts["file_name"], facts["file_path"]), ("config.env", str(path)))
+
+    def test_short_matches_are_fully_masked(self):
+        self.assertEqual(ferrispector.masked("12345"), "\u2022" * 5)
+        self.assertTrue(ferrispector.masked("12345678").startswith("12"))
+
+
 class DeviceFactsTest(unittest.TestCase):
     def test_linux_chassis_virtual_and_unknown(self):
         with tempfile.TemporaryDirectory() as temporary:

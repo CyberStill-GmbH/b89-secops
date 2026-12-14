@@ -26,7 +26,7 @@ export const DLP_DETECTOR_LABEL: Readonly<Record<string, string>> = Object.freez
 const FINDINGS: Readonly<Record<string, { why: string; next: string }>> = Object.freeze({
   '101110': {
     why: 'Un archivo del equipo contiene datos personales o de negocio que la política DLP marca como sensibles; si el archivo sale del equipo, hay exposición de datos.',
-    next: 'Confirma con el usuario del equipo qué archivo es (RabbitDLP envía extensión, tamaño y SHA-256, no el nombre ni el contenido) y si debe estar ahí; si no, muévelo a una ubicación protegida o elimínalo y cierra la alerta con la decisión.',
+    next: 'Abre el archivo indicado en la ruta del hallazgo con el usuario del equipo y confirma si debe estar ahí; si no, muévelo a una ubicación protegida o elimínalo y cierra la alerta con la decisión.',
   },
   '101111': {
     why: 'Un archivo del equipo guarda una credencial en texto: quien lo abra o lo copie puede usarla para entrar al servicio.',
@@ -43,7 +43,9 @@ export function isDlpFindingRule(ruleId: string | null | undefined): boolean {
 }
 
 /** Por qué importa y primer paso de un hallazgo DLP, o `undefined` si la regla no es 101110–101112. */
-export function dlpFindingExplanation(ruleId: string | null | undefined): { why: string; next: string } | undefined {
+export function dlpFindingExplanation(
+  ruleId: string | null | undefined,
+): { why: string; next: string } | undefined {
   return ruleId ? FINDINGS[ruleId] : undefined;
 }
 
@@ -84,6 +86,11 @@ export interface DlpFindingFacts {
   readonly fileSha256: string | null;
   readonly policySha256: string | null;
   readonly observedAt: string | null;
+  /** Agentes ≥ 1.4.1 (docs/33): ruta, nombre, línea y extracto ENMASCARADO de la coincidencia. */
+  readonly fileName: string | null;
+  readonly filePath: string | null;
+  readonly matchLine: number | null;
+  readonly matchExcerpt: string | null;
   readonly why: string;
   readonly firstStep: string;
   readonly note: string;
@@ -100,7 +107,20 @@ const KIND: Readonly<Record<string, DlpFindingFacts['kind']>> = {
  * b89_ferrispector). `raw` puede faltar (rol sin events.read_raw o evento no encontrado): entonces
  * solo se devuelve lo que da la regla.
  */
-export function dlpFindingFacts(ruleId: string | null | undefined, raw?: unknown): DlpFindingFacts | null {
+function lineOf(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d{1,9}$/u.test(value)
+        ? Number(value)
+        : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function dlpFindingFacts(
+  ruleId: string | null | undefined,
+  raw?: unknown,
+): DlpFindingFacts | null {
   const explanation = dlpFindingExplanation(ruleId);
   if (!ruleId || !explanation) return null;
   const data = obj(obj(raw)['data']);
@@ -110,7 +130,11 @@ export function dlpFindingFacts(ruleId: string | null | undefined, raw?: unknown
   const detector = pick(text(data['yara_rule_id'], 80));
   const rawSize = data['file_size_bytes'];
   const size =
-    typeof rawSize === 'number' ? rawSize : typeof rawSize === 'string' && /^\d{1,15}$/u.test(rawSize) ? Number(rawSize) : null;
+    typeof rawSize === 'number'
+      ? rawSize
+      : typeof rawSize === 'string' && /^\d{1,15}$/u.test(rawSize)
+        ? Number(rawSize)
+        : null;
   return {
     ruleId,
     kind: KIND[ruleId]!,
@@ -122,8 +146,12 @@ export function dlpFindingFacts(ruleId: string | null | undefined, raw?: unknown
     fileSha256: pick(sha256(data['file_sha256'])),
     policySha256: pick(sha256(data['policy_sha256'])),
     observedAt: pick(text(data['observed_at'], 40)),
+    fileName: pick(text(data['file_name'], 260)),
+    filePath: pick(text(data['file_path'], 1024)),
+    matchLine: pick(lineOf(data['match_line'])),
+    matchExcerpt: pick(text(data['match_excerpt'], 300)),
     why: explanation.why,
     firstStep: explanation.next,
-    note: 'RabbitDLP no envía el nombre, la ruta ni el contenido del archivo: para buscar la misma copia en otros equipos usa fileSha256.',
+    note: 'El extracto de la coincidencia llega enmascarado: RabbitDLP nunca envía el archivo ni el dato en claro. Para buscar la misma copia en otros equipos usa fileSha256.',
   };
 }

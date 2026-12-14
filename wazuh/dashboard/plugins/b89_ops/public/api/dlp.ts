@@ -4,6 +4,8 @@
 
 import type { B89ApiClient } from './client';
 import { DLP_FINDINGS_ROUTE, emptyDlpFindings, normalizeDlpScope } from '../../common/dlp_findings';
+import { DLP_INVESTIGATE_ROUTE, emptyDlpInvestigation } from '../../common/dlp_investigate';
+import type { DlpInvestigateFilters, DlpInvestigation } from '../../common/dlp_investigate';
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 
 export interface DlpPolicy {
@@ -321,6 +323,32 @@ export async function getDlpFindings(
     return (await response.json()) as DlpFindings;
   } catch {
     return emptyDlpFindings(window, 'error');
+  }
+}
+
+/** «Investigar»: hallazgos con filtros; nunca lanza (`readable` dice si se pudo leer). */
+export async function getDlpInvestigation(
+  basePath: string,
+  filters: DlpInvestigateFilters,
+  fetchImpl: typeof fetch = (...args) => window_fetch(...args),
+): Promise<DlpInvestigation> {
+  const params = new URLSearchParams({ window: filters.window, page: String(filters.page) });
+  for (const key of ['host', 'detector', 'file', 'extension', 'sha256', 'directory'] as const) {
+    const value = filters[key];
+    if (value) params.set(key, value);
+  }
+  try {
+    const response = await fetchImpl(`${basePath}${DLP_INVESTIGATE_ROUTE}?${params.toString()}`, {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
+      return emptyDlpInvestigation(filters, 'error');
+    }
+    return (await response.json()) as DlpInvestigation;
+  } catch {
+    return emptyDlpInvestigation(filters, 'error');
   }
 }
 

@@ -331,6 +331,26 @@ await check('una clave revocada o vencida no inscribe y sus límites se validan'
   );
 });
 
+await check('una instalación fallida retira su equipo y devuelve el cupo', async () => {
+  const WITHDRAW = `
+    WITH ep AS (
+      UPDATE "dlp_endpoints" SET "revoked_at" = $3
+       WHERE "tenant_id" = $1 AND "id" = $2 AND "revoked_at" IS NULL AND "enrolled_at" IS NOT NULL AND "enrolled_at" > $4
+      RETURNING "provisioning_key_id"),
+    quota AS (
+      UPDATE "dlp_provisioning_keys" k SET "enrollments" = k."enrollments" - 1 FROM ep
+       WHERE k."tenant_id" = $1 AND k."id" = ep."provisioning_key_id" AND k."enrollments" > 0
+      RETURNING k."id")
+    SELECT COUNT(*)::int AS "n" FROM ep`;
+  const before = (await one(`SELECT enrollments FROM dlp_provisioning_keys WHERE id = 'k1'`)).enrollments;
+  const done = await one(WITHDRAW, [T, 'ep-k1', now, later(-2 * 3_600_000)]);
+  assert(done.n === 1, 'no retirado');
+  const after = (await one(`SELECT enrollments FROM dlp_provisioning_keys WHERE id = 'k1'`)).enrollments;
+  assert(after === before - 1, `cupo ${before} → ${after}`);
+  const again = await one(WITHDRAW, [T, 'ep-k1', now, later(-2 * 3_600_000)]);
+  assert(again.n === 0, 'retirado dos veces');
+});
+
 let failed = 0;
 for (const [status, name, detail] of results) {
   console.log(`${status} ${name}${detail ? ` — ${detail}` : ''}`);

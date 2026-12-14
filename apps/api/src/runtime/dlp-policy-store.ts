@@ -59,6 +59,8 @@ export interface DlpEndpointRecord {
   readonly enrollmentSource?: DlpEnrollmentSource;
   /** Primer contacto autenticado con la credencial propia del equipo (no la inscripción). */
   readonly firstContactAt?: Date | null;
+  /** Clave de instalación para varios equipos con la que se inscribió, si la hubo. */
+  readonly provisioningKeyId?: string | null;
   /** Aviso de Teams «equipo conectado», si existe. */
   readonly connectionNotice?: DlpLifecycleNoticeState | null;
 }
@@ -207,6 +209,8 @@ export const DLP_SCAN_SKIP_REASONS = Object.freeze([
   'tooLarge',
   /** Marcador de nube sin contenido local: leerlo forzaría la descarga. */
   'offline',
+  /** En uso por otro programa o sin permiso de lectura (habitual en discos completos). */
+  'locked',
 ] as const);
 export type DlpScanSkipReason = (typeof DLP_SCAN_SKIP_REASONS)[number];
 
@@ -354,6 +358,11 @@ export interface DlpPolicyStore {
   /** Claves recientes (vigentes y las vencidas o revocadas de los últimos 7 días). */
   provisioningKeys(tenantId: string, now: Date): Promise<readonly DlpProvisioningKeyRecord[]>;
   revokeProvisioningKey(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
+  /**
+   * Una instalación que falló después de inscribir el equipo lo retira: queda revocado y, si usó
+   * una clave de instalación, se devuelve su cupo. Solo dentro de las 2 h siguientes a inscribirse.
+   */
+  withdrawEndpoint(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
   /**
    * Inscribe un equipo nuevo con una clave de instalación: consume un cupo y crea el equipo (política
    * base, sin grupo) en una sola sentencia. `undefined` si la clave no existe, venció, se revocó o

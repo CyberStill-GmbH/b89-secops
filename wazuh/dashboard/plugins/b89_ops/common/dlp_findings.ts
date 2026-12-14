@@ -67,6 +67,9 @@ export interface DlpFinding {
   readonly extension: string | null;
   readonly sizeBytes: number | null;
   readonly sha256: string | null;
+  /** Agentes ≥ 1.4.1 (docs/33). */
+  readonly fileName?: string | null;
+  readonly filePath?: string | null;
 }
 
 export interface DlpFindings {
@@ -120,7 +123,7 @@ export function dlpFindingsQuery(window: DlpWindow, enrolledHosts: readonly stri
     size: LATEST,
     track_total_hits: true,
     sort: [{ timestamp: { order: 'desc' } }],
-    _source: ['timestamp', 'agent.name', 'rule.id', 'data.endpoint', 'data.yara_rule_id', 'data.file_extension', 'data.file_size_bytes', 'data.file_sha256'],
+    _source: ['timestamp', 'agent.name', 'rule.id', 'data.endpoint', 'data.yara_rule_id', 'data.file_extension', 'data.file_size_bytes', 'data.file_sha256', 'data.file_name', 'data.file_path'],
     query: { bool: { filter: [range, { terms: { 'rule.id': [...DLP_FINDING_RULES] } }] } },
     aggs: {
       detectors: { terms: { field: 'data.yara_rule_id', size: 20 } },
@@ -200,6 +203,8 @@ export function parseDlpFindings(
       extension: str(data.file_extension),
       sizeBytes: num(data.file_size_bytes) ?? (typeof data.file_size_bytes === 'string' ? Number(data.file_size_bytes) || null : null),
       sha256: str(data.file_sha256),
+      fileName: str(data.file_name),
+      filePath: typeof data.file_path === 'string' && data.file_path.trim() ? data.file_path.slice(0, 1024) : null,
     };
   });
   const healthScoped = obj(obj(aggs.health).scoped);

@@ -41,6 +41,8 @@ import {
   parseDlpFindings,
 } from '../common/dlp_findings';
 import { readDlpFindings } from './dlp_findings';
+import { DLP_INVESTIGATE_ROUTE, normalizeDlpInvestigateFilters } from '../common/dlp_investigate';
+import { readDlpInvestigation } from './dlp_investigate';
 import {
   NIGHT_ACTIVITY_ROUTE,
   emptyNightActivity,
@@ -347,6 +349,30 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
           parse: (body) => parseDlpFindings(window, body, scope.hosts, scope.agentIds),
         });
         return response.ok({ body: findings, headers: json });
+      },
+    );
+
+    // «DLP · Investigar» (docs/33): hallazgos con filtros acotados, evidencia enmascarada y rankings.
+    router.get(
+      {
+        path: DLP_INVESTIGATE_ROUTE,
+        validate: {
+          query: schema.object({
+            window: schema.maybe(schema.string({ maxLength: 8 })),
+            host: schema.maybe(schema.string({ maxLength: 128 })),
+            detector: schema.maybe(schema.string({ maxLength: 64 })),
+            file: schema.maybe(schema.string({ maxLength: 200 })),
+            extension: schema.maybe(schema.string({ maxLength: 17 })),
+            sha256: schema.maybe(schema.string({ maxLength: 64 })),
+            directory: schema.maybe(schema.string({ maxLength: 512 })),
+            page: schema.maybe(schema.string({ maxLength: 3 })),
+          }),
+        },
+      },
+      async (context, request, response) => {
+        const filters = normalizeDlpInvestigateFilters(request.query as Record<string, unknown>);
+        const investigation = await readDlpInvestigation(currentUser(context), filters);
+        return response.ok({ body: investigation, headers: json });
       },
     );
 

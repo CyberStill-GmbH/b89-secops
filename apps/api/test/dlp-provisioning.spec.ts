@@ -804,3 +804,34 @@ describe('cobertura del escaneo por volúmenes', () => {
     ).toEqual(scope);
   });
 });
+
+describe('instalación fallida', () => {
+  it('el instalador retira el equipo recién inscrito y devuelve el cupo; no sirve después de 2 h', async () => {
+    await writeRelease();
+    const context = await provision('windows', { maxEnrollments: 2 });
+    const id = context.headers['X-RabbitDLP-Provisioning-Id']!;
+    const first = await context.controller.enrollAgent(agent(context.parsed!.token), {
+      hostname: 'PC-1',
+      agentId: 'a1',
+    });
+    expect(context.store.keys.get(id)?.enrollments).toBe(1);
+    expect(await context.controller.withdrawAgent(agent(first.endpointCredential))).toMatchObject({
+      withdrawn: true,
+    });
+    expect(context.store.rows.get(first.endpointId)?.revokedAt).not.toBeNull();
+    expect(context.store.keys.get(id)?.enrollments).toBe(0);
+    expect(context.store.notices.size).toBe(0);
+    expect(context.auditActions).toContain('dlp.endpoint.install_withdrawn');
+    expect(
+      await failure(() => context.controller.withdrawAgent(agent(first.endpointCredential))),
+    ).toBe(404);
+    const second = await context.controller.enrollAgent(agent(context.parsed!.token), {
+      hostname: 'PC-2',
+      agentId: 'a2',
+    });
+    context.advance(2 * 3_600_000);
+    expect(
+      await failure(() => context.controller.withdrawAgent(agent(second.endpointCredential))),
+    ).toBe(404);
+  });
+});

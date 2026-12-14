@@ -81,6 +81,9 @@ $script:RabbitDlpRestoreToolsBackups = @{}
 $script:RabbitDlpRestoreToolsCreated = @{}
 $script:RabbitDlpPreviousLimits = @{}
 $script:RabbitDlpPackagesByArchitecture = @{}
+$script:RabbitDlpWazuhInstalledNow = $false
+$script:RabbitDlpNewCredential = $null
+$script:RabbitDlpEnrolledUrl = $null
 $temporaryRoot = $null
 
 $ErrorActionPreference = 'Stop'
@@ -112,7 +115,7 @@ function Write-RabbitDlpFailure {
   $message = 'Etapa: ' + $script:RabbitDlpCurrentStage + [Environment]::NewLine + [string]$Failure.Exception.Message
   if ($RollbackError) { $message += [Environment]::NewLine + 'No se pudo revertir completamente: ' + $RollbackError }
   if ($script:RabbitDlpEnrollmentCompleted) {
-    $message += [Environment]::NewLine + 'La inscripción remota se completó: revoca el equipo en DLP de endpoints antes de volver a intentarlo.'
+    $message += [Environment]::NewLine + 'No se pudo retirar el equipo de la consola: revócalo en DLP de endpoints antes de volver a intentarlo.'
   }
   foreach ($secret in $script:RabbitDlpSecrets) {
     if ($secret) { $message = $message.Replace($secret, '[secreto oculto]') }
@@ -453,6 +456,8 @@ function Install-WazuhAgentIfMissing {
     ) -join ' '
     $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -notin @(0, 3010)) { throw "Wazuh MSI installation failed with exit code $($process.ExitCode)." }
+    # Si un paso posterior falla, la reversión desinstala este agente (instalación atómica).
+    $script:RabbitDlpWazuhInstalledNow = $true
   }
   finally {
     if (Test-Path -LiteralPath $msiPath) { Remove-Item -LiteralPath $msiPath -Force }
@@ -734,6 +739,10 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
         -Body ([Text.Encoding]::UTF8.GetBytes(($enrollmentBody | ConvertTo-Json -Compress -Depth 4))) -TimeoutSec 20
       if (-not $enrollment.endpointId -or $enrollment.endpointCredential -notmatch '^[A-Za-z0-9_-]{40,64}$') { throw 'The DLP control plane did not return a new endpoint credential. Revoke the endpoint and create a fresh enrollment token.' }
       $script:RabbitDlpEnrollmentCompleted = $true
+      # Si un paso posterior falla, la reversión retira este equipo de la consola con su credencial.
+      $script:RabbitDlpNewCredential = [string]$enrollment.endpointCredential
+      $script:RabbitDlpSecrets += $script:RabbitDlpNewCredential
+      $script:RabbitDlpEnrolledUrl = $controlPlane.AbsoluteUri.TrimEnd('/')
       $config.control_plane_url = $controlPlane.AbsoluteUri.TrimEnd('/')
       $config.agent_credential = [string]$enrollment.endpointCredential
       $config.agent_id = $agentId
@@ -861,6 +870,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     Set-PrivateAcl -Path $utilityDestination
   }
   $script:RabbitDlpCommitted = $true
+  $script:RabbitDlpNewCredential = $null
   if ($script:RabbitDlpConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpConfigBackupPath)) {
     Remove-Item -LiteralPath $script:RabbitDlpConfigBackupPath -Force -ErrorAction SilentlyContinue
   }
@@ -941,6 +951,26 @@ catch {
     }
     if ($script:RabbitDlpDataWasCreated -and $dataRoot -and (Test-Path -LiteralPath $dataRoot)) {
       Remove-Item -LiteralPath $dataRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # Instalación atómica: el equipo recién inscrito se retira de la consola (y devuelve el cupo del
+    # instalador) y el agente Wazuh instalado en este intento se desinstala.
+    if ($script:RabbitDlpNewCredential -and $script:RabbitDlpEnrolledUrl) {
+      try {
+        Invoke-RestMethod -Method Post -Uri ($script:RabbitDlpEnrolledUrl + '/api/dlp/agent/withdraw') `
+          -Headers @{ Authorization = 'Bearer ' + $script:RabbitDlpNewCredential } -UserAgent 'RabbitDLP-Setup/1.4 (Windows)' `
+          -ContentType 'application/json' -Body '{}' -TimeoutSec 15 | Out-Null
+        $script:RabbitDlpEnrollmentCompleted = $false
+      }
+      catch { }
+      $script:RabbitDlpNewCredential = $null
+    }
+    if ($script:RabbitDlpWazuhInstalledNow) {
+      $wazuhProduct = Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+        Where-Object { ([string](Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DisplayName) -like 'Wazuh Agent*' } |
+        Select-Object -First 1
+      if ($wazuhProduct -and $wazuhProduct.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
+        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $wazuhProduct.PSChildName, '/qn', '/norestart') -Wait | Out-Null
+      }
     }
     }
     catch { $rollbackError = $_.Exception.Message }
