@@ -336,6 +336,14 @@ class WindowsWizardContractTest(unittest.TestCase):
         self.assertIn("ReadProvisioningTag(ProvisionedUrl, ProvisionedToken)", self.iss)
         self.assertIn("RABBITDLP-PROVISION=", self.iss)
         self.assertIn("provisioningCheckToken", self.install)
+        # Reparar un equipo ya conectado no consume la autorización: el administrador Wazuh vacío no
+        # debe frenar el instalador antes de consultarlo a la consola (fallo de 1.4.4).
+        self.assertIn("if (-not [string]::IsNullOrWhiteSpace($WazuhManager) -and $WazuhManager -notmatch", self.install)
+        early = self.install.index("throw 'WazuhManager must be a host name or IPv4 address.'")
+        cloud = self.install.index("Test-RabbitDlpProvisioning -ControlPlane ([Uri]$DlpControlPlaneUrl) -Token $script:ProvisioningCheckToken")
+        resolved = self.install.index("No se pudo obtener el administrador Wazuh de la consola B89")
+        self.assertLess(early, cloud)
+        self.assertLess(cloud, resolved)
         self.assertIn("if PageID = WatchPage.ID then Result := True;", self.iss)
         self.assertIn("else ScopeValue := 'fixed-volumes';", self.iss)
         self.assertIn("Use-RabbitDlpCloudWazuh -Answer $provisioning", self.install)
