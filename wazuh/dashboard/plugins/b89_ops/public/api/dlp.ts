@@ -115,24 +115,51 @@ export type DlpProvisioningTarget =
   | 'linux-x64'
   | 'linux-arm64';
 
+/** Respuesta de `delivery: 'link'`: el navegador descarga `downloadPath` en streaming. */
 export interface DlpProvisionedDownload {
-  readonly blob: Blob;
+  readonly provisioningId: string;
+  readonly expiresAt: string;
   readonly filename: string;
   readonly sha256: string;
-  readonly provisioningId: string | null;
-  readonly expiresAt: string | null;
+  readonly size: number;
+  /** Ruta relativa a la API, de un solo uso y válida 2 minutos. */
+  readonly downloadPath: string;
 }
 
 /**
  * Instalador con autorización de un solo uso (vence en `ttlHours`, 1–24) y política base.
- * Exige `dlp.configure` y un inicio de sesión reciente.
+ * Exige `dlp.configure` y un inicio de sesión reciente. Devuelve un enlace de descarga: abrirlo
+ * con `startBrowserDownload` hace que el gestor de descargas del navegador empiece al instante.
  */
 export async function downloadDlpProvisionedInstaller(
   api: B89ApiClient,
   target: DlpProvisioningTarget,
   ttlHours: number,
 ): Promise<DlpProvisionedDownload> {
-  return api.downloadProvisioned(`/dlp/installers/${target}/provisioned`, { ttlHours });
+  const result = await api.post<DlpProvisionedDownload>(`/dlp/installers/${target}/provisioned`, {
+    ttlHours,
+    delivery: 'link',
+  });
+  if (!/^\/dlp\/installers\/downloads\/[0-9a-f]{64}$/u.test(result.downloadPath)) {
+    throw new Error('DLP_DOWNLOAD_LINK_INVALID');
+  }
+  return result;
+}
+
+/**
+ * Descarga nativa: un enlace del mismo origen (lleva la cookie de sesión) con `download`. El
+ * navegador muestra la descarga en curso de inmediato y la recibe en streaming, sin cargar el
+ * instalador en la memoria de la página.
+ */
+export function startBrowserDownload(api: B89ApiClient, path: string, filename?: string): void {
+  const link = document.createElement('a');
+  link.href = `${api.apiPrefix}${path}`;
+  if (filename) link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 /** Controles que un permiso temporal puede suspender en un equipo. */

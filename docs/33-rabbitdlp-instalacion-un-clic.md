@@ -62,6 +62,28 @@ El servidor que se escribe en el nombre es `B89_DLP_CONTROL_PLANE_URL`, o la URL
 esa variable no existe. Tiene que ser un origen HTTPS sin ruta. Si no lo es, la API responde 503
 y no emite nada.
 
+## Entrega: clic y descarga inmediata
+
+- La consola envía `POST …/provisioned` con `delivery: 'link'` y recibe `{ provisioningId,
+  expiresAt, filename, sha256, size, downloadPath }`.
+- Después abre `downloadPath` (`GET /api/dlp/installers/downloads/<ticket>`) con un enlace nativo
+  del mismo origen. El gestor de descargas del navegador empieza al instante y la API sirve el
+  archivo en streaming desde disco (`createReadStream`, con `Content-Length`), sin cargarlo en la
+  memoria de la página ni del proceso.
+- El ticket es aleatorio (32 bytes), de un solo uso, ligado a la sesión que lo pidió, y vence en
+  2 minutos. Vive en el proceso de la API, que es una sola réplica en el nodo.
+- Las descargas por arquitectura (`GET /api/dlp/installers/:platform`) también se abren como
+  enlace nativo y llegan en streaming.
+- Un cliente que no envía `delivery` sigue recibiendo el archivo en la misma respuesta (también en
+  streaming), por compatibilidad.
+
+**S3 (pendiente de IAM).** Servir los instaladores desde S3 con URLs firmadas (redirección `302`
+con `response-content-disposition` para conservar el nombre con la autorización) requiere que la
+API tenga una identidad AWS. El nodo `i-042136f7d23a8ccf2` no tiene perfil de instancia, y
+`SOC-PowerUser` no puede crear roles. Hace falta que un administrador de IAM cree un rol de
+instancia con `s3:GetObject` sobre el bucket de instaladores; después basta con añadir la
+redirección en `downloadTicket`.
+
 ## Política base y grupos
 
 Un equipo inscrito con una autorización de descarga **siempre** entra sin grupo y recibe la

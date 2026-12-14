@@ -311,6 +311,93 @@ describe('descarga de un clic', () => {
   });
 });
 
+describe('descarga inmediata por enlace (streaming)', () => {
+  async function read(file: { getStream(): NodeJS.ReadableStream }) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of file.getStream()) chunks.push(Buffer.from(chunk as Buffer));
+    return Buffer.concat(chunks);
+  }
+
+  it('el POST devuelve un enlace de un solo uso y el GET sirve el instalador en streaming', async () => {
+    await writeRelease();
+    const context = harness({ packagesDirectory: directory });
+    const link = (await context.controller.downloadProvisionedInstaller(
+      console(),
+      'windows',
+      reply().reply,
+      {
+        delivery: 'link',
+      },
+    )) as {
+      downloadPath: string;
+      filename: string;
+      sha256: string;
+      size: number;
+      provisioningId: string;
+    };
+    expect(link.downloadPath).toMatch(/^\/dlp\/installers\/downloads\/[0-9a-f]{64}$/u);
+    expect(link.sha256).toBe(sha(bootstrapper));
+    expect(link.size).toBe(bootstrapper.byteLength);
+    expect(parseProvisionedInstallerFileName(link.filename)?.kind).toBe('exe');
+    expect(context.store.rows.get(link.provisioningId)?.enrollmentSource).toBe('download');
+    const ticket = link.downloadPath.split('/').at(-1)!;
+    const response = reply();
+    const file = await context.controller.downloadTicket(console(), ticket, response.reply);
+    expect(await read(file as never)).toEqual(bootstrapper);
+    expect(response.headers['X-Content-SHA256']).toBe(sha(bootstrapper));
+    expect((file.getHeaders() as { disposition?: string }).disposition).toContain(link.filename);
+    // Un solo uso.
+    expect(
+      await failure(() => context.controller.downloadTicket(console(), ticket, reply().reply)),
+    ).toBe(404);
+  });
+
+  it('el enlace vence, no sirve en otra sesión y un ticket inventado no existe', async () => {
+    await writeRelease();
+    const context = harness({ packagesDirectory: directory });
+    const issue = async () =>
+      (
+        (await context.controller.downloadProvisionedInstaller(console(), 'linux', reply().reply, {
+          delivery: 'link',
+        })) as { downloadPath: string }
+      ).downloadPath
+        .split('/')
+        .at(-1)!;
+    const expired = await issue();
+    context.advance(2 * 60_000);
+    expect(
+      await failure(() => context.controller.downloadTicket(console(), expired, reply().reply)),
+    ).toBe(404);
+    const other = await issue();
+    const otherSession = { headers: { cookie: 'b89_session=session-2' }, ip: '127.0.0.1' };
+    const foreign = harness({ packagesDirectory: directory });
+    expect(
+      await failure(() => foreign.controller.downloadTicket(otherSession, other, reply().reply)),
+    ).toBe(404);
+    expect(
+      await failure(() =>
+        context.controller.downloadTicket(console(), 'f'.repeat(64), reply().reply),
+      ),
+    ).toBe(404);
+    expect(
+      await failure(() =>
+        context.controller.downloadProvisionedInstaller(console(), 'linux', reply().reply, {
+          delivery: 'zip',
+        }),
+      ),
+    ).toBe(422);
+  });
+
+  it('la descarga manual por arquitectura también llega en streaming con su SHA-256', async () => {
+    await writeRelease();
+    const context = harness({ packagesDirectory: directory });
+    const response = reply();
+    const file = await context.controller.downloadInstaller(console(), 'linux-x64', response.reply);
+    expect(await read(file as never)).toEqual(native('linux-x64'));
+    expect(response.headers['X-Content-SHA256']).toBe(sha(native('linux-x64')));
+  });
+});
+
 describe('autorización e inscripción', () => {
   it('la comprobación previa no consume la autorización; usada, vencida o cancelada responde 404', async () => {
     await writeRelease();

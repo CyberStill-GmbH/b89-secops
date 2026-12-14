@@ -46,6 +46,7 @@ import type {
 import {
   cancelDlpEnrollmentToken,
   downloadDlpProvisionedInstaller,
+  startBrowserDownload,
   createDlpEnrollmentToken,
   createDlpGroup,
   editDlpGroup,
@@ -253,24 +254,19 @@ function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api']
   const [error, setError] = useState<unknown>(null);
   const [downloaded, setDownloaded] = useState<{
     filename: string;
-    sha256: string;
+    sha256: string | null;
     provisioningId: string | null;
     expiresAt: string | null;
     cancelled: boolean;
   } | null>(null);
-  const save = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  };
+  // Solo se espera a que la API emita la autorización (milisegundos); el archivo lo recibe el
+  // gestor de descargas del navegador en streaming, que empieza a mostrar el progreso al instante.
   const downloadProvisioned = async () => {
     setDownloading(target);
     setError(null);
     try {
       const result = await downloadDlpProvisionedInstaller(api, target, ttlHours);
+      startBrowserDownload(api, result.downloadPath, result.filename);
       setDownloaded({
         filename: result.filename,
         sha256: result.sha256,
@@ -278,26 +274,17 @@ function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api']
         expiresAt: result.expiresAt,
         cancelled: false,
       });
-      save(result.blob, result.filename);
     } catch (reason) {
       setError(reason);
     } finally {
       setDownloading(null);
     }
   };
-  const downloadManual = async (platform: string, arch: string) => {
+  const downloadManual = (platform: string, arch: string) => {
     const manual = `${platform}-${arch}`;
-    setDownloading(manual);
     setError(null);
-    try {
-      const result = await api.download(`/dlp/installers/${manual}`);
-      setDownloaded({ filename: result.filename, sha256: result.sha256, provisioningId: null, expiresAt: null, cancelled: false });
-      save(result.blob, result.filename);
-    } catch (reason) {
-      setError(reason);
-    } finally {
-      setDownloading(null);
-    }
+    startBrowserDownload(api, `/dlp/installers/${manual}`);
+    setDownloaded({ filename: `RabbitDLP-Setup-${manual}`, sha256: null, provisioningId: null, expiresAt: null, cancelled: false });
   };
   const cancel = async () => {
     if (!downloaded?.provisioningId) return;
@@ -361,7 +348,12 @@ function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api']
       {downloaded && (
         <div className="b89Dlp__downloaded" role="status">
           <p>
-            <span data-b89-no-translate="">{downloaded.filename}</span> descargado. SHA-256: <Mono>{downloaded.sha256}</Mono>
+            Descarga iniciada: <span data-b89-no-translate="">{downloaded.filename}</span>
+            {downloaded.sha256 && (
+              <>
+                {' '}· SHA-256: <Mono>{downloaded.sha256}</Mono>
+              </>
+            )}
           </p>
           {downloaded.provisioningId && downloaded.expiresAt && !downloaded.cancelled && (
             <p>
@@ -398,7 +390,7 @@ function InstallerDownloads({ api }: { api: ReturnType<typeof useConsole>['api']
                       iconType="download"
                       isLoading={downloading === manual}
                       isDisabled={Boolean(downloading)}
-                      onClick={() => void downloadManual(group.platform, option.arch)}
+                      onClick={() => downloadManual(group.platform, option.arch)}
                     >
                       {option.label}
                     </EuiButton>

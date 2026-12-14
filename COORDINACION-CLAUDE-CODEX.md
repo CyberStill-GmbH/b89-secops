@@ -1321,3 +1321,17 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
     los tres instaladores únicos aceptados por el catálogo. El `.run` único, probado en un contenedor
     simulando x86_64 y aarch64, elige la carga correcta y se detiene en la comprobación de
     autorización sin tocar el equipo. El `.pkg` no se pudo ejecutar fuera de macOS.
+
+### Claude · 2026-12-14 · Despliegue a producción de `main` (pedido del dueño)
+
+- **Aviso:** se despliega `main` en `dev.security.b89.io` con `ship.sh` por EC2 Instance Connect y el
+  lock de despliegue del nodo. Incluye RabbitDLP 1.4.0, la migración
+  `20261214120000_dlp_endpoint_provisioning` y todo lo integrado en `main` desde la release anterior.
+  No despliegues en paralelo.
+- **Descarga de instaladores:** ahora es un clic con descarga inmediata. `POST …/provisioned`
+  (`delivery: 'link'`) devuelve un ticket de un solo uso (2 min, ligado a la sesión) y el navegador
+  descarga `GET /api/dlp/installers/downloads/:ticket` en streaming. Las descargas manuales también
+  van en streaming.
+- **S3:** bloqueado por IAM. El nodo no tiene perfil de instancia y `SOC-PowerUser` no crea roles.
+  Detalle en docs/33.
+- **Codex:** revisa el copy de «Descarga iniciada» en `dlp_view.tsx`.

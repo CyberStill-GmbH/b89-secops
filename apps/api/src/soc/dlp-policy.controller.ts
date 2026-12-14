@@ -14,7 +14,8 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { recordAudit } from '@b89/audit';
@@ -57,6 +58,7 @@ import {
   type DlpPackagePlatform,
   dlpInstallerFileName,
   dlpInstallerKind,
+  fileDigest,
   readDlpPackageCatalog,
 } from './dlp-packages.controller.js';
 import {
@@ -99,6 +101,25 @@ const ENROLLMENT_TTL_MS = 30 * 60_000;
 const PROVISIONING_TTL_DEFAULT_HOURS = 8;
 const PROVISIONING_TTL_MAX_HOURS = 24;
 const DISPLAY_NAME_MAX = 64;
+/**
+ * Ticket de descarga de un clic: el navegador abre la URL y su gestor de descargas recibe el
+ * instalador en streaming de inmediato, sin cargarlo antes en la memoria de la página. Un solo uso,
+ * ligado a la sesión que lo pidió, y vence en 2 minutos. Vive en el proceso (el nodo corre una
+ * réplica de la API); un ticket desconocido o vencido responde 404.
+ */
+const DOWNLOAD_TICKET_TTL_MS = 2 * 60_000;
+const DOWNLOAD_TICKET_MAXIMUM = 200;
+const DOWNLOAD_TICKET = /^[0-9a-f]{64}$/u;
+
+interface DownloadTicket {
+  readonly sessionId: string;
+  readonly path: string;
+  readonly filename: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly mediaType: string;
+  readonly expiresAt: number;
+}
 const OS_VERSION = /^[A-Za-z0-9 ._()+-]{1,64}$/u;
 /** The agent polls every 30 s; two missed polls plus a long scan still count as online. */
 export const DLP_ONLINE_WINDOW_MS = 2 * 60_000;
@@ -606,6 +627,7 @@ export class DlpPolicyController {
   private readonly packages: AgentPackageSource;
   /** Directorio de instaladores (el de la imagen; las pruebas lo sustituyen). */
   private readonly installerDirectory: string;
+  private readonly downloadTickets = new Map<string, DownloadTicket>();
 
   public constructor(
     @Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime,
@@ -1273,13 +1295,11 @@ export class DlpPolicyController {
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     // Siempre el instalador gráfico (.exe, .pkg o .run), nunca el ZIP del paquete.
     const filename = dlpInstallerFileName(platform as DlpPackagePlatform);
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(join(INSTALLER_DIR, filename));
-    } catch {
-      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
-    }
-    reply.header('X-Content-SHA256', createHash('sha256').update(bytes).digest('hex'));
+    const path = join(this.installerDirectory, filename);
+    // Hash en caché (ruta + tamaño + mtime): el archivo se sirve en streaming, sin leerlo entero.
+    const digest = await fileDigest(path);
+    if (!digest) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    reply.header('X-Content-SHA256', digest.sha256);
     await this.audit(
       actor,
       correlationId,
@@ -1287,14 +1307,77 @@ export class DlpPolicyController {
       { type: 'dlp_installer', id: platform },
       {
         filename,
-        bytes: bytes.byteLength,
+        bytes: digest.size,
       },
     );
-    return new StreamableFile(bytes, {
-      type: DLP_INSTALLER_MEDIA_TYPE[dlpInstallerKind(platform as DlpPackagePlatform)],
-      disposition: `attachment; filename="${filename}"`,
-      length: bytes.byteLength,
+    return this.stream(path, {
+      filename,
+      size: digest.size,
+      mediaType: DLP_INSTALLER_MEDIA_TYPE[dlpInstallerKind(platform as DlpPackagePlatform)],
+      correlationId,
     });
+  }
+
+  /** Respuesta en streaming del archivo; comprueba antes que sigue teniendo el tamaño esperado. */
+  private async stream(
+    path: string,
+    file: { filename: string; size: number; mediaType: string; correlationId: string },
+  ) {
+    try {
+      const info = await stat(path);
+      if (!info.isFile() || info.size !== file.size) throw new Error('changed');
+    } catch {
+      throw new ApiError('DEPENDENCY_DEGRADED', file.correlationId);
+    }
+    return new StreamableFile(createReadStream(path), {
+      type: file.mediaType,
+      disposition: `attachment; filename="${file.filename}"`,
+      length: file.size,
+    });
+  }
+
+  /**
+   * Descarga de un ticket emitido por `POST installers/:target/provisioned` con
+   * `delivery: 'link'`. La abre el navegador (cookie de sesión, sin CSRF porque no cambia estado
+   * salvo consumir el ticket) y el instalador llega en streaming.
+   */
+  @Get('installers/downloads/:ticket')
+  @Header('Cache-Control', 'private, no-store')
+  public async downloadTicket(
+    @Req() request: IncomingRequest,
+    @Param('ticket') ticket: string,
+    @Res({ passthrough: true }) reply: OutgoingReply,
+  ) {
+    const { session, correlationId } = await this.authorized(request, 'dlp.configure');
+    const now = this.runtime.now().getTime();
+    const issued = DOWNLOAD_TICKET.test(ticket) ? this.downloadTickets.get(ticket) : undefined;
+    // Un solo uso: se retira antes de comprobar el resto, así un intento fallido no lo reabre.
+    if (issued) this.downloadTickets.delete(ticket);
+    if (!issued || issued.expiresAt <= now || issued.sessionId !== session.id) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    reply.header('X-Content-SHA256', issued.sha256);
+    return this.stream(issued.path, {
+      filename: issued.filename,
+      size: issued.size,
+      mediaType: issued.mediaType,
+      correlationId,
+    });
+  }
+
+  private issueDownloadTicket(input: Omit<DownloadTicket, 'expiresAt'>): string {
+    const now = this.runtime.now().getTime();
+    for (const [key, value] of this.downloadTickets) {
+      if (value.expiresAt <= now) this.downloadTickets.delete(key);
+    }
+    while (this.downloadTickets.size >= DOWNLOAD_TICKET_MAXIMUM) {
+      const oldest = this.downloadTickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.downloadTickets.delete(oldest);
+    }
+    const ticket = randomBytes(32).toString('hex');
+    this.downloadTickets.set(ticket, { ...input, expiresAt: now + DOWNLOAD_TICKET_TTL_MS });
+    return ticket;
   }
 
   /**
@@ -1313,7 +1396,7 @@ export class DlpPolicyController {
     @Res({ passthrough: true }) reply: OutgoingReply,
     @Body() body?: unknown,
   ) {
-    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const { actor, session, correlationId } = await this.authorized(request, 'dlp.configure', true);
     if (!(DLP_PROVISIONING_TARGETS as readonly string[]).includes(target)) {
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     }
@@ -1341,14 +1424,14 @@ export class DlpPolicyController {
     if (process.env['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(join(this.installerDirectory, artifact.fileName));
-    } catch {
-      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    const delivery = isRecord(body) ? body['delivery'] : undefined;
+    if (delivery !== undefined && delivery !== 'link' && delivery !== 'file') {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['delivery']);
     }
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    if (sha256 !== artifact.sha256) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    // El catálogo ya verificó el SHA-256 del archivo servido (hash en caché por tamaño y mtime).
+    const installerPath = join(this.installerDirectory, artifact.fileName);
+    const sha256 = artifact.sha256;
+    const size = artifact.size ?? 0;
 
     // 32 bytes en hexadecimal: el nombre del archivo no admite el alfabeto base64url completo.
     const token = randomBytes(32).toString('hex');
@@ -1393,13 +1476,37 @@ export class DlpPolicyController {
     }
     const kind = artifact.installer;
     const filename = provisionedInstallerFileName(origin, token, kind);
+    if (delivery === 'link') {
+      // La consola abre el enlace: el gestor de descargas del navegador empieza al instante.
+      const ticket = this.issueDownloadTicket({
+        sessionId: session.id,
+        path: installerPath,
+        filename,
+        sha256,
+        size,
+        mediaType: DLP_INSTALLER_MEDIA_TYPE[kind],
+      });
+      reply.header('Cache-Control', 'private, no-store');
+      return {
+        correlationId,
+        provisioningId: id,
+        expiresAt: expiresAt.toISOString(),
+        filename,
+        sha256,
+        size,
+        downloadPath: `/dlp/installers/downloads/${ticket}`,
+        downloadExpiresInSeconds: DOWNLOAD_TICKET_TTL_MS / 1_000,
+      };
+    }
+    // Clientes anteriores: el archivo en la misma respuesta, también en streaming.
     reply.header('X-Content-SHA256', sha256);
     reply.header('X-RabbitDLP-Provisioning-Id', id);
     reply.header('X-RabbitDLP-Provisioning-Expires-At', expiresAt.toISOString());
-    return new StreamableFile(bytes, {
-      type: DLP_INSTALLER_MEDIA_TYPE[kind],
-      disposition: `attachment; filename="${filename}"`,
-      length: bytes.byteLength,
+    return this.stream(installerPath, {
+      filename,
+      size,
+      mediaType: DLP_INSTALLER_MEDIA_TYPE[kind],
+      correlationId,
     });
   }
 
