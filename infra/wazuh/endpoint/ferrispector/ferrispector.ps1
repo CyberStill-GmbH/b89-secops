@@ -443,6 +443,7 @@ function Add-FerrispectorFileFacts([hashtable] $Event, [IO.FileInfo] $Item) {
 # en cuarentena (o solo se alerta) en segundos. Lo decide la política (`egressControl`, apagada por
 # defecto). Sin un driver de kernel no se puede impedir la copia antes de que ocurra: se deshace.
 $script:EgressControl = @{ enabled = $false; zones = @(); action = 'quarantine' }
+$script:FingerprintNames = @{}
 $script:RemovableDrives = @{}
 $script:CloudFolderPattern = [regex]::new('^[A-Za-z]:\\Users\\[^\\]+\\(?:OneDrive[^\\]*|Dropbox[^\\]*|Google Drive|iCloudDrive|Box)(?:\\|$)', 'IgnoreCase, CultureInvariant')
 
@@ -467,6 +468,47 @@ function Get-FerrispectorFileOwner([string] $Path) {
   try { return [string](Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner } catch { return '' }
 }
 
+# Persona con sesión en la consola: una memoria USB en FAT/exFAT no guarda dueño del archivo.
+$script:ConsoleUser = @{ name = ''; at = [DateTime]::MinValue }
+function Get-FerrispectorConsoleUser {
+  if (([DateTime]::UtcNow - $script:ConsoleUser.at).TotalSeconds -ge 60) {
+    $name = ''
+    try { $name = [string](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName } catch { }
+    $script:ConsoleUser = @{ name = $name; at = [DateTime]::UtcNow }
+  }
+  return $script:ConsoleUser.name
+}
+
+function Get-FerrispectorDocumentLabel([string] $Hash) {
+  if ($Hash -and $script:FingerprintNames.ContainsKey($Hash)) { return [string]$script:FingerprintNames[$Hash] }
+  return ''
+}
+
+# Qué hizo la persona, en una frase con el nombre y la ruta del archivo (docs/33). La regla 101132
+# la muestra tal cual: «B89\ana copió «clientes.xlsx» (E:\clientes.xlsx) a la memoria USB E:».
+function Set-FerrispectorUserAction([hashtable] $Event, [string] $Zone, [string] $Path, [string] $Owner) {
+  $name = [IO.Path]::GetFileName($Path)
+  $quoted = [string][char]0x00AB + $name + [string][char]0x00BB + ' (' + $Path + ')'
+  $document = Get-FerrispectorDocumentLabel ([string]$Event['file_sha256'])
+  if ($document) { $quoted += ', copia del documento protegido ' + [string][char]0x00AB + $document + [string][char]0x00BB }
+  switch ($Zone) {
+    'usb' {
+      $Event['user_action'] = 'copy_to_usb'
+      $drive = if ($Path -match '^([A-Za-z]:)') { ' ' + $Matches[1].ToUpperInvariant() } else { '' }
+      $Event['user_action_text'] = 'copió ' + $quoted + ' a la memoria USB' + $drive
+    }
+    'cloud' {
+      $Event['user_action'] = 'sync_to_cloud'
+      $service = if ($Path -match '\\(OneDrive[^\\]*|Dropbox[^\\]*|Google Drive|iCloudDrive|Box)(?:\\|$)') { $Matches[1] } else { 'la nube' }
+      $Event['user_action_text'] = 'puso ' + $quoted + ' en la carpeta sincronizada ' + $service
+    }
+  }
+  $user = $Owner
+  if (-not $user -or $user -match '^(BUILTIN\\|NT AUTHORITY\\|S-1-)') { $user = Get-FerrispectorConsoleUser }
+  if (-not $user) { $user = 'Alguien' }
+  $Event['user_name'] = $user
+}
+
 function Get-FerrispectorCloudRoots {
   $roots = [Collections.Generic.List[string]]::new()
   $users = Join-Path $env:SystemDrive 'Users'
@@ -476,6 +518,202 @@ function Get-FerrispectorCloudRoots {
     }
   }
   return $roots.ToArray()
+}
+
+# --- Bloqueo de copiar y pegar (docs/33) ----------------------------------------------------------
+# El agente corre como SYSTEM en la sesión 0 y no ve el portapapeles de nadie. Por eso un vigilante
+# (rabbitdlp-clipboard-guard.ps1) corre en la sesión de cada persona. El agente le publica qué buscar
+# en un archivo legible por los usuarios, SIN rutas ni nombres en claro: solo huellas SHA-256 de los
+# documentos protegidos y de las rutas (en minúsculas) donde encontró hallazgos. El vigilante vacía
+# el portapapeles y deja el aviso en una bandeja donde los usuarios pueden escribir pero no leer; el
+# agente lo valida, toma como autor al dueño NTFS del aviso (no lo que diga el aviso) y lo envía.
+$script:GuardRoot = Join-Path $env:ProgramData 'B89\RabbitDLP\Guard'
+$script:GuardStateHash = ''
+$script:GuardPrepared = $false
+$script:ProtectedPaths = @{}
+$script:ProtectedPathsDirty = $false
+$script:LastGuardPublishAt = [DateTime]::MinValue
+$script:RuleLabels = @{
+  B89_CRED_PRIVATE_KEY_PEM = 'una clave privada'; B89_CRED_GITHUB_TOKEN = 'un token de GitHub'
+  B89_CRED_SLACK_TOKEN = 'un token de Slack'; B89_CRED_GOOGLE_API_KEY = 'una clave de API de Google'
+  B89_CRED_AZURE_STORAGE_KEY = 'una clave de Azure Storage'; B89_CRED_OPENAI_API_KEY = 'una clave de API de OpenAI'
+  B89_CRED_AWS_ACCESS_KEY_PAIR = 'claves de acceso de AWS'; B89_SECRET_DATABASE_CONNECTION = 'una cadena de conexión con contraseña'
+  B89_SECRET_CREDENTIAL_ASSIGNMENT = 'una contraseña o secreto'; B89_PII_PERU_DNI_CONTEXTUAL = 'un DNI'
+  B89_PII_PERU_RUC_CONTEXTUAL = 'un RUC'; B89_PII_EIGHT_DIGITS = 'un número de 8 dígitos'
+  B89_DLP_EXACT_FILE_FINGERPRINT = 'un documento protegido'
+}
+
+function Get-FerrispectorTextSha256([string] $Text) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-', '').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+
+function Set-FerrispectorProtectedPath([string] $Path, [string] $RuleId) {
+  $key = Get-FerrispectorTextSha256 $Path.ToLowerInvariant()
+  if ($RuleId) {
+    if ($script:ProtectedPaths[$key] -ne $RuleId -and $script:ProtectedPaths.Count -lt 50000) {
+      $script:ProtectedPaths[$key] = $RuleId; $script:ProtectedPathsDirty = $true
+    }
+  }
+  elseif ($script:ProtectedPaths.ContainsKey($key)) { $script:ProtectedPaths.Remove($key); $script:ProtectedPathsDirty = $true }
+}
+
+function Initialize-FerrispectorGuardRoot {
+  if ($script:GuardPrepared) { return }
+  $spool = Join-Path $script:GuardRoot 'spool'
+  New-Item -ItemType Directory -Path $spool -Force | Out-Null
+  # Usuarios: leen el estado; en la bandeja solo crean archivos (no listan, no leen, no borran).
+  & icacls.exe $script:GuardRoot /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  & icacls.exe $spool /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(WD,AD,S)' | Out-Null
+  $first = $LASTEXITCODE
+  & icacls.exe $spool /grant '*S-1-5-32-545:(OI)(IO)(WD,AD,WA,S)' | Out-Null
+  $script:GuardPrepared = $first -eq 0 -and $LASTEXITCODE -eq 0
+}
+
+function Test-FerrispectorClipboardEnabled {
+  return [bool]($script:EgressControl.enabled -and 'clipboard' -in @($script:EgressControl.zones) -and -not (Test-FerrispectorBypass -Control 'quarantine'))
+}
+
+function Publish-FerrispectorClipboardGuard {
+  $enabled = Test-FerrispectorClipboardEnabled
+  if (-not $enabled -and -not (Test-Path -LiteralPath $script:GuardRoot)) { return }
+  try {
+    Initialize-FerrispectorGuardRoot
+    $state = [ordered]@{
+      schema = 1
+      enabled = $enabled
+      action = if ($script:EgressControl.action -eq 'alert') { 'alert' } else { 'block' }
+      enabledRuleIds = @($script:EnabledRuleIds.Keys | Sort-Object)
+      fingerprintsSha256 = @(if ($enabled) { $script:FingerprintSet.Keys | Sort-Object })
+      protectedPathsSha256 = @(if ($enabled) { $script:ProtectedPaths.Keys | Sort-Object })
+    }
+    $json = $state | ConvertTo-Json -Depth 4 -Compress
+    $hash = Get-FerrispectorTextSha256 $json
+    $script:ProtectedPathsDirty = $false
+    $script:LastGuardPublishAt = [DateTime]::UtcNow
+    if ($hash -eq $script:GuardStateHash) { return }
+    $target = Join-Path $script:GuardRoot 'state.json'
+    $temporary = $target + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    [IO.File]::WriteAllText($temporary, $json, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $temporary -Destination $target -Force
+    $script:GuardStateHash = $hash
+  }
+  catch { Write-FerrispectorDiagnostic -Code 'CLIPBOARD_GUARD_STATE_FAILED' -ErrorRecord $_ }
+}
+
+function Get-FerrispectorSpoolOwner([string] $Path) {
+  try {
+    $owner = [string](Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner
+    if ($owner -and $owner -notmatch '^(BUILTIN\\|NT AUTHORITY\\)') { return $owner }
+  } catch { }
+  return ''
+}
+
+# Avisos del vigilante. Solo se confía en lo que el agente puede comprobar: la regla tiene que estar
+# activa en la política, la ruta del archivo copiado (si la hay) se vuelve a leer aquí y el autor es
+# el dueño del aviso en NTFS.
+function Invoke-FerrispectorClipboardSpool {
+  $spool = Join-Path $script:GuardRoot 'spool'
+  if (-not (Test-Path -LiteralPath $spool -PathType Container)) { return }
+  $files = @(Get-ChildItem -LiteralPath $spool -Filter '*.json' -File -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc)
+  if ($files.Count -gt 500) {
+    foreach ($extra in $files[0..($files.Count - 401)]) { Remove-Item -LiteralPath $extra.FullName -Force -ErrorAction SilentlyContinue }
+    $files = @($files | Select-Object -Last 400)
+  }
+  foreach ($file in @($files | Select-Object -First 50)) {
+    try {
+      if ($file.Length -gt 16KB) { continue }
+      $owner = Get-FerrispectorSpoolOwner $file.FullName
+      $notice = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json -ErrorAction Stop
+      $kind = [string]$notice.kind
+      $ruleId = [string]$notice.rule_id
+      if ($kind -notin @('text', 'file')) { continue }
+      if ($kind -eq 'file' -and -not $ruleId -and $notice.file_path) {
+        $ruleId = [string]$script:ProtectedPaths[(Get-FerrispectorTextSha256 ([string]$notice.file_path).ToLowerInvariant())]
+      }
+      if ($ruleId -ne 'B89_DLP_EXACT_FILE_FINGERPRINT' -and -not $script:EnabledRuleIds.ContainsKey($ruleId)) { continue }
+      $action = if ([string]$notice.action -eq 'blocked') { 'blocked' } else { 'alerted' }
+      $process = ([string]$notice.process_name -replace '[^A-Za-z0-9._ -]', '')
+      if ($process.Length -gt 80) { $process = $process.Substring(0, 80) }
+      $user = if ($owner) { $owner } else { (([string]$notice.user_name) -replace '[\x00-\x1F\x7F]', '') }
+      if (-not $user) { $user = 'Alguien' }
+      $label = [string]$script:RuleLabels[$ruleId]
+      $from = if ($process) { ' desde ' + $process } else { '' }
+      $event = @{
+        integration = 'b89_ferrispector'
+        event_type = 'match'
+        endpoint = $env:COMPUTERNAME
+        yara_rule_id = $ruleId
+        egress_zone = 'clipboard'
+        egress_action = $action
+        user_name = $user
+        policy_sha256 = $script:PolicyHash
+      }
+      if ($process) { $event['process_name'] = $process }
+      if ($kind -eq 'text') {
+        $event['user_action'] = 'clipboard_copy_text'
+        $event['user_action_text'] = 'copió con Ctrl+C un texto con ' + $label + $from
+        $excerpt = [string]$notice.match_excerpt
+        if ($excerpt) {
+          $excerpt = Protect-FerrispectorContext $excerpt
+          if ($excerpt.Length -gt 220) { $excerpt = $excerpt.Substring(0, 220) + [char]0x2026 }
+          $event['match_excerpt'] = $excerpt
+        }
+      }
+      else {
+        $path = [string]$notice.file_path
+        if (-not $path -or $path.Length -gt 1024 -or -not [IO.Path]::IsPathRooted($path)) { continue }
+        $item = [IO.FileInfo]::new($path)
+        $event['user_action'] = 'clipboard_copy_file'
+        $quoted = [string][char]0x00AB + $item.Name + [string][char]0x00BB + ' (' + $item.FullName + ')'
+        if ($item.Exists) {
+          Add-FerrispectorFileFacts $event $item
+          $event['file_extension'] = $item.Extension.ToLowerInvariant()
+          $event['file_size_bytes'] = [long]$item.Length
+          try { $event['file_sha256'] = Get-FerrispectorSha256 -Path $item.FullName } catch { }
+        }
+        else { $event['file_path'] = $item.FullName; $event['file_name'] = $item.Name }
+        $document = Get-FerrispectorDocumentLabel ([string]$event['file_sha256'])
+        if ($document) { $event['fingerprint_name'] = $document; $quoted += ', copia del documento protegido ' + [string][char]0x00AB + $document + [string][char]0x00BB }
+        $event['user_action_text'] = 'copió con Ctrl+C el archivo ' + $quoted + ' (contiene ' + $label + ')' + $from
+      }
+      Write-FerrispectorEvent $event
+    }
+    catch { }
+    finally { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+# Tarea en la sesión de cada usuario (grupo Usuarios): arranca al iniciar sesión y cada 5 minutos
+# vuelve a lanzarlo si alguien lo cerró. Solo existe mientras la política pida la zona «clipboard».
+function Sync-FerrispectorClipboardTask {
+  $taskName = 'RabbitDLP Portapapeles'
+  $wanted = $script:EgressControl.enabled -and 'clipboard' -in @($script:EgressControl.zones)
+  $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+  if (-not $wanted) {
+    if ($existing) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue }
+    return
+  }
+  $guardScript = Join-Path $PSScriptRoot 'rabbitdlp-clipboard-guard.ps1'
+  if (-not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
+  $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+  $arguments = "-NoProfile -NonInteractive -Sta -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$guardScript`""
+  # conhost --headless evita que se vea una ventana de consola al iniciar sesión.
+  if (Test-Path -LiteralPath $conhost) { $execute = $conhost; $arguments = "--headless `"$powerShell`" " + $arguments } else { $execute = $powerShell }
+  if ($existing -and $existing.Actions.Count -eq 1 -and $existing.Actions[0].Arguments -eq $arguments) { return }
+  $action = New-ScheduledTaskAction -Execute $execute -Argument $arguments
+  $triggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn),
+    (New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 5))
+  )
+  $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+  $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Hidden
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings `
+    -Description 'RabbitDLP: impide copiar credenciales y documentos protegidos con Ctrl+C.' -Force | Out-Null
+  Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 }
 
 # Revisa una unidad extraíble al conectarse (o al arrancar) y la vigila mientras esté conectada.
@@ -532,6 +770,8 @@ function Invoke-FerrispectorScan {
       policy_sha256 = $script:PolicyHash
     }
     Add-FerrispectorFileFacts $fingerprintEvent $item
+    $documentName = Get-FerrispectorDocumentLabel $fileHash
+    if ($documentName) { $fingerprintEvent['fingerprint_name'] = $documentName }
   }
 
   $ruleEvents = [Collections.Generic.List[hashtable]]::new()
@@ -585,6 +825,10 @@ function Invoke-FerrispectorScan {
     }
   } }
 
+  # Ruta con hallazgo: el vigilante del portapapeles la reconoce por su huella (sin la ruta en claro).
+  $protectedRule = if ($fingerprintEvent) { 'B89_DLP_EXACT_FILE_FINGERPRINT' } elseif ($ruleEvents.Count) { [string]$ruleEvents[0]['yara_rule_id'] } else { '' }
+  if ($exitCode -eq 0) { Set-FerrispectorProtectedPath $fullPath $protectedRule }
+
   # Zona de salida: USB o nube. Se marca cada evento con la zona, el dueño del archivo y la acción.
   $egressHandled = $false
   $zone = $null
@@ -611,6 +855,7 @@ function Invoke-FerrispectorScan {
         $egressEvent['egress_zone'] = $zone
         $egressEvent['egress_action'] = $action
         $egressEvent['file_owner'] = $owner
+        Set-FerrispectorUserAction $egressEvent $zone $fullPath $owner
         if ($quarantineId) { $egressEvent['quarantine_id'] = $quarantineId; $egressEvent['quarantine_status'] = 'quarantined' }
       }
     }
@@ -992,10 +1237,23 @@ function Sync-FerrispectorPolicy {
     $wasEgress = $script:EgressControl.enabled
     $script:EgressControl = @{
       enabled = [bool]($egress -and $egress.enabled -is [bool] -and $egress.enabled)
-      zones = @($egress.zones | Where-Object { $_ -in @('usb', 'cloud') })
+      # Una zona que este agente no conoce se ignora (no invalida la política).
+      zones = @($egress.zones | Where-Object { $_ -in @('usb', 'cloud', 'clipboard') })
       action = if ($egress -and $egress.action -eq 'alert') { 'alert' } else { 'quarantine' }
     }
     if ($script:EgressControl.enabled -and -not $wasEgress) { $script:EgressActivated = $true }
+    # Nombre de cada documento protegido (la consola lo guarda junto a su huella).
+    $script:FingerprintNames = @{}
+    if ($policy.PSObject.Properties.Name -contains 'fingerprintNames' -and $policy.fingerprintNames) {
+      foreach ($entry in $policy.fingerprintNames.PSObject.Properties) {
+        $hash = ([string]$entry.Name).ToLowerInvariant()
+        if ($hash -match '^[0-9a-f]{64}$' -and $script:FingerprintSet.ContainsKey($hash)) {
+          $script:FingerprintNames[$hash] = (([string]$entry.Value) -replace '[\x00-\x1F\x7F]', '')
+        }
+      }
+    }
+    Publish-FerrispectorClipboardGuard
+    try { Sync-FerrispectorClipboardTask } catch { Write-FerrispectorDiagnostic -Code 'CLIPBOARD_GUARD_TASK_FAILED' -ErrorRecord $_ }
     # Permiso temporal de este equipo (una API anterior no envía el campo: sin permiso).
     $grantedBypass = $null
     if ($policy.PSObject.Properties.Name -contains 'bypass') { $grantedBypass = $policy.bypass }
@@ -1547,6 +1805,11 @@ try {
     Invoke-FerrispectorBypassExpiry
     if (-not $script:Pending.TryTake([ref]$path, 1000)) {
       if (([DateTime]::UtcNow - $script:LastPolicyAttemptAt).TotalSeconds -ge $script:PolicyPollSeconds) { Sync-FerrispectorPolicy }
+      try {
+        Invoke-FerrispectorClipboardSpool
+        if ($script:ProtectedPathsDirty -and ([DateTime]::UtcNow - $script:LastGuardPublishAt).TotalSeconds -ge 5) { Publish-FerrispectorClipboardGuard }
+      }
+      catch { }
       if ($script:AttachedRoots.Count -lt $script:WatchRoots.Count -and
           ([DateTime]::UtcNow - $lastWatcherAttempt).TotalSeconds -ge 60) {
         Connect-FerrispectorWatchers

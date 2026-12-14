@@ -1443,6 +1443,11 @@ model DlpEndpoint {
   firstContactAt      DateTime? @map("first_contact_at") @db.Timestamptz(3)
   // Clave de instalación para varios equipos con la que se inscribió (migración 20261214190000).
   provisioningKeyId   String?   @map("provisioning_key_id")
+  // Código de desinstalación de un solo uso emitido al revocar (migración 20261215090000).
+  uninstallCodeHash      String?   @map("uninstall_code_hash") @db.Char(64)
+  uninstallCodeExpiresAt DateTime? @map("uninstall_code_expires_at") @db.Timestamptz(3)
+  uninstallCodeUsedAt    DateTime? @map("uninstall_code_used_at") @db.Timestamptz(3)
+  uninstallCodeAttempts  Int       @default(0) @map("uninstall_code_attempts")
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   /// Grupo de política (docs/32); NULL = «Sin asignar», recibe la base.

@@ -3354,3 +3354,105 @@ $b89InstallGradient: linear-gradient(135deg, #ff3d9a 0%, #ff5841 55%, #ff9a3d 10
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+// Código de desinstalación (docs/33): grande, monoespaciado y con el gradiente B89.
+.b89UninstallCode {
+  max-width: 560px;
+}
+.b89UninstallCode__lead {
+  margin-bottom: 12px;
+}
+.b89UninstallCode__code {
+  margin: 4px 0 14px;
+  padding: 18px 12px;
+  border-radius: 12px;
+  text-align: center;
+  font-family: 'Roboto Mono', Consolas, monospace;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #fff;
+  background: linear-gradient(120deg, #ff3d9a 0%, #ff5841 55%, #ff9a3d 100%);
+  box-shadow: 0 10px 30px rgba(255, 61, 154, 0.25);
+  user-select: all;
+}
+.b89UninstallCode__steps {
+  margin: 16px 0;
+  padding-left: 20px;
+  list-style: decimal;
+  li {
+    margin-bottom: 6px;
+  }
+}
+
+// Documentos protegidos (huellas exactas) con nombre y «Quitar».
+.b89Dlp__docs {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid rgba(255, 88, 65, 0.25);
+  border-radius: 12px;
+  background: rgba(255, 61, 154, 0.04);
+}
+.b89Dlp__docsHeader {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  h3 {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 700;
+  }
+}
+.b89Dlp__addDocs {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 14px;
+  border-radius: 999px;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  background: linear-gradient(120deg, #ff3d9a 0%, #ff5841 55%, #ff9a3d 100%);
+  input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+  &:focus-within {
+    outline: 2px solid #ff9a3d;
+    outline-offset: 2px;
+  }
+}
+.b89Dlp__docsEmpty {
+  margin: 12px 0 4px;
+  opacity: 0.75;
+}
+.b89Dlp__docList {
+  margin: 12px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.b89Dlp__doc {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 4px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+  &:last-child {
+    border-bottom: 0;
+  }
+}
+.b89Dlp__docName {
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.b89Dlp__docHash {
+  font-size: 12px;
+  opacity: 0.7;
+}

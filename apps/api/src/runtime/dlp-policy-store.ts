@@ -437,7 +437,36 @@ export interface DlpPolicyStore {
     at: Date;
   }): Promise<boolean>;
   endpoints(tenantId: string): Promise<readonly DlpEndpointRecord[]>;
-  revokeEndpoint(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
+  /**
+   * Revoca la credencial. Con `uninstallCodeHash` deja además el código de desinstalación de un solo
+   * uso (docs/33): sin él el desinstalador del equipo no quita RabbitDLP.
+   */
+  revokeEndpoint(input: {
+    tenantId: string;
+    id: string;
+    at: Date;
+    uninstallCodeHash?: string;
+    uninstallCodeExpiresAt?: Date;
+  }): Promise<boolean>;
+  /** Emite un código nuevo para un equipo ya revocado (reemplaza al anterior y reinicia intentos). */
+  issueUninstallCode?(input: {
+    tenantId: string;
+    id: string;
+    codeHash: string;
+    expiresAt: Date;
+  }): Promise<boolean>;
+  /**
+   * El desinstalador presenta la credencial del equipo y el código. `ok` lo consume; `invalid`
+   * cuenta un intento; `locked` tras `maxAttempts` fallos, código vencido o ya usado; `unknown` si la
+   * credencial no es de un equipo revocado con código.
+   */
+  redeemUninstallCode?(input: {
+    tenantId: string;
+    tokenHash: string;
+    codeHash: string;
+    at: Date;
+    maxAttempts: number;
+  }): Promise<{ status: 'ok' | 'invalid' | 'locked' | 'unknown'; endpointId?: string; hostname?: string }>;
   /**
    * Concede (o reemplaza) el permiso temporal de un equipo inscrito y no revocado. Devuelve
    * `false` si el equipo no existe en el tenant, no está inscrito o está revocado.

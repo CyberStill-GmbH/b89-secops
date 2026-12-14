@@ -52,7 +52,8 @@ DEST=/opt/b89/ferrispector
 install -m 0755 "$PAYLOAD_DIR/install-unix-endpoint.sh" "$DEST/install-unix-endpoint.sh"
 cat > "$DEST/uninstall.sh" <<'UNINSTALL'
 #!/bin/sh
-# Quita RabbitDLP de este equipo (conserva Wazuh y la cuarentena). Ejecutar con sudo.
+# Quita RabbitDLP de este equipo (conserva Wazuh y la cuarentena). Ejecutar con sudo; pide el
+# código de desinstalación que la consola B89 muestra al revocar el equipo.
 exec sh /opt/b89/ferrispector/install-unix-endpoint.sh remove
 UNINSTALL
 chmod 0755 "$DEST/uninstall.sh"

@@ -15,7 +15,8 @@ import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
  */
 export interface DlpEgressControl {
   readonly enabled: boolean;
-  readonly zones: readonly ('usb' | 'cloud')[];
+  /** `clipboard`: copiar (Ctrl+C) texto con credenciales o archivos con hallazgos (docs/33). */
+  readonly zones: readonly ('usb' | 'cloud' | 'clipboard')[];
   readonly action: 'quarantine' | 'alert';
 }
 
@@ -29,6 +30,8 @@ export interface DlpPolicyDocument {
   readonly policyVersion: string;
   readonly enabledRuleIds: readonly string[];
   readonly fingerprintsSha256: readonly string[];
+  /** Nombre visible de cada documento protegido (SHA-256 → nombre). Ausente en documentos anteriores. */
+  readonly fingerprintNames?: Readonly<Record<string, string>>;
   readonly quarantineExactFingerprints: boolean;
   /** Ausente en documentos anteriores: equivale a `DISABLED_EGRESS_CONTROL`. */
   readonly egressControl?: DlpEgressControl;

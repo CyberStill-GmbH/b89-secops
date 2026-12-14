@@ -32,6 +32,42 @@ describe('conexión de equipos DLP', () => {
     expect(status).toMatchObject({ state: 'connected', endpoint: { id: issued.id, hostname: 'PC-FINANZAS-01' } });
   });
 
+  it('revocar emite un código de desinstalación de un solo uso que el equipo debe presentar', async () => {
+    const { controller, auditActions, advance } = harness();
+    const issued = await controller.createEnrollmentToken(console());
+    const { endpointCredential } = await controller.enrollAgent(agent(issued.token), { hostname: 'PC-1', agentId: 'a1' });
+    // Sin revocar no hay código: el equipo no puede desinstalarse.
+    expect(await failure(() => controller.authorizeUninstall(agent(endpointCredential), { code: 'AAAA-AAAA-AAAA' }))).toBe(404);
+    const revoked = await controller.revokeEndpoint(console(), issued.id);
+    expect(revoked.uninstallCode).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/u);
+    expect(await controller.authorizeUninstall(agent(endpointCredential), { code: 'ZZZZ-ZZZZ-ZZZZ' })).toMatchObject({
+      authorized: false,
+      reason: 'invalid',
+    });
+    // Mayúsculas, minúsculas y guiones dan igual; vale una sola vez.
+    const typed = revoked.uninstallCode.toLowerCase().replace(/-/gu, ' ');
+    expect(await controller.authorizeUninstall(agent(endpointCredential), { code: typed })).toMatchObject({ authorized: true });
+    expect(await controller.authorizeUninstall(agent(endpointCredential), { code: typed })).toMatchObject({
+      authorized: false,
+      reason: 'locked',
+    });
+    expect(auditActions).toContain('dlp.endpoint.uninstall_authorized');
+    // Otro código para el mismo equipo; diez fallos lo bloquean y vence a los 30 días.
+    const again = await controller.reissueUninstallCode(console(), issued.id);
+    expect(again.uninstallCode).not.toBe(revoked.uninstallCode);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await controller.authorizeUninstall(agent(endpointCredential), { code: 'XXXX-XXXX-XXXX' });
+    }
+    expect(await controller.authorizeUninstall(agent(endpointCredential), { code: again.uninstallCode })).toMatchObject({
+      reason: 'locked',
+    });
+    const third = await controller.reissueUninstallCode(console(), issued.id);
+    advance(31 * 24 * 60 * 60_000);
+    expect(await controller.authorizeUninstall(agent(endpointCredential), { code: third.uninstallCode })).toMatchObject({
+      reason: 'locked',
+    });
+  });
+
   it('una clave vencida no inscribe y el asistente la ve vencida', async () => {
     const { controller, advance } = harness();
     const issued = await controller.createEnrollmentToken(console());

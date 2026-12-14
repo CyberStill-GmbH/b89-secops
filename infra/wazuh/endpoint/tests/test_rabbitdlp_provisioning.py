@@ -230,7 +230,8 @@ class ProvisionedNameTest(unittest.TestCase):
         self.assertIsNone(self.parse(f"RabbitDLP-Setup_b89.example.com_{TOKEN}.run.sh"))
 
     def test_run_stub_hands_its_name_to_the_wizard(self):
-        self.assertIn('RABBITDLP_INSTALLER_NAME="$(basename "$SELF")"', installers.RUN_STUB)
+        self.assertIn('[ -n "$TAG_NAME" ] || TAG_NAME="$(basename "$SELF")"', installers.RUN_STUB)
+        self.assertIn('RABBITDLP_INSTALLER_NAME="$TAG_NAME"', installers.RUN_STUB)
 
     def test_macos_postinstall_reads_the_package_name(self):
         text = (ROOT / "installers" / "macos" / "postinstall").read_text(encoding="utf-8")
@@ -273,7 +274,8 @@ class UnixSingleInstallerTest(unittest.TestCase):
                               archive.extractfile("manifest.json").read().decode())
         self.assertEqual(int(values["ARM64_OFFSET"]), int(values["X64_OFFSET"]) + int(values["X64_SIZE"]))
         self.assertIn("aarch64|arm64) OFFSET=$ARM64_OFFSET", header)
-        self.assertIn('RABBITDLP_INSTALLER_NAME="$(basename "$SELF")"', header)
+        self.assertIn('grep -a \'^RABBITDLP-PROVISION=\'', header)
+        self.assertIn('RABBITDLP_INSTALLER_NAME="$TAG_NAME"', header)
         self.assertEqual(output.read_bytes(), data)
         again = self.root / "again" / "RabbitDLP-Setup-linux.run"
         again.parent.mkdir()
@@ -328,7 +330,12 @@ class WindowsWizardContractTest(unittest.TestCase):
 
     def test_provisioned_install_asks_only_for_the_device_name(self):
         # Wazuh: administrador y contraseña llegan de la consola; el alcance es siempre todo el equipo.
-        self.assertIn("if Provisioned and ((PageID = WazuhPage.ID) or (PageID = WazuhCredentialsPage.ID)) then Result := True;", self.iss)
+        # Wazuh nunca se pregunta; un instalador sin autorización no ofrece modo manual.
+        self.assertIn("if (PageID = WazuhPage.ID) or (PageID = WazuhCredentialsPage.ID) then Result := True;", self.iss)
+        self.assertIn("function InitializeSetup: Boolean;", self.iss)
+        self.assertIn("ReadProvisioningTag(ProvisionedUrl, ProvisionedToken)", self.iss)
+        self.assertIn("RABBITDLP-PROVISION=", self.iss)
+        self.assertIn("provisioningCheckToken", self.install)
         self.assertIn("if PageID = WatchPage.ID then Result := True;", self.iss)
         self.assertIn("else ScopeValue := 'fixed-volumes';", self.iss)
         self.assertIn("Use-RabbitDlpCloudWazuh -Answer $provisioning", self.install)
@@ -427,8 +434,12 @@ class EgressContainmentTest(unittest.TestCase):
         self.assertEqual(ferrispector.parse_egress_control(None)["enabled"], False)
         self.assertEqual(ferrispector.parse_egress_control({"enabled": True, "zones": ["usb", "cloud"], "action": "alert"}),
                          {"enabled": True, "zones": ["cloud", "usb"], "action": "alert"})
+        # Una zona que el agente no conoce (p. ej. «clipboard» en Linux) se ignora: no invalida la política.
+        self.assertEqual(ferrispector.parse_egress_control({"enabled": True, "zones": ["usb", "clipboard"], "action": "alert"})["zones"], ["usb"])
         with self.assertRaises(ValueError):
-            ferrispector.parse_egress_control({"enabled": True, "zones": ["ftp"], "action": "alert"})
+            ferrispector.parse_egress_control({"enabled": True, "zones": [3], "action": "alert"})
+        with self.assertRaises(ValueError):
+            ferrispector.parse_egress_control({"enabled": True, "zones": ["usb"], "action": "delete"})
 
     def test_cloud_folder_names(self):
         for name in ("OneDrive", "OneDrive - Contoso", "Dropbox", "Google Drive", "iCloud Drive"):

@@ -73,6 +73,7 @@ WINDOWS_SCRIPTS = (
     "install-windows-endpoint.ps1",
     "rabbitdlp-device-control.ps1",
     "rabbitdlp-quarantine.ps1",
+    "rabbitdlp-clipboard-guard.ps1",
     "restore-quarantined-file.ps1",
     "rabbitdlp-package-contract.ps1",
     "remove-windows-endpoint.ps1",

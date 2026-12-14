@@ -1046,9 +1046,11 @@ def parse_egress_control(value):
         return {"enabled": False, "zones": [], "action": "quarantine"}
     if (not isinstance(value, dict) or not isinstance(value.get("enabled"), bool)
             or value.get("action") not in ("quarantine", "alert") or not isinstance(value.get("zones"), list)
-            or any(zone not in EGRESS_ZONES for zone in value["zones"])):
+            or any(not isinstance(zone, str) for zone in value["zones"])):
         raise ValueError("egressControl invalid")
-    return {"enabled": value["enabled"], "zones": sorted(set(value["zones"])), "action": value["action"]}
+    # Una zona que este agente no conoce (p. ej. «clipboard») se ignora: no invalida la política.
+    zones = sorted(set(zone for zone in value["zones"] if zone in EGRESS_ZONES))
+    return {"enabled": value["enabled"], "zones": zones, "action": value["action"]}
 
 
 def removable_mounts(mounts_path="/proc/self/mounts", system=None):
@@ -1544,6 +1546,53 @@ def check_provisioning(url, token_file, wazuh_out=None):
         password = ""
 
 
+def authorize_uninstall(config_path, code_file=None):
+    """Código de desinstalación (docs/33): un equipo conectado a B89 solo se quita con el código de un
+    solo uso que la consola emite al revocarlo. Sale con 0 si se puede desinstalar; 2 código
+    incorrecto, 3 bloqueado/vencido/usado, 4 equipo no revocado, 5 sin conexión."""
+    try:
+        config = load_json(config_path)
+    except (OSError, ValueError):
+        return 0  # sin configuración no hay inscripción que proteger
+    url = config.get("control_plane_url")
+    credential = config.get("agent_credential")
+    if not url or not credential:
+        return 0
+    code = ""
+    if code_file:
+        try:
+            code = Path(code_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            code = ""
+        try:
+            os.unlink(code_file)
+        except OSError:
+            pass
+    if not code:
+        print("Falta el código de desinstalación. La consola B89 lo muestra al revocar este equipo.", file=sys.stderr)
+        return 2
+    try:
+        answer = request_json(url.rstrip("/") + "/api/dlp/agent/uninstall", method="POST", token=credential, body={"code": code})
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            print("Este equipo todavía no fue revocado en la consola B89: pide que lo revoquen para obtener el código.", file=sys.stderr)
+            return 4
+        print("La consola B89 no validó el código (HTTP %d)." % error.code, file=sys.stderr)
+        return 5
+    except (urllib.error.URLError, OSError, ValueError):
+        print("No se pudo contactar con la consola B89; no se modificó el equipo.", file=sys.stderr)
+        return 5
+    finally:
+        code = ""
+    if answer.get("authorized") is True:
+        return 0
+    if answer.get("reason") == "locked":
+        print("El código ya se usó, venció o se bloqueó por intentos. Pide uno nuevo en la consola B89.", file=sys.stderr)
+        return 3
+    print("El código de desinstalación no es correcto.", file=sys.stderr)
+    return 2
+
+
 def enroll(config_path, url, token_file=None, display_name=None):
     if os.geteuid() != 0:
         raise SystemExit("Ejecuta la instalación como administrador.")
@@ -1600,6 +1649,9 @@ def main():
     enrollment.add_argument("--url", required=True)
     enrollment.add_argument("--enrollment-token-file")
     enrollment.add_argument("--display-name")
+    uninstall = sub.add_parser("authorize-uninstall")
+    uninstall.add_argument("--config", required=True)
+    uninstall.add_argument("--code-file")
     precheck = sub.add_parser("check-provisioning")
     precheck.add_argument("--url", required=True)
     precheck.add_argument("--token-file", required=True)
@@ -1654,6 +1706,8 @@ def main():
         run(args.config)
     elif args.action == "enroll":
         enroll(args.config, args.url, args.enrollment_token_file, args.display_name)
+    elif args.action == "authorize-uninstall":
+        raise SystemExit(authorize_uninstall(args.config, args.code_file))
     elif args.action == "check-provisioning":
         if os.geteuid() != 0:
             raise SystemExit("Ejecuta la comprobación como administrador.")

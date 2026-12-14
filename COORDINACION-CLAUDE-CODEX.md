@@ -1361,3 +1361,17 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
 - **Fallos previos, ajenos a este cambio:** `tests/architecture/entrypoints.spec.ts`
   (`process.env` ya estaba en la cabecera) y `high-impact-rules.generated.ts` desactualizado.
 - **Codex:** revisa el texto del panel «Zonas de salida» en `dlp_view.tsx`.
+
+### 2026-12-14 · Claude · RabbitDLP 1.4.4: sin preguntas al instalar, código de desinstalación, Ctrl+C
+
+- Pedido del dueño: el instalador no pide nada (ni URL, ni clave DLP, ni Wazuh); el desinstalador quita también Wazuh y exige el código de desinstalación; documentos protegidos con nombre; bloqueo de Ctrl+C de credenciales; alertas con qué hizo la persona, el archivo y su ruta. Detalle en docs/33 § 1.4.4.
+- Contratos nuevos:
+  - `POST /api/dlp/endpoints/:id/uninstall-code` y `POST /api/dlp/agent/uninstall`. Migración `20261215090000_dlp_uninstall_code`.
+  - `fingerprintNames` en la política.
+  - Zona de salida `clipboard`, que la API filtra por versión del agente.
+  - Autorización grabada en el instalador (`dlp-installer-tag.ts`).
+- Pendiente de verificar en equipos reales:
+  - asistente Windows con la autorización grabada (Wine 32 bits solo llega al control de versión);
+  - `.pkg` etiquetado en un Mac;
+  - Ctrl+C en macOS y Linux (llega en 1.4.5).
+- Codex: revisar `dlp_view.tsx` (modal del código, lista de documentos) y `UninstallCodeModal`.

@@ -22,6 +22,13 @@ import {
   EuiIcon,
   EuiLoadingContent,
   EuiLoadingSpinner,
+  EuiFlexGroup,
+  EuiFlexItem,
+  EuiModal,
+  EuiModalBody,
+  EuiModalFooter,
+  EuiModalHeader,
+  EuiModalHeaderTitle,
   EuiSelect,
   EuiSwitch,
   EuiTextArea,
@@ -40,6 +47,7 @@ import type {
   DlpPolicy,
   DlpPolicyDocument,
   DlpPolicyMap,
+  DlpUninstallCode,
   DlpUsbControlPolicy,
   DlpEgressControl,
   DlpEgressZone,
@@ -60,6 +68,7 @@ import {
   moveDlpEndpoints,
   previewDlpGroupPolicy,
   publishDlpGroupPolicy,
+  reissueDlpUninstallCode,
   revokeDlpEndpoint,
   saveDlpGroupDraft,
   saveDlpPolicy,
@@ -89,6 +98,7 @@ import {
   INSTALLER_LABEL,
   installerSteps,
   minutesLeft,
+  namesFor,
   nextVersion,
   parseFingerprints,
   fingerprintDocument,
@@ -197,12 +207,85 @@ export function StepUpNotice({
 export const REDUCE_PHRASE = 'reducir';
 
 /** Qué pasa al revocar, en el orden en que la persona lo notará. */
+/**
+ * Código de desinstalación recién emitido: se muestra una sola vez, grande y fácil de dictar o
+ * copiar, con cuándo vence y cómo usarlo en el equipo.
+ */
+export function UninstallCodeModal({
+  hostname,
+  code,
+  expiresAt,
+  onClose,
+}: {
+  hostname: string;
+  code: string;
+  expiresAt: string;
+  onClose: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(code).then(() => setCopied(true), () => setCopied(false));
+  };
+  return (
+    <EuiModal onClose={onClose} aria-labelledby="b89-uninstall-code-title" className="b89UninstallCode">
+      <EuiModalHeader>
+        <EuiModalHeaderTitle>
+          <h2 id="b89-uninstall-code-title">Código de desinstalación · {hostname}</h2>
+        </EuiModalHeaderTitle>
+      </EuiModalHeader>
+      <EuiModalBody>
+        <p className="b89UninstallCode__lead">
+          El equipo quedó revocado. RabbitDLP sigue protegiéndolo hasta que alguien lo desinstale con
+          este código:
+        </p>
+        <div className="b89UninstallCode__code" data-b89-no-translate="" aria-label={`Código ${code.split('').join(' ')}`}>
+          {code}
+        </div>
+        <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+          <EuiFlexItem grow={false}>
+            <EuiButton size="s" iconType={copied ? 'check' : 'copy'} onClick={copy}>
+              {copied ? 'Copiado' : 'Copiar código'}
+            </EuiButton>
+          </EuiFlexItem>
+          <EuiFlexItem>
+            <span className="b89Muted">
+              Un solo uso · vence el <Timestamp iso={expiresAt} focusable={false} /> · 10 intentos fallidos lo bloquean
+            </span>
+          </EuiFlexItem>
+        </EuiFlexGroup>
+        <ol className="b89UninstallCode__steps">
+          <li>
+            <strong>Windows:</strong> Inicio → RabbitDLP → «Desinstalar RabbitDLP» (o Configuración → Aplicaciones)
+            y escribe el código cuando lo pida.
+          </li>
+          <li>
+            <strong>macOS y Linux:</strong> <code>sudo /opt/b89/ferrispector/uninstall.sh</code> y escribe el código.
+          </li>
+          <li>El equipo necesita Internet: el código se valida con la consola B89 y queda en la auditoría.</li>
+        </ol>
+        <EuiCallOut size="s" color="warning" iconType="eyeClosed" title="Guárdalo ahora">
+          <p>
+            La consola no vuelve a mostrar este código. Si se pierde, usa «Nuevo código de desinstalación» en
+            Equipos revocados: el anterior deja de valer.
+          </p>
+        </EuiCallOut>
+      </EuiModalBody>
+      <EuiModalFooter>
+        <EuiButton fill onClick={onClose}>
+          Listo
+        </EuiButton>
+      </EuiModalFooter>
+    </EuiModal>
+  );
+}
+
 export function revokeConsequences(hostname: string): string[] {
   return [
     `La credencial de ${hostname} deja de funcionar de inmediato: el agente ya no puede pedir la política ni informar su estado.`,
     'El equipo deja de recibir cambios de política y sale del conteo de equipos protegidos.',
     'Para volver a protegerlo hay que reinstalar RabbitDLP con una clave de conexión nueva.',
-    'RabbitDLP sigue instalado en el equipo; para quitarlo, desinstálalo allí. Sus hallazgos y alertas anteriores se conservan en el SIEM.',
+    'RabbitDLP sigue instalado y protegiendo el equipo. Al revocar recibirás un código de desinstalación de un solo uso: sin él nadie puede quitar RabbitDLP de ese equipo.',
+    'Sus hallazgos y alertas anteriores se conservan en el SIEM.',
   ];
 }
 
@@ -303,6 +386,7 @@ function EndpointRow({
   onRevoke,
   onBypass,
   onEndBypass,
+  onUninstallCode,
 }: {
   endpoint: DlpEndpoint;
   policyRevision: number | null;
@@ -313,6 +397,7 @@ function EndpointRow({
   onRevoke: (endpoint: DlpEndpoint) => void;
   onBypass?: ((endpoint: DlpEndpoint) => void) | undefined;
   onEndBypass?: ((endpoint: DlpEndpoint) => void) | undefined;
+  onUninstallCode?: ((endpoint: DlpEndpoint) => void) | undefined;
 }) {
   const bypass = activeBypass(endpoint.bypass, now);
   const health = endpointHealth(endpoint);
@@ -410,6 +495,16 @@ function EndpointRow({
             Revocar
           </EuiButtonEmpty>
         )}
+        {canConfigure && health === 'revoked' && onUninstallCode && (
+          <EuiButtonEmpty
+            size="xs"
+            iconType="lock"
+            onClick={() => onUninstallCode(endpoint)}
+            aria-label={`Nuevo código de desinstalación para ${endpoint.hostname}`}
+          >
+            Nuevo código de desinstalación
+          </EuiButtonEmpty>
+        )}
       </td>
     </tr>
   );
@@ -425,6 +520,7 @@ export function EndpointList({
   onBypass,
   onEndBypass,
   onConnect,
+  onUninstallCode,
 }: {
   endpoints: readonly DlpEndpoint[];
   policyRevision: number | null;
@@ -436,6 +532,8 @@ export function EndpointList({
   onBypass?: (endpoint: DlpEndpoint) => void;
   onEndBypass?: (endpoint: DlpEndpoint) => void;
   onConnect?: () => void;
+  /** Emite un código de desinstalación nuevo para un equipo revocado. */
+  onUninstallCode?: (endpoint: DlpEndpoint) => void;
 }) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
   const [query, setQuery] = useState('');
@@ -484,6 +582,7 @@ export function EndpointList({
               onRevoke={onRevoke}
               onBypass={onBypass}
               onEndBypass={onEndBypass}
+              onUninstallCode={onUninstallCode}
             />
           ))}
         </tbody>
@@ -823,9 +922,11 @@ export function RulesPanel({
   rules,
   fingerprintsText,
   fingerprintError,
+  fingerprintNames = {},
   quarantineExactFingerprints,
   canConfigure,
   onToggle,
+  onRemoveFingerprint = () => undefined,
   onFingerprintsChange,
   onQuarantineChange,
   onImport,
@@ -835,7 +936,11 @@ export function RulesPanel({
   rules: readonly string[];
   fingerprintsText: string;
   fingerprintError: string | null;
+  /** SHA-256 → nombre del documento (del archivo registrado). */
+  fingerprintNames?: Readonly<Record<string, string>>;
   quarantineExactFingerprints: boolean;
+  /** Quita un documento del monitoreo (se guarda con la política). */
+  onRemoveFingerprint?: (hash: string) => void;
   canConfigure: boolean;
   onToggle: (id: string, on: boolean) => void;
   onFingerprintsChange: (text: string) => void;
@@ -878,24 +983,53 @@ export function RulesPanel({
         </p>
         <ul className="b89Dlp__rules">{advanced.map(renderRule)}</ul>
       </details>
-      <details className="b89Guide__details b89Dlp__more">
-        <summary>Documentos específicos · {parsed.values.length}</summary>
-        <p className="b89Dlp__hint">
-          Detecta copias exactas aunque cambie el nombre. Selecciona un documento de hasta 25 MiB
-          o agrega su SHA-256. La consola recibe únicamente la huella al guardar.
-        </p>
-        {canConfigure && (
-          <label className="b89Dlp__import">
-            <span>Registrar documento</span>
-            <input type="file" onChange={onRegister} disabled={registering} />
-          </label>
-        )}
-        {canConfigure && registering && <p role="status">Calculando la huella del documento…</p>}
-        {canConfigure && (
-          <label className="b89Dlp__import">
-            <span>Importar desde .txt</span>
-            <input type="file" accept=".txt,text/plain" onChange={onImport} />
-          </label>
+      <div className="b89Dlp__docs" aria-labelledby="b89-dlp-docs">
+        <div className="b89Dlp__docsHeader">
+          <div>
+            <h3 id="b89-dlp-docs">Documentos protegidos · {parsed.values.length}</h3>
+            <p className="b89Dlp__hint">
+              Detecta copias exactas aunque cambien de nombre o de carpeta. El documento no sale de
+              tu navegador: la consola guarda su nombre y su huella SHA-256.
+            </p>
+          </div>
+          {canConfigure && (
+            <label className="b89Dlp__addDocs">
+              <EuiIcon type="plusInCircle" aria-hidden="true" />
+              <span>{registering ? 'Calculando huellas…' : 'Agregar documentos'}</span>
+              <input type="file" multiple onChange={onRegister} disabled={registering} />
+            </label>
+          )}
+        </div>
+        {parsed.values.length === 0 ? (
+          <p className="b89Dlp__docsEmpty">
+            Aún no hay documentos protegidos. Usa «Agregar documentos» y elige uno o varios (hasta 25 MiB
+            cada uno).
+          </p>
+        ) : (
+          <ul className="b89Dlp__docList">
+            {parsed.values.map((hash) => (
+              <li key={hash} className="b89Dlp__doc">
+                <EuiIcon type="document" aria-hidden="true" />
+                <span className="b89Dlp__docName" data-b89-no-translate="">
+                  {fingerprintNames[hash] ?? 'Documento sin nombre (agregado por huella)'}
+                </span>
+                <EuiToolTip content={hash}>
+                  <code className="b89Dlp__docHash">{hash.slice(0, 12)}…</code>
+                </EuiToolTip>
+                {canConfigure && (
+                  <EuiButtonEmpty
+                    size="xs"
+                    color="danger"
+                    iconType="cross"
+                    onClick={() => onRemoveFingerprint(hash)}
+                    aria-label={`Quitar ${fingerprintNames[hash] ?? hash} del monitoreo`}
+                  >
+                    Quitar
+                  </EuiButtonEmpty>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
         <div className="b89Dlp__actionSetting">
           <EuiSwitch
@@ -911,6 +1045,14 @@ export function RulesPanel({
             reglas de contenido siguen siendo alertas.
           </p>
         </div>
+        <details className="b89Guide__details b89Dlp__more">
+        <summary>Avanzado: pegar o importar huellas SHA-256</summary>
+        {canConfigure && (
+          <label className="b89Dlp__import">
+            <span>Importar desde .txt</span>
+            <input type="file" accept=".txt,text/plain" onChange={onImport} />
+          </label>
+        )}
         <EuiTextArea
           aria-label="Huellas SHA-256, una por línea"
           value={fingerprintsText}
@@ -931,7 +1073,8 @@ export function RulesPanel({
             caracteres 0-9, a-f).
           </p>
         )}
-      </details>
+        </details>
+      </div>
       {fingerprintError && (
         <p className="b89Dlp__error" role="alert">
           {fingerprintError}
@@ -951,6 +1094,11 @@ const USB_MODE_HINT: Record<Exclude<UsbMode, 'defender'>, string> = {
 const EGRESS_ZONES: ReadonlyArray<{ zone: DlpEgressZone; label: string; hint: string }> = [
   { zone: 'usb', label: 'Memorias y discos USB', hint: 'Unidades extraíbles en Windows, /media y /run/media en Linux, /Volumes en macOS.' },
   { zone: 'cloud', label: 'Carpetas sincronizadas con la nube', hint: 'OneDrive, Dropbox, Google Drive, iCloud Drive y Box del usuario.' },
+  {
+    zone: 'clipboard',
+    label: 'Copiar y pegar (Ctrl+C)',
+    hint: 'Vacía el portapapeles si se copia una credencial o un archivo con hallazgos, y alerta con la aplicación usada.',
+  },
 ];
 
 /**
@@ -980,8 +1128,8 @@ export function EgressControlPanel({
           <h2 id="b89-dlp-egress">Zonas de salida</h2>
           <p className="b89Dlp__sub">
             Archivos con credenciales o datos sensibles que se copian a un USB o a la nube quedan
-            retenidos en cuarentena y generan una alerta crítica con el archivo, la línea y el dueño.
-            Windows, macOS y Linux.
+            retenidos en cuarentena; copiar una credencial con Ctrl+C vacía el portapapeles. Cada
+            intento genera una alerta crítica con quién, qué hizo, el archivo y su ruta.
           </p>
         </div>
         <span className="b89Panel__meta">{status}</span>
@@ -1689,6 +1837,7 @@ function DlpWorkspace({
   });
   const [usbControlError, setUsbControlError] = useState<string | null>(null);
   const [egressControl, setEgressControl] = useState<DlpEgressControl>(DISABLED_EGRESS_CONTROL);
+  const [fingerprintNames, setFingerprintNames] = useState<Record<string, string>>({});
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveStepUp, setSaveStepUp] = useState(false);
@@ -1707,6 +1856,9 @@ function DlpWorkspace({
   const [now, setNow] = useState(() => Date.now());
 
   const [revokeTarget, setRevokeTarget] = useState<DlpEndpoint | null>(null);
+  const [uninstallCode, setUninstallCode] = useState<
+    (DlpUninstallCode & { readonly hostname: string }) | null
+  >(null);
   const [bypassTarget, setBypassTarget] = useState<DlpEndpoint | null>(null);
   const [reductionConfirm, setReductionConfirm] = useState<readonly string[] | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
@@ -1720,6 +1872,7 @@ function DlpWorkspace({
     setQuarantineExactFingerprints(data.quarantineExactFingerprints);
     setUsbControl(data.usbControl);
     setEgressControl(data.egressControl ?? DISABLED_EGRESS_CONTROL);
+    setFingerprintNames({ ...(data.fingerprintNames ?? {}) });
     setFingerprintError(null);
     setConflict(false);
   };
@@ -1731,6 +1884,7 @@ function DlpWorkspace({
     setQuarantineExactFingerprints(document.quarantineExactFingerprints);
     setUsbControl(document.usbControl);
     setEgressControl(document.egressControl ?? DISABLED_EGRESS_CONTROL);
+    setFingerprintNames({ ...(document.fingerprintNames ?? {}) });
   };
 
   const groupId = group?.id ?? null;
@@ -1852,7 +2006,7 @@ function DlpWorkspace({
   const diff = useMemo(
     () =>
       policy
-        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl)
+        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames)
         : {
             enabled: [],
             disabled: [],
@@ -1861,8 +2015,9 @@ function DlpWorkspace({
             quarantineChanged: false,
             usbControlChanged: false,
             egressControlChanged: false,
+            fingerprintNamesChanged: false,
           },
-    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl],
+    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
   // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
@@ -1947,6 +2102,7 @@ function DlpWorkspace({
       quarantineExactFingerprints,
       usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
       egressControl,
+      fingerprintNames: namesFor(parsed.values, fingerprintNames),
     };
 
   /** Alcance confirmado en la vista previa del grupo: publicar exige el mismo. */
@@ -2059,9 +2215,20 @@ function DlpWorkspace({
   };
 
   const confirmRevoke = async (target: DlpEndpoint) => {
-    await revokeDlpEndpoint(api, target.id, target.hostname);
+    const code = await revokeDlpEndpoint(api, target.id, target.hostname);
     setRevokeTarget(null);
+    if (code) setUninstallCode({ hostname: endpointDisplayName(target), ...code });
     void loadEndpoints();
+  };
+
+  const reissueUninstallCode = async (target: DlpEndpoint) => {
+    setActionError(null);
+    try {
+      const code = await reissueDlpUninstallCode(api, target.id);
+      setUninstallCode({ hostname: endpointDisplayName(target), ...code });
+    } catch (error) {
+      setActionError(error);
+    }
   };
 
   const confirmBypass = async (target: DlpEndpoint, grant: DlpBypassGrant) => {
@@ -2109,20 +2276,23 @@ function DlpWorkspace({
   };
 
   const registerDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.currentTarget.files?.[0];
+    const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
-    if (!file || !canConfigure || registering || saving || conflict) return;
+    if (files.length === 0 || !canConfigure || registering || saving || conflict) return;
     const request = ++fingerprintRequest.current;
     const isCurrent = () => mounted.current && fingerprintRequest.current === request;
     setRegistering(true);
     setFingerprintError(null);
     try {
-      const hash = await fingerprintDocument(file);
-      if (!isCurrent()) return;
-      setFingerprintsText((previous) => {
-        if (parseFingerprints(previous).values.includes(hash)) return previous;
-        return [previous.trim(), hash].filter(Boolean).join('\n');
-      });
+      for (const file of files) {
+        const hash = await fingerprintDocument(file);
+        if (!isCurrent()) return;
+        setFingerprintsText((previous) => {
+          if (parseFingerprints(previous).values.includes(hash)) return previous;
+          return [previous.trim(), hash].filter(Boolean).join('\n');
+        });
+        setFingerprintNames((previous) => ({ ...previous, [hash]: file.name.slice(0, 255) }));
+      }
     } catch (error) {
       if (isCurrent()) {
         setFingerprintError(error instanceof Error ? error.message : 'No se pudo calcular la huella.');
@@ -2300,6 +2470,7 @@ function DlpWorkspace({
                 quarantineExactFingerprints: source.quarantineExactFingerprints,
                 usbControl: source.usbControl,
                 egressControl: source.egressControl ?? DISABLED_EGRESS_CONTROL,
+                fingerprintNames: source.fingerprintNames ?? {},
               };
             }}
             onRename={(target, name) =>
@@ -2403,6 +2574,7 @@ function DlpWorkspace({
             onBypass={setBypassTarget}
             onEndBypass={(target) => void endBypass(target)}
             onConnect={openWizard}
+            onUninstallCode={(target) => void reissueUninstallCode(target)}
           />
         )}
 
@@ -2416,8 +2588,23 @@ function DlpWorkspace({
                 rules={rules}
                 fingerprintsText={fingerprintsText}
                 fingerprintError={fingerprintError}
+                fingerprintNames={fingerprintNames}
                 quarantineExactFingerprints={quarantineExactFingerprints}
                 canConfigure={canConfigure}
+                onRemoveFingerprint={(hash) => {
+                  setFingerprintsText((previous) =>
+                    previous
+                      .split(/\r?\n/u)
+                      .filter((line) => line.trim().toLowerCase() !== hash)
+                      .join('\n'),
+                  );
+                  setFingerprintNames((previous) => {
+                    const next = { ...previous };
+                    delete next[hash];
+                    return next;
+                  });
+                  setFingerprintError(null);
+                }}
                 onToggle={(id, on) =>
                   setRules((current) =>
                     on
@@ -2489,6 +2676,15 @@ function DlpWorkspace({
           onConfirm={() => confirmRevoke(revokeTarget)}
           onCancel={() => setRevokeTarget(null)}
           renderError={renderConfirmError('revocar un equipo')}
+        />
+      )}
+
+      {uninstallCode && (
+        <UninstallCodeModal
+          hostname={uninstallCode.hostname}
+          code={uninstallCode.uninstallCode}
+          expiresAt={uninstallCode.uninstallCodeExpiresAt}
+          onClose={() => setUninstallCode(null)}
         />
       )}
 

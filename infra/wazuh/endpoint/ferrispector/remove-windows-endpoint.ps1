@@ -1,17 +1,88 @@
 ﻿[CmdletBinding()]
-param()
+param(
+  # Archivo con el código de desinstalación que la consola mostró al revocar el equipo. Se lee y se
+  # borra; el código nunca va en la línea de comandos.
+  [string] $UninstallCodeFile,
+  # Solo valida el código con la consola y deja una autorización local de 15 minutos (desinstalador
+  # EXE: pregunta el código antes de empezar y quita después).
+  [switch] $VerifyOnly,
+  # Conserva el agente Wazuh (por omisión se desinstala junto con RabbitDLP).
+  [switch] $KeepWazuh
+)
 
 $ErrorActionPreference = 'Stop'
 
 # Retira RabbitDLP instalado con el asistente EXE (lo ejecuta su desinstalador) o con el ZIP
-# (copia local en %ProgramData%\B89\RabbitDLP\remove-windows-endpoint.ps1). Quita la tarea y la
-# entrada localfile de Wazuh, conserva el agente Wazuh conectado y preserva la cuarentena.
+# (copia local en %ProgramData%\B89\RabbitDLP\remove-windows-endpoint.ps1). Quita las tareas, el
+# agente Wazuh que RabbitDLP conectó con B89 (salvo -KeepWazuh) y preserva la cuarentena.
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Ejecuta la retirada de RabbitDLP desde PowerShell como administrador; no se modificó el equipo.'
 }
 
 $dataRoot = Join-Path $env:ProgramData 'B89\Ferrispector'
+
+# Código de desinstalación (docs/33). Un equipo conectado a B89 solo se desinstala con el código de
+# un solo uso que la consola emite al revocarlo; sin él no se modifica nada. Códigos de salida:
+# 2 código incorrecto, 3 código bloqueado/vencido/usado, 4 equipo no revocado, 5 sin conexión.
+$authorizationPath = Join-Path $dataRoot 'uninstall-authorized.json'
+function Exit-RabbitDlpUninstall([int] $Code, [string] $Message) {
+  [Console]::Error.WriteLine($Message)
+  exit $Code
+}
+function Test-RabbitDlpUninstallAuthorization {
+  $configPath = Join-Path $dataRoot 'config.json'
+  if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return }  # sin inscripción: nada que proteger
+  $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+  $url = [string]$config.control_plane_url
+  $credential = [string]$config.agent_credential
+  if (-not $url -or -not $credential) { return }  # instalación local sin consola
+  if (Test-Path -LiteralPath $authorizationPath -PathType Leaf) {
+    try {
+      $granted = Get-Content -LiteralPath $authorizationPath -Raw | ConvertFrom-Json
+      $at = [DateTimeOffset]::Parse([string]$granted.authorizedAt)
+      if (([DateTimeOffset]::UtcNow - $at).TotalMinutes -le 15 -and -not $VerifyOnly) { return }
+    }
+    catch { }
+  }
+  $code = ''
+  if ($UninstallCodeFile -and (Test-Path -LiteralPath $UninstallCodeFile -PathType Leaf)) {
+    $code = (Get-Content -LiteralPath $UninstallCodeFile -Raw).Trim()
+    Remove-Item -LiteralPath $UninstallCodeFile -Force -ErrorAction SilentlyContinue
+  }
+  if (-not $code) {
+    Exit-RabbitDlpUninstall 2 'Falta el código de desinstalación. Pídelo a tu equipo de seguridad: la consola B89 lo muestra al revocar este equipo.'
+  }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $body = @{ code = $code } | ConvertTo-Json -Compress
+  $code = ''
+  try {
+    $answer = Invoke-RestMethod -Method Post -Uri ($url.TrimEnd('/') + '/api/dlp/agent/uninstall') -TimeoutSec 20 `
+      -Headers @{ Authorization = "Bearer $credential" } -ContentType 'application/json' -Body $body -UserAgent 'RabbitDLP-Uninstall/1.4 (Windows)'
+  }
+  catch {
+    $status = 0
+    try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+    if ($status -eq 404) {
+      Exit-RabbitDlpUninstall 4 'Este equipo todavía no fue revocado en la consola B89. Pide a tu equipo de seguridad que lo revoque: así obtienen el código de desinstalación.'
+    }
+    Exit-RabbitDlpUninstall 5 'No se pudo validar el código con la consola B89. Revisa la conexión a Internet e inténtalo de nuevo; no se modificó el equipo.'
+  }
+  if ($answer.authorized -ne $true) {
+    if ([string]$answer.reason -eq 'locked') {
+      Exit-RabbitDlpUninstall 3 'El código ya se usó, venció o se bloqueó por demasiados intentos. Pide uno nuevo en la consola B89 (DLP de endpoints → equipo revocado → Nuevo código).'
+    }
+    Exit-RabbitDlpUninstall 2 'El código de desinstalación no es correcto. Revisa que lo escribiste tal como lo muestra la consola.'
+  }
+  @{ authorizedAt = [DateTimeOffset]::UtcNow.ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath $authorizationPath -Encoding UTF8
+}
+Test-RabbitDlpUninstallAuthorization
+if ($VerifyOnly) {
+  Write-Output 'Código de desinstalación aceptado.'
+  exit 0
+}
+Remove-Item -LiteralPath $authorizationPath -Force -ErrorAction SilentlyContinue
+
 $restoreToolsRoot = Join-Path $env:ProgramData 'B89\RabbitDLP'
 $usbStatePath = Join-Path $dataRoot 'usb-device-control-state.json'
 $preserveUsbState = $false
@@ -34,7 +105,7 @@ function Remove-WazuhRabbitDlpLocalfile {
   return $true
 }
 
-foreach ($taskName in @('RabbitDLP', 'B89 Ferrispector')) {
+foreach ($taskName in @('RabbitDLP', 'RabbitDLP Portapapeles', 'B89 Ferrispector')) {
   $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
   if (-not $task) { continue }
   Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -102,6 +173,8 @@ if (Test-Path -LiteralPath $dataRoot) {
 }
 
 $diagnosticRoot = Join-Path $env:ProgramData 'B89\RabbitDLP\Logs'
+$guardRoot = Join-Path $env:ProgramData 'B89\RabbitDLP\Guard'
+if (Test-Path -LiteralPath $guardRoot) { Remove-Item -LiteralPath $guardRoot -Recurse -Force -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $diagnosticRoot) { Remove-Item -LiteralPath $diagnosticRoot -Recurse -Force }
 $rabbitDlpProgramDataRoot = Join-Path $env:ProgramData 'B89\RabbitDLP'
 if (-not $hasQuarantine -and -not $preserveUsbState -and (Test-Path -LiteralPath $rabbitDlpProgramDataRoot)) {
@@ -112,7 +185,31 @@ if ((Test-Path -LiteralPath $rabbitDlpProgramDataRoot) -and
   Remove-Item -LiteralPath $rabbitDlpProgramDataRoot -Force
 }
 
-Write-Output 'RabbitDLP was removed. The Wazuh agent and approved folders were kept.'
+# Agente Wazuh: se desinstala con RabbitDLP (docs/33). El MSI oficial se quita por su código de
+# producto; lo que deje en disco (registros, claves) se borra después.
+$wazuhRemoved = $false
+if (-not $KeepWazuh) {
+  $uninstallKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+  $wazuhProducts = @(Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue |
+    Where-Object { [string]$_.DisplayName -like 'Wazuh Agent*' -and $_.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$' })
+  if ($wazuhProducts.Count -gt 0 -or (Get-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue)) {
+    Stop-Service -Name 'WazuhSvc' -Force -ErrorAction SilentlyContinue
+    foreach ($product in $wazuhProducts) {
+      $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/x ' + $product.PSChildName + ' /qn /norestart') -Wait -PassThru
+      if ($process.ExitCode -notin @(0, 1605, 3010)) { Write-Warning ('El desinstalador de Wazuh terminó con el código ' + $process.ExitCode + '.') }
+    }
+    $wazuhHome = 'C:\Program Files (x86)\ossec-agent'
+    if (-not (Get-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue)) {
+      if (Test-Path -LiteralPath $wazuhHome) { Remove-Item -LiteralPath $wazuhHome -Recurse -Force -ErrorAction SilentlyContinue }
+      $wazuhRemoved = $true
+    }
+    else { Write-Warning 'El agente Wazuh sigue instalado; quítalo desde «Aplicaciones» de Windows.' }
+  }
+}
+
+if ($wazuhRemoved) { Write-Output 'RabbitDLP y el agente Wazuh se quitaron de este equipo.' }
+else { Write-Output 'RabbitDLP se quitó de este equipo.' }
 if ($hasQuarantine) {
   $restoreTool = Join-Path $rabbitDlpProgramDataRoot 'restore-quarantined-file.ps1'
   Write-Output 'La cuarentena quedó preservada. Lista los elementos desde PowerShell como administrador con:'
