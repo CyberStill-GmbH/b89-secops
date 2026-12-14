@@ -10,6 +10,7 @@ import {
   DLP_SCAN_SKIP_REASONS,
   DLP_STORAGE_CODES,
   type DlpEndpointRecord,
+  type DlpScanScope,
   type DlpScanSkipReason,
   type DlpScanSummary,
   type DlpStorageCode,
@@ -35,6 +36,37 @@ function count(value: unknown, max = MAX_COUNT): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max
     ? value
     : undefined;
+}
+
+const SCOPE_MODES = ['folders', 'fixed-volumes'] as const;
+const MAX_EXCLUSIONS = 512;
+
+/** Alcance opcional (agentes ≥ 1.4). Presente pero inválido invalida el resumen entero. */
+function scopeOf(value: unknown): DlpScanScope | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const mode = value['mode'];
+  const volumes = count(value['volumes'], MAX_ROOTS);
+  const exclusions = count(value['exclusions'], MAX_EXCLUSIONS);
+  const directoriesExcluded = count(value['directoriesExcluded'] ?? 0);
+  const truncated = value['truncated'] ?? false;
+  if (
+    typeof mode !== 'string' ||
+    !(SCOPE_MODES as readonly string[]).includes(mode) ||
+    volumes === undefined ||
+    exclusions === undefined ||
+    directoriesExcluded === undefined ||
+    typeof truncated !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return {
+    mode: mode as DlpScanScope['mode'],
+    volumes,
+    exclusions,
+    directoriesExcluded,
+    truncated,
+  };
 }
 
 function timestamp(value: unknown): Date | undefined {
@@ -122,6 +154,9 @@ export function scanSummaryOf(value: unknown, now?: Date): DlpScanSummary | unde
     return undefined;
   }
 
+  const scope = scopeOf(value['scope']);
+  if (scope === undefined) return undefined;
+
   return {
     trigger: trigger as DlpScanSummary['trigger'],
     startedAt: startedAt.toISOString(),
@@ -138,6 +173,7 @@ export function scanSummaryOf(value: unknown, now?: Date): DlpScanSummary | unde
     policyRevision,
     storageStatus: storageStatus as DlpScanSummary['storageStatus'],
     storageCode: storageCode as DlpStorageCode | null,
+    ...(scope ? { scope } : {}),
   };
 }
 
@@ -151,7 +187,8 @@ export function scanCoverage(summary: DlpScanSummary): 'complete' | 'partial' | 
   }
   return summary.rootsInaccessible > 0 ||
     summary.directoriesInaccessible > 0 ||
-    summary.filesFailed > 0
+    summary.filesFailed > 0 ||
+    summary.scope?.truncated === true
     ? 'partial'
     : 'complete';
 }
@@ -183,5 +220,7 @@ export function lastScanView(endpoint: DlpEndpointRecord) {
     },
     skippedByReason: summary.skippedByReason,
     storage: { status: summary.storageStatus, code: summary.storageCode },
+    // `null` en agentes anteriores a 1.4 (solo carpetas aprobadas, sin límites declarados).
+    scope: summary.scope ?? null,
   };
 }

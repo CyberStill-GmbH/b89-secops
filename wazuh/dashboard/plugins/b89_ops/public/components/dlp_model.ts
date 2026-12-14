@@ -17,6 +17,7 @@ import type {
   DlpPolicy,
   DlpPolicyDocument,
   DlpPolicyMap,
+  DlpProvisioningTarget,
   DlpUsbControlGroup,
   DlpUsbControlPolicy,
 } from '../api/dlp';
@@ -789,4 +790,87 @@ export async function checkEnrollment(api: B89ApiClient, id: string): Promise<En
 
 export function minutesLeft(expiresAt: string, now: number): number {
   return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 60_000));
+}
+
+// ------------------------------------------------------------------ instalación de un clic (docs/33)
+
+export interface InstallerChoice {
+  readonly target: DlpProvisioningTarget;
+  readonly label: string;
+  readonly detail: string;
+}
+
+/** Un instalador por sistema: cada uno lleva x64 y ARM64 e instala la versión nativa del equipo. */
+export const INSTALLER_CHOICES: readonly InstallerChoice[] = [
+  { target: 'windows', label: 'Windows', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
+  { target: 'macos', label: 'macOS', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
+  { target: 'linux', label: 'Linux', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
+];
+
+/**
+ * Sistema del navegador para preseleccionar la descarga. Solo es una sugerencia: quien administra
+ * suele descargar para otro equipo y puede elegir otro sistema. La arquitectura no importa: cada
+ * instalador lleva x64 y ARM64.
+ */
+export function suggestedInstaller(agent: {
+  readonly userAgent?: string;
+  readonly platform?: string;
+  readonly userAgentData?: { readonly platform?: string } | undefined;
+}): DlpProvisioningTarget {
+  const platform = `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
+  if (/mac|iphone|ipad/u.test(platform)) return 'macos';
+  if (/linux|x11|cros/u.test(platform) && !/android/u.test(platform)) return 'linux';
+  return 'windows';
+}
+
+/** Validez de la autorización que se ofrece al descargar (la API admite 1–24 h). */
+export const PROVISIONING_TTL_OPTIONS: readonly { readonly hours: number; readonly label: string }[] = [
+  { hours: 1, label: '1 hora' },
+  { hours: 8, label: '8 horas' },
+  { hours: 24, label: '24 horas' },
+];
+
+/** Nombre que se muestra: el alias si lo hay; el hostname real siempre queda visible aparte. */
+export function endpointDisplayName(endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>): string {
+  const alias = endpoint.displayName?.trim();
+  return alias ? alias : endpoint.hostname;
+}
+
+const OS_LABEL: Readonly<Record<string, string>> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+const ARCH_LABEL: Readonly<Record<string, string>> = { x64: '64 bits', arm64: 'ARM64', x86: '32 bits' };
+const CHASSIS_LABEL: Readonly<Record<string, string>> = {
+  desktop: 'Escritorio',
+  laptop: 'Portátil',
+  tablet: 'Tableta',
+  server: 'Servidor',
+  virtual: 'Máquina virtual',
+};
+
+/** «Windows 10.0.26100 · ARM64 · Portátil»; `null` si el instalador no declaró nada. */
+export function deviceSummary(endpoint: Pick<DlpEndpoint, 'device'>): string | null {
+  const device = endpoint.device;
+  if (!device || (!device.osFamily && !device.architecture && !device.chassisType)) return null;
+  const os = device.osFamily && OS_LABEL[device.osFamily];
+  const parts = [
+    os ? (device.osVersion ? `${os} ${device.osVersion}` : os) : 'Sistema desconocido',
+    device.architecture && ARCH_LABEL[device.architecture] ? ARCH_LABEL[device.architecture] : 'Arquitectura desconocida',
+    device.chassisType && CHASSIS_LABEL[device.chassisType] ? CHASSIS_LABEL[device.chassisType] : 'Tipo de equipo desconocido',
+  ];
+  return parts.join(' · ');
+}
+
+/** Estado del aviso de Teams «equipo conectado», o `null` si no hubo (equipos anteriores). */
+export function connectionNoticeLabel(
+  endpoint: Pick<DlpEndpoint, 'connectionNotice'>,
+): { readonly tone: 'ok' | 'warn' | 'muted'; readonly text: string } | null {
+  const notice = endpoint.connectionNotice;
+  if (!notice) return null;
+  if (notice.state === 'sent') return { tone: 'ok', text: 'Aviso de conexión enviado a Teams' };
+  if (notice.state === 'failed') {
+    return { tone: 'warn', text: `Aviso de conexión no entregado a Teams (${notice.lastError ?? 'sin detalle'})` };
+  }
+  return {
+    tone: 'muted',
+    text: notice.attempts > 0 ? `Aviso de conexión pendiente (reintento ${notice.attempts})` : 'Aviso de conexión pendiente',
+  };
 }

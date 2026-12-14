@@ -2,7 +2,7 @@
 set -eu
 
 ACTION="${1:-}"
-[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install --watch-root RUTA [--watch-root RUTA...] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove" >&2; exit 2; }
+[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install (--scope fixed-volumes | --watch-root RUTA [--watch-root RUTA...]) [--exclude-path RUTA...] [--display-name ALIAS] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove" >&2; exit 2; }
 shift
 case "$(uname -s)" in Darwin) OS=macos ;; Linux) OS=linux ;; *) echo "Solo se admiten macOS y Linux." >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo "Arquitectura no admitida: $(uname -m)." >&2; exit 1 ;; esac
@@ -157,12 +157,15 @@ start_service() {
   if [ "$OS" = macos ]; then
     launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
-    # The sandbox is read-only except for agent state and explicitly enrolled watch roots.
+    # The sandbox is read-only except for agent state and explicitly enrolled watch roots. In the
+    # fixed-volumes scope nothing else is writable: detection works, quarantine reports a failure
+    # instead of moving files (approved folders are the way to enable it on Linux).
     dropin=/etc/systemd/system/b89-ferrispector.service.d
     install -d -m 0755 "$dropin"
     "$PYTHON" -I - "$CONFIG" "$dropin/watch-roots.conf" <<'PY'
 import json, os, pathlib, sys
-roots = json.loads(pathlib.Path(sys.argv[1]).read_text())["watch_roots"]
+config = json.loads(pathlib.Path(sys.argv[1]).read_text())
+roots = [] if config.get("scope_mode") == "fixed-volumes" else config.get("watch_roots") or []
 lines = ["[Service]"]
 for root in roots:
     if not os.path.isabs(root) or any(ord(char) < 32 for char in root):
@@ -199,32 +202,60 @@ if [ "$ACTION" = upgrade ]; then
 fi
 
 WATCH_ROOTS=""
+EXCLUDES=""
+SCOPE=folders
+DISPLAY_NAME=""
 CONTROL_URL=""
 TOKEN_FILE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --watch-root) [ "$#" -ge 2 ] || exit 2; WATCH_ROOTS="${WATCH_ROOTS}
 $2"; shift 2 ;;
+    --exclude-path) [ "$#" -ge 2 ] || exit 2; EXCLUDES="${EXCLUDES}
+$2"; shift 2 ;;
+    --scope) [ "$#" -ge 2 ] || exit 2; SCOPE="$2"; shift 2 ;;
+    --display-name) [ "$#" -ge 2 ] || exit 2; DISPLAY_NAME="$2"; shift 2 ;;
     --control-plane-url) [ "$#" -ge 2 ] || exit 2; CONTROL_URL="$2"; shift 2 ;;
     --enrollment-token-file) [ "$#" -ge 2 ] || exit 2; TOKEN_FILE="$2"; shift 2 ;;
     *) echo "Opción no reconocida: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$WATCH_ROOTS" ] || { echo "Indica al menos una carpeta aprobada con --watch-root." >&2; exit 2; }
+case "$SCOPE" in
+  folders) [ -n "$WATCH_ROOTS" ] || { echo "Indica al menos una carpeta aprobada con --watch-root o usa --scope fixed-volumes." >&2; exit 2; } ;;
+  fixed-volumes) [ -z "$WATCH_ROOTS" ] || { echo "--watch-root no se combina con --scope fixed-volumes." >&2; exit 2; } ;;
+  *) echo "Alcance no admitido: $SCOPE" >&2; exit 2 ;;
+esac
 [ ! -e "$CONFIG" ] || { echo "Ferrispector ya tiene configuración. Usa 'remove' antes de reinstalar." >&2; exit 1; }
 
 [ -z "$TOKEN_FILE" ] || [ -n "$CONTROL_URL" ] || { echo "--enrollment-token-file requiere --control-plane-url." >&2; exit 2; }
+# La autorización se comprueba (sin consumirla) antes de tocar el equipo: una autorización usada,
+# vencida o cancelada no deja archivos ni servicios a medias.
+if [ -n "$TOKEN_FILE" ]; then
+  "$PYTHON" -I "$SCRIPT_DIR/ferrispector.py" check-provisioning --url "$CONTROL_URL" --token-file "$TOKEN_FILE"
+fi
+DATA_CREATED=false
+[ -d "$DATA" ] || DATA_CREATED=true
 install -d -o root -g wheel -m 0700 "$DATA" 2>/dev/null || install -d -o root -g root -m 0700 "$DATA"
 install_release_files
 install -m 0644 /dev/null "$DATA/events.jsonl"
-set --
+set -- --scope "$SCOPE"
 OLD_IFS="$IFS"; IFS='
 '
 for root in $WATCH_ROOTS; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done
+for path in $EXCLUDES; do [ -n "$path" ] && set -- "$@" --exclude-path "$path"; done
 IFS="$OLD_IFS"
+[ -n "$DISPLAY_NAME" ] && set -- "$@" --display-name "$DISPLAY_NAME"
 [ -n "$CONTROL_URL" ] && set -- "$@" --control-plane-url "$CONTROL_URL"
 [ -n "$TOKEN_FILE" ] && set -- "$@" --enrollment-token-file "$TOKEN_FILE"
-"$PYTHON" "$DEST/ferrispector.py" init --config "$CONFIG" --release "$DEST" --data "$DATA" "$@"
+if ! "$PYTHON" "$DEST/ferrispector.py" init --config "$CONFIG" --release "$DEST" --data "$DATA" "$@"; then
+  # Reversión: sin inscripción no queda configuración, motor ni datos nuevos en el equipo.
+  rm -f "$CONFIG"
+  if [ "$DATA_CREATED" = true ]; then rm -rf -- "$DATA"; fi
+  rm -rf -- "$DEST"
+  rm -f "$DIAG_DESKTOP"; rm -rf "$DIAG_APP"
+  echo "RabbitDLP no se instaló; el equipo quedó como estaba." >&2
+  exit 1
+fi
 chmod 0600 "$CONFIG" "$DATA/fingerprints.sha256" "$DATA/events.jsonl"
 
 CFG="$(wazuh_config)"
@@ -282,4 +313,8 @@ UNIT
 fi
 start_service
 restart_wazuh
-echo "RabbitDLP está instalado y vigila únicamente las carpetas aprobadas. El servicio opera como administrador para poder leerlas."
+if [ "$SCOPE" = fixed-volumes ]; then
+  echo "RabbitDLP está instalado en modo detección y revisa los volúmenes locales fijos, sin sistema, programas ni cachés. El servicio opera como administrador para poder leerlos."
+else
+  echo "RabbitDLP está instalado y vigila únicamente las carpetas aprobadas. El servicio opera como administrador para poder leerlas."
+fi

@@ -12,14 +12,18 @@ directory then holds, per platform:
 * ``RabbitDLP-Setup-<os>-<arch>.{exe,pkg,run}`` (+ ``.sha256``): the graphical installer the console
   downloads, built by ``rabbitdlp_installers.py`` from that same ZIP. Windows needs Inno Setup
   (``RABBITDLP_ISCC``); ``RABBITDLP_REQUIRE_INSTALLERS=1`` fails the build if one is missing;
+* ``RabbitDLP-Setup-{windows.exe,macos.pkg,linux.run}`` (+ ``.sha256``): one installer per operating
+  system with its x64 and ARM64 payloads, served by the one-click download (docs/33) and recorded
+  under ``bootstrappers``;
 
 and, for the whole release, ``release-manifest.json`` (commit, builder, versions, minimum
 OS, per-component hashes, contract result and signing state) and ``rabbitdlp-sbom.cdx.json``
 (CycloneDX 1.5).
 
 Signing: when ``RABBITDLP_SIGNING_HOOK`` names an executable (``.py`` runs with this Python),
-it is called as ``HOOK authenticode FILE`` for each B89 Windows script (sign in place) and
-``HOOK detached FILE`` for the release manifest (write ``FILE.sig``). The hook reads its own
+it is called as ``HOOK authenticode FILE`` for each B89 Windows script and each Windows installer
+(sign in place) and ``HOOK detached FILE`` for the release manifest (write ``FILE.sig``). An
+installer counts as signed only if its PE image then carries a certificate table. The hook reads its own
 certificate configuration (for example ``RABBITDLP_SIGNING_CERT``) from the environment.
 Without a hook the release manifest records ``"signed": false``; a failing hook fails the build.
 """
@@ -306,6 +310,57 @@ def link_or_copy(source: pathlib.Path, target: pathlib.Path) -> None:
         shutil.copyfile(source, target)
 
 
+def sign_installer(hook: str, path: pathlib.Path) -> bool:
+    """Authenticode-sign an installer in place through the hook and check the result."""
+    run_signing_hook(hook, "authenticode", path)
+    if not installers.pe_has_authenticode(path.read_bytes()):
+        raise RuntimeError(f"The signing hook did not embed an Authenticode signature in {path.name}.")
+    return True
+
+
+def build_bootstrappers(output: pathlib.Path, packages: list[dict[str, Any]], product_version: str,
+                        signing_hook: str | None) -> list[dict[str, Any]]:
+    """One installer per operating system (docs/33) from its two accepted packages (x64 + ARM64):
+    ``RabbitDLP-Setup-windows.exe`` (needs Inno Setup), ``RabbitDLP-Setup-macos.pkg`` and
+    ``RabbitDLP-Setup-linux.run``."""
+    built: list[dict[str, Any]] = []
+    for os_name in ("windows", "macos", "linux"):
+        target = output / installers.BOOTSTRAPPER_FILES[os_name]
+        checksum = target.with_name(target.name + ".sha256")
+        accepted = {item["architecture"]: item for item in packages if item["os"] == os_name and item["accepted"]}
+        iscc = installers.iscc_command() if os_name == "windows" else None
+        if set(accepted) != {"x64", "arm64"} or (os_name == "windows" and not iscc):
+            # Never leave a stale installer that the one-click download would keep serving.
+            for stale in (target, checksum):
+                if stale.exists():
+                    stale.unlink()
+            continue
+        payloads = {architecture: output / item["file"] for architecture, item in accepted.items()}
+        if os_name == "windows":
+            style = "wine" if os.environ.get("RABBITDLP_ISCC_PATHS", "").strip() == "wine" else "native"
+            installers.build_windows_bootstrapper(payloads, target, version=product_version, iscc=iscc, path_style=style)
+        elif os_name == "macos":
+            installers.build_macos_universal_pkg(payloads, target, version=product_version, minimum_os=MINIMUM_MACOS)
+        else:
+            installers.build_linux_universal_run(payloads, target, version=product_version)
+        signed = sign_installer(signing_hook, target) if signing_hook and os_name == "windows" else False
+        digest = write_checksum(target)
+        kind = installers.INSTALLER_KIND[os_name]
+        print(f"Built {target.name} sha256={digest} signed={signed}")
+        built.append({
+            "target": os_name,
+            "file": target.name,
+            "kind": kind,
+            "mediaType": installers.INSTALLER_MEDIA_TYPE[kind],
+            "sha256": digest,
+            "size": target.stat().st_size,
+            "signed": signed,
+            "payloads": [{"platform": f"{os_name}-{architecture}", "sha256": accepted[architecture]["sha256"]}
+                         for architecture in ("x64", "arm64")],
+        })
+    return built
+
+
 def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], compiled_policy: pathlib.Path,
                   policy_sha: str, catalog_sha: str, *, product_version: str = contract.PRODUCT_VERSION,
                   signing_hook: str | None = None) -> dict[str, Any]:
@@ -349,6 +404,9 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
                         if stale.exists():
                             stale.unlink()
                 else:
+                    signed = False
+                    if signing_hook and kind == "windows":
+                        signed = sign_installer(signing_hook, built)
                     installer_digest = write_checksum(built)
                     installer = {
                         "file": built.name,
@@ -357,6 +415,7 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
                         "sha256": installer_digest,
                         "size": built.stat().st_size,
                         "payloadSha256": digest,
+                        "signed": signed,
                     }
                     print(f"Built {built.name} sha256={installer_digest}")
             packages.append({
@@ -380,6 +439,7 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
             })
             print(f"Built {versioned.name} sha256={digest} accepted={not errors}")
 
+    bootstrappers = build_bootstrappers(output, packages, product_version, signing_hook)
     release_digest = sha256("".join(f"{item['platform']} {item['sha256']}\n" for item in packages).encode("ascii"))
     sbom_path = output / SBOM_FILE
     sbom_path.write_text(json.dumps(build_sbom(product_version, release_digest, packages), indent=2) + "\n", encoding="utf-8")
@@ -409,6 +469,7 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
         },
         "sbom": {"file": SBOM_FILE, "format": "CycloneDX 1.5", "sha256": sha256(sbom_path.read_bytes())},
         "packages": [{key: value for key, value in item.items() if key != "manifest"} for item in packages],
+        "bootstrappers": bootstrappers,
         "signing": {
             "signed": bool(signing_hook),
             "method": "hook" if signing_hook else None,
@@ -468,6 +529,10 @@ def main() -> None:
     if not accepted:
         raise SystemExit("No RabbitDLP package satisfied the manifest contract.")
     missing = [item["platform"] for item in release["packages"] if item["accepted"] and not item["installer"]]
+    for os_name in ("windows", "macos", "linux"):
+        accepted = {item["architecture"] for item in release["packages"] if item["os"] == os_name and item["accepted"]}
+        if accepted == {"x64", "arm64"} and not any(entry["target"] == os_name for entry in release["bootstrappers"]):
+            missing.append(f"{os_name} (instalador único)")
     if missing and os.environ.get("RABBITDLP_REQUIRE_INSTALLERS", "").strip() == "1":
         raise SystemExit("Graphical installers missing for: " + ", ".join(missing))
 

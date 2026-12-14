@@ -45,7 +45,87 @@ export interface DlpEndpointRecord {
   /** Permiso temporal vigente o el último concedido (opcional para stores anteriores). */
   readonly bypass?: DlpBypassRecord | null;
   readonly enrollmentExpiresAt: Date;
+  /**
+   * Datos del equipo que declaró el instalador al inscribirse (docs/33). Alias visible separado del
+   * hostname real; sistema, arquitectura y tipo de chasis (`unknown` si la detección no fue
+   * concluyente). `null` en equipos inscritos antes de este contrato.
+   */
+  readonly displayName?: string | null;
+  readonly osFamily?: DlpOsFamily | null;
+  readonly osVersion?: string | null;
+  readonly architecture?: DlpArchitecture | null;
+  readonly chassisType?: DlpChassisType | null;
+  /** `console`: clave de la consola; `download`: autorización de un solo uso en la descarga. */
+  readonly enrollmentSource?: DlpEnrollmentSource;
+  /** Primer contacto autenticado con la credencial propia del equipo (no la inscripción). */
+  readonly firstContactAt?: Date | null;
+  /** Aviso de Teams «equipo conectado», si existe. */
+  readonly connectionNotice?: DlpLifecycleNoticeState | null;
 }
+
+export const DLP_OS_FAMILIES = Object.freeze(['windows', 'macos', 'linux', 'unknown'] as const);
+export type DlpOsFamily = (typeof DLP_OS_FAMILIES)[number];
+export const DLP_ARCHITECTURES = Object.freeze(['x64', 'arm64', 'x86', 'unknown'] as const);
+export type DlpArchitecture = (typeof DLP_ARCHITECTURES)[number];
+export const DLP_CHASSIS_TYPES = Object.freeze([
+  'desktop',
+  'laptop',
+  'tablet',
+  'server',
+  'virtual',
+  'unknown',
+] as const);
+export type DlpChassisType = (typeof DLP_CHASSIS_TYPES)[number];
+export const DLP_ENROLLMENT_SOURCES = Object.freeze(['console', 'download'] as const);
+export type DlpEnrollmentSource = (typeof DLP_ENROLLMENT_SOURCES)[number];
+
+/** Lo que el instalador declara del equipo al inscribirlo; la API ya lo validó. */
+export interface DlpDeviceFacts {
+  readonly displayName: string | null;
+  readonly osFamily: DlpOsFamily;
+  readonly osVersion: string | null;
+  readonly architecture: DlpArchitecture;
+  readonly chassisType: DlpChassisType;
+}
+
+/**
+ * Aviso de ciclo de vida (no es una alerta del SIEM): hoy solo `endpoint-connected`, el primer
+ * contacto autenticado de un equipo. Uno por equipo y tipo (clave primaria), reintentable.
+ */
+export const DLP_LIFECYCLE_NOTICE_KINDS = Object.freeze(['endpoint-connected'] as const);
+export type DlpLifecycleNoticeKind = (typeof DLP_LIFECYCLE_NOTICE_KINDS)[number];
+
+export interface DlpLifecycleNoticeState {
+  readonly state: 'pending' | 'sent' | 'failed';
+  readonly attempts: number;
+  readonly sentAt: Date | null;
+  readonly lastError: string | null;
+}
+
+/** Aviso reclamado por un despachador, con los datos del equipo para redactarlo. */
+export interface DlpLifecycleNoticeClaim {
+  readonly tenantId: string;
+  readonly endpointId: string;
+  readonly kind: DlpLifecycleNoticeKind;
+  /** Intento que este reclamo representa (1 = primero); cerrar exige el mismo número. */
+  readonly attempt: number;
+  readonly createdAt: Date;
+  readonly hostname: string | null;
+  readonly displayName: string | null;
+  readonly osFamily: DlpOsFamily | null;
+  readonly osVersion: string | null;
+  readonly architecture: DlpArchitecture | null;
+  readonly chassisType: DlpChassisType | null;
+  readonly agentVersion: string | null;
+  readonly groupName: string | null;
+  readonly enrollmentSource: DlpEnrollmentSource;
+  readonly firstContactAt: Date | null;
+}
+
+export type DlpLifecycleNoticeResult =
+  | { readonly state: 'sent'; readonly at: Date }
+  | { readonly state: 'retry'; readonly nextAttemptAt: Date; readonly error: string }
+  | { readonly state: 'failed'; readonly error: string };
 
 /** Controles que un permiso temporal puede suspender en un equipo. */
 export const DLP_BYPASS_CONTROLS = Object.freeze(['usb', 'quarantine'] as const);
@@ -86,6 +166,20 @@ export interface DlpScanSummary {
   readonly policyRevision: number;
   readonly storageStatus: 'ok' | 'degraded' | 'unknown';
   readonly storageCode: DlpStorageCode | null;
+  /**
+   * Alcance del ciclo (agentes ≥ 1.4): `folders` = carpetas aprobadas; `fixed-volumes` = volúmenes
+   * locales fijos aprobados menos las exclusiones explícitas. `truncated` indica que el ciclo se
+   * detuvo en el límite de archivos por ciclo (cobertura parcial). Ausente en agentes anteriores.
+   */
+  readonly scope?: DlpScanScope;
+}
+
+export interface DlpScanScope {
+  readonly mode: 'folders' | 'fixed-volumes';
+  readonly volumes: number;
+  readonly exclusions: number;
+  readonly directoriesExcluded: number;
+  readonly truncated: boolean;
 }
 
 export const DLP_SCAN_SKIP_REASONS = Object.freeze([
@@ -94,6 +188,10 @@ export const DLP_SCAN_SKIP_REASONS = Object.freeze([
   'notRegular',
   'policyNotReady',
   'vanished',
+  /** Mayor que `max_file_bytes` (límite de recursos). */
+  'tooLarge',
+  /** Marcador de nube sin contenido local: leerlo forzaría la descarga. */
+  'offline',
 ] as const);
 export type DlpScanSkipReason = (typeof DLP_SCAN_SKIP_REASONS)[number];
 
@@ -213,15 +311,48 @@ export interface DlpPolicyStore {
     tokenHash: string;
     expiresAt: Date;
     now: Date;
+    /** Por defecto `console`. Una autorización `download` nunca lleva grupo: recibe la base. */
+    source?: DlpEnrollmentSource;
   }): Promise<boolean>;
+  /** Autorización pendiente (sin usar ni vencer) por su hash, sin consumirla. */
+  pendingEnrollment(input: {
+    tenantId: string;
+    tokenHash: string;
+    at: Date;
+  }): Promise<{ readonly id: string; readonly expiresAt: Date } | undefined>;
   enrollEndpoint(input: {
     tenantId: string;
     tokenHash: string;
     credentialHash: string;
     hostname: string;
     agentId: string;
+    /** Datos del equipo (instaladores ≥ 1.4); `undefined` en instaladores anteriores. */
+    device?: DlpDeviceFacts;
     at: Date;
   }): Promise<DlpEndpointRecord | undefined>;
+  /**
+   * Marca el primer contacto autenticado del equipo y, en la misma sentencia, encola el aviso
+   * `endpoint-connected`. Devuelve `true` solo la primera vez (deduplicación en la base).
+   */
+  recordFirstContact(input: { tenantId: string; endpointId: string; at: Date }): Promise<boolean>;
+  /** Reclama con lease avisos vencidos (pendientes o con lease caducado) para `owner`. */
+  claimLifecycleNotices(input: {
+    owner: string;
+    at: Date;
+    leaseMs: number;
+    limit: number;
+    /** Un aviso con estos intentos ya no se reclama (cierre ausente tras caídas repetidas). */
+    maxAttempts: number;
+  }): Promise<readonly DlpLifecycleNoticeClaim[]>;
+  /** Cierra un intento; no hace nada si otro despachador tomó el aviso (fencing por intento). */
+  finishLifecycleNotice(input: {
+    tenantId: string;
+    endpointId: string;
+    kind: DlpLifecycleNoticeKind;
+    owner: string;
+    attempt: number;
+    result: DlpLifecycleNoticeResult;
+  }): Promise<boolean>;
   /** Pending or used enrollment by its id (the endpoint row id), for the connection wizard. */
   enrollment(input: { tenantId: string; id: string }): Promise<DlpEndpointRecord | undefined>;
   /** Deletes an enrollment token that has not been used yet. */
@@ -259,5 +390,10 @@ export interface DlpPolicyStore {
     bypass: Omit<DlpBypassRecord, 'endedAt' | 'acknowledgedAt'>;
   }): Promise<boolean>;
   /** Termina antes de tiempo el permiso `bypassId` si sigue vigente en `at`. */
-  endBypass(input: { tenantId: string; endpointId: string; bypassId: string; at: Date }): Promise<boolean>;
+  endBypass(input: {
+    tenantId: string;
+    endpointId: string;
+    bypassId: string;
+    at: Date;
+  }): Promise<boolean>;
 }

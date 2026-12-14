@@ -20,7 +20,17 @@ param(
 
   [string] $SetupConfigPath,
 
-  [string] $ProgressFilePath
+  [string] $ProgressFilePath,
+
+  # Alcance de inspección (docs/33): volúmenes locales fijos (por defecto en la instalación de un
+  # clic) o solo las carpetas aprobadas de -WatchRoot.
+  [ValidateSet('fixed-volumes', 'folders')]
+  [string] $ScopeMode = 'folders',
+
+  [string[]] $ExcludePath,
+
+  # Alias visible en la consola; el hostname real se envía igualmente.
+  [string] $DisplayName
 )
 
 # Inno Setup is a 32-bit process: ShellExecuteEx on {sys}\...\powershell.exe is redirected to
@@ -36,7 +46,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
   }
   $forwarded = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
   foreach ($name in @('RabbitDlpPackage', 'ExpectedPackageSha256', 'WazuhManager', 'WazuhAgentGroup', 'WazuhAgentName',
-      'WatchRoot', 'DlpControlPlaneUrl', 'SetupConfigPath', 'ProgressFilePath')) {
+      'WatchRoot', 'DlpControlPlaneUrl', 'SetupConfigPath', 'ProgressFilePath', 'ScopeMode', 'DisplayName')) {
     if ($PSBoundParameters.ContainsKey($name)) { $forwarded += @("-$name", [string](@($PSBoundParameters[$name])[0])) }
   }
   & $nativePowerShell @forwarded
@@ -69,6 +79,8 @@ $script:RabbitDlpEnrollmentStdOutPath = $null
 $script:RabbitDlpEnrollmentStdErrPath = $null
 $script:RabbitDlpRestoreToolsBackups = @{}
 $script:RabbitDlpRestoreToolsCreated = @{}
+$script:RabbitDlpPreviousLimits = @{}
+$script:RabbitDlpPackagesByArchitecture = @{}
 $temporaryRoot = $null
 
 $ErrorActionPreference = 'Stop'
@@ -187,6 +199,30 @@ if ($SetupConfigPath) {
   $setup = Get-Content -LiteralPath $SetupConfigPath -Raw | ConvertFrom-Json -ErrorAction Stop
   $RabbitDlpPackage = [string]$setup.packagePath
   $ExpectedPackageSha256 = [string]$setup.packageSha256
+  # Instalador único de Windows: una carga útil verificada por arquitectura; se elige la nativa.
+  $script:RabbitDlpPackagesByArchitecture = @{}
+  if ($setup.packages) {
+    foreach ($candidate in @($setup.packages)) {
+      $script:RabbitDlpPackagesByArchitecture[[string]$candidate.architecture] = @{ Path = [string]$candidate.path; Sha256 = [string]$candidate.sha256 }
+    }
+  }
+  if ([string]$setup.scopeMode -in @('fixed-volumes', 'folders')) { $ScopeMode = [string]$setup.scopeMode }
+  if ($setup.excludePaths) { $ExcludePath = @($setup.excludePaths | ForEach-Object { [string]$_ }) }
+  $script:RabbitDlpPreviousLimits = @{}
+  if ([string]$setup.scopeMode -eq 'keep') {
+    # Reparación o actualización: el alcance, las exclusiones y los límites no cambian.
+    $previousPath = Join-Path $env:ProgramData 'B89\Ferrispector\config.json'
+    try { $previous = Get-Content -LiteralPath $previousPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'No se pudo leer el alcance actual de RabbitDLP para conservarlo. Desinstala RabbitDLP y vuelve a instalarlo.' }
+    if ([string]$previous.scope_mode -eq 'fixed-volumes') { $ScopeMode = 'fixed-volumes'; $WatchRoot = @() }
+    else { $ScopeMode = 'folders'; $WatchRoot = @($previous.watch_roots | ForEach-Object { [string]$_ }) }
+    $ExcludePath = @($previous.exclude_paths | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    foreach ($limitName in @('max_file_bytes', 'max_files_per_cycle', 'file_pause_ms', 'approved_volumes')) {
+      if ($null -ne $previous.$limitName) { $script:RabbitDlpPreviousLimits[$limitName] = $previous.$limitName }
+    }
+    $previous = $null
+  }
+  $DisplayName = [string]$setup.displayName
   $WazuhManager = [string]$setup.wazuhManager
   $WazuhAgentGroup = [string]$setup.wazuhAgentGroup
   $WazuhAgentName = if ([string]::IsNullOrWhiteSpace([string]$setup.wazuhAgentName)) { $env:COMPUTERNAME } else { [string]$setup.wazuhAgentName }
@@ -444,14 +480,86 @@ function Install-WazuhAgentIfMissing {
   Write-Output "Installed Wazuh agent $version for $AgentManager in group $WazuhAgentGroup."
 }
 
+function Get-RabbitDlpChassisType {
+  # SMBIOS System Enclosure (DSP0134 7.4.1) más el tipo de equipo de Windows. Una máquina virtual
+  # se reconoce por fabricante o modelo. Sin señal concluyente: 'unknown'.
+  try {
+    $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    $identity = (([string]$system.Manufacturer) + ' ' + ([string]$system.Model)).ToLowerInvariant()
+    if ($identity -match 'virtual|vmware|virtualbox|qemu|kvm|xen|parallels|hyper-v|amazon ec2|google compute') { return 'virtual' }
+    $types = @(Get-CimInstance -ClassName Win32_SystemEnclosure -ErrorAction Stop | ForEach-Object { $_.ChassisTypes } | Where-Object { $_ })
+    foreach ($code in $types) {
+      if ([int]$code -in @(8, 9, 10, 12, 14, 31, 32)) { return 'laptop' }
+      if ([int]$code -in @(11, 30)) { return 'tablet' }
+      if ([int]$code -in @(17, 23, 25, 28, 29)) { return 'server' }
+      if ([int]$code -in @(3, 4, 5, 6, 7, 15, 16, 24, 35, 36)) { return 'desktop' }
+    }
+    switch ([int]$system.PCSystemType) {
+      2 { return 'laptop' }
+      1 { return 'desktop' }
+      3 { return 'desktop' }
+      4 { return 'server' }
+      5 { return 'server' }
+      7 { return 'server' }
+    }
+  }
+  catch { }
+  return 'unknown'
+}
+
+function Get-RabbitDlpDeviceFacts {
+  param([Parameter(Mandatory = $true)][string] $Architecture)
+  $facts = [ordered]@{ osFamily = 'windows'; architecture = $Architecture; chassisType = (Get-RabbitDlpChassisType) }
+  try {
+    $version = [string](Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).Version
+    if ($version -match '^[0-9.]{1,32}$') { $facts.osVersion = $version }
+  }
+  catch { }
+  $alias = ([string]$DisplayName -replace '[\x00-\x1F\x7F<>]', '').Trim()
+  if ($alias.Length -gt 64) { $alias = $alias.Substring(0, 64).Trim() }
+  if ($alias) { $facts.displayName = $alias }
+  return $facts
+}
+
+function Test-RabbitDlpProvisioning {
+  # Comprueba la autorización de un solo uso sin consumirla, antes de tocar Wazuh, el motor o la
+  # tarea: una autorización usada, vencida o cancelada deja el equipo exactamente como estaba.
+  param([Parameter(Mandatory = $true)][Uri] $ControlPlane, [Parameter(Mandatory = $true)][string] $Token)
+  $uri = $ControlPlane.AbsoluteUri.TrimEnd('/') + '/api/dlp/agent/provisioning/check'
+  try {
+    $answer = Invoke-RestMethod -Method Post -Uri $uri -Headers @{ Authorization = "Bearer $Token" } -UserAgent 'RabbitDLP-Setup/1.4 (Windows)' `
+      -ContentType 'application/json' -Body '{}' -TimeoutSec 20
+  }
+  catch {
+    $status = 0
+    try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+    if ($status -in @(401, 403, 404)) {
+      throw 'La autorización de este instalador ya se usó, venció o fue cancelada. Descarga un instalador nuevo desde «DLP de endpoints» en la consola B89; no se modificó el equipo.'
+    }
+    throw "No se pudo comprobar la autorización con la consola B89 ($($ControlPlane.Host)). Revisa la conexión HTTPS del equipo; no se modificó el equipo."
+  }
+  if ($answer.valid -ne $true) { throw 'La consola B89 no confirmó la autorización de este instalador; no se modificó el equipo.' }
+}
+
 Assert-Administrator
 if ($WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$') { throw 'WazuhManager must be a host name or IPv4 address.' }
+Write-RabbitDlpProgress -Step 1 -Percent 5 -Message 'Verificando el paquete y la arquitectura de Windows.'
+$architecture = Get-WindowsArchitecture
+if ($script:RabbitDlpPackagesByArchitecture -and $script:RabbitDlpPackagesByArchitecture.Count -gt 0) {
+  $selected = $script:RabbitDlpPackagesByArchitecture[$architecture]
+  if (-not $selected) { throw "Este instalador no incluye RabbitDLP para Windows $architecture." }
+  $RabbitDlpPackage = $selected.Path
+  $ExpectedPackageSha256 = $selected.Sha256
+}
 if ($ExpectedPackageSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'The embedded RabbitDLP package SHA-256 is invalid.' }
 if (-not $RabbitDlpPackage) { throw 'The RabbitDLP package path is missing.' }
-Write-RabbitDlpProgress -Step 1 -Percent 5 -Message 'Verificando el paquete y la arquitectura de Windows.'
 if ($WazuhAgentName -notmatch '^[A-Za-z0-9_.-]{1,128}$') { throw 'WazuhAgentName contains unsupported characters.' }
-if (-not $WatchRoot -or $WatchRoot.Count -eq 0) { throw 'Supply at least one explicitly approved local WatchRoot; the installer chooses no directories.' }
-foreach ($root in $WatchRoot) {
+if ($ScopeMode -eq 'folders' -and (-not $WatchRoot -or $WatchRoot.Count -eq 0)) { throw 'Supply at least one explicitly approved local WatchRoot or use -ScopeMode fixed-volumes.' }
+if ($ScopeMode -eq 'fixed-volumes') { $WatchRoot = @() }
+foreach ($path in @($ExcludePath)) {
+  if ($path -and ($path.StartsWith('\\') -or -not [IO.Path]::IsPathRooted($path))) { throw "Cada exclusión debe ser una ruta local absoluta: $path" }
+}
+foreach ($root in @($WatchRoot)) {
   if ($root.StartsWith('\\') -or -not [IO.Path]::IsPathRooted($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
     throw "WatchRoot must be an existing local directory: $root"
   }
@@ -466,7 +574,6 @@ $packagePath = [IO.Path]::GetFullPath($RabbitDlpPackage)
 if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) { throw 'Ferrispector package zip was not found.' }
 $packageHash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($packageHash -ne $ExpectedPackageSha256.ToLowerInvariant()) { throw 'Ferrispector package SHA-256 does not match the independently supplied expected hash.' }
-$architecture = Get-WindowsArchitecture
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
   Expand-Archive -LiteralPath $packagePath -DestinationPath $temporaryRoot
@@ -509,6 +616,12 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     throw 'Ferrispector package is missing the upstream YARA-X license notice.'
   }
   Get-ChildItem -LiteralPath $temporaryRoot -Filter '*.ps1' -File -Recurse | Unblock-File
+
+  # The one-time authorization is checked (not consumed) before anything on the endpoint changes.
+  if ($DlpControlPlaneUrl -and $DlpEnrollmentToken) {
+    Write-RabbitDlpProgress -Step 1 -Percent 10 -Message 'Comprobando la autorización con la consola B89.'
+    Test-RabbitDlpProvisioning -ControlPlane ([Uri]$DlpControlPlaneUrl) -Token $DlpEnrollmentToken
+  }
 
   # All package/configuration checks complete before changing the endpoint.
   Write-RabbitDlpProgress -Step 2 -Percent 14 -Message 'Preparando el agente Wazuh del equipo.'
@@ -555,10 +668,20 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     rules_path = (Join-Path $releasePath 'policy\dlp-rules.yarc')
     fingerprints_path = (Join-Path $releasePath 'policy\fingerprints.sha256')
     events_path = $eventsPath
-    watch_roots = @($WatchRoot | ForEach-Object { [IO.Path]::GetFullPath($_) })
+    watch_roots = @($WatchRoot | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_) })
     include_subdirectories = $true
     reconcile_interval_minutes = 60
+    scope_mode = $ScopeMode
+    exclude_paths = @($ExcludePath | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_) })
   }
+  if ($ScopeMode -eq 'fixed-volumes') {
+    # Detection-first defaults for whole volumes (docs/33): bounded size and work per cycle and a
+    # short pause between files. The policy decides any enforcement; quarantine starts off.
+    $config.max_file_bytes = 64MB
+    $config.max_files_per_cycle = 50000
+    $config.file_pause_ms = 5
+  }
+  foreach ($limitName in @($script:RabbitDlpPreviousLimits.Keys)) { $config[$limitName] = $script:RabbitDlpPreviousLimits[$limitName] }
   if ($DlpControlPlaneUrl) {
     Write-RabbitDlpProgress -Step 4 -Percent 52 -Message 'Inscribiendo el equipo en DLP de B89.'
     $controlPlane = [Uri]$DlpControlPlaneUrl
@@ -605,8 +728,10 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
       if (-not $enrollmentToken) { throw 'A DLP enrollment token is required when a control plane is configured.' }
       $agentId = [guid]::NewGuid().ToString('N').Substring(0, 16)
       $enrollmentUri = $controlPlane.AbsoluteUri.TrimEnd('/') + '/api/dlp/agent/enroll'
+      $enrollmentBody = @{ hostname = $env:COMPUTERNAME; agentId = $agentId; device = (Get-RabbitDlpDeviceFacts -Architecture $architecture) }
       $enrollment = Invoke-RestMethod -Method Post -Uri $enrollmentUri -Headers @{ Authorization = "Bearer $enrollmentToken" } `
-        -ContentType 'application/json' -Body (@{ hostname = $env:COMPUTERNAME; agentId = $agentId } | ConvertTo-Json -Compress) -TimeoutSec 20
+        -UserAgent 'RabbitDLP-Setup/1.4 (Windows)' -ContentType 'application/json; charset=utf-8' `
+        -Body ([Text.Encoding]::UTF8.GetBytes(($enrollmentBody | ConvertTo-Json -Compress -Depth 4))) -TimeoutSec 20
       if (-not $enrollment.endpointId -or $enrollment.endpointCredential -notmatch '^[A-Za-z0-9_-]{40,64}$') { throw 'The DLP control plane did not return a new endpoint credential. Revoke the endpoint and create a fresh enrollment token.' }
       $script:RabbitDlpEnrollmentCompleted = $true
       $config.control_plane_url = $controlPlane.AbsoluteUri.TrimEnd('/')
@@ -753,7 +878,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   foreach ($oldInstallRoot in $oldInstallRoots) {
     if (Test-Path -LiteralPath $oldInstallRoot) { Remove-Item -LiteralPath $oldInstallRoot -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  Write-RabbitDlpProgress -Step 7 -Percent 100 -Message 'RabbitDLP está instalado y conectado.'
+  Write-RabbitDlpProgress -Step 7 -Percent 100 -Message 'RabbitDLP está instalado y conectado a B89.'
 }
 catch {
   $failureRecord = $_

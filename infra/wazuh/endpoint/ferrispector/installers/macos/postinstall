@@ -2,16 +2,27 @@
 # postinstall del instalador .pkg de RabbitDLP para macOS.
 #
 # El Instalador de macOS muestra bienvenida, léeme, licencia, destino y resumen; este script corre
-# como root al final y pide, con diálogos nativos en la sesión de la persona, las carpetas
-# aprobadas, la URL de la consola B89 y la clave de inscripción de un solo uso. Si RabbitDLP ya
-# está instalado, actualiza sin preguntar y conserva la inscripción. El paquete del endpoint
-# (motor, reglas, manifiesto) viaja junto a este script en el mismo directorio.
+# como root al final. Con la descarga de un clic (docs/33) el nombre del .pkg trae el servidor y una
+# autorización de un solo uso (RabbitDLP-Setup_<servidor>[~puerto]_<64 hex>.pkg): solo pide un
+# alias opcional y revisa el disco de arranque en modo detección. Sin ella pide alcance, URL y
+# clave con diálogos nativos. Si RabbitDLP ya está instalado, actualiza sin preguntar y conserva la
+# inscripción. El paquete del endpoint viaja junto a este script en el mismo directorio.
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+# Paquete por arquitectura: «rabbitdlp/». Paquete único (docs/33): «rabbitdlp-arm64/» y
+# «rabbitdlp-x64/»; se elige el nativo. hw.optional.arm64 vale 1 en Apple Silicon aunque el
+# proceso corra bajo Rosetta, donde uname -m diría x86_64.
 PAYLOAD_DIR="$HERE/rabbitdlp"
+if [ ! -d "$PAYLOAD_DIR" ]; then
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+    PAYLOAD_DIR="$HERE/rabbitdlp-arm64"
+  else
+    PAYLOAD_DIR="$HERE/rabbitdlp-x64"
+  fi
+fi
 TITLE='Instalación de RabbitDLP'
 
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || true)"
@@ -71,9 +82,46 @@ if [ -f /Library/LaunchDaemons/io.b89.ferrispector.plist ]; then
   exit 0
 fi
 
+# Ruta del .pkg que se instala: $PACKAGE_PATH (o $1) según el Instalador de macOS.
+PACKAGE_NAME="$(basename "${PACKAGE_PATH:-${1:-}}" 2>/dev/null || true)"
+PROVISION_URL=''
+TOKEN=''
+if printf '%s' "$PACKAGE_NAME" | grep -Eq '^RabbitDLP-Setup_[A-Za-z0-9.-]{1,253}(~[0-9]{1,5})?_[0-9A-Fa-f]{64}( ?\([0-9]{1,3}\))?\.pkg$'; then
+  rest="${PACKAGE_NAME#RabbitDLP-Setup_}"
+  server="${rest%%_*}"; rest="${rest#*_}"
+  TOKEN="$(printf '%s' "$rest" | cut -c1-64 | tr 'A-F' 'a-f')"
+  host="$(printf '%s' "${server%%~*}" | tr 'A-Z' 'a-z')"
+  case "$server" in *~*) PROVISION_URL="https://$host:${server#*~}" ;; *) PROVISION_URL="https://$host" ;; esac
+fi
+
+DISPLAY_NAME="$(ask_text "Alias para reconocer este Mac en la consola B89 (opcional). El nombre real del equipo se conserva." '' 0 2>/dev/null || true)"
+DISPLAY_NAME="$(printf '%s' "$DISPLAY_NAME" | tr -d '\000-\037<>' | cut -c1-64)"
+
+if [ -n "$TOKEN" ]; then
+  set -- "$PAYLOAD_DIR/rabbitdlp-setup-root.sh" "$PAYLOAD_DIR" install --scope fixed-volumes
+  [ -z "$DISPLAY_NAME" ] || set -- "$@" --display-name "$DISPLAY_NAME"
+  set -- "$@" --control-plane-url "$PROVISION_URL"
+  if ! OUTPUT="$(printf '%s\n' "$TOKEN" | sh "$@" 2>&1)"; then
+    TOKEN=''
+    say_error "RabbitDLP no pudo completar la instalación.
+
+$(printf '%s\n' "$OUTPUT" | tail -n 8)
+
+Registro completo: /Library/Logs/B89/rabbitdlp-setup.log"
+  fi
+  TOKEN=''
+  exit 0
+fi
+
+SCOPE=fixed-volumes
+ask_yes "¿Qué debe revisar RabbitDLP?
+
+• Disco de arranque (recomendado): sin sistema, aplicaciones, ~/Library ni volúmenes externos.
+• Carpetas elegidas: solo las carpetas que apruebes." 'Disco de arranque' 'Elegir carpetas' || SCOPE=folders
+
 ROOTS_FILE="$(mktemp)"
 trap 'rm -f "$ROOTS_FILE"' EXIT HUP INT TERM
-while :; do
+[ "$SCOPE" = fixed-volumes ] || while :; do
   folder="$(ask_folder 2>/dev/null || true)"
   folder="${folder%/}"
   if [ -n "$folder" ]; then
@@ -109,7 +157,12 @@ while [ -z "$TOKEN" ]; do
 done
 
 set -- "$PAYLOAD_DIR/rabbitdlp-setup-root.sh" "$PAYLOAD_DIR" install
-while IFS= read -r root; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done < "$ROOTS_FILE"
+if [ "$SCOPE" = fixed-volumes ]; then
+  set -- "$@" --scope fixed-volumes
+else
+  while IFS= read -r root; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done < "$ROOTS_FILE"
+fi
+[ -z "$DISPLAY_NAME" ] || set -- "$@" --display-name "$DISPLAY_NAME"
 set -- "$@" --control-plane-url "$CONTROL_URL"
 if ! OUTPUT="$(printf '%s\n' "$TOKEN" | sh "$@" 2>&1)"; then
   TOKEN=''

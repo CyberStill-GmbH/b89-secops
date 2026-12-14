@@ -173,6 +173,7 @@ export type RuntimeDirectory =
     };
 import { NotificationDispatcher } from './notification-dispatcher.js';
 import type { NotificationChannelRegistry } from './notification-channels.js';
+import { DLP_LIFECYCLE_POLICY, DlpLifecycleNotifier } from './dlp-lifecycle-notifier.js';
 import {
   runAnalystDigest,
   runLowPriorityDigest,
@@ -541,6 +542,8 @@ export class SecOpsRuntime {
   private readonly demoJwks: JwksProvider | undefined;
   private readonly demoTokens: TokenExchange | undefined;
   private readonly transport: NotificationTransport;
+  /** Avisos de ciclo de vida de RabbitDLP (docs/33), fuera del outbox del SOC. */
+  private readonly dlpLifecycle: NotificationDispatcher | undefined;
   private readonly clock: () => Date;
   /** Clave estable entre réplicas cuando el BFF usa persistencia compartida. */
   private readonly csrfKey: Buffer;
@@ -652,6 +655,25 @@ export class SecOpsRuntime {
         workflowUrl: options.teamsWorkflowUrl ?? 'https://localhost/teams-not-configured',
         destinationRef: 'teams:canal-soc',
       });
+    const dlpStore = options.dlpPolicyStore;
+    if (dlpStore) {
+      const notifier = new DlpLifecycleNotifier({
+        store: dlpStore,
+        transport: this.transport,
+        clock: this.clock,
+        consoleBaseUrl: options.access.consoleBaseUrl,
+      });
+      this.dlpLifecycle = new NotificationDispatcher({
+        drain: () => notifier.drain(),
+        intervalMs: DLP_LIFECYCLE_POLICY.intervalMs,
+        onError: options.onDispatchError ?? (() => undefined),
+      });
+    }
+  }
+
+  /** Pide una pasada de avisos de RabbitDLP (primer contacto de un equipo). */
+  public kickDlpLifecycleNotices(): void {
+    this.dlpLifecycle?.kick();
   }
 
   /** Attach the source poller after composition for independent pull reconciliation. */
@@ -1280,6 +1302,7 @@ export class SecOpsRuntime {
       this.options.onDispatchError?.(error),
     );
     this.wazuhPushInboxDispatcher?.start();
+    this.dlpLifecycle?.start();
     this.options.channels?.start();
   }
 
@@ -1292,6 +1315,7 @@ export class SecOpsRuntime {
       this.learningLoop?.stop(),
       this.learningWorker?.stop(),
       this.wazuhPushInboxDispatcher?.stop(),
+      this.dlpLifecycle?.stop(),
     ]);
   }
 
@@ -2028,7 +2052,7 @@ export class SecOpsRuntime {
         ? {
             metadata: {
               provider: usage.provider,
-              ...(usage.securityCode ? {securityCode:usage.securityCode} : {}),
+              ...(usage.securityCode ? { securityCode: usage.securityCode } : {}),
               model: usage.model,
               usage: {
                 inputTokens: usage.usage.inputTokens,
