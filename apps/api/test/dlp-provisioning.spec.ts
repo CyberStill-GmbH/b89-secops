@@ -28,6 +28,7 @@ import { agent, console, failure, harness, type MemoryDlpStore } from './dlp-har
 
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const bootstrapper = Buffer.from('synthetic universal RabbitDLP bootstrapper');
+const linuxBootstrapper = Buffer.from('synthetic universal RabbitDLP linux run');
 const payload = (platform: string) => Buffer.from(`synthetic package ${platform}`);
 const native = (platform: string) => Buffer.from(`synthetic native installer ${platform}`);
 const KIND: Record<string, string> = { windows: 'exe', macos: 'pkg', linux: 'run' };
@@ -46,7 +47,7 @@ afterEach(async () => {
 });
 
 async function writeRelease(options: { signed?: boolean; tamper?: boolean } = {}) {
-  const platforms = ['windows-x64', 'windows-arm64', 'linux-x64'];
+  const platforms = ['windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64'];
   const packages = platforms.map((platform) => {
     const [os, architecture] = platform.split('-');
     const setupFile = `RabbitDLP-Setup-${platform}.${KIND[os!]}`;
@@ -76,6 +77,7 @@ async function writeRelease(options: { signed?: boolean; tamper?: boolean } = {}
     join(directory, 'RabbitDLP-Setup-windows.exe'),
     options.tamper ? Buffer.from('tampered') : bootstrapper,
   );
+  await writeFile(join(directory, 'RabbitDLP-Setup-linux.run'), linuxBootstrapper);
   await writeFile(
     join(directory, 'release-manifest.json'),
     JSON.stringify({
@@ -93,6 +95,17 @@ async function writeRelease(options: { signed?: boolean; tamper?: boolean } = {}
           payloads: [
             { platform: 'windows-x64', sha256: sha(payload('windows-x64')) },
             { platform: 'windows-arm64', sha256: sha(payload('windows-arm64')) },
+          ],
+        },
+        {
+          target: 'linux',
+          file: 'RabbitDLP-Setup-linux.run',
+          sha256: sha(linuxBootstrapper),
+          size: linuxBootstrapper.byteLength,
+          signed: false,
+          payloads: [
+            { platform: 'linux-x64', sha256: sha(payload('linux-x64')) },
+            { platform: 'linux-arm64', sha256: sha(payload('linux-arm64')) },
           ],
         },
       ],
@@ -204,12 +217,23 @@ describe('descarga de un clic', () => {
     expect(filename).not.toContain('/');
   });
 
-  it('cada descarga es una autorización distinta y el destino nativo también se aprovisiona', async () => {
+  it('cada descarga es una autorización distinta; hay instalador único por sistema y por arquitectura', async () => {
     await writeRelease();
     const first = await provision('windows');
     const second = await provision('linux-x64');
     expect(first.parsed?.token).not.toBe(second.parsed?.token);
     expect(second.parsed?.kind).toBe('run');
+    const linux = await provision('linux');
+    expect(linux.parsed?.kind).toBe('run');
+    expect(linux.headers['X-Content-SHA256']).toBe(sha(linuxBootstrapper));
+    // Sin instalador único de macOS en la release: no se emite autorización.
+    const mac = harness({ packagesDirectory: directory });
+    expect(
+      await failure(() =>
+        mac.controller.downloadProvisionedInstaller(console(), 'macos', reply().reply, {}),
+      ),
+    ).toBe(503);
+    expect(mac.store.rows.size).toBe(0);
   });
 
   it('exige dlp.configure, sesión reciente y un vencimiento acotado', async () => {

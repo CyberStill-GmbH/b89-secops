@@ -103,9 +103,11 @@ export interface DlpConnectionNotice {
   readonly lastError: string | null;
 }
 
-/** Destinos de la descarga de un clic: `windows` es el instalador único x64 + ARM64. */
+/** Destinos de la descarga de un clic: `windows`, `macos` y `linux` son el instalador único x64 + ARM64. */
 export type DlpProvisioningTarget =
   | 'windows'
+  | 'macos'
+  | 'linux'
   | 'windows-x64'
   | 'windows-arm64'
   | 'macos-x64'

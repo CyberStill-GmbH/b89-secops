@@ -12,7 +12,17 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+# Paquete por arquitectura: «rabbitdlp/». Paquete único (docs/33): «rabbitdlp-arm64/» y
+# «rabbitdlp-x64/»; se elige el nativo. hw.optional.arm64 vale 1 en Apple Silicon aunque el
+# proceso corra bajo Rosetta, donde uname -m diría x86_64.
 PAYLOAD_DIR="$HERE/rabbitdlp"
+if [ ! -d "$PAYLOAD_DIR" ]; then
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+    PAYLOAD_DIR="$HERE/rabbitdlp-arm64"
+  else
+    PAYLOAD_DIR="$HERE/rabbitdlp-x64"
+  fi
+fi
 TITLE='Instalación de RabbitDLP'
 
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || true)"

@@ -16,9 +16,14 @@
 
 import type { DlpInstallerKind } from './dlp-packages.controller.js';
 
-/** `windows` es el instalador único para x64 y ARM64; el resto, el nativo de cada plataforma. */
+/**
+ * `windows`, `macos` y `linux` son el instalador único de cada sistema (x64 y ARM64 dentro; el
+ * equipo instala la carga nativa). El resto, el instalador de una sola arquitectura.
+ */
 export const DLP_PROVISIONING_TARGETS = Object.freeze([
   'windows',
+  'macos',
+  'linux',
   'windows-x64',
   'windows-arm64',
   'macos-x64',

@@ -130,6 +130,13 @@ export interface DlpPackageRelease {
 /** Nombre del instalador único de Windows (x64 y ARM64 en un solo ejecutable). */
 export const DLP_WINDOWS_BOOTSTRAPPER_FILE = 'RabbitDLP-Setup-windows.exe';
 
+/** Instalador único por sistema (x64 y ARM64 dentro; se instala la carga nativa). */
+export const DLP_BOOTSTRAPPER_FILES: Readonly<Record<'windows' | 'macos' | 'linux', string>> = {
+  windows: DLP_WINDOWS_BOOTSTRAPPER_FILE,
+  macos: 'RabbitDLP-Setup-macos.pkg',
+  linux: 'RabbitDLP-Setup-linux.run',
+};
+
 /**
  * Lo que la descarga de un clic (`POST /api/dlp/installers/:target/provisioned`) puede servir:
  * el instalador único de Windows (`windows`) y el instalador nativo de cada plataforma.
@@ -137,7 +144,7 @@ export const DLP_WINDOWS_BOOTSTRAPPER_FILE = 'RabbitDLP-Setup-windows.exe';
 export interface DlpProvisioningItem {
   readonly target: string;
   readonly os: 'windows' | 'macos' | 'linux';
-  /** Arquitecturas que cubre (`windows` cubre x64 y arm64). */
+  /** Arquitecturas que cubre (`windows`, `macos` y `linux` cubren x64 y arm64). */
   readonly architectures: readonly ('x64' | 'arm64')[];
   readonly installer: DlpInstallerKind;
   readonly fileName: string | null;
@@ -319,7 +326,11 @@ export async function readDlpPackageCatalog(directory: string): Promise<DlpPacka
     }),
   );
   const provisioning: DlpProvisioningItem[] = [
-    await windowsBootstrapper(directory, manifest['bootstrappers'], items),
+    ...(await Promise.all(
+      (['windows', 'macos', 'linux'] as const).map((os) =>
+        bootstrapper(directory, os, manifest['bootstrappers'], items),
+      ),
+    )),
     ...items.map((item): DlpProvisioningItem => {
       const entry = entries.get(item.platform);
       const installer = isRecord(entry?.['installer']) ? entry['installer'] : undefined;
@@ -341,19 +352,21 @@ export async function readDlpPackageCatalog(directory: string): Promise<DlpPacka
 }
 
 /**
- * Instalador único de Windows: solo se acepta si el archivo servido coincide con el manifiesto y
- * cada carga útil que lleva dentro es exactamente el paquete aceptado de su arquitectura.
+ * Instalador único de un sistema: solo se acepta si el archivo servido coincide con el manifiesto
+ * y cada carga útil que lleva dentro es exactamente el paquete aceptado de su arquitectura.
  */
-async function windowsBootstrapper(
+async function bootstrapper(
   directory: string,
+  os: 'windows' | 'macos' | 'linux',
   value: unknown,
   items: readonly DlpPackageItem[],
 ): Promise<DlpProvisioningItem> {
+  const fileName = DLP_BOOTSTRAPPER_FILES[os];
   const base = {
-    target: 'windows',
-    os: 'windows' as const,
+    target: os,
+    os,
     architectures: ['x64', 'arm64'] as const,
-    installer: 'exe' as const,
+    installer: INSTALLER_KIND[os],
   };
   const none = (status: DlpPackageStatus, signed = false): DlpProvisioningItem => ({
     ...base,
@@ -365,17 +378,17 @@ async function windowsBootstrapper(
     status,
   });
   const entry = Array.isArray(value)
-    ? value.find((candidate) => isRecord(candidate) && candidate['target'] === 'windows')
+    ? value.find((candidate) => isRecord(candidate) && candidate['target'] === os)
     : undefined;
   if (!isRecord(entry)) return none('not-built');
   const signed = entry['signed'] === true;
   const expected = text(entry['sha256']);
   const payloads = Array.isArray(entry['payloads']) ? entry['payloads'] : [];
-  if (entry['file'] !== DLP_WINDOWS_BOOTSTRAPPER_FILE || !expected || !SHA256.test(expected)) {
+  if (entry['file'] !== fileName || !expected || !SHA256.test(expected)) {
     return none('no-installer', signed);
   }
   for (const architecture of base.architectures) {
-    const platform = `windows-${architecture}`;
+    const platform = `${os}-${architecture}`;
     const item = items.find((candidate) => candidate.platform === platform);
     const payload = payloads.find(
       (candidate) => isRecord(candidate) && candidate['platform'] === platform,
@@ -384,12 +397,12 @@ async function windowsBootstrapper(
       return none('contract-failed', signed);
     }
   }
-  const served = await fileDigest(join(directory, DLP_WINDOWS_BOOTSTRAPPER_FILE));
+  const served = await fileDigest(join(directory, fileName));
   if (!served) return none('missing', signed);
   if (served.sha256 !== expected) return none('integrity-mismatch', signed);
   return {
     ...base,
-    fileName: DLP_WINDOWS_BOOTSTRAPPER_FILE,
+    fileName,
     sha256: served.sha256,
     size: served.size,
     signed,

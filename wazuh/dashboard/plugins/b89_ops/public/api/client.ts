@@ -82,7 +82,7 @@ export function buildQuery(query: Query = {}): string {
  * `DLP_INSTALLER_MEDIA_TYPE` de la API (`apps/api/src/soc/dlp-packages.controller.ts`).
  */
 const DOWNLOAD_FILENAME =
-  /filename="(RabbitDLP-Setup-(?:windows|macos|linux)-(?:x64|arm64)\.(?:exe|pkg|run)|RabbitDLP-Setup-windows\.exe|RabbitDLP-Setup_[a-z0-9.-]{1,253}(?:~\d{1,5})?_[0-9a-f]{64}\.(?:exe|pkg|run))"/iu;
+  /filename="(RabbitDLP-Setup-(?:windows|macos|linux)-(?:x64|arm64)\.(?:exe|pkg|run)|RabbitDLP-Setup-windows\.exe|RabbitDLP-Setup-macos\.pkg|RabbitDLP-Setup-linux\.run|RabbitDLP-Setup_[a-z0-9.-]{1,253}(?:~\d{1,5})?_[0-9a-f]{64}\.(?:exe|pkg|run))"/iu;
 const DOWNLOAD_MEDIA_TYPES: Readonly<Record<string, string>> = {
   exe: 'application/vnd.microsoft.portable-executable',
   pkg: 'application/octet-stream',

@@ -12,8 +12,9 @@ directory then holds, per platform:
 * ``RabbitDLP-Setup-<os>-<arch>.{exe,pkg,run}`` (+ ``.sha256``): the graphical installer the console
   downloads, built by ``rabbitdlp_installers.py`` from that same ZIP. Windows needs Inno Setup
   (``RABBITDLP_ISCC``); ``RABBITDLP_REQUIRE_INSTALLERS=1`` fails the build if one is missing;
-* ``RabbitDLP-Setup-windows.exe`` (+ ``.sha256``): the single Windows installer for x64 and ARM64
-  that the one-click download serves (docs/33), recorded under ``bootstrappers``;
+* ``RabbitDLP-Setup-{windows.exe,macos.pkg,linux.run}`` (+ ``.sha256``): one installer per operating
+  system with its x64 and ARM64 payloads, served by the one-click download (docs/33) and recorded
+  under ``bootstrappers``;
 
 and, for the whole release, ``release-manifest.json`` (commit, builder, versions, minimum
 OS, per-component hashes, contract result and signing state) and ``rabbitdlp-sbom.cdx.json``
@@ -319,35 +320,45 @@ def sign_installer(hook: str, path: pathlib.Path) -> bool:
 
 def build_bootstrappers(output: pathlib.Path, packages: list[dict[str, Any]], product_version: str,
                         signing_hook: str | None) -> list[dict[str, Any]]:
-    """The single Windows installer (x64 + ARM64) from the two accepted Windows packages."""
-    target = output / installers.WINDOWS_BOOTSTRAPPER_FILE
-    checksum = target.with_name(target.name + ".sha256")
-    windows = {item["architecture"]: item for item in packages if item["os"] == "windows" and item["accepted"]}
-    iscc = installers.iscc_command()
-    if set(windows) != {"x64", "arm64"} or not iscc:
-        # Never leave a stale bootstrapper that the one-click download would keep serving.
-        for stale in (target, checksum):
-            if stale.exists():
-                stale.unlink()
-        return []
-    style = "wine" if os.environ.get("RABBITDLP_ISCC_PATHS", "").strip() == "wine" else "native"
-    installers.build_windows_bootstrapper(
-        {architecture: output / item["file"] for architecture, item in windows.items()}, target,
-        version=product_version, iscc=iscc, path_style=style)
-    signed = sign_installer(signing_hook, target) if signing_hook else False
-    digest = write_checksum(target)
-    print(f"Built {target.name} sha256={digest} signed={signed}")
-    return [{
-        "target": "windows",
-        "file": target.name,
-        "kind": "exe",
-        "mediaType": installers.INSTALLER_MEDIA_TYPE["exe"],
-        "sha256": digest,
-        "size": target.stat().st_size,
-        "signed": signed,
-        "payloads": [{"platform": f"windows-{architecture}", "sha256": windows[architecture]["sha256"]}
-                     for architecture in ("x64", "arm64")],
-    }]
+    """One installer per operating system (docs/33) from its two accepted packages (x64 + ARM64):
+    ``RabbitDLP-Setup-windows.exe`` (needs Inno Setup), ``RabbitDLP-Setup-macos.pkg`` and
+    ``RabbitDLP-Setup-linux.run``."""
+    built: list[dict[str, Any]] = []
+    for os_name in ("windows", "macos", "linux"):
+        target = output / installers.BOOTSTRAPPER_FILES[os_name]
+        checksum = target.with_name(target.name + ".sha256")
+        accepted = {item["architecture"]: item for item in packages if item["os"] == os_name and item["accepted"]}
+        iscc = installers.iscc_command() if os_name == "windows" else None
+        if set(accepted) != {"x64", "arm64"} or (os_name == "windows" and not iscc):
+            # Never leave a stale installer that the one-click download would keep serving.
+            for stale in (target, checksum):
+                if stale.exists():
+                    stale.unlink()
+            continue
+        payloads = {architecture: output / item["file"] for architecture, item in accepted.items()}
+        if os_name == "windows":
+            style = "wine" if os.environ.get("RABBITDLP_ISCC_PATHS", "").strip() == "wine" else "native"
+            installers.build_windows_bootstrapper(payloads, target, version=product_version, iscc=iscc, path_style=style)
+        elif os_name == "macos":
+            installers.build_macos_universal_pkg(payloads, target, version=product_version, minimum_os=MINIMUM_MACOS)
+        else:
+            installers.build_linux_universal_run(payloads, target, version=product_version)
+        signed = sign_installer(signing_hook, target) if signing_hook and os_name == "windows" else False
+        digest = write_checksum(target)
+        kind = installers.INSTALLER_KIND[os_name]
+        print(f"Built {target.name} sha256={digest} signed={signed}")
+        built.append({
+            "target": os_name,
+            "file": target.name,
+            "kind": kind,
+            "mediaType": installers.INSTALLER_MEDIA_TYPE[kind],
+            "sha256": digest,
+            "size": target.stat().st_size,
+            "signed": signed,
+            "payloads": [{"platform": f"{os_name}-{architecture}", "sha256": accepted[architecture]["sha256"]}
+                         for architecture in ("x64", "arm64")],
+        })
+    return built
 
 
 def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], compiled_policy: pathlib.Path,
@@ -518,10 +529,10 @@ def main() -> None:
     if not accepted:
         raise SystemExit("No RabbitDLP package satisfied the manifest contract.")
     missing = [item["platform"] for item in release["packages"] if item["accepted"] and not item["installer"]]
-    windows_accepted = {item["architecture"] for item in release["packages"]
-                        if item["os"] == "windows" and item["accepted"]}
-    if windows_accepted == {"x64", "arm64"} and not release["bootstrappers"]:
-        missing.append("windows (instalador único)")
+    for os_name in ("windows", "macos", "linux"):
+        accepted = {item["architecture"] for item in release["packages"] if item["os"] == os_name and item["accepted"]}
+        if accepted == {"x64", "arm64"} and not any(entry["target"] == os_name for entry in release["bootstrappers"]):
+            missing.append(f"{os_name} (instalador único)")
     if missing and os.environ.get("RABBITDLP_REQUIRE_INSTALLERS", "").strip() == "1":
         raise SystemExit("Graphical installers missing for: " + ", ".join(missing))
 

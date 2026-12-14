@@ -1312,3 +1312,12 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   - Piloto autorizado en Windows x64 y ARM64 con y sin Wazuh, macOS y Linux.
   - Entrega real en Teams.
   - Firma Authenticode con una identidad de B89 y, después, `B89_DLP_REQUIRE_SIGNED_INSTALLERS=1`.
+- **Ampliación (pedido del dueño): instalador único también en Linux y macOS.**
+  - `RabbitDLP-Setup-linux.run` (x64 + ARM64; el stub elige por `uname -m`).
+  - `RabbitDLP-Setup-macos.pkg` (`hostArchitectures="x86_64,arm64"`; `postinstall` elige con
+    `hw.optional.arm64`).
+  - Destinos `macos` y `linux` en la descarga de un clic; la consola ofrece una opción por sistema.
+  - Verificado: API DLP 81/81, Python 14/14, plugin DLP 137/137 y typecheck OK. Release compilada con
+    los tres instaladores únicos aceptados por el catálogo. El `.run` único, probado en un contenedor
+    simulando x86_64 y aarch64, elige la carga correcta y se detiene en la comprobación de
+    autorización sin tocar el equipo. El `.pkg` no se pudo ejecutar fuera de macOS.

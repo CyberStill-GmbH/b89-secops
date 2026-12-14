@@ -303,9 +303,9 @@ describe('instalación de un clic (docs/33)', () => {
   it('propone el instalador del sistema del navegador; Windows recibe el instalador único', () => {
     expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toBe('windows');
     expect(suggestedInstaller({ userAgentData: { platform: 'Windows' } })).toBe('windows');
-    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)' })).toBe('macos-arm64');
-    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('linux-x64');
-    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (X11; Linux aarch64)' })).toBe('linux-arm64');
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)' })).toBe('macos');
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('linux');
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (X11; Linux aarch64)' })).toBe('linux');
     expect(suggestedInstaller({})).toBe('windows');
   });
 

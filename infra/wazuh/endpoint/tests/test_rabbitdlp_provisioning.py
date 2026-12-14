@@ -7,15 +7,18 @@ Run: python infra/wazuh/endpoint/tests/test_rabbitdlp_provisioning.py
 """
 
 import importlib.util
+import io
 import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import types
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -202,6 +205,63 @@ class ProvisionedNameTest(unittest.TestCase):
         text = (ROOT / "installers" / "macos" / "postinstall").read_text(encoding="utf-8")
         self.assertIn('${PACKAGE_PATH:-${1:-}}', text)
         self.assertIn("--scope fixed-volumes", text)
+
+
+class UnixSingleInstallerTest(unittest.TestCase):
+    """One .run and one .pkg per system, each with the x64 and ARM64 payloads (docs/33)."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.zips = {}
+        for architecture in ("x64", "arm64"):
+            path = self.root / f"{architecture}.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("manifest.json", '{"productVersion":"1.4.0","architecture":"%s"}' % architecture)
+                archive.writestr("install-unix-endpoint.sh", "#!/bin/sh\necho %s\n" % architecture)
+                archive.writestr("THIRD-PARTY-NOTICES.txt", "YARA-X Authors")
+            self.zips[architecture] = path
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_linux_run_carries_both_payloads_and_selects_by_architecture(self):
+        output = self.root / "RabbitDLP-Setup-linux.run"
+        installers.build_linux_universal_run(self.zips, output, version="1.4.0")
+        data = output.read_bytes()
+        header = data[: data.index(b"\nexit \"$status\"\n") + 1].decode("ascii")
+        values = dict(re.findall(r"^(X64_\w+|ARM64_\w+)=(\S+)$", header, re.M))
+        for prefix in ("X64", "ARM64"):
+            offset, size = int(values[f"{prefix}_OFFSET"]), int(values[f"{prefix}_SIZE"])
+            payload = data[offset:offset + size]
+            self.assertEqual(installers.sha256(payload), values[f"{prefix}_SHA256"])
+            with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
+                names = archive.getnames()
+                self.assertIn("rabbitdlp-setup-wizard.sh", names)
+                self.assertIn(prefix.lower() if prefix == "X64" else "arm64",
+                              archive.extractfile("manifest.json").read().decode())
+        self.assertEqual(int(values["ARM64_OFFSET"]), int(values["X64_OFFSET"]) + int(values["X64_SIZE"]))
+        self.assertIn("aarch64|arm64) OFFSET=$ARM64_OFFSET", header)
+        self.assertIn('RABBITDLP_INSTALLER_NAME="$(basename "$SELF")"', header)
+        self.assertEqual(output.read_bytes(), data)
+        again = self.root / "again" / "RabbitDLP-Setup-linux.run"
+        again.parent.mkdir()
+        installers.build_linux_universal_run(self.zips, again, version="1.4.0")
+        self.assertEqual(again.read_bytes(), data, "deterministic")
+
+    def test_macos_pkg_carries_both_payloads_for_both_architectures(self):
+        output = self.root / "RabbitDLP-Setup-macos.pkg"
+        installers.build_macos_universal_pkg(self.zips, output, version="1.4.0")
+        data = output.read_bytes()
+        self.assertTrue(data.startswith(b"xar!"))
+        self.assertIn(b'hostArchitectures="x86_64,arm64"', data)
+        postinstall = (ROOT / "installers" / "macos" / "postinstall").read_text(encoding="utf-8")
+        self.assertIn('PAYLOAD_DIR="$HERE/rabbitdlp-arm64"', postinstall)
+        self.assertIn("hw.optional.arm64", postinstall)
+        self.assertEqual(installers._mode("rabbitdlp-arm64/install-unix-endpoint.sh"), 0o755)
+        self.assertEqual(installers.BOOTSTRAPPER_FILES["macos"], "RabbitDLP-Setup-macos.pkg")
+        with self.assertRaises(ValueError):
+            installers.build_macos_universal_pkg({"x64": self.zips["x64"]}, output, version="1.4.0")
 
 
 class WindowsWizardContractTest(unittest.TestCase):

@@ -52,6 +52,10 @@ INSTALLER_MEDIA_TYPE = {
 
 
 WINDOWS_BOOTSTRAPPER_FILE = "RabbitDLP-Setup-windows.exe"
+# Single installer per operating system (docs/33): every supported architecture inside, the
+# native payload chosen on the endpoint.
+BOOTSTRAPPER_FILES = {"windows": WINDOWS_BOOTSTRAPPER_FILE, "macos": "RabbitDLP-Setup-macos.pkg",
+                      "linux": "RabbitDLP-Setup-linux.run"}
 
 
 def pe_has_authenticode(data: bytes) -> bool:
@@ -99,8 +103,8 @@ def zip_entries(zip_path: pathlib.Path) -> list[tuple[str, bytes]]:
 
 
 def _mode(name: str) -> int:
-    """0755 for the engine and the scripts, also inside the ``rabbitdlp/`` folder of the .pkg."""
-    inner = name.split("/", 1)[1] if name.startswith("rabbitdlp/") else name
+    """0755 for the engine and the scripts, also inside the ``rabbitdlp*/`` folders of the .pkg."""
+    inner = name.split("/", 1)[1] if name.startswith("rabbitdlp") and "/" in name else name
     return 0o755 if inner in EXECUTABLE_NAMES else 0o644
 
 
@@ -187,6 +191,83 @@ def _tar_gz(entries: list[tuple[str, bytes]]) -> bytes:
     with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0, compresslevel=9, filename="") as stream:
         stream.write(raw.getvalue())
     return compressed.getvalue()
+
+
+UNIVERSAL_RUN_STUB = """#!/bin/sh
+# RabbitDLP {version} - instalador unico para Linux (x64 y ARM64).
+# Abrelo con doble clic ("Ejecutar") o desde una terminal: sh ./{file_name}
+# Elige el contenido de la arquitectura de este equipo y comprueba su SHA-256 antes de abrir el
+# asistente de instalacion.
+set -eu
+X64_OFFSET={x64_offset:d}
+X64_SIZE={x64_size:d}
+X64_SHA256={x64_digest}
+ARM64_OFFSET={arm64_offset:d}
+ARM64_SIZE={arm64_size:d}
+ARM64_SHA256={arm64_digest}
+
+message() {{
+  if [ -n "${{DISPLAY:-}}${{WAYLAND_DISPLAY:-}}" ] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="Instalacion de RabbitDLP" --width=480 --text="$1" 2>/dev/null || true
+  elif [ -n "${{DISPLAY:-}}${{WAYLAND_DISPLAY:-}}" ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "Instalacion de RabbitDLP" --error "$1" 2>/dev/null || true
+  fi
+  echo "RabbitDLP: $1" >&2
+  exit 1
+}}
+
+[ "$(uname -s)" = Linux ] || message "Este instalador es para Linux."
+case "$(uname -m)" in
+  x86_64|amd64) OFFSET=$X64_OFFSET; SIZE=$X64_SIZE; EXPECTED=$X64_SHA256 ;;
+  aarch64|arm64) OFFSET=$ARM64_OFFSET; SIZE=$ARM64_SIZE; EXPECTED=$ARM64_SHA256 ;;
+  *) message "RabbitDLP admite Linux x64 y ARM64; este equipo es $(uname -m)." ;;
+esac
+
+case "$0" in /*) SELF="$0" ;; *) SELF="$(pwd)/$0" ;; esac
+WORK="$(mktemp -d "${{TMPDIR:-/tmp}}/rabbitdlp-setup.XXXXXXXX")"
+trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+tail -c +"$((OFFSET + 1))" "$SELF" | head -c "$SIZE" > "$WORK/payload.tar.gz"
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$WORK/payload.tar.gz" | cut -d ' ' -f 1)"
+else
+  ACTUAL="$(shasum -a 256 "$WORK/payload.tar.gz" | cut -d ' ' -f 1)"
+fi
+[ "$ACTUAL" = "$EXPECTED" ] || message "El instalador esta danado o fue modificado. Descargalo de nuevo desde la consola B89."
+mkdir "$WORK/rabbitdlp"
+tar -xzf "$WORK/payload.tar.gz" -C "$WORK/rabbitdlp"
+rm -f "$WORK/payload.tar.gz"
+chmod 0755 "$WORK" "$WORK/rabbitdlp"
+status=0
+# El nombre del archivo puede llevar la autorizacion de un solo uso de la descarga de un clic
+# (RabbitDLP-Setup_<servidor>_<autorizacion>.run); el asistente lo interpreta.
+RABBITDLP_INSTALLER_NAME="$(basename "$SELF")" sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
+exit "$status"
+"""
+
+
+def _linux_payload(zip_path: pathlib.Path) -> bytes:
+    entries = zip_entries(zip_path)
+    for script in ("rabbitdlp-setup-wizard.sh", "rabbitdlp-setup-root.sh"):
+        entries.append((script, (UNIX_DIR / script).read_bytes()))
+    return _tar_gz(sorted(entries))
+
+
+def build_linux_universal_run(payloads: dict[str, pathlib.Path], output: pathlib.Path, *, version: str) -> None:
+    """One self-extracting installer with the x64 and ARM64 payloads; the stub picks the native one."""
+    if set(payloads) != {"x64", "arm64"}:
+        raise ValueError("The Linux installer needs the x64 and ARM64 payloads.")
+    x64 = _linux_payload(payloads["x64"])
+    arm64 = _linux_payload(payloads["arm64"])
+    offset = 0
+    while True:  # The stub states its own length; converges in two or three passes.
+        stub = UNIVERSAL_RUN_STUB.format(
+            version=version, file_name=output.name, x64_offset=offset, x64_size=len(x64), x64_digest=sha256(x64),
+            arm64_offset=offset + len(x64), arm64_size=len(arm64), arm64_digest=sha256(arm64))
+        if len(stub.encode("ascii")) == offset:
+            break
+        offset = len(stub.encode("ascii"))
+    output.write_bytes(stub.encode("ascii") + x64 + arm64)
+    output.chmod(0o755)
 
 
 def build_linux_run(zip_path: pathlib.Path, output: pathlib.Path, *, platform: str, version: str) -> None:
@@ -304,11 +385,30 @@ def _html_page(title: str, paragraphs: list[str]) -> bytes:
 def build_macos_pkg(zip_path: pathlib.Path, output: pathlib.Path, *, platform: str, version: str,
                     minimum_os: str = "12.0") -> None:
     architecture = platform.split("-", 1)[1]
-    host_architecture = "arm64" if architecture == "arm64" else "x86_64"
-    entries = [(f"rabbitdlp/{name}", data) for name, data in zip_entries(zip_path)]
-    entries.append(("rabbitdlp/rabbitdlp-setup-root.sh", (UNIX_DIR / "rabbitdlp-setup-root.sh").read_bytes()))
+    _build_macos_pkg({architecture: zip_path}, output, version=version, minimum_os=minimum_os)
+
+
+def build_macos_universal_pkg(payloads: dict[str, pathlib.Path], output: pathlib.Path, *, version: str,
+                              minimum_os: str = "12.0") -> None:
+    """One .pkg for Apple Silicon and Intel: postinstall installs the native payload (docs/33)."""
+    if set(payloads) != {"x64", "arm64"}:
+        raise ValueError("The macOS installer needs the x64 and ARM64 payloads.")
+    _build_macos_pkg(payloads, output, version=version, minimum_os=minimum_os)
+
+
+def _build_macos_pkg(payloads: dict[str, pathlib.Path], output: pathlib.Path, *, version: str,
+                     minimum_os: str) -> None:
+    universal = len(payloads) > 1
+    host_architecture = ",".join("arm64" if architecture == "arm64" else "x86_64"
+                                 for architecture in sorted(payloads, reverse=True))
+    entries: list[tuple[str, bytes]] = []
+    for architecture, zip_path in sorted(payloads.items()):
+        # Single-architecture packages keep the historical «rabbitdlp/» folder.
+        folder = f"rabbitdlp-{architecture}" if universal else "rabbitdlp"
+        entries += [(f"{folder}/{name}", data) for name, data in zip_entries(zip_path)]
+        entries.append((f"{folder}/rabbitdlp-setup-root.sh", (UNIX_DIR / "rabbitdlp-setup-root.sh").read_bytes()))
     entries.append(("postinstall", (MACOS_DIR / "postinstall").read_bytes()))
-    notices = next((data for name, data in entries if name == "rabbitdlp/THIRD-PARTY-NOTICES.txt"), b"")
+    notices = next((data for name, data in entries if name.endswith("/THIRD-PARTY-NOTICES.txt")), b"")
     scripts = _gzip(_cpio_odc(sorted(entries)))
     package_info = (
         f'<?xml version="1.0" encoding="utf-8"?>\n'

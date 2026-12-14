@@ -5,8 +5,10 @@ Estado: implementado en `codex/rabbitdlp-simple-installer` (PR #36). Sin despleg
 ## Qué cambia para quien administra
 
 En **DLP de endpoints → Instalar RabbitDLP** hay una sola descarga, **Descargar RabbitDLP**. El
-sistema del navegador queda preseleccionado y se puede elegir otro. Para Windows se descarga un
-único `.exe` que sirve para x64 y ARM64. Para macOS se descarga un `.pkg` y para Linux un `.run`.
+sistema del navegador queda preseleccionado y se puede elegir otro. Cada sistema tiene **un único
+instalador** que lleva x64 y ARM64 e instala la versión nativa del equipo:
+`RabbitDLP-Setup-windows.exe`, `RabbitDLP-Setup-macos.pkg` (Apple Silicon e Intel) y
+`RabbitDLP-Setup-linux.run`. No hay que elegir arquitectura.
 
 El instalador descargado ya viene autorizado. Quien lo abre en el equipo no escribe la URL de B89
 ni una clave. Puede poner un alias opcional y confirma la instalación. Si el agente Wazuh ya está
@@ -49,10 +51,11 @@ Las descargas por arquitectura con clave de **Conectar un equipo** siguen dispon
 | `POST /api/dlp/agent/provisioning/check` | portador de la autorización | Responde `{ valid, expiresAt }` o 404. No la consume. |
 | `POST /api/dlp/agent/enroll` | portador de la autorización | Ahora acepta `device` (ver abajo). Si el agente envía un `groupId`, se ignora. |
 
-`:target` puede ser `windows` (el instalador único) o `windows-x64`, `windows-arm64`, `macos-x64`,
-`macos-arm64`, `linux-x64` o `linux-arm64`. La API solo emite la autorización si el catálogo
-verificado acepta el instalador: su SHA-256 debe coincidir con `release-manifest.json`, y en el
-instalador único cada carga útil debe ser el paquete aceptado de su arquitectura. Con
+`:target` puede ser `windows`, `macos` o `linux` (el instalador único de cada sistema), o uno por
+arquitectura: `windows-x64`, `windows-arm64`, `macos-x64`, `macos-arm64`, `linux-x64` o
+`linux-arm64`. La API solo emite la autorización si el catálogo verificado acepta el instalador: su
+SHA-256 debe coincidir con `release-manifest.json` (`bootstrappers`), y en un instalador único cada
+carga útil debe ser el paquete aceptado de su arquitectura. Con
 `B89_DLP_REQUIRE_SIGNED_INSTALLERS=1`, además debe estar firmado.
 
 El servidor que se escribe en el nombre es `B89_DLP_CONTROL_PLANE_URL`, o la URL de la consola si
@@ -174,11 +177,17 @@ Para poner en cuarentena se usan carpetas aprobadas.
   - Si la instalación falla, se revierte como antes: tarea, configuración, `ossec.conf`, release y
     datos.
   - La identidad de Wazuh se conserva: un agente ya inscrito no se vuelve a registrar.
-- **Linux** (`.run`): el stub pasa su propio nombre al asistente. Con autorización, solo pide un
-  alias opcional y la confirmación. Sin ella, pregunta el alcance, la URL y la clave. Si la
-  comprobación previa o la inscripción fallan, `install-unix-endpoint.sh` deja el equipo como
-  estaba.
-- **macOS** (`.pkg`): `postinstall` lee `$PACKAGE_PATH` y sigue el mismo flujo.
+- **Linux** (`RabbitDLP-Setup-linux.run`): lleva las dos cargas comprimidas, cada una con su
+  SHA-256. El stub elige por `uname -m` (`x86_64` o `aarch64`), comprueba el SHA-256 y pasa su
+  propio nombre al asistente.
+  - Con autorización, el asistente solo pide un alias opcional y la confirmación. Sin ella,
+    pregunta el alcance, la URL y la clave.
+  - Si la comprobación previa o la inscripción fallan, `install-unix-endpoint.sh` deja el equipo
+    como estaba.
+- **macOS** (`RabbitDLP-Setup-macos.pkg`): un paquete para `x86_64,arm64`. Los scripts llevan
+  `rabbitdlp-arm64/` y `rabbitdlp-x64/`, y `postinstall` elige con `hw.optional.arm64`, que es
+  fiable también bajo Rosetta. Lee la autorización de `$PACKAGE_PATH` y sigue el mismo flujo.
+- Los instaladores por arquitectura siguen disponibles en **Otras descargas**.
 
 ## Firma
 

@@ -800,19 +800,17 @@ export interface InstallerChoice {
   readonly detail: string;
 }
 
-/** Todas las opciones de la descarga única; la primera de cada sistema es la recomendada. */
+/** Un instalador por sistema: cada uno lleva x64 y ARM64 e instala la versión nativa del equipo. */
 export const INSTALLER_CHOICES: readonly InstallerChoice[] = [
   { target: 'windows', label: 'Windows', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
-  { target: 'macos-arm64', label: 'macOS · Apple Silicon', detail: 'Instalador .pkg' },
-  { target: 'macos-x64', label: 'macOS · Intel', detail: 'Instalador .pkg' },
-  { target: 'linux-x64', label: 'Linux · 64 bits', detail: 'Asistente .run' },
-  { target: 'linux-arm64', label: 'Linux · ARM64', detail: 'Asistente .run' },
+  { target: 'macos', label: 'macOS', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
+  { target: 'linux', label: 'Linux', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
 ];
 
 /**
  * Sistema del navegador para preseleccionar la descarga. Solo es una sugerencia: quien administra
- * suele descargar para otro equipo y puede elegir otro sistema. En macOS el navegador no distingue
- * con fiabilidad Apple Silicon de Intel: se propone Apple Silicon y se ofrece Intel al lado.
+ * suele descargar para otro equipo y puede elegir otro sistema. La arquitectura no importa: cada
+ * instalador lleva x64 y ARM64.
  */
 export function suggestedInstaller(agent: {
   readonly userAgent?: string;
@@ -820,10 +818,8 @@ export function suggestedInstaller(agent: {
   readonly userAgentData?: { readonly platform?: string } | undefined;
 }): DlpProvisioningTarget {
   const platform = `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
-  if (/mac|iphone|ipad/u.test(platform)) return 'macos-arm64';
-  if (/linux|x11|cros/u.test(platform) && !/android/u.test(platform)) {
-    return /aarch64|arm64|armv8/u.test(platform) ? 'linux-arm64' : 'linux-x64';
-  }
+  if (/mac|iphone|ipad/u.test(platform)) return 'macos';
+  if (/linux|x11|cros/u.test(platform) && !/android/u.test(platform)) return 'linux';
   return 'windows';
 }
 
