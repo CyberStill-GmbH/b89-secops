@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import {
   Body,
   Controller,
@@ -51,6 +51,7 @@ import {
   AGENT_PACKAGE_MEDIA_TYPE,
   AgentPackageSource,
   agentUpdateSettings,
+  compareAgentVersions,
 } from './dlp-agent-update.js';
 import {
   DEFAULT_DLP_PACKAGES_DIRECTORY,
@@ -69,6 +70,11 @@ import {
   provisionedInstallerFileName,
 } from './dlp-provisioning.js';
 import { agentVersionView, reportedAgentVersion } from './dlp-agent-version.js';
+import {
+  planTaggedInstaller,
+  taggedInstallerStream,
+  type TaggedInstallerPlan,
+} from './dlp-installer-tag.js';
 import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
@@ -124,6 +130,8 @@ interface DownloadTicket {
   readonly size: number;
   readonly mediaType: string;
   readonly expiresAt: number;
+  /** Instalador de Windows con la autorización grabada dentro (docs/33). */
+  readonly tag?: TaggedInstallerPlan | undefined;
 }
 const OS_VERSION = /^[A-Za-z0-9 ._()+-]{1,64}$/u;
 /** The agent polls every 30 s; two missed polls plus a long scan still count as online. */
@@ -247,8 +255,8 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       typeof rawEgress['enabled'] !== 'boolean' ||
       !Array.isArray(rawEgress['zones']) ||
       rawEgress['zones'].length < 1 ||
-      rawEgress['zones'].length > 2 ||
-      rawEgress['zones'].some((zone) => zone !== 'usb' && zone !== 'cloud') ||
+      rawEgress['zones'].length > 3 ||
+      rawEgress['zones'].some((zone) => zone !== 'usb' && zone !== 'cloud' && zone !== 'clipboard') ||
       new Set(rawEgress['zones']).size !== rawEgress['zones'].length ||
       (rawEgress['action'] !== 'quarantine' && rawEgress['action'] !== 'alert')
     ) {
@@ -256,12 +264,24 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     }
     egressControl = {
       enabled: rawEgress['enabled'],
-      zones: [...(rawEgress['zones'] as ('usb' | 'cloud')[])].sort(),
+      zones: [...(rawEgress['zones'] as ('usb' | 'cloud' | 'clipboard')[])].sort(),
       action: rawEgress['action'],
     };
   }
   if (quarantineExactFingerprints && fingerprints.size === 0)
     return invalid('quarantineExactFingerprints');
+  // Nombres de los documentos protegidos: solo de huellas presentes; los de huellas quitadas se
+  // descartan para que «Quitar» no exija limpiar dos listas.
+  const rawNames = value['fingerprintNames'];
+  const fingerprintNames: Record<string, string> = {};
+  if (rawNames !== undefined && rawNames !== null) {
+    if (!isRecord(rawNames)) return invalid('fingerprintNames');
+    for (const [hash, name] of Object.entries(rawNames)) {
+      if (typeof name !== 'string') return invalid('fingerprintNames');
+      const clean = name.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 255);
+      if (fingerprints.has(hash) && clean) fingerprintNames[hash] = clean;
+    }
+  }
   if (
     !isRecord(usbControl) ||
     typeof usbControl['enabled'] !== 'boolean' ||
@@ -335,6 +355,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     policyVersion,
     enabledRuleIds: [...rules].sort(),
     fingerprintsSha256: [...fingerprints].sort(),
+    ...(Object.keys(fingerprintNames).length > 0 ? { fingerprintNames } : {}),
     quarantineExactFingerprints,
     egressControl,
     usbControl: {
@@ -361,6 +382,7 @@ function parsePolicyUpdate(
       policyVersion: body['policyVersion'],
       enabledRuleIds: body['enabledRuleIds'],
       fingerprintsSha256: body['fingerprintsSha256'],
+      fingerprintNames: body['fingerprintNames'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
       egressControl: body['egressControl'],
       usbControl: body['usbControl'],
@@ -450,6 +472,28 @@ function defaultPolicy(): DlpPolicyDocument {
     egressControl: DISABLED_EGRESS_CONTROL,
     usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
   };
+}
+
+/**
+ * Zonas de salida que entiende cada agente. Los agentes de Linux y macOS hasta 1.4.4 rechazaban la
+ * política completa ante una zona desconocida, y el bloqueo de copiar y pegar existe en Windows
+ * desde 1.4.4: a los demás no se les envía «clipboard».
+ */
+const CLIPBOARD_MIN_VERSION: Readonly<Record<string, string>> = { windows: '1.4.4' };
+
+function egressForAgent(
+  egress: DlpEgressControl | undefined,
+  reported: { readonly agentVersion?: string | undefined; readonly agentPlatform?: string | undefined } | undefined,
+): DlpEgressControl {
+  const control = egress ?? DISABLED_EGRESS_CONTROL;
+  if (!control.zones.includes('clipboard')) return control;
+  const family = reported?.agentPlatform?.split('-')[0] ?? '';
+  const minimum = CLIPBOARD_MIN_VERSION[family];
+  const supported =
+    minimum !== undefined &&
+    reported?.agentVersion !== undefined &&
+    (compareAgentVersions(reported.agentVersion, minimum) ?? -1) >= 0;
+  return supported ? control : { ...control, zones: control.zones.filter((zone) => zone !== 'clipboard') };
 }
 
 function currentPolicy(
@@ -1356,14 +1400,15 @@ export class DlpPolicyController {
   private async stream(
     path: string,
     file: { filename: string; size: number; mediaType: string; correlationId: string },
+    tag?: TaggedInstallerPlan,
   ) {
     try {
       const info = await stat(path);
-      if (!info.isFile() || info.size !== file.size) throw new Error('changed');
+      if (!info.isFile() || info.size !== (tag ? tag.baseSize : file.size)) throw new Error('changed');
     } catch {
       throw new ApiError('DEPENDENCY_DEGRADED', file.correlationId);
     }
-    return new StreamableFile(createReadStream(path), {
+    return new StreamableFile(tag ? taggedInstallerStream(path, tag) : createReadStream(path), {
       type: file.mediaType,
       disposition: `attachment; filename="${file.filename}"`,
       length: file.size,
@@ -1391,12 +1436,11 @@ export class DlpPolicyController {
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     }
     reply.header('X-Content-SHA256', issued.sha256);
-    return this.stream(issued.path, {
-      filename: issued.filename,
-      size: issued.size,
-      mediaType: issued.mediaType,
-      correlationId,
-    });
+    return this.stream(
+      issued.path,
+      { filename: issued.filename, size: issued.size, mediaType: issued.mediaType, correlationId },
+      issued.tag,
+    );
   }
 
   private issueDownloadTicket(input: Omit<DownloadTicket, 'expiresAt'>): string {
@@ -1524,15 +1568,22 @@ export class DlpPolicyController {
     }
     const kind = artifact.installer;
     const filename = provisionedInstallerFileName(origin, token, kind);
+    // Windows y Linux: la autorización también va grabada dentro del archivo; renombrarlo no la pierde.
+    const tag =
+      kind === 'exe' || kind === 'run'
+        ? await planTaggedInstaller(installerPath, filename, kind).catch(() => null)
+        : null;
+    const served = tag ? { sha256: tag.sha256, size: tag.size } : { sha256, size };
     if (delivery === 'link') {
       // La consola abre el enlace: el gestor de descargas del navegador empieza al instante.
       const ticket = this.issueDownloadTicket({
         sessionId: session.id,
         path: installerPath,
         filename,
-        sha256,
-        size,
+        sha256: served.sha256,
+        size: served.size,
         mediaType: DLP_INSTALLER_MEDIA_TYPE[kind],
+        tag: tag ?? undefined,
       });
       reply.header('Cache-Control', 'private, no-store');
       return {
@@ -1541,22 +1592,21 @@ export class DlpPolicyController {
         expiresAt: expiresAt.toISOString(),
         maxEnrollments,
         filename,
-        sha256,
-        size,
+        sha256: served.sha256,
+        size: served.size,
         downloadPath: `/dlp/installers/downloads/${ticket}`,
         downloadExpiresInSeconds: DOWNLOAD_TICKET_TTL_MS / 1_000,
       };
     }
     // Clientes anteriores: el archivo en la misma respuesta, también en streaming.
-    reply.header('X-Content-SHA256', sha256);
+    reply.header('X-Content-SHA256', served.sha256);
     reply.header('X-RabbitDLP-Provisioning-Id', id);
     reply.header('X-RabbitDLP-Provisioning-Expires-At', expiresAt.toISOString());
-    return this.stream(installerPath, {
-      filename,
-      size,
-      mediaType: DLP_INSTALLER_MEDIA_TYPE[kind],
-      correlationId,
-    });
+    return this.stream(
+      installerPath,
+      { filename, size: served.size, mediaType: DLP_INSTALLER_MEDIA_TYPE[kind], correlationId },
+      tag ?? undefined,
+    );
   }
 
   /**
@@ -1645,10 +1695,14 @@ export class DlpPolicyController {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
     }
+    const now = this.runtime.now();
+    const uninstall = newUninstallCode(now);
     const revoked = await this.store(correlationId).revokeEndpoint({
       tenantId: actor.tenantId,
       id,
-      at: this.runtime.now(),
+      at: now,
+      uninstallCodeHash: uninstall.hash,
+      uninstallCodeExpiresAt: uninstall.expiresAt,
     });
     if (!revoked) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     await this.audit(
@@ -1656,9 +1710,40 @@ export class DlpPolicyController {
       correlationId,
       'dlp.endpoint.revoked',
       { type: 'dlp_endpoint', id },
-      { hostnameConfirmed: confirmHostname !== undefined },
+      { hostnameConfirmed: confirmHostname !== undefined, uninstallCodeIssued: true },
     );
-    return { correlationId, id, revoked: true };
+    // El código se muestra una sola vez: solo se guarda su SHA-256.
+    return {
+      correlationId,
+      id,
+      revoked: true,
+      uninstallCode: uninstall.code,
+      uninstallCodeExpiresAt: uninstall.expiresAt.toISOString(),
+    };
+  }
+
+  /** Código de desinstalación nuevo para un equipo ya revocado (el anterior deja de valer). */
+  @Post('endpoints/:id/uninstall-code')
+  public async reissueUninstallCode(@Req() request: IncomingRequest, @Param('id') id: string) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const store = this.store(correlationId);
+    if (!store.issueUninstallCode) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const uninstall = newUninstallCode(this.runtime.now());
+    const issued = await store.issueUninstallCode({
+      tenantId: actor.tenantId,
+      id,
+      codeHash: uninstall.hash,
+      expiresAt: uninstall.expiresAt,
+    });
+    if (!issued) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await this.audit(actor, correlationId, 'dlp.endpoint.uninstall_code_issued', { type: 'dlp_endpoint', id }, {});
+    return {
+      correlationId,
+      id,
+      uninstallCode: uninstall.code,
+      uninstallCodeExpiresAt: uninstall.expiresAt.toISOString(),
+    };
   }
 
   /**
@@ -1921,6 +2006,44 @@ export class DlpPolicyController {
    * con la credencial recién emitida, que se revoque y se devuelva el cupo de su clave. Solo vale en
    * las 2 h siguientes a la inscripción: no sirve para dar de baja equipos en servicio.
    */
+  /**
+   * El desinstalador de RabbitDLP presenta la credencial del equipo (revocado) y el código que la
+   * consola mostró al revocarlo. Sin `authorized: true` no se desinstala. 10 intentos fallidos
+   * bloquean el código; la consola puede emitir otro.
+   */
+  @Post('agent/uninstall')
+  @Header('Cache-Control', 'no-store')
+  public async authorizeUninstall(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const correlationId = correlationIdOf(request);
+    const token = bearer(request);
+    const raw = isRecord(body) ? body['code'] : undefined;
+    if (!token || typeof raw !== 'string' || raw.length > 64) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const store = this.store(correlationId);
+    if (!store.redeemUninstallCode) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const result = await store.redeemUninstallCode({
+      tenantId: this.runtime.tenantId,
+      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+      codeHash: uninstallCodeHash(raw),
+      at: this.runtime.now(),
+      maxAttempts: UNINSTALL_MAX_ATTEMPTS,
+    });
+    if (result.status === 'unknown') throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (result.status === 'ok') {
+      await recordAudit(this.runtime.audit, {
+        id: randomUUID(),
+        tenantId: this.runtime.tenantId,
+        occurredAt: this.runtime.now(),
+        actor: { id: 'system:ferrispector-agent', type: 'service' },
+        action: 'dlp.endpoint.uninstall_authorized',
+        resource: { type: 'dlp_endpoint', id: result.endpointId! },
+        outcome: 'succeeded',
+        correlationId,
+        metadata: { hostname: result.hostname ?? null },
+      }).catch(() => undefined);
+    }
+    return { correlationId, authorized: result.status === 'ok', reason: result.status === 'ok' ? null : result.status };
+  }
+
   @Post('agent/withdraw')
   public async withdrawAgent(@Req() request: IncomingRequest) {
     const correlationId = correlationIdOf(request);
@@ -1991,6 +2114,7 @@ export class DlpPolicyController {
     return {
       correlationId,
       ...policy,
+      egressControl: egressForAgent(policy.egressControl, reported),
       enabledRuleIds,
       extendedEnabledRuleIds: policy.enabledRuleIds.filter((id) => id === DLP_EIGHT_DIGITS_RULE_ID),
       // Permiso temporal de este equipo. El agente usa `remainingSeconds` con su propio reloj
@@ -2208,4 +2332,24 @@ function wazuhEnrollment(): { manager: string; group: string; registrationPasswo
   if (!WAZUH_MANAGER.test(manager) || !WAZUH_GROUP.test(group)) return null;
   if (registrationPassword.length < 8 || registrationPassword.length > 256 || /[\s'"]/u.test(registrationPassword)) return null;
   return { manager, group, registrationPassword };
+}
+
+/**
+ * Código de desinstalación (docs/33): 12 caracteres sin ambiguos (sin 0/O, 1/I/L) en tres grupos,
+ * `K7QM-4XTR-9PHC`. Vale 30 días y un solo uso; se guarda solo su SHA-256.
+ */
+const UNINSTALL_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const UNINSTALL_MAX_ATTEMPTS = 10;
+const UNINSTALL_TTL_MS = 30 * 24 * 60 * 60_000;
+export function normalizeUninstallCode(value: string): string {
+  return value.toUpperCase().replace(/[\s-]/gu, '');
+}
+export function uninstallCodeHash(value: string): string {
+  return createHash('sha256').update(`rabbitdlp-uninstall:${normalizeUninstallCode(value)}`, 'utf8').digest('hex');
+}
+function newUninstallCode(now: Date): { code: string; hash: string; expiresAt: Date } {
+  let plain = '';
+  for (let index = 0; index < 12; index += 1) plain += UNINSTALL_ALPHABET[randomInt(UNINSTALL_ALPHABET.length)];
+  const code = `${plain.slice(0, 4)}-${plain.slice(4, 8)}-${plain.slice(8, 12)}`;
+  return { code, hash: uninstallCodeHash(code), expiresAt: new Date(now.getTime() + UNINSTALL_TTL_MS) };
 }

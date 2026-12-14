@@ -190,10 +190,12 @@ describe('DLP · qué detecta', () => {
     expect(markup).not.toMatch(/holgura|Accede a|Reglas principales/iu);
   });
 
-  it('avanzadas y huellas plegadas', () => {
+  it('avanzadas plegadas; documentos protegidos visibles con su nombre y «Quitar»', () => {
     const markup = render(true);
     expect(markup).toContain('<summary>Reglas avanzadas · 0 de 5 activas</summary>');
-    expect(markup).toContain('<summary>Documentos específicos · 0</summary>');
+    expect(markup).toContain('Documentos protegidos · 0');
+    expect(markup).toContain('Agregar documentos');
+    expect(markup).toContain('<summary>Avanzado: pegar o importar huellas SHA-256</summary>');
     expect(markup).not.toMatch(/<details[^>]*open/u);
     // Con una avanzada activa, su grupo se abre para que se vea.
     expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(/<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 5/u);
@@ -388,5 +390,30 @@ describe('DLP · USB sin Active Directory', () => {
     expect(markup).toContain('reinstala el paquete actual');
     expect(markup).toContain('otra directiva local o GPO');
     expect(markup).toContain('Por atender (1)');
+  });
+});
+
+describe('DLP · documentos protegidos con nombre', () => {
+  it('lista el nombre del documento, su huella corta y «Quitar»', () => {
+    const hash = 'a'.repeat(64);
+    const markup = renderToStaticMarkup(
+      <RulesPanel
+        rules={[]}
+        fingerprintsText={hash}
+        fingerprintError={null}
+        fingerprintNames={{ [hash]: 'Contrato confidencial.pdf' }}
+        quarantineExactFingerprints={false}
+        canConfigure
+        onToggle={() => undefined}
+        onFingerprintsChange={() => undefined}
+        onQuarantineChange={() => undefined}
+        onImport={() => undefined}
+        onRegister={() => undefined}
+        registering={false}
+      />,
+    );
+    expect(markup).toContain('Contrato confidencial.pdf');
+    expect(markup).toContain('aaaaaaaaaaaa…');
+    expect(markup).toContain('Quitar Contrato confidencial.pdf del monitoreo');
   });
 });

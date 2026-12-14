@@ -555,12 +555,69 @@ export class PrismaDlpPolicyStore {
     readonly tenantId: string;
     readonly id: string;
     readonly at: Date;
+    readonly uninstallCodeHash?: string;
+    readonly uninstallCodeExpiresAt?: Date;
   }): Promise<boolean> {
+    const hash = input.uninstallCodeHash ?? null;
+    const expires = input.uninstallCodeExpiresAt ?? null;
     const count = await this.client.$executeRaw`
-      UPDATE "dlp_endpoints" SET "revoked_at" = ${input.at}
+      UPDATE "dlp_endpoints" SET "revoked_at" = ${input.at},
+             "uninstall_code_hash" = ${hash}::char(64), "uninstall_code_expires_at" = ${expires}::timestamptz,
+             "uninstall_code_used_at" = NULL, "uninstall_code_attempts" = 0
        WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id}
          AND "enrolled_at" IS NOT NULL AND "revoked_at" IS NULL`;
     return count === 1;
+  }
+
+  public async issueUninstallCode(input: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly codeHash: string;
+    readonly expiresAt: Date;
+  }): Promise<boolean> {
+    const count = await this.client.$executeRaw`
+      UPDATE "dlp_endpoints" SET "uninstall_code_hash" = ${input.codeHash}::char(64),
+             "uninstall_code_expires_at" = ${input.expiresAt}, "uninstall_code_used_at" = NULL,
+             "uninstall_code_attempts" = 0
+       WHERE "tenant_id" = ${input.tenantId} AND "id" = ${input.id}
+         AND "enrolled_at" IS NOT NULL AND "revoked_at" IS NOT NULL`;
+    return count === 1;
+  }
+
+  public async redeemUninstallCode(input: {
+    readonly tenantId: string;
+    readonly tokenHash: string;
+    readonly codeHash: string;
+    readonly at: Date;
+    readonly maxAttempts: number;
+  }): Promise<{ status: 'ok' | 'invalid' | 'locked' | 'unknown'; endpointId?: string; hostname?: string }> {
+    // Una sola sentencia: el bloqueo de fila serializa intentos concurrentes con el mismo código.
+    const rows = await this.client.$queryRaw<{ id: string; hostname: string; status: string }[]>`
+      WITH target AS (
+        SELECT "id", "hostname",
+               CASE
+                 WHEN "uninstall_code_hash" IS NULL THEN 'unknown'
+                 WHEN "uninstall_code_used_at" IS NOT NULL OR "uninstall_code_expires_at" <= ${input.at}
+                      OR "uninstall_code_attempts" >= ${input.maxAttempts} THEN 'locked'
+                 WHEN "uninstall_code_hash" = ${input.codeHash}::char(64) THEN 'ok'
+                 ELSE 'invalid' END AS "status"
+          FROM "dlp_endpoints"
+         WHERE "tenant_id" = ${input.tenantId} AND "token_hash" = ${input.tokenHash}
+           AND "enrolled_at" IS NOT NULL AND "revoked_at" IS NOT NULL
+         FOR UPDATE
+      ), updated AS (
+        UPDATE "dlp_endpoints" e
+           SET "uninstall_code_used_at" = CASE WHEN t."status" = 'ok' THEN ${input.at} ELSE e."uninstall_code_used_at" END,
+               "uninstall_code_attempts" = CASE WHEN t."status" = 'invalid' THEN e."uninstall_code_attempts" + 1
+                                                ELSE e."uninstall_code_attempts" END
+          FROM target t WHERE e."id" = t."id"
+        RETURNING e."id"
+      )
+      SELECT t."id", t."hostname", t."status" FROM target t`;
+    const row = rows[0];
+    if (!row) return { status: 'unknown' };
+    const status = row.status as 'ok' | 'invalid' | 'locked' | 'unknown';
+    return status === 'ok' ? { status, endpointId: row.id, hostname: row.hostname } : { status };
   }
 
   public async acknowledgePolicy(input: {

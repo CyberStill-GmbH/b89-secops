@@ -17,10 +17,13 @@ export interface DlpPolicy {
   readonly usbControl: DlpUsbControlPolicy;
   /** RabbitDLP ≥ 1.4.3. APIs anteriores no lo envían: equivale a desactivado. */
   readonly egressControl?: DlpEgressControl;
+  /** SHA-256 → nombre del documento protegido. APIs anteriores no lo envían. */
+  readonly fingerprintNames?: Readonly<Record<string, string>>;
   readonly updatedAt: string | null;
 }
 
-export type DlpEgressZone = 'cloud' | 'usb';
+/** `clipboard`: copiar (Ctrl+C) credenciales o archivos con hallazgos. */
+export type DlpEgressZone = 'clipboard' | 'cloud' | 'usb';
 /**
  * Zonas de salida (docs/33): cuando un archivo con hallazgo aparece en una memoria USB o en una
  * carpeta sincronizada con la nube (OneDrive, Dropbox, Google Drive, iCloud), el agente lo retiene
@@ -250,6 +253,7 @@ export async function saveDlpPolicy(
     readonly quarantineExactFingerprints: boolean;
     readonly usbControl: DlpUsbControlPolicy;
     readonly egressControl?: DlpEgressControl;
+    readonly fingerprintNames?: Readonly<Record<string, string>>;
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
@@ -279,12 +283,31 @@ export async function cancelDlpEnrollmentToken(api: B89ApiClient, id: string): P
  * `confirmHostname` es el nombre que la persona escribió en la confirmación; la API lo compara con
  * el del equipo y rechaza la revocación si no coincide (p. ej., la fila cambió mientras escribía).
  */
+/**
+ * Código de desinstalación (docs/33): lo emite la API al revocar y se muestra una sola vez. Sin él
+ * RabbitDLP no se puede quitar del equipo. APIs anteriores no lo envían.
+ */
+export interface DlpUninstallCode {
+  readonly uninstallCode: string;
+  readonly uninstallCodeExpiresAt: string;
+}
+
 export async function revokeDlpEndpoint(
   api: B89ApiClient,
   id: string,
   confirmHostname: string,
-): Promise<void> {
-  await api.post(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, { confirmHostname });
+): Promise<DlpUninstallCode | null> {
+  const answer = await api.post<Partial<DlpUninstallCode>>(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, {
+    confirmHostname,
+  });
+  return answer?.uninstallCode && answer.uninstallCodeExpiresAt
+    ? { uninstallCode: answer.uninstallCode, uninstallCodeExpiresAt: answer.uninstallCodeExpiresAt }
+    : null;
+}
+
+/** Código nuevo para un equipo ya revocado: el anterior deja de valer. */
+export async function reissueDlpUninstallCode(api: B89ApiClient, id: string): Promise<DlpUninstallCode> {
+  return api.post<DlpUninstallCode>(`/dlp/endpoints/${encodeURIComponent(id)}/uninstall-code`, {});
 }
 
 /**
@@ -402,7 +425,13 @@ export interface DlpGroupList {
 
 export type DlpPolicyDocument = Pick<
   DlpPolicy,
-  'policyVersion' | 'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl' | 'egressControl'
+  | 'policyVersion'
+  | 'enabledRuleIds'
+  | 'fingerprintsSha256'
+  | 'quarantineExactFingerprints'
+  | 'usbControl'
+  | 'egressControl'
+  | 'fingerprintNames'
 >;
 
 export interface DlpGroupPublication {

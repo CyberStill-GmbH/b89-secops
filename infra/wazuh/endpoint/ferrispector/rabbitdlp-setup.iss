@@ -120,9 +120,9 @@ InstallingLabel=RabbitDLP se está instalando y conectando con B89. No apagues e
 WizardReady=Todo listo
 ReadyLabel1=RabbitDLP se instalará con estos datos.
 ReadyLabel2a=Pulsa Instalar para continuar.
-ConfirmUninstall=¿Quitar RabbitDLP de este equipo?%n%nSe conservan el agente Wazuh y los archivos en cuarentena. Para desconectarlo también de B89, revoca el equipo en «DLP de endpoints».
+ConfirmUninstall=El código es válido. ¿Quitar RabbitDLP y su agente Wazuh de este equipo?%n%nLos archivos en cuarentena se conservan.
 UninstallStatusLabel=Quitando RabbitDLP de este equipo…
-UninstalledAll=RabbitDLP se quitó de este equipo. Revoca el equipo en «DLP de endpoints» de la consola B89 para cerrar su conexión.
+UninstalledAll=RabbitDLP y el agente Wazuh se quitaron de este equipo. La consola B89 registró la desinstalación autorizada.
 
 [Files]
 #ifdef Universal
@@ -371,6 +371,49 @@ begin
   Result := True;
 end;
 
+{ Autorización grabada dentro del instalador por la consola al descargarlo (docs/33): al final del
+  archivo va «RABBITDLP-PROVISION=<nombre aprovisionado>» seguido de un byte 0. Así renombrar el
+  archivo (WhatsApp, Teams, una copia en USB) no lo deja sin autorización. En un instalador firmado
+  la marca va dentro de la tabla de certificados, que Authenticode no incluye en la firma. }
+function ReadProvisioningTag(var Url, Token: String): Boolean;
+var
+  Stream: TFileStream;
+  Buffer: AnsiString;
+  Text: String;
+  Marker: String;
+  Size: Int64;
+  Count: Integer;
+  StartAt: Integer;
+  EndAt: Integer;
+begin
+  Result := False;
+  Url := '';
+  Token := '';
+  try
+    Stream := TFileStream.Create(ExpandConstant('{srcexe}'), fmOpenRead or fmShareDenyNone);
+    try
+      Size := Stream.Size;
+      Count := 1024;
+      if Size < Count then Count := Size;
+      Stream.Seek(Size - Count, soFromBeginning);
+      SetLength(Buffer, Count);
+      Stream.ReadBuffer(Buffer, Count);
+    finally
+      Stream.Free;
+    end;
+  except
+    Exit;
+  end;
+  Text := String(Buffer);
+  Marker := 'RABBITDLP-PROVISION=';
+  StartAt := Pos(Marker, Text);
+  if StartAt = 0 then Exit;
+  Text := Copy(Text, StartAt + Length(Marker), 400);
+  EndAt := Pos(#0, Text);
+  if EndAt < 2 then Exit;
+  Result := ParseProvisionedName(Copy(Text, 1, EndAt - 1), Url, Token);
+end;
+
 { La misma consola aunque una URL lleve barra final o mayúsculas (config.json guarda la que se
   escribió a mano en instalaciones anteriores). }
 function NormalizedUrl(const Value: String): String;
@@ -425,6 +468,28 @@ begin
   if WatchRoots.Items.Count > 0 then WatchRoots.ItemIndex := WatchRoots.Items.Count - 1;
 end;
 
+{ Sin modo manual (docs/33): quien instala no escribe ni la URL de la consola, ni una clave de DLP,
+  ni datos de Wazuh. Un instalador sin autorización (ni grabada, ni en el nombre, ni /PROVISION=)
+  solo sirve para reparar un equipo ya conectado. }
+function InitializeSetup: Boolean;
+var
+  Url: String;
+  Token: String;
+begin
+  Result := True;
+  if ReadProvisioningTag(Url, Token) then Exit;
+  if ParseProvisionedName(ExtractFileName(ExpandConstant('{srcexe}')), Url, Token) then Exit;
+  if ExpandConstant('{param:PROVISION|}') <> '' then Exit;
+  if ReadExistingDlpUrl <> '' then Exit;
+  if WizardSilent then
+    Log('RabbitDLP: el instalador no trae autorización; descárgalo desde la consola B89.')
+  else
+    MsgBox('Este instalador de RabbitDLP no trae la autorización de tu organización.' + #13#10#13#10 +
+      'Descárgalo de nuevo desde la consola B89, en «DLP de endpoints» → «Descargar RabbitDLP». Ese instalador ' +
+      'se conecta solo: no pide URL, claves ni datos de Wazuh.', mbError, MB_OK);
+  Result := False;
+end;
+
 procedure InitializeWizard;
 var
   ClientKeyContents: AnsiString;
@@ -441,7 +506,9 @@ begin
   ExistingDlpEnrollment := ExistingDlpUrl <> '';
   { Autorización de la descarga de un clic: nombre del archivo o, en despliegues silenciosos
     (Intune, GPO), /SERVER=https://host y /PROVISION=<64 hex>. }
-  Provisioned := ParseProvisionedName(ExtractFileName(ExpandConstant('{srcexe}')), ProvisionedUrl, ProvisionedToken);
+  Provisioned := ReadProvisioningTag(ProvisionedUrl, ProvisionedToken);
+  if not Provisioned then
+    Provisioned := ParseProvisionedName(ExtractFileName(ExpandConstant('{srcexe}')), ProvisionedUrl, ProvisionedToken);
   if not Provisioned and (ExpandConstant('{param:PROVISION|}') <> '') then begin
     ProvisionedUrl := Trim(ExpandConstant('{param:SERVER|}'));
     ProvisionedToken := Lowercase(Trim(ExpandConstant('{param:PROVISION|}')));
@@ -623,7 +690,9 @@ begin
     por defecto son los discos locales fijos. Una reparación conserva conexión y alcance. }
   { Instalación aprovisionada: el administrador Wazuh y su contraseña de registro llegan de la
     consola con la autorización; quien instala solo escribe el nombre del equipo. }
-  if Provisioned and ((PageID = WazuhPage.ID) or (PageID = WazuhCredentialsPage.ID)) then Result := True;
+  { Wazuh nunca se pregunta (docs/33): el administrador, el grupo y la contraseña de registro llegan
+    de la consola B89 con la autorización del instalador, o se conserva el agente ya inscrito. }
+  if (PageID = WazuhPage.ID) or (PageID = WazuhCredentialsPage.ID) then Result := True;
   { RabbitDLP inspecciona siempre todo el equipo (discos locales fijos con exclusiones técnicas). }
   if PageID = WatchPage.ID then Result := True;
   if (PageID = DlpPage.ID) and (Provisioned or KeepScope) then Result := True;
@@ -636,11 +705,7 @@ var
 begin
   { Sin página de resumen en la instalación de un clic: el botón de la última página visible
     instala. Con un agente Wazuh inscrito y su administrador detectado es la primera página. }
-  LastPage := WazuhCredentialsPage.ID;
-  if WazuhAlreadyEnrolled then begin
-    if IsValidManager(Trim(WazuhPage.Values[0])) then LastPage := wpWelcome else LastPage := WazuhPage.ID;
-  end;
-  if Provisioned then LastPage := wpWelcome;
+  LastPage := wpWelcome;
   if (Provisioned or KeepScope) and (CurPageID = LastPage) then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
   if CurPageID = wpFinished then begin
@@ -723,9 +788,7 @@ end;
 function MissingInstallData: String;
 begin
   Result := '';
-  if not Provisioned and not IsValidManager(Trim(WazuhPage.Values[0])) then
-    Result := 'Falta el administrador Wazuh: este equipo no tiene un agente Wazuh inscrito. Usa /WAZUHMANAGER=host o el asistente.'
-  else if Copy(Lowercase(Trim(DlpPage.Values[0])), 1, 8) <> 'https://' then
+  if Copy(Lowercase(Trim(DlpPage.Values[0])), 1, 8) <> 'https://' then
     Result := 'Falta la URL HTTPS de la consola B89.'
   else if (Trim(DlpPage.Values[1]) = '') and not KeepScope then
     Result := 'Falta la autorización de instalación. Descarga RabbitDLP desde «DLP de endpoints» en la consola B89.'
@@ -786,12 +849,17 @@ var
   ScopeValue: String;
   PackagesJson: String;
   TokenValue: String;
+  CheckTokenValue: String;
 begin
   if KeepScope then ScopeValue := 'keep'
   else ScopeValue := 'fixed-volumes';
   { La autorización no se consume al reparar el mismo equipo. }
   TokenValue := DlpPage.Values[1];
   if KeepScope then TokenValue := '';
+  { Al reparar no se consume la autorización, pero se consulta (sin consumirla) para recibir los
+    datos de Wazuh de la consola. }
+  CheckTokenValue := '';
+  if Provisioned and (NormalizedUrl(ProvisionedUrl) = NormalizedUrl(Trim(DlpPage.Values[0]))) then CheckTokenValue := ProvisionedToken;
   PackagesJson := '[{"architecture":"' + PayloadArchitecture + '","path":"' + JsonEscape(PayloadFilePath) + '","sha256":"' + PayloadSha256Value + '"}]';
   WatchJson := '[';
   for I := 0 to WatchRoots.Items.Count - 1 do begin
@@ -809,12 +877,15 @@ begin
     '"packages":' + PackagesJson + ',' +
     '"scopeMode":"' + ScopeValue + '",' +
     '"displayName":"' + JsonEscape(Trim(AliasEdit.Text)) + '",' +
-    '"wazuhManager":"' + JsonEscape(Trim(WazuhPage.Values[0])) + '",' +
+    { Solo un administrador indicado a mano en un despliegue silencioso (/WAZUHMANAGER=); si no, el
+      instalador usa el que entrega la consola B89. }
+    '"wazuhManager":"' + JsonEscape(Trim(ExpandConstant('{param:WAZUHMANAGER|}'))) + '",' +
     '"wazuhAgentGroup":"' + JsonEscape(Trim(WazuhPage.Values[1])) + '",' +
     '"wazuhAgentName":"' + JsonEscape(AgentName) + '",' +
     '"watchRoots":' + WatchJson + ',' +
     '"dlpControlPlaneUrl":"' + JsonEscape(Trim(DlpPage.Values[0])) + '",' +
     '"dlpEnrollmentToken":"' + JsonEscape(TokenValue) + '",' +
+    '"provisioningCheckToken":"' + JsonEscape(CheckTokenValue) + '",' +
     '"wazuhRegistrationPassword":"' + JsonEscape(PasswordValue) + '"' +
     '}';
   Result := SettingsJson;
@@ -993,6 +1064,169 @@ begin
     Cancel := False;
     Confirm := False;
   end;
+end;
+
+{ Código de desinstalación (docs/33): un equipo conectado a B89 solo se desinstala con el código de
+  un solo uso que la consola muestra al revocarlo. remove-windows-endpoint.ps1 -VerifyOnly lo valida
+  con la consola y deja una autorización local de 15 minutos que usa la desinstalación. }
+function UninstallVerifier(const CodeFile: String): Integer;
+var
+  ResultCode: Integer;
+begin
+  Result := 5;
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\remove-windows-endpoint.ps1') +
+      '" -VerifyOnly -UninstallCodeFile "' + CodeFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := ResultCode;
+end;
+
+function UninstallVerifyMessage(const Code: Integer): String;
+begin
+  case Code of
+    2: Result := 'El código no es correcto. Escríbelo tal como lo muestra la consola B89.';
+    3: Result := 'El código ya se usó, venció o se bloqueó por demasiados intentos. Pide uno nuevo a tu equipo de seguridad.';
+    4: Result := 'Este equipo aún no fue revocado en la consola B89. Pide a tu equipo de seguridad que lo revoque para obtener el código.';
+    5: Result := 'No se pudo validar el código con la consola B89. Revisa la conexión a Internet e inténtalo de nuevo.';
+  else
+    Result := 'No se pudo validar el código (error ' + IntToStr(Code) + '). No se modificó el equipo.';
+  end;
+end;
+
+function VerifyUninstallCode(const Code: String): Integer;
+var
+  CodeFile: String;
+begin
+  CodeFile := AddBackslash(GetTempDir) + 'rabbitdlp-uninstall-' + IntToStr(Random(1000000000)) + '.txt';
+  if not SaveStringToFile(CodeFile, Code, False) then begin
+    Result := 5;
+    Exit;
+  end;
+  Result := UninstallVerifier(CodeFile);
+  DeleteFile(CodeFile);
+end;
+
+function AskUninstallCode: Boolean;
+var
+  Form: TSetupForm;
+  Header: TPanel;
+  Title, Subtitle, Hint, ErrorLabel: TNewStaticText;
+  CodeEdit: TNewEdit;
+  OkButton, CancelButton: TNewButton;
+  Outcome: Integer;
+begin
+  Result := False;
+  Form := CreateCustomForm(ScaleX(480), ScaleY(300), False, False);
+  try
+    Form.Caption := 'Desinstalar RabbitDLP · B89';
+    Header := TPanel.Create(Form);
+    Header.Parent := Form;
+    Header.Left := 0;
+    Header.Top := 0;
+    Header.Width := Form.ClientWidth;
+    Header.Height := ScaleY(76);
+    Header.BevelOuter := bvNone;
+    Header.Color := $6A3DFF; { #ff3d6a: gradiente B89 }
+    Title := TNewStaticText.Create(Form);
+    Title.Parent := Header;
+    Title.Left := ScaleX(20);
+    Title.Top := ScaleY(14);
+    Title.Caption := 'Código de desinstalación';
+    Title.Font.Size := 14;
+    Title.Font.Style := [fsBold];
+    Title.Font.Color := clWhite;
+    Subtitle := TNewStaticText.Create(Form);
+    Subtitle.Parent := Header;
+    Subtitle.Left := ScaleX(20);
+    Subtitle.Top := ScaleY(44);
+    Subtitle.Caption := 'RabbitDLP protege este equipo por encargo de B89.';
+    Subtitle.Font.Color := clWhite;
+    Hint := TNewStaticText.Create(Form);
+    Hint.Parent := Form;
+    Hint.Left := ScaleX(20);
+    Hint.Top := Header.Height + ScaleY(16);
+    Hint.Width := Form.ClientWidth - ScaleX(40);
+    Hint.AutoSize := False;
+    Hint.WordWrap := True;
+    Hint.Height := ScaleY(48);
+    Hint.Caption := 'Para quitarlo, escribe el código de un solo uso que tu equipo de seguridad obtiene al revocar este equipo en la consola B89 (por ejemplo K7QM-4XTR-9PHC).';
+    CodeEdit := TNewEdit.Create(Form);
+    CodeEdit.Parent := Form;
+    CodeEdit.Left := ScaleX(20);
+    CodeEdit.Top := Hint.Top + Hint.Height + ScaleY(8);
+    CodeEdit.Width := Form.ClientWidth - ScaleX(40);
+    CodeEdit.MaxLength := 20;
+    CodeEdit.CharCase := ecUpperCase;
+    CodeEdit.Font.Size := 14;
+    CodeEdit.Font.Name := 'Consolas';
+    ErrorLabel := TNewStaticText.Create(Form);
+    ErrorLabel.Parent := Form;
+    ErrorLabel.Left := ScaleX(20);
+    ErrorLabel.Top := CodeEdit.Top + CodeEdit.Height + ScaleY(8);
+    ErrorLabel.Width := Form.ClientWidth - ScaleX(40);
+    ErrorLabel.AutoSize := False;
+    ErrorLabel.WordWrap := True;
+    ErrorLabel.Height := ScaleY(40);
+    ErrorLabel.Font.Color := $4158FF; { #ff5841 }
+    ErrorLabel.Caption := '';
+    OkButton := TNewButton.Create(Form);
+    OkButton.Parent := Form;
+    OkButton.Width := ScaleX(110);
+    OkButton.Height := ScaleY(28);
+    OkButton.Left := Form.ClientWidth - ScaleX(20) - OkButton.Width;
+    OkButton.Top := Form.ClientHeight - ScaleY(20) - OkButton.Height;
+    OkButton.Caption := 'Validar código';
+    OkButton.ModalResult := mrOk;
+    OkButton.Default := True;
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.Width := ScaleX(90);
+    CancelButton.Height := ScaleY(28);
+    CancelButton.Left := OkButton.Left - ScaleX(10) - CancelButton.Width;
+    CancelButton.Top := OkButton.Top;
+    CancelButton.Caption := 'Cancelar';
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+    Form.ActiveControl := CodeEdit;
+    while Form.ShowModal = mrOk do begin
+      if Length(Trim(CodeEdit.Text)) < 12 then begin
+        ErrorLabel.Caption := 'Escribe los 12 caracteres del código.';
+        Continue;
+      end;
+      ErrorLabel.Caption := 'Validando con la consola B89…';
+      Form.Refresh;
+      Outcome := VerifyUninstallCode(Trim(CodeEdit.Text));
+      if Outcome = 0 then begin
+        Result := True;
+        Exit;
+      end;
+      ErrorLabel.Caption := UninstallVerifyMessage(Outcome);
+      if Outcome = 3 then CodeEdit.Text := '';
+    end;
+  finally
+    Form.Free;
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Silent: String;
+  Outcome: Integer;
+begin
+  { Desinstalación desatendida: /UNINSTALLCODE=XXXX-XXXX-XXXX. Sin inscripción en B89 el
+    verificador acepta sin código (instalación local de prueba). }
+  if UninstallSilent then begin
+    Silent := ExpandConstant('{param:UNINSTALLCODE|}');
+    if Silent = '' then Outcome := UninstallVerifier('') else Outcome := VerifyUninstallCode(Silent);
+    if Outcome <> 0 then Log('RabbitDLP: desinstalación rechazada: ' + UninstallVerifyMessage(Outcome));
+    Result := Outcome = 0;
+    Exit;
+  end;
+  { Sin inscripción el verificador responde 0 sin pedir código. }
+  if UninstallVerifier('') = 0 then begin
+    Result := True;
+    Exit;
+  end;
+  Result := AskUninstallCode;
 end;
 
 procedure InitializeUninstallProgressForm();

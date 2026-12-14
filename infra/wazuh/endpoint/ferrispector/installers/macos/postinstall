@@ -84,6 +84,10 @@ fi
 PACKAGE_NAME="$(basename "${PACKAGE_PATH:-${1:-}}" 2>/dev/null || true)"
 PROVISION_URL=''
 TOKEN=''
+# La consola también puede grabar la autorización al final del paquete (RABBITDLP-PROVISION=<nombre>);
+# así un .pkg renombrado sigue conectándose solo.
+TAG_NAME="$(tail -c 1024 "${PACKAGE_PATH:-${1:-/dev/null}}" 2>/dev/null | tr '\000' '\n' | grep -a '^RABBITDLP-PROVISION=' | tail -n 1 | cut -d= -f2-)"
+[ -z "$TAG_NAME" ] || PACKAGE_NAME="$TAG_NAME"
 if printf '%s' "$PACKAGE_NAME" | grep -Eq '^RabbitDLP-Setup_[A-Za-z0-9.-]{1,253}(~[0-9]{1,5})?_[0-9A-Fa-f]{64}( ?\([0-9]{1,3}\))?\.pkg$'; then
   rest="${PACKAGE_NAME#RabbitDLP-Setup_}"
   server="${rest%%_*}"; rest="${rest#*_}"
@@ -111,9 +115,10 @@ Registro completo: /Library/Logs/B89/rabbitdlp-setup.log"
   exit 0
 fi
 
-# Sin autorización en el nombre del paquete hace falta un agente Wazuh ya conectado.
-[ -f /Library/Ossec/etc/ossec.conf ] \
-  || say_error 'No se encontró el agente Wazuh (/Library/Ossec). Descarga RabbitDLP desde la consola B89 para instalarlo todo en un paso.'
+# Sin modo manual (docs/33): quien instala no escribe URL, claves ni datos de Wazuh.
+say_error 'Este instalador de RabbitDLP no trae la autorización de tu organización.
+
+Descárgalo de nuevo desde la consola B89, en «DLP de endpoints» → «Descargar RabbitDLP». Ese instalador se conecta solo: no pide URL, claves ni datos de Wazuh.'
 # RabbitDLP revisa siempre todo el Mac (disco de arranque sin sistema, aplicaciones ni cachés).
 SCOPE=fixed-volumes
 

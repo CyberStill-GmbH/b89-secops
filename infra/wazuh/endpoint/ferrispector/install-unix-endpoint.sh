@@ -2,7 +2,7 @@
 set -eu
 
 ACTION="${1:-}"
-[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install (--scope fixed-volumes | --watch-root RUTA [--watch-root RUTA...]) [--exclude-path RUTA...] [--display-name ALIAS] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove" >&2; exit 2; }
+[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install (--scope fixed-volumes | --watch-root RUTA [--watch-root RUTA...]) [--exclude-path RUTA...] [--display-name ALIAS] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove [--uninstall-code-file ARCHIVO]" >&2; exit 2; }
 shift
 case "$(uname -s)" in Darwin) OS=macos ;; Linux) OS=linux ;; *) echo "Solo se admiten macOS y Linux." >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo "Arquitectura no admitida: $(uname -m)." >&2; exit 1 ;; esac
@@ -101,7 +101,7 @@ install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
 
 remove_wazuh_installed_now() {
   [ "$WAZUH_INSTALLED_NOW" = true ] || return 0
-  echo "Deshaciendo: se desinstala el agente Wazuh instalado en este intento." >&2
+  [ "$ACTION" = remove ] || echo "Deshaciendo: se desinstala el agente Wazuh instalado en este intento." >&2
   if [ "$OS" = macos ]; then
     /Library/Ossec/bin/wazuh-control stop >/dev/null 2>&1 || true
     launchctl bootout system/com.wazuh.agent >/dev/null 2>&1 || true
@@ -130,6 +130,24 @@ PY
 }
 
 if [ "$ACTION" = remove ]; then
+  # Código de desinstalación (docs/33): sin el código de un solo uso que la consola emite al revocar
+  # el equipo, RabbitDLP no se quita. --uninstall-code-file ARCHIVO o se pregunta en la terminal.
+  CODE_FILE=""
+  if [ "${1:-}" = --uninstall-code-file ] && [ -n "${2:-}" ]; then CODE_FILE="$2"; fi
+  if [ -f "$CONFIG" ] && [ -f "$DEST/ferrispector.py" ]; then
+    if [ -z "$CODE_FILE" ] && [ -t 0 ]; then
+      printf 'Código de desinstalación (lo muestra la consola B89 al revocar este equipo): ' >&2
+      IFS= read -r typed_code || typed_code=''
+      CODE_FILE="$(mktemp)"; printf '%s\n' "$typed_code" > "$CODE_FILE"; typed_code=''
+    fi
+    set -- --config "$CONFIG"
+    [ -z "$CODE_FILE" ] || set -- "$@" --code-file "$CODE_FILE"
+    if ! "$PYTHON" -I "$DEST/ferrispector.py" authorize-uninstall "$@"; then
+      [ -z "$CODE_FILE" ] || rm -f "$CODE_FILE"
+      echo "RabbitDLP no se desinstaló; el equipo sigue protegido." >&2
+      exit 1
+    fi
+  fi
   if [ "$OS" = macos ]; then
     launchctl bootout system/io.b89.ferrispector >/dev/null 2>&1 || true
     rm -f /Library/LaunchDaemons/io.b89.ferrispector.plist
@@ -142,8 +160,14 @@ if [ "$ACTION" = remove ]; then
   fi
   rm -f "$DIAG_DESKTOP"
   rm -rf "$DIAG_APP"
-  remove_localfile
-  restart_wazuh
+  # El agente Wazuh se desinstala con RabbitDLP (docs/33); RABBITDLP_KEEP_WAZUH=1 lo conserva.
+  if [ "${RABBITDLP_KEEP_WAZUH:-0}" = 1 ]; then
+    remove_localfile
+    restart_wazuh
+  else
+    WAZUH_INSTALLED_NOW=true remove_wazuh_installed_now
+    [ "$OS" = macos ] || rm -rf /var/ossec
+  fi
   quarantine_root="$DATA/quarantine"
   has_quarantine=false
   if [ -d "$quarantine_root" ] && [ -n "$(find "$quarantine_root" -type f -print -quit)" ]; then has_quarantine=true; fi
@@ -178,7 +202,7 @@ PY
     echo 'RabbitDLP local fue eliminado.'
   fi
   rm -rf -- "$DEST"
-  echo 'Revoca su credencial en DLP de endpoints; Wazuh y las carpetas vigiladas permanecen.'
+  if [ "${RABBITDLP_KEEP_WAZUH:-0}" = 1 ]; then echo 'Se conservó el agente Wazuh.'; else echo 'También se quitó el agente Wazuh.'; fi
   exit 0
 fi
 

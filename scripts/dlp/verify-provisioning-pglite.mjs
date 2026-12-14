@@ -351,6 +351,54 @@ await check('una instalación fallida retira su equipo y devuelve el cupo', asyn
   assert(again.n === 0, 'retirado dos veces');
 });
 
+await check('el código de desinstalación vale una vez, cuenta fallos y bloquea', async () => {
+  const REDEEM = `
+    WITH target AS (
+      SELECT "id", "hostname",
+             CASE
+               WHEN "uninstall_code_hash" IS NULL THEN 'unknown'
+               WHEN "uninstall_code_used_at" IS NOT NULL OR "uninstall_code_expires_at" <= $4
+                    OR "uninstall_code_attempts" >= $5 THEN 'locked'
+               WHEN "uninstall_code_hash" = $3::char(64) THEN 'ok'
+               ELSE 'invalid' END AS "status"
+        FROM "dlp_endpoints"
+       WHERE "tenant_id" = $1 AND "token_hash" = $2
+         AND "enrolled_at" IS NOT NULL AND "revoked_at" IS NOT NULL
+       FOR UPDATE
+    ), updated AS (
+      UPDATE "dlp_endpoints" e
+         SET "uninstall_code_used_at" = CASE WHEN t."status" = 'ok' THEN $4 ELSE e."uninstall_code_used_at" END,
+             "uninstall_code_attempts" = CASE WHEN t."status" = 'invalid' THEN e."uninstall_code_attempts" + 1
+                                              ELSE e."uninstall_code_attempts" END
+        FROM target t WHERE e."id" = t."id"
+      RETURNING e."id"
+    )
+    SELECT t."id", t."hostname", t."status" FROM target t`;
+  const REVOKE = `
+    UPDATE "dlp_endpoints" SET "revoked_at" = $3,
+           "uninstall_code_hash" = $4::char(64), "uninstall_code_expires_at" = $5::timestamptz,
+           "uninstall_code_used_at" = NULL, "uninstall_code_attempts" = 0
+     WHERE "tenant_id" = $1 AND "id" = $2 AND "enrolled_at" IS NOT NULL AND "revoked_at" IS NULL`;
+  await db.query(
+    `INSERT INTO dlp_endpoints (id, tenant_id, token_hash, enrollment_expires_at, enrolled_at, last_seen_at, credential_version, hostname, agent_id)
+     VALUES ('ep-un', $1, repeat('c', 64), $2, $2, $2, 1, 'PC-UN', '0099')`,
+    [T, now],
+  );
+  const good = 'd'.repeat(64);
+  const revoked = await db.query(REVOKE, [T, 'ep-un', now, good, later(86_400_000)]);
+  assert(revoked.affectedRows === 1, 'no revocado');
+  const wrong = await one(REDEEM, [T, 'c'.repeat(64), 'e'.repeat(64), now, 2]);
+  assert(wrong.status === 'invalid', `fallo: ${wrong.status}`);
+  const okay = await one(REDEEM, [T, 'c'.repeat(64), good, now, 2]);
+  assert(okay.status === 'ok' && okay.hostname === 'PC-UN', `bueno: ${okay.status}`);
+  const reused = await one(REDEEM, [T, 'c'.repeat(64), good, now, 2]);
+  assert(reused.status === 'locked', `reutilizado: ${reused.status}`);
+  const attempts = await one(`SELECT uninstall_code_attempts AS n FROM dlp_endpoints WHERE id = 'ep-un'`);
+  assert(attempts.n === 1, `intentos ${attempts.n}`);
+  const none = (await db.query(REDEEM, [T, 'f'.repeat(64), good, now, 2])).rows;
+  assert(none.length === 0, 'credencial ajena');
+});
+
 let failed = 0;
 for (const [status, name, detail] of results) {
   console.log(`${status} ${name}${detail ? ` — ${detail}` : ''}`);

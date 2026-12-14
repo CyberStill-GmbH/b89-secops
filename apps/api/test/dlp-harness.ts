@@ -745,11 +745,62 @@ export class MemoryDlpStore implements DlpPolicyStore {
       });
   }
 
-  public async revokeEndpoint(input: { id: string; at: Date }) {
+  public readonly uninstallCodes = new Map<
+    string,
+    { hash: string; expiresAt: Date; usedAt: Date | null; attempts: number }
+  >();
+
+  public async revokeEndpoint(input: {
+    id: string;
+    at: Date;
+    uninstallCodeHash?: string;
+    uninstallCodeExpiresAt?: Date;
+  }) {
     const row = this.rows.get(input.id);
     if (!row || !row.enrolledAt || row.revokedAt) return false;
     row.revokedAt = input.at;
+    if (input.uninstallCodeHash && input.uninstallCodeExpiresAt) {
+      this.uninstallCodes.set(input.id, {
+        hash: input.uninstallCodeHash,
+        expiresAt: input.uninstallCodeExpiresAt,
+        usedAt: null,
+        attempts: 0,
+      });
+    }
     return true;
+  }
+
+  public async issueUninstallCode(input: {
+    tenantId: string;
+    id: string;
+    codeHash: string;
+    expiresAt: Date;
+  }) {
+    const row = this.rows.get(input.id);
+    if (!row || row.tenantId !== input.tenantId || !row.enrolledAt || !row.revokedAt) return false;
+    this.uninstallCodes.set(input.id, { hash: input.codeHash, expiresAt: input.expiresAt, usedAt: null, attempts: 0 });
+    return true;
+  }
+
+  public async redeemUninstallCode(input: {
+    tenantId: string;
+    tokenHash: string;
+    codeHash: string;
+    at: Date;
+    maxAttempts: number;
+  }): Promise<{ status: 'ok' | 'invalid' | 'locked' | 'unknown'; endpointId?: string; hostname?: string }> {
+    const row = [...this.rows.values()].find(
+      (candidate) => candidate.tokenHash === input.tokenHash && candidate.tenantId === input.tenantId,
+    );
+    const code = row && this.uninstallCodes.get(row.id);
+    if (!row || !row.enrolledAt || !row.revokedAt || !code) return { status: 'unknown' };
+    if (code.usedAt || code.expiresAt <= input.at || code.attempts >= input.maxAttempts) return { status: 'locked' };
+    if (code.hash !== input.codeHash) {
+      code.attempts += 1;
+      return { status: 'invalid' };
+    }
+    code.usedAt = input.at;
+    return { status: 'ok', endpointId: row.id, hostname: row.hostname };
   }
 }
 

@@ -186,6 +186,13 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_NOTIFY_MAX_PER_HOUR',
   'B89_NOTIFY_DIGEST_MINUTES',
   'B89_NOTIFY_TIME_ZONE',
+  // RabbitDLP (docs/33): origen del aprovisionamiento, firma obligatoria y datos de Wazuh que el
+  // instalador aprovisionado recibe con su autorización.
+  'B89_DLP_CONTROL_PLANE_URL',
+  'B89_DLP_REQUIRE_SIGNED_INSTALLERS',
+  'B89_DLP_WAZUH_MANAGER',
+  'B89_DLP_WAZUH_AGENT_GROUP',
+  'B89_DLP_WAZUH_REGISTRATION_PASSWORD',
 ]);
 
 export function rejectUnknownB89Variables(

@@ -234,6 +234,9 @@ if ($SetupConfigPath) {
   $DlpControlPlaneUrl = [string]$setup.dlpControlPlaneUrl
   $DlpEnrollmentToken = [string]$setup.dlpEnrollmentToken
   if ($DlpEnrollmentToken) { $script:RabbitDlpSecrets += $DlpEnrollmentToken }
+  # Reparación: la autorización no se consume, pero se consulta para recibir los datos de Wazuh.
+  $script:ProvisioningCheckToken = [string]$setup.provisioningCheckToken
+  if ($script:ProvisioningCheckToken) { $script:RabbitDlpSecrets += $script:ProvisioningCheckToken }
   if ($setup.wazuhRegistrationPassword) {
     $script:RabbitDlpSecrets += [string]$setup.wazuhRegistrationPassword
     $RegistrationPassword = ConvertTo-SecureString -String ([string]$setup.wazuhRegistrationPassword) -AsPlainText -Force
@@ -323,7 +326,7 @@ function Set-WazuhRegistrationPassword {
   $passwordPath = Join-Path $AgentHome 'authd.pass'
   if (-not $RegistrationPassword) {
     if (Test-Path -LiteralPath $passwordPath -PathType Leaf) { return }
-    throw 'El agente Wazuh aún no está registrado y no hay una contraseña authd.pass guardada. Vuelve a ejecutar RabbitDLP e introduce la contraseña de registro de Wazuh.'
+    throw 'El agente Wazuh aún no está registrado y la consola B89 no entregó su contraseña de registro. Descarga RabbitDLP de nuevo desde la consola B89 («DLP de endpoints» → «Descargar RabbitDLP»); no se modificó el equipo.'
   }
   $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($RegistrationPassword)
   try {
@@ -393,10 +396,38 @@ function Install-WazuhAgentIfMissing {
   if ($agentService) {
     if (-not (Test-Path -LiteralPath $agentConfig)) { throw 'WazuhSvc exists but its ossec.conf is missing.' }
     $configText = Get-Content -LiteralPath $agentConfig -Raw
-    if ($configText -notmatch ('<address>' + [regex]::Escape($AgentManager) + '</address>')) {
-      throw "Wazuh agent is already installed and points to a different manager; no settings were changed."
-    }
     $agentHome = 'C:\Program Files (x86)\ossec-agent'
+    if ($configText -notmatch ('<address>\s*' + [regex]::Escape($AgentManager) + '\s*</address>')) {
+      # Agente Wazuh de otro administrador: con los datos que entregó la consola B89 se apunta al
+      # administrador de B89 y se vuelve a registrar; si algo falla, se restaura tal como estaba.
+      if (-not $script:RabbitDlpCloudWazuhManager -or $script:RabbitDlpCloudWazuhManager -ne $AgentManager -or -not $script:RegistrationPassword) {
+        throw "El agente Wazuh de este equipo apunta a otro administrador y la consola B89 no entregó los datos para cambiarlo; no se modificó el equipo."
+      }
+      Write-RabbitDlpProgress -Step 2 -Percent 20 -Message 'Conectando el agente Wazuh existente con B89.'
+      $clientKeyPath = Join-Path $agentHome 'client.keys'
+      $configBackup = [IO.File]::ReadAllBytes($agentConfig)
+      $keysBackup = if (Test-Path -LiteralPath $clientKeyPath -PathType Leaf) { [IO.File]::ReadAllBytes($clientKeyPath) } else { $null }
+      $wasRunning = $agentService.Status -eq 'Running'
+      if ($wasRunning) { Stop-Service -Name 'WazuhSvc' -Force }
+      try {
+        $updated = [regex]::Replace($configText, '(<server>\s*<address>)\s*[^<]*\s*(</address>)', ('${1}' + $AgentManager + '${2}'))
+        [IO.File]::WriteAllText($agentConfig, $updated, [Text.UTF8Encoding]::new($false))
+        if (Test-Path -LiteralPath $clientKeyPath) { [IO.File]::WriteAllText($clientKeyPath, '') }
+        Set-WazuhRegistrationPassword -AgentHome $agentHome
+        Invoke-WazuhAgentEnrollment -AgentHome $agentHome -AgentManager $AgentManager
+        Set-Service -Name 'WazuhSvc' -StartupType Automatic
+        Start-Service -Name 'WazuhSvc'
+        Wait-WazuhEnrollment -AgentHome $agentHome
+      }
+      catch {
+        Stop-Service -Name 'WazuhSvc' -Force -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllBytes($agentConfig, $configBackup)
+        if ($null -ne $keysBackup) { [IO.File]::WriteAllBytes($clientKeyPath, $keysBackup) }
+        if ($wasRunning) { Start-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue }
+        throw
+      }
+      return
+    }
     $clientKeyPath = Join-Path $agentHome 'client.keys'
     if (-not (Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -or (Get-Item -LiteralPath $clientKeyPath).Length -eq 0) {
       Write-RabbitDlpProgress -Step 2 -Percent 22 -Message 'Reintentando el registro pendiente del agente Wazuh.'
@@ -555,6 +586,7 @@ function Use-RabbitDlpCloudWazuh {
   param($Answer)
   $wazuh = $Answer.wazuh
   if (-not $wazuh) { return }
+  $script:RabbitDlpCloudWazuhManager = [string]$wazuh.manager
   if ([string]::IsNullOrWhiteSpace($script:WazuhManager) -and [string]$wazuh.manager -match '^[A-Za-z0-9.-]{1,253}$') {
     $script:WazuhManager = [string]$wazuh.manager
   }
@@ -655,6 +687,15 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     Use-RabbitDlpCloudWazuh -Answer $provisioning
     $provisioning = $null
   }
+  elseif ($DlpControlPlaneUrl -and $script:ProvisioningCheckToken -match '^[0-9a-f]{64}$') {
+    # Una autorización ya usada o vencida no impide reparar: el agente Wazuh inscrito se conserva.
+    try {
+      $provisioning = Test-RabbitDlpProvisioning -ControlPlane ([Uri]$DlpControlPlaneUrl) -Token $script:ProvisioningCheckToken
+      Use-RabbitDlpCloudWazuh -Answer $provisioning
+    }
+    catch { }
+    $provisioning = $null
+  }
   $existingWazuhConfig = 'C:\Program Files (x86)\ossec-agent\ossec.conf'
   if ([string]::IsNullOrWhiteSpace($WazuhManager) -and (Test-Path -LiteralPath $existingWazuhConfig -PathType Leaf)) {
     # Agente Wazuh ya instalado: conserva su administrador.
@@ -689,6 +730,8 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'ferrispector.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-device-control.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-quarantine.ps1') -Destination $stagePath
+    $clipboardGuard = Join-Path $temporaryRoot 'rabbitdlp-clipboard-guard.ps1'
+    if (Test-Path -LiteralPath $clipboardGuard -PathType Leaf) { Copy-Item -LiteralPath $clipboardGuard -Destination $stagePath }
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'restore-quarantined-file.ps1') -Destination $stagePath
     $packagedRemover = Join-Path $temporaryRoot 'remove-windows-endpoint.ps1'
     if (Test-Path -LiteralPath $packagedRemover -PathType Leaf) { Copy-Item -LiteralPath $packagedRemover -Destination $stagePath }

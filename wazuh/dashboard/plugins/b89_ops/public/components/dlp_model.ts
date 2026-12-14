@@ -174,18 +174,36 @@ export interface PolicyDiff {
   readonly quarantineChanged: boolean;
   readonly usbControlChanged: boolean;
   readonly egressControlChanged: boolean;
+  /** Cambió el nombre de un documento que ya estaba (las altas y bajas cuentan aparte). */
+  readonly fingerprintNamesChanged: boolean;
+}
+
+/** Nombres solo de las huellas presentes (los de huellas quitadas no se envían). */
+export function namesFor(
+  hashes: readonly string[],
+  names: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const hash of hashes) if (names[hash]) result[hash] = names[hash]!;
+  return result;
 }
 
 export function policyDiff(
   policy: Pick<
     DlpPolicy,
-    'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl' | 'egressControl'
+    | 'enabledRuleIds'
+    | 'fingerprintsSha256'
+    | 'quarantineExactFingerprints'
+    | 'usbControl'
+    | 'egressControl'
+    | 'fingerprintNames'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
   quarantineExactFingerprints = policy.quarantineExactFingerprints,
   usbControl: DlpUsbControlPolicy = policy.usbControl,
   egressControl: DlpEgressControl = policy.egressControl ?? DISABLED_EGRESS_CONTROL,
+  fingerprintNames: Readonly<Record<string, string>> = policy.fingerprintNames ?? {},
 ): PolicyDiff {
   const before = new Set(policy.enabledRuleIds);
   const after = new Set(rules);
@@ -201,6 +219,9 @@ export function policyDiff(
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
     egressControlChanged: !sameEgress(egressControl, policy.egressControl ?? DISABLED_EGRESS_CONTROL),
+    fingerprintNamesChanged: policy.fingerprintsSha256.some(
+      (hash) => fingerprints.includes(hash) && (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
+    ),
   };
 }
 
@@ -214,7 +235,8 @@ export function hasChanges(diff: PolicyDiff): boolean {
       0 ||
     diff.quarantineChanged ||
     diff.usbControlChanged ||
-    diff.egressControlChanged
+    diff.egressControlChanged ||
+    diff.fingerprintNamesChanged
   );
 }
 
@@ -233,7 +255,8 @@ export function describeDiff(diff: PolicyDiff): string[] {
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
-  if (diff.egressControlChanged) lines.push('Cambia las zonas de salida (USB y nube)');
+  if (diff.egressControlChanged) lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
+  if (diff.fingerprintNamesChanged) lines.push('Cambia nombres de documentos');
   return lines;
 }
 

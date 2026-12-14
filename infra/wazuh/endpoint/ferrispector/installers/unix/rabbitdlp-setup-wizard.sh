@@ -140,9 +140,6 @@ if ! has pkexec && ! has sudo; then
   fail 'No se encontró pkexec ni sudo para obtener permisos de administrador.'
 fi
 # Con un instalador aprovisionado el agente Wazuh se instala y registra solo (datos de la consola).
-if [ ! -d /var/ossec ] && [ -z "$PROVISION_TOKEN" ]; then
-  fail 'No se encontró el agente Wazuh (/var/ossec). Descarga RabbitDLP desde la consola B89 para instalarlo todo en un paso.'
-fi
 
 MODE=install
 if [ -f /etc/systemd/system/b89-ferrispector.service ]; then
@@ -162,14 +159,10 @@ RabbitDLP empieza en modo detección con la política base: revisa los discos lo
 
 La autorización sirve una sola vez y vence en pocas horas."
 else
-  info 'Bienvenida' "Este asistente instala RabbitDLP $VERSION, la protección de datos de B89 para endpoints.
+  # Sin modo manual (docs/33): quien instala no escribe URL, claves ni datos de Wazuh.
+  fail 'Este instalador de RabbitDLP no trae la autorización de tu organización.
 
-Necesitarás:
-• El agente Wazuh de este equipo conectado (ya detectado).
-• La URL de la consola B89 y una clave de inscripción de un solo uso creada en «DLP de endpoints → Conectar un equipo».
-  (Si descargas el instalador desde la consola con «Descargar RabbitDLP», no hace falta clave.)
-
-RabbitDLP detecta contenido según la política asignada y no envía el contenido de los archivos."
+Descárgalo de nuevo desde la consola B89, en «DLP de endpoints» → «Descargar RabbitDLP». Ese instalador se conecta solo: no pide URL, claves ni datos de Wazuh.'
 fi
 
 ROOTS_FILE="$(mktemp)"
@@ -321,7 +314,7 @@ if [ "$status" -eq 0 ]; then
   else
     info 'Listo' "RabbitDLP $VERSION quedó instalado e inscrito en B89.
 
-Comprueba el equipo en «DLP de endpoints» de la consola. Para quitarlo: sudo /opt/b89/ferrispector/uninstall.sh"
+Comprueba el equipo en «DLP de endpoints» de la consola. Para quitarlo: sudo /opt/b89/ferrispector/uninstall.sh (pide el código de desinstalación que da la consola al revocar el equipo)."
   fi
   exit 0
 fi

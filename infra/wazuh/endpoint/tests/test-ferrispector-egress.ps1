@@ -11,7 +11,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [
 foreach ($f in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 foreach ($st in $ast.EndBlock.Statements) {
   $t = $st.Extent.Text
-  if ($t -match '^\$script:(FerrispectorLimits|StorageFlags|SkipReasons|CloudOfflineAttributes|EgressControl|RemovableDrives|CloudFolderPattern) =') { . ([scriptblock]::Create($t)) }
+  if ($t -match '^\$script:(FerrispectorLimits|StorageFlags|SkipReasons|CloudOfflineAttributes|EgressControl|RemovableDrives|CloudFolderPattern|FingerprintNames|ConsoleUser|GuardRoot|ProtectedPaths|ProtectedPathsDirty|LastGuardPublishAt|RuleLabels) =') { . ([scriptblock]::Create($t)) }
 }
 . (Join-Path (Split-Path $Script) 'rabbitdlp-quarantine.ps1')
 function Set-RabbitDlpPrivateDirectory { param([string]$Path) New-Item -ItemType Directory -Path $Path -Force | Out-Null }
@@ -40,6 +40,8 @@ try {
   $event = Get-Content $script:EventPath | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.event_type -eq 'match' } | Select-Object -First 1
   Assert-That ($event.egress_zone -eq 'cloud' -and $event.egress_action -eq 'quarantined') "Zona o acción inesperadas: $($event.egress_zone) / $($event.egress_action)"
   Assert-That ([bool]$event.file_owner -and [bool]$event.quarantine_id) 'Falta el dueño o el id de cuarentena.'
+  Assert-That ($event.user_action -eq 'sync_to_cloud' -and [bool]$event.user_name) 'Falta qué hizo la persona o quién fue.'
+  Assert-That ($event.user_action_text -like ('*deploy-notes.txt*' + $file + '*')) "La acción no nombra el archivo y su ruta: $($event.user_action_text)"
   Assert-That (-not (Test-Path -LiteralPath $file)) 'El archivo debe salir de la carpeta de la nube.'
   Assert-That (@(Get-ChildItem (Join-Path $tmp 'quarantine\objects') -ErrorAction SilentlyContinue).Count -eq 1) 'Debe quedar un objeto en cuarentena.'
   'PASS: zonas de salida (nube) retienen en cuarentena con dueño y alerta 101132'

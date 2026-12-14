@@ -400,6 +400,47 @@ Migración `20261214120000_dlp_endpoint_provisioning`:
   tienen valor por defecto, así que no hace falta revertir la migración para volver a la versión
   anterior.
 
+## 1.4.4: nada que escribir, código de desinstalación, Ctrl+C y alertas con la acción de la persona
+
+**Ninguna pregunta al instalar.**
+- La consola graba la autorización **dentro** del instalador al descargarlo: `\0RABBITDLP-PROVISION=<nombre aprovisionado>\0`, rellena a 8 bytes (`apps/api/src/soc/dlp-installer-tag.ts`).
+  - En el `.exe`, si está firmado, la marca va dentro de la tabla de certificados, con la entrada de seguridad del PE y el `dwLength` agrandados. Es la técnica de etiquetado de Chrome/Omaha: la firma Authenticode sigue válida.
+  - Sin firma, la marca va al final del archivo. Comprobado con Wine: el cargador de Inno acepta el `.exe` etiquetado.
+  - En el `.run` de Linux va al final; el paquete se lee por `OFFSET`/`SIZE`.
+  - El `.pkg` de macOS sigue solo con el nombre hasta verificar en un Mac que el Instalador acepta un xar con bytes añadidos. El `postinstall` ya lee la marca.
+- Ya no hay modo manual: un instalador sin autorización (ni grabada, ni en el nombre, ni `/PROVISION=`) solo explica cómo descargar el correcto, salvo que repare un equipo ya conectado.
+- El asistente de Windows no tiene páginas de Wazuh.
+  - El administrador, el grupo y la contraseña de registro llegan siempre de la consola. Al reparar se consulta la autorización sin consumirla (`provisioningCheckToken`).
+  - Un agente Wazuh que apunta a otro administrador se reapunta a B89 y se vuelve a registrar. Si falla, se restaura tal como estaba.
+
+**El desinstalador quita también el agente Wazuh.**
+- En Windows, el MSI por su código de producto y luego `ossec-agent`; `-KeepWazuh` lo conserva.
+- En Linux y macOS, el paquete del sistema; `RABBITDLP_KEEP_WAZUH=1` lo conserva.
+- En el administrador el agente queda desconectado hasta que se borre allí.
+
+**Código de desinstalación.**
+- Al revocar un equipo la consola muestra una vez un código `XXXX-XXXX-XXXX`, sin caracteres ambiguos.
+- Vale 30 días y un solo uso, y se bloquea tras 10 intentos. Solo se guarda su SHA-256.
+- El desinstalador lo pide en una ventana con la marca B89 (o con `/UNINSTALLCODE=` en modo silencioso). La consola lo valida en `POST /api/dlp/agent/uninstall` y lo audita.
+- «Nuevo código de desinstalación» lo vuelve a emitir.
+
+**Documentos protegidos con nombre.**
+- La política guarda `fingerprintNames` (huella → nombre del archivo). La consola lista nombre y huella corta, con «Quitar» por documento.
+- Las alertas de copia exacta llevan `fingerprint_name`.
+
+**Copiar y pegar (zona `clipboard`, Windows ≥ 1.4.4).**
+- La tarea «RabbitDLP Portapapeles» (grupo Usuarios, al iniciar sesión y cada 5 minutos) corre `rabbitdlp-clipboard-guard.ps1` en la sesión de cada persona.
+  - Detecta credenciales en el texto copiado y archivos copiados con hallazgo o protegidos.
+  - Vacía el portapapeles y avisa a la persona.
+- El agente le publica `%ProgramData%\B89\RabbitDLP\Guard\state.json` sin rutas ni nombres en claro, solo huellas.
+- El aviso llega por una bandeja donde los usuarios solo pueden crear archivos. El agente toma como autor al dueño NTFS del aviso.
+- A Linux, macOS y Windows anteriores la API no les envía `clipboard`. Los agentes Python ignoran una zona desconocida en vez de rechazar la política.
+
+**Alertas con la acción de la persona.**
+- La regla 101132 dice «$(user_name) $(user_action_text) en $(endpoint) [$(yara_rule_id)]». Por ejemplo: «B89\ana copió «clientes.xlsx» (E:\clientes.xlsx) a la memoria USB E:».
+- Campos: `user_action` (`copy_to_usb`, `sync_to_cloud`, `clipboard_copy_text`, `clipboard_copy_file`), `user_action_text`, `user_name`, `process_name`.
+- MITRE T1115 añadido.
+
 ## Pendiente: no se puede acreditar desde aquí
 
 - Instalación real en equipos piloto autorizados: Windows x64 y ARM64 con y sin Wazuh, macOS y

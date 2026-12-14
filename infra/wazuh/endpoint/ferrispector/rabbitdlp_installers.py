@@ -165,7 +165,11 @@ chmod 0755 "$WORK" "$WORK/rabbitdlp"
 status=0
 # El nombre del archivo puede llevar la autorizacion de un solo uso de la descarga de un clic
 # (RabbitDLP-Setup_<servidor>_<autorizacion>.run); el asistente lo interpreta.
-RABBITDLP_INSTALLER_NAME="$(basename "$SELF")" sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
+# La consola tambien graba la autorizacion al final del archivo (RABBITDLP-PROVISION=<nombre>),
+# asi un instalador renombrado sigue conectandose solo. El paquete se lee por OFFSET y SIZE.
+TAG_NAME="$(tail -c 1024 "$SELF" | tr '\\000' '\\n' | grep -a '^RABBITDLP-PROVISION=' | tail -n 1 | cut -d= -f2-)"
+[ -n "$TAG_NAME" ] || TAG_NAME="$(basename "$SELF")"
+RABBITDLP_INSTALLER_NAME="$TAG_NAME" sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
 exit "$status"
 """
 
@@ -240,7 +244,11 @@ chmod 0755 "$WORK" "$WORK/rabbitdlp"
 status=0
 # El nombre del archivo puede llevar la autorizacion de un solo uso de la descarga de un clic
 # (RabbitDLP-Setup_<servidor>_<autorizacion>.run); el asistente lo interpreta.
-RABBITDLP_INSTALLER_NAME="$(basename "$SELF")" sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
+# La consola tambien graba la autorizacion al final del archivo (RABBITDLP-PROVISION=<nombre>),
+# asi un instalador renombrado sigue conectandose solo. El paquete se lee por OFFSET y SIZE.
+TAG_NAME="$(tail -c 1024 "$SELF" | tr '\\000' '\\n' | grep -a '^RABBITDLP-PROVISION=' | tail -n 1 | cut -d= -f2-)"
+[ -n "$TAG_NAME" ] || TAG_NAME="$(basename "$SELF")"
+RABBITDLP_INSTALLER_NAME="$TAG_NAME" sh "$WORK/rabbitdlp/rabbitdlp-setup-wizard.sh" "$@" || status=$?
 exit "$status"
 """
 

@@ -24,6 +24,7 @@ import {
   provisionedInstallerFileName,
 } from '../src/soc/dlp-provisioning.js';
 import { lastScanView, scanSummaryOf } from '../src/soc/dlp-scan-summary.js';
+import { provisioningTag } from '../src/soc/dlp-installer-tag.js';
 import { agent, console, failure, harness, type MemoryDlpStore } from './dlp-harness.js';
 
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -299,7 +300,12 @@ describe('descarga de un clic', () => {
     expect(second.parsed?.kind).toBe('run');
     const linux = await provision('linux');
     expect(linux.parsed?.kind).toBe('run');
-    expect(linux.headers['X-Content-SHA256']).toBe(sha(linuxBootstrapper));
+    // El autoextraíble de Linux lleva la autorización grabada al final (docs/33).
+    const tagged = Buffer.concat([Buffer.from(linuxBootstrapper), provisioningTag(linux.filename)]);
+    expect(linux.headers['X-Content-SHA256']).toBe(sha(tagged));
+    const body: Buffer[] = [];
+    for await (const chunk of linux.file.getStream()) body.push(chunk as Buffer);
+    expect(Buffer.concat(body).equals(tagged)).toBe(true);
     // Sin instalador único de macOS en la release: no se emite autorización.
     const mac = harness({ packagesDirectory: directory });
     expect(
