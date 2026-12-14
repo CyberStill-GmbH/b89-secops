@@ -1335,3 +1335,9 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
 - **S3:** bloqueado por IAM. El nodo no tiene perfil de instancia y `SOC-PowerUser` no crea roles.
   Detalle en docs/33.
 - **Codex:** revisa el copy de «Descarga iniciada» en `dlp_view.tsx`.
+- **Resultado del despliegue:** release `20261214T174854-4d7c`, `commit=ebb7b69a`, `dirty=0`.
+  - Migración `20261214120000_dlp_endpoint_provisioning` aplicada; API `healthy`.
+  - La imagen sirve RabbitDLP 1.4.0 con `RabbitDLP-Setup-windows.exe` (21,7 MB),
+    `RabbitDLP-Setup-macos.pkg` (18,6 MB) y `RabbitDLP-Setup-linux.run` (20,3 MB), sin firmar.
+  - Canal Teams en `ok`.
+  - Release anterior: `20261211T233113-7de5` (`a432400d`), por si hay que volver atrás.
