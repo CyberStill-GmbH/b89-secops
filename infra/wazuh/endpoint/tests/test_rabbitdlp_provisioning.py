@@ -344,6 +344,25 @@ class WindowsWizardContractTest(unittest.TestCase):
         resolved = self.install.index("No se pudo obtener el administrador Wazuh de la consola B89")
         self.assertLess(early, cloud)
         self.assertLess(cloud, resolved)
+
+    def test_windows_scripts_work_in_any_language(self):
+        # Cuentas por SID: «Administrators» se llama «Administradores» en un Windows en español y
+        # icacls fallaba al proteger authd.pass (fallo de 1.4.4).
+        for name in ("install-windows-endpoint.ps1", "ferrispector.ps1", "rabbitdlp-quarantine.ps1",
+                     "remove-windows-endpoint.ps1", "rabbitdlp-clipboard-guard.ps1"):
+            text = (ROOT / name).read_text(encoding="utf-8-sig")
+            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            for localized in ("BUILTIN\\Administrators", "'SYSTEM:", "NT AUTHORITY\\", "'Administrators"):
+                self.assertNotIn(localized, code, f"{name} usa el nombre localizado {localized}")
+        self.assertIn("'*S-1-5-32-544:F'", self.install)
+        # El mismo administrador escrito como IP o como nombre no se vuelve a registrar.
+        self.assertIn("function Test-WazuhSameManager", self.install)
+
+    def test_console_hands_out_the_wazuh_agents_address(self):
+        # 1514/1515 no pasan por el ALB del nombre web: van a la EIP publicada como agents.<host>.
+        deploy = (ROOT.parents[2] / "aws-poweruser" / "scripts" / "deploy-host.sh").read_text(encoding="utf-8")
+        self.assertIn('wazuh_manager="agents.$SOC_HOSTNAME"', deploy)
+        self.assertNotIn("printf 'B89_DLP_WAZUH_MANAGER=%s\\n' \"$SOC_HOSTNAME\"", deploy)
         self.assertIn("if PageID = WatchPage.ID then Result := True;", self.iss)
         self.assertIn("else ScopeValue := 'fixed-volumes';", self.iss)
         self.assertIn("Use-RabbitDlpCloudWazuh -Answer $provisioning", self.install)

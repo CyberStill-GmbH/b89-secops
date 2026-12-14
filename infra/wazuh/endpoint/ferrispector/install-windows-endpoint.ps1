@@ -260,8 +260,11 @@ function Assert-Administrator {
 function Set-PrivateAcl {
   param([Parameter(Mandatory = $true)][string] $Path)
   $item = Get-Item -LiteralPath $Path -Force
-  $systemAcl = if ($item.PSIsContainer) { 'SYSTEM:(OI)(CI)F' } else { 'SYSTEM:F' }
-  $adminAcl = if ($item.PSIsContainer) { 'BUILTIN\Administrators:(OI)(CI)F' } else { 'BUILTIN\Administrators:F' }
+  # SIDs, nunca nombres: «Administrators» se llama «Administradores», «Administrateurs»… según el
+  # idioma de Windows, e icacls falla con un nombre que no existe (S-1-5-18 SYSTEM, S-1-5-32-544
+  # Administradores, iguales en todos los idiomas).
+  $systemAcl = if ($item.PSIsContainer) { '*S-1-5-18:(OI)(CI)F' } else { '*S-1-5-18:F' }
+  $adminAcl = if ($item.PSIsContainer) { '*S-1-5-32-544:(OI)(CI)F' } else { '*S-1-5-32-544:F' }
   & icacls.exe $Path /inheritance:r /grant:r $systemAcl $adminAcl | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACLs on $Path." }
 }
@@ -388,6 +391,18 @@ function Invoke-WazuhAgentEnrollment {
   }
 }
 
+# El mismo administrador aunque uno esté escrito como IP y el otro como nombre
+# (100.56.47.204 y agents.<host> son la misma EIP): se compara por las direcciones resueltas.
+function Test-WazuhSameManager([string] $Configured, [string] $Wanted) {
+  if ($Configured -ieq $Wanted) { return $true }
+  try {
+    $left = @([Net.Dns]::GetHostAddresses($Configured) | ForEach-Object { $_.ToString() })
+    $right = @([Net.Dns]::GetHostAddresses($Wanted) | ForEach-Object { $_.ToString() })
+    return @($left | Where-Object { $_ -in $right }).Count -gt 0
+  }
+  catch { return $false }
+}
+
 function Install-WazuhAgentIfMissing {
   param([Parameter(Mandatory = $true)][string] $AgentManager)
 
@@ -397,7 +412,8 @@ function Install-WazuhAgentIfMissing {
     if (-not (Test-Path -LiteralPath $agentConfig)) { throw 'WazuhSvc exists but its ossec.conf is missing.' }
     $configText = Get-Content -LiteralPath $agentConfig -Raw
     $agentHome = 'C:\Program Files (x86)\ossec-agent'
-    if ($configText -notmatch ('<address>\s*' + [regex]::Escape($AgentManager) + '\s*</address>')) {
+    $configuredManager = [regex]::Match($configText, '<server>\s*<address>\s*([^<\s]+)\s*</address>').Groups[1].Value
+    if (-not (Test-WazuhSameManager $configuredManager $AgentManager)) {
       # Agente Wazuh de otro administrador: con los datos que entregó la consola B89 se apunta al
       # administrador de B89 y se vuelve a registrar; si algo falla, se restaura tal como estaba.
       if (-not $script:RabbitDlpCloudWazuhManager -or $script:RabbitDlpCloudWazuhManager -ne $AgentManager -or -not $script:RegistrationPassword) {
@@ -447,6 +463,9 @@ function Install-WazuhAgentIfMissing {
     }
     else {
       Write-RabbitDlpProgress -Step 2 -Percent 22 -Message 'Agente Wazuh existente: comprobando la conexión.'
+      # Si el agente pierde su clave vuelve a registrarse solo con authd.pass: se deja la contraseña
+      # vigente que entregó la consola (una antigua producía «Invalid password» en bucle).
+      if ($RegistrationPassword) { Set-WazuhRegistrationPassword -AgentHome $agentHome }
     }
     return
   }
