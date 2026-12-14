@@ -120,6 +120,8 @@ class ScopedWalkTest(unittest.TestCase):
         scan = ferrispector.walk(self.config, self.state)
         self.assertEqual(scan["files_examined"], 3)
         self.assertEqual(scan["skipped"]["too_large"], 1)
+        first_event = ferrispector.scan_summary_event(self.config, scan, {"storage_status": "ok", "storage_code": None})
+        self.assertEqual(ferrispector.api_scan_summary(first_event)["skippedByReason"]["tooLarge"], 1)
         self.assertEqual(scan["directories_excluded"], 1)
         self.assertFalse(scan["truncated"])
 
@@ -133,7 +135,6 @@ class ScopedWalkTest(unittest.TestCase):
         summary = ferrispector.api_scan_summary(event)
         self.assertEqual(summary["scope"], {"mode": "folders", "volumes": 1, "exclusions": event["scope_exclusions"],
                                             "directoriesExcluded": 1, "truncated": True})
-        self.assertEqual(summary["skippedByReason"]["tooLarge"], 1)
         self.assertNotIn(str(self.watch), repr(summary))
         second = ferrispector.walk(self.config, self.state)
         self.assertEqual((second["files_examined"], second["truncated"]), (50, False))
@@ -142,12 +143,17 @@ class ScopedWalkTest(unittest.TestCase):
         (self.watch / "node_modules" / "x.js").write_text("x", encoding="utf-8")
         (self.watch / "doc.txt").write_text("x", encoding="utf-8")
         config = dict(self.config, scope_mode="fixed-volumes", exclude_paths=[])
+        # The temporary directory lives under /tmp on Linux, which fixed-volumes mode excludes on
+        # purpose; keep only the agent's own exclusions for this walk.
         original = ferrispector.fixed_volumes
+        original_exclusions = ferrispector.UNIX_SYSTEM_EXCLUSIONS
         ferrispector.fixed_volumes = lambda _config, *args, **kwargs: [str(self.watch)]
+        ferrispector.UNIX_SYSTEM_EXCLUSIONS = {"linux": (), "macos": ()}
         try:
             scan = ferrispector.walk(config, self.state)
         finally:
             ferrispector.fixed_volumes = original
+            ferrispector.UNIX_SYSTEM_EXCLUSIONS = original_exclusions
         self.assertEqual(scan["files_examined"], 1)
         self.assertGreaterEqual(scan["directories_excluded"], 1)
         self.assertEqual(scan["scope_mode"], "fixed-volumes")
