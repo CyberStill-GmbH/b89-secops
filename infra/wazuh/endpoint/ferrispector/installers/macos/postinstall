@@ -73,8 +73,6 @@ end run' 'Selecciona una carpeta local aprobada para vigilar'
 [ -f "$PAYLOAD_DIR/install-unix-endpoint.sh" ] || say_error 'El paquete de RabbitDLP está incompleto.'
 command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 \
   || say_error 'RabbitDLP necesita Python 3. Instala las Command Line Tools de Xcode (xcode-select --install) y vuelve a abrir el instalador.'
-[ -f /Library/Ossec/etc/ossec.conf ] \
-  || say_error 'No se encontró el agente Wazuh (/Library/Ossec). Instálalo y conéctalo al administrador antes de instalar RabbitDLP.'
 
 if [ -f /Library/LaunchDaemons/io.b89.ferrispector.plist ]; then
   sh "$PAYLOAD_DIR/rabbitdlp-setup-root.sh" "$PAYLOAD_DIR" upgrade < /dev/null \
@@ -113,11 +111,11 @@ Registro completo: /Library/Logs/B89/rabbitdlp-setup.log"
   exit 0
 fi
 
+# Sin autorización en el nombre del paquete hace falta un agente Wazuh ya conectado.
+[ -f /Library/Ossec/etc/ossec.conf ] \
+  || say_error 'No se encontró el agente Wazuh (/Library/Ossec). Descarga RabbitDLP desde la consola B89 para instalarlo todo en un paso.'
+# RabbitDLP revisa siempre todo el Mac (disco de arranque sin sistema, aplicaciones ni cachés).
 SCOPE=fixed-volumes
-ask_yes "¿Qué debe revisar RabbitDLP?
-
-• Disco de arranque (recomendado): sin sistema, aplicaciones, ~/Library ni volúmenes externos.
-• Carpetas elegidas: solo las carpetas que apruebes." 'Disco de arranque' 'Elegir carpetas' || SCOPE=folders
 
 ROOTS_FILE="$(mktemp)"
 trap 'rm -f "$ROOTS_FILE"' EXIT HUP INT TERM

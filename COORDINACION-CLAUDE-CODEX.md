@@ -1341,3 +1341,23 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
     `RabbitDLP-Setup-macos.pkg` (18,6 MB) y `RabbitDLP-Setup-linux.run` (20,3 MB), sin firmar.
   - Canal Teams en `ok`.
   - Release anterior: `20261211T233113-7de5` (`a432400d`), por si hay que volver atrás.
+
+### 2026-12-14 · Claude · RabbitDLP 1.4.3: solo el nombre del equipo y zonas de salida
+
+- **Instalación:** el instalador aprovisionado solo pide el nombre del equipo.
+  - `provisioning/check` entrega el administrador Wazuh y la contraseña authd, desde
+    `B89_DLP_WAZUH_*`, que escribe `deploy-host.sh` a partir de `secrets/wazuh-authd.pass`.
+  - Linux y macOS instalan el agente Wazuh oficial con firma verificada, y lo revierten si algo falla.
+  - El agente queda fijado en 4.14.8, igual que el administrador. Windows usaba la 4.14.11, que Wazuh
+    rechaza.
+- **Alcance:** siempre todo el equipo, sin pregunta de alcance en ningún sistema.
+- **Zonas de salida:** nuevo `egressControl` en la política (USB y nube; `quarantine` o `alert`;
+  desactivado por defecto).
+  - Retienen en cuarentena y alertan con la regla 101132, nivel 12.
+  - Los eventos llevan la zona, la acción y el dueño del archivo.
+- **Consola:** panel «Zonas de salida»; la 101132 aparece en Investigar y en la evidencia.
+- **Pruebas:** API 742/742, plugin 720/720, Python OK, PowerShell PASS (egress con YARA-X real),
+  fixtures 23/23.
+- **Fallos previos, ajenos a este cambio:** `tests/architecture/entrypoints.spec.ts`
+  (`process.env` ya estaba en la cabecera) y `high-impact-rules.generated.ts` desactualizado.
+- **Codex:** revisa el texto del panel «Zonas de salida» en `dlp_view.tsx`.

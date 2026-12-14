@@ -61,6 +61,7 @@ SCOPE_MODES = ("folders", "fixed-volumes")
 LINUX_FIXED_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "bcachefs", "ntfs3"}
 # Built-in exclusions in fixed-volumes mode: operating system, applications, package caches, the
 # agent itself and removable/network mount points. Explicit `exclude_paths` add to these.
+EGRESS_SECONDS = 30
 UNIX_SYSTEM_EXCLUSIONS = {
     "linux": ("/proc", "/sys", "/dev", "/run", "/boot", "/usr", "/etc", "/var", "/opt", "/snap",
               "/lib", "/lib32", "/lib64", "/libx32", "/bin", "/sbin", "/tmp", "/lost+found",
@@ -794,6 +795,7 @@ def sync_policy(config, state, known_revision=None):
             raise ValueError("unsupported extended rule")
         enabled = sorted(set(enabled + extended))
         fingerprints = sorted(set(item.lower() for item in fingerprints))
+        egress = parse_egress_control(policy.get("egressControl"))
         changed = (revision != state.get("revision") or version != state.get("policy_version")
                    or enabled != state.get("enabled_rule_ids"))
         fingerprint_file = Path(config["fingerprints_path"])
@@ -803,7 +805,7 @@ def sync_policy(config, state, known_revision=None):
         os.chmod(temp_path, 0o600)
         os.replace(temp_path, fingerprint_file)
         state.update({"revision": revision, "policy_version": version, "enabled_rule_ids": enabled,
-                      "quarantine_exact_fingerprints": quarantine,
+                      "quarantine_exact_fingerprints": quarantine, "egress_control": egress,
                       "policy_sha256": policy_hash(config, enabled, fingerprints, version)})
         # Rescan before acknowledging: if the ack fails, the next sync sees the same revision as
         # "unchanged", so clearing afterwards would leave files unscanned with the new policy.
@@ -961,6 +963,7 @@ def process_file(config, path, state):
                                  "--output-format=ndjson", "-s", "-m", "-g", config["rules_path"], str(path)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, check=False)
+        findings = []
         if result.returncode:
             outcome = "failed"
             emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
@@ -971,15 +974,39 @@ def process_file(config, path, state):
                     matched = json.loads(line)
                     rules = {item.get("identifier"): item for item in matched.get("rules", []) if isinstance(item, dict)}
                     for rule_id in sorted(set(rules) & set(state["enabled_rule_ids"])):
-                        emit(config, {"event_type": "match", "endpoint": platform.node(),
-                                      "yara_rule_id": rule_id, "file_sha256": file_hash,
-                                      "file_extension": extension, "file_size_bytes": info.st_size,
-                                      "policy_sha256": state["policy_sha256"], **file_facts(path, info),
-                                      **match_evidence(path, rules[rule_id].get("strings") or [])})
+                        findings.append({"event_type": "match", "endpoint": platform.node(),
+                                         "yara_rule_id": rule_id, "file_sha256": file_hash,
+                                         "file_extension": extension, "file_size_bytes": info.st_size,
+                                         "policy_sha256": state["policy_sha256"], **file_facts(path, info),
+                                         **match_evidence(path, rules[rule_id].get("strings") or [])})
                 except (ValueError, TypeError, AttributeError):
                     outcome = "failed"
                     emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
                                   "file_extension": extension, "error_code": "YARA_X_OUTPUT_INVALID"})
+        # Zonas de salida (docs/33): un hallazgo que llegó a un USB o a una carpeta sincronizada con la
+        # nube se retiene en cuarentena (o solo se alerta, según la política) y cada evento lleva la
+        # zona, la acción y el dueño del archivo (regla 101132).
+        zone = egress_zone_of(config, state, path)
+        if zone and (findings or fingerprint_event):
+            control = state.get("egress_control") or {}
+            facts = {"egress_zone": zone, "file_owner": file_owner(info)}
+            if control.get("action") != "quarantine":
+                facts["egress_action"] = "alerted"
+            elif bypass_active("quarantine"):
+                facts.update({"egress_action": "bypassed", "bypass_id": BYPASS["id"]})
+            else:
+                moved = quarantine_exact_file(config, path, file_hash, info)
+                facts.update({"egress_action": moved["status"] if moved["status"] == "quarantined" else "failed",
+                              "quarantine_status": moved["status"], "action_code": moved["code"]})
+                if moved["id"]:
+                    facts["quarantine_id"] = moved["id"]
+            for event in findings + ([fingerprint_event] if fingerprint_event else []):
+                event.update(facts)
+                emit(config, event)
+            state["files"][key] = signature
+            return outcome
+        for event in findings:
+            emit(config, event)
         if fingerprint_event:
             if state.get("quarantine_exact_fingerprints") and bypass_active("quarantine"):
                 # Permiso temporal: se detecta y se informa, pero el archivo no se mueve.
@@ -1007,6 +1034,139 @@ def process_file(config, path, state):
 
 def host_os():
     return "macos" if sys.platform == "darwin" else "linux"
+
+
+EGRESS_ZONES = ("cloud", "usb")
+CLOUD_FOLDER = re.compile(r"^(OneDrive( - .+)?|Dropbox( \(.+\))?|Google Drive|Box|iCloud Drive|MEGA|pCloud Drive|Nextcloud|ownCloud)$", re.I)
+
+
+def parse_egress_control(value):
+    """`egressControl` de la política; una API anterior no lo envía y equivale a desactivado."""
+    if value is None:
+        return {"enabled": False, "zones": [], "action": "quarantine"}
+    if (not isinstance(value, dict) or not isinstance(value.get("enabled"), bool)
+            or value.get("action") not in ("quarantine", "alert") or not isinstance(value.get("zones"), list)
+            or any(zone not in EGRESS_ZONES for zone in value["zones"])):
+        raise ValueError("egressControl invalid")
+    return {"enabled": value["enabled"], "zones": sorted(set(value["zones"])), "action": value["action"]}
+
+
+def removable_mounts(mounts_path="/proc/self/mounts", system=None):
+    """Mount points of removable media: USB disks on Linux, external volumes on macOS."""
+    system = system or host_os()
+    found = []
+    if system == "macos":
+        try:
+            startup = os.stat("/").st_dev
+            for name in os.listdir("/Volumes"):
+                mount = os.path.join("/Volumes", name)
+                if not os.path.islink(mount) and os.path.isdir(mount) and os.stat(mount).st_dev != startup:
+                    found.append(mount)
+        except OSError:
+            pass
+        return sorted(found)
+    try:
+        lines = Path(mounts_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].startswith("/dev/"):
+            continue
+        mount = parts[1].replace("\\040", " ")
+        under_media = any(mount.startswith(prefix) for prefix in ("/media/", "/run/media/", "/mnt/"))
+        if (_removable(parts[0]) or under_media) and mount not in found and mount != "/":
+            found.append(mount)
+    return sorted(found)
+
+
+def home_directories(system=None):
+    system = system or host_os()
+    base = "/Users" if system == "macos" else "/home"
+    homes = []
+    try:
+        homes = [os.path.join(base, name) for name in os.listdir(base) if not name.startswith(".") and name != "Shared"]
+    except OSError:
+        pass
+    if system != "macos" and os.path.isdir("/root"):
+        homes.append("/root")
+    return [home for home in homes if os.path.isdir(home) and not os.path.islink(home)]
+
+
+def cloud_roots(system=None):
+    """Carpetas sincronizadas con la nube de cada usuario (OneDrive, Dropbox, Google Drive, iCloud…)."""
+    system = system or host_os()
+    found = []
+    for home in home_directories(system):
+        try:
+            names = os.listdir(home)
+        except OSError:
+            continue
+        found.extend(os.path.join(home, name) for name in names if CLOUD_FOLDER.match(name))
+        if system == "macos":
+            storage = os.path.join(home, "Library", "CloudStorage")
+            try:
+                found.extend(os.path.join(storage, name) for name in os.listdir(storage))
+            except OSError:
+                pass
+            found.append(os.path.join(home, "Library", "Mobile Documents", "com~apple~CloudDocs"))
+    return sorted(set(path for path in found if os.path.isdir(path) and not os.path.islink(path)))
+
+
+def egress_roots(state, system=None):
+    control = state.get("egress_control") or {}
+    if not control.get("enabled"):
+        return []
+    roots = []
+    if "usb" in control.get("zones", []):
+        roots.extend((root, "usb") for root in removable_mounts(system=system))
+    if "cloud" in control.get("zones", []):
+        roots.extend((root, "cloud") for root in cloud_roots(system))
+    return roots
+
+
+EGRESS_CACHE = {"at": float("-inf"), "roots": []}
+
+
+def egress_zone_of(config, state, path):
+    """`usb` o `cloud` si el archivo está en una zona de salida vigilada; si no, None."""
+    if not (state.get("egress_control") or {}).get("enabled"):
+        return None
+    if time.monotonic() - EGRESS_CACHE["at"] > 10:
+        EGRESS_CACHE.update({"at": time.monotonic(), "roots": egress_roots(state)})
+    for root, zone in EGRESS_CACHE["roots"]:
+        if excluded(path, [root]):
+            return zone
+    return None
+
+
+def file_owner(info):
+    try:
+        import pwd
+        return pwd.getpwuid(info.st_uid).pw_name
+    except (ImportError, KeyError):
+        return str(info.st_uid)
+
+
+def walk_egress(config, state, tick=lambda: None):
+    """Recorre las zonas de salida (cada 30 s): lo que llega a un USB o a la nube se revisa enseguida.
+    La caché por archivo hace que solo se lea lo nuevo o lo modificado."""
+    exclusions = scope_exclusions(config)
+    budget = limit(config, "max_files_per_cycle")
+    EGRESS_CACHE["at"] = float("-inf")
+    for root, _zone in egress_roots(state):
+        for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
+            dirs[:] = [name for name in dirs if not (Path(directory) / name).is_symlink()
+                       and name not in EXCLUDED_DIRECTORY_NAMES]
+            for name in files:
+                path = Path(directory) / name
+                if path.is_symlink() or excluded(path, exclusions):
+                    continue
+                if process_file(config, path, state) in ("examined", "failed"):
+                    budget -= 1
+                    tick()
+                    if budget <= 0:
+                        return
 
 
 def _removable(device):
@@ -1241,9 +1401,14 @@ def run(config_path):
             if mode == "fixed-volumes" and not scan.get("truncated"):
                 wait = limit(config, "volume_rescan_minutes") * 60
             deadline = time.monotonic() + wait
+            last_egress = time.monotonic()
+            walk_egress(config, state, tick)
             while time.monotonic() < deadline:
                 time.sleep(min(POLICY_POLL_SECONDS, max(0, deadline - time.monotonic())))
                 tick()
+                if time.monotonic() - last_egress >= EGRESS_SECONDS:
+                    walk_egress(config, state, tick)
+                    last_egress = time.monotonic()
                 if state.get("revision") != revision:
                     trigger = "policy-change"
                     break
@@ -1343,7 +1508,7 @@ def device_facts(display_name=None, system=None, dmi_root="/sys/class/dmi/id"):
     return facts
 
 
-def check_provisioning(url, token_file):
+def check_provisioning(url, token_file, wazuh_out=None):
     """Fail before changing the endpoint if the one-time authorization is unknown, used or expired."""
     url = url.rstrip("/")
     token = read_token_file(token_file, consume=False)
@@ -1364,6 +1529,19 @@ def check_provisioning(url, token_file):
     if response.get("valid") is not True:
         raise SystemExit("La autorización de este instalador no es válida.")
     print("Autorización de instalación vigente hasta", response.get("expiresAt", "sin dato"))
+    wazuh = response.get("wazuh")
+    if wazuh_out and isinstance(wazuh, dict):
+        # Instalación de un clic (docs/33): administrador Wazuh y contraseña de registro entregados por
+        # la consola con la autorización. Solo root lo lee y el instalador lo borra al terminar.
+        manager = str(wazuh.get("manager") or "")
+        group = str(wazuh.get("group") or "default")
+        password = str(wazuh.get("registrationPassword") or "")
+        if (re.fullmatch(r"[A-Za-z0-9.-]{1,253}", manager) and re.fullmatch(r"[A-Za-z0-9._,-]{1,128}", group)
+                and re.fullmatch(r"[^\s'\"\\]{8,256}", password)):
+            descriptor = os.open(wazuh_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write("%s\n%s\n%s\n" % (manager, group, password))
+        password = ""
 
 
 def enroll(config_path, url, token_file=None, display_name=None):
@@ -1425,6 +1603,7 @@ def main():
     precheck = sub.add_parser("check-provisioning")
     precheck.add_argument("--url", required=True)
     precheck.add_argument("--token-file", required=True)
+    precheck.add_argument("--wazuh-out")
     restore = sub.add_parser("restore")
     restore.add_argument("--config", required=True)
     restore.add_argument("--id", required=True)
@@ -1478,7 +1657,7 @@ def main():
     elif args.action == "check-provisioning":
         if os.geteuid() != 0:
             raise SystemExit("Ejecuta la comprobación como administrador.")
-        check_provisioning(args.url, args.token_file)
+        check_provisioning(args.url, args.token_file, args.wazuh_out)
     elif args.action == "restore":
         if os.geteuid() != 0:
             raise SystemExit("La restauración necesita permisos de administrador.")

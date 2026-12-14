@@ -40,9 +40,11 @@ import {
 } from '../runtime/dlp-policy-store.js';
 import { correlationIdOf } from '../http/request-context.js';
 import {
+  DISABLED_EGRESS_CONTROL,
   endpointImpact,
   policyDiff,
   recoveryPlan,
+  type DlpEgressControl,
   type DlpPolicyDocument,
 } from './dlp-policy-preview.js';
 import {
@@ -236,6 +238,28 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   }
   if (typeof quarantineExactFingerprints !== 'boolean')
     return invalid('quarantineExactFingerprints');
+  // Contención en zonas de salida (docs/33). Ausente = apagada (documentos anteriores).
+  const rawEgress = value['egressControl'];
+  let egressControl: DlpEgressControl = DISABLED_EGRESS_CONTROL;
+  if (rawEgress !== undefined && rawEgress !== null) {
+    if (
+      !isRecord(rawEgress) ||
+      typeof rawEgress['enabled'] !== 'boolean' ||
+      !Array.isArray(rawEgress['zones']) ||
+      rawEgress['zones'].length < 1 ||
+      rawEgress['zones'].length > 2 ||
+      rawEgress['zones'].some((zone) => zone !== 'usb' && zone !== 'cloud') ||
+      new Set(rawEgress['zones']).size !== rawEgress['zones'].length ||
+      (rawEgress['action'] !== 'quarantine' && rawEgress['action'] !== 'alert')
+    ) {
+      return invalid('egressControl');
+    }
+    egressControl = {
+      enabled: rawEgress['enabled'],
+      zones: [...(rawEgress['zones'] as ('usb' | 'cloud')[])].sort(),
+      action: rawEgress['action'],
+    };
+  }
   if (quarantineExactFingerprints && fingerprints.size === 0)
     return invalid('quarantineExactFingerprints');
   if (
@@ -312,6 +336,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     enabledRuleIds: [...rules].sort(),
     fingerprintsSha256: [...fingerprints].sort(),
     quarantineExactFingerprints,
+    egressControl,
     usbControl: {
       enabled: usbControl['enabled'],
       engine: engine as DlpUsbEngine,
@@ -337,6 +362,7 @@ function parsePolicyUpdate(
       enabledRuleIds: body['enabledRuleIds'],
       fingerprintsSha256: body['fingerprintsSha256'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
+      egressControl: body['egressControl'],
       usbControl: body['usbControl'],
     },
     correlationId,
@@ -390,6 +416,9 @@ function policyAuditMetadata(
     usbControlEngine: policy.usbControl.engine,
     usbControlAccess: policy.usbControl.access,
     usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
+    egressEnabled: policy.egressControl?.enabled ?? false,
+    egressZones: (policy.egressControl?.zones ?? []).join(','),
+    egressAction: policy.egressControl?.action ?? 'quarantine',
   };
 }
 
@@ -403,6 +432,7 @@ function policyMap(policy: DlpPolicyDocument) {
     enabledRuleIds: [...policy.enabledRuleIds],
     fingerprintCount: policy.fingerprintsSha256.length,
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
+    egressControl: policy.egressControl ?? DISABLED_EGRESS_CONTROL,
     usbControl: {
       enabled: policy.usbControl.enabled,
       engine: policy.usbControl.engine,
@@ -417,6 +447,7 @@ function defaultPolicy(): DlpPolicyDocument {
     enabledRuleIds: [...DEFAULT_ENABLED_RULE_IDS],
     fingerprintsSha256: [],
     quarantineExactFingerprints: false,
+    egressControl: DISABLED_EGRESS_CONTROL,
     usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
   };
 }
@@ -1810,6 +1841,7 @@ export class DlpPolicyController {
       valid: true,
       expiresAt: pending.expiresAt.toISOString(),
       remaining: pending.remaining,
+      ...(wazuhEnrollment() ? { wazuh: wazuhEnrollment() } : {}),
     };
   }
 
@@ -2159,4 +2191,21 @@ export class DlpPolicyController {
       scanSummary: scanSummaryResult,
     };
   }
+}
+
+/**
+ * Instalación de un clic (docs/33): el instalador aprovisionado recibe con su clave vigente el
+ * administrador Wazuh y la contraseña de registro (authd) que el despliegue deja en el entorno del
+ * API; quien instala no escribe nada salvo el nombre del equipo. Sin contraseña no se ofrece nada y
+ * el instalador la pide como antes.
+ */
+const WAZUH_MANAGER = /^[A-Za-z0-9.-]{1,253}$/u;
+const WAZUH_GROUP = /^[A-Za-z0-9._,-]{1,128}$/u;
+function wazuhEnrollment(): { manager: string; group: string; registrationPassword: string } | null {
+  const manager = process.env['B89_DLP_WAZUH_MANAGER']?.trim() ?? '';
+  const registrationPassword = process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
+  const group = process.env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
+  if (!WAZUH_MANAGER.test(manager) || !WAZUH_GROUP.test(group)) return null;
+  if (registrationPassword.length < 8 || registrationPassword.length > 256 || /[\s'"]/u.test(registrationPassword)) return null;
+  return { manager, group, registrationPassword };
 }

@@ -8,11 +8,30 @@
 
 import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
 
+/**
+ * Contención en zonas de salida (docs/33): si un archivo con un hallazgo aparece en una memoria USB
+ * o en una carpeta sincronizada con la nube (OneDrive, Dropbox, Google Drive, iCloud, Box), el
+ * agente lo pone en cuarentena (o solo alerta) en segundos. Apagado por defecto: mueve archivos.
+ */
+export interface DlpEgressControl {
+  readonly enabled: boolean;
+  readonly zones: readonly ('usb' | 'cloud')[];
+  readonly action: 'quarantine' | 'alert';
+}
+
+export const DISABLED_EGRESS_CONTROL: DlpEgressControl = Object.freeze({
+  enabled: false,
+  zones: Object.freeze(['cloud', 'usb'] as const),
+  action: 'quarantine' as const,
+});
+
 export interface DlpPolicyDocument {
   readonly policyVersion: string;
   readonly enabledRuleIds: readonly string[];
   readonly fingerprintsSha256: readonly string[];
   readonly quarantineExactFingerprints: boolean;
+  /** Ausente en documentos anteriores: equivale a `DISABLED_EGRESS_CONTROL`. */
+  readonly egressControl?: DlpEgressControl;
   readonly usbControl: {
     readonly enabled: boolean;
     /**
@@ -59,6 +78,9 @@ export type DlpPolicyOperation =
   | 'usb-engine-changed'
   | 'usb-access-changed'
   | 'usb-plan-confirmation-changed'
+  | 'egress-enabled'
+  | 'egress-disabled'
+  | 'egress-changed'
   | 'policy-version-changed';
 
 export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocument) {
@@ -125,6 +147,15 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
     operations.push('usb-plan-confirmation-changed');
   }
   if (published.policyVersion !== draft.policyVersion) operations.push('policy-version-changed');
+  const egressBefore = published.egressControl ?? DISABLED_EGRESS_CONTROL;
+  const egressAfter = draft.egressControl ?? DISABLED_EGRESS_CONTROL;
+  if (!egressBefore.enabled && egressAfter.enabled) operations.push('egress-enabled');
+  if (egressBefore.enabled && !egressAfter.enabled) operations.push('egress-disabled');
+  const egressChanged =
+    egressBefore.action !== egressAfter.action ||
+    [...egressBefore.zones].sort().join(',') !== [...egressAfter.zones].sort().join(',');
+  if (egressAfter.enabled && egressBefore.enabled && egressChanged)
+    operations.push('egress-changed');
 
   // Acciones que modifican el equipo: cuarentena (mueve archivos) y USB (restringe dispositivos).
   // Agregar huellas con la cuarentena activa también mueve archivos nuevos.
@@ -133,7 +164,11 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
     (draft.quarantineExactFingerprints && fingerprintsAdded.length > 0) ||
     operations.includes('usb-enabled') ||
     operations.includes('usb-disabled') ||
-    (draft.usbControl.enabled && (usbAllowlistChanged || usbEngineChanged || usbAccessChanged));
+    (draft.usbControl.enabled && (usbAllowlistChanged || usbEngineChanged || usbAccessChanged)) ||
+    // La contención mueve archivos de los usuarios a cuarentena.
+    (egressAfter.enabled &&
+      egressAfter.action === 'quarantine' &&
+      (operations.includes('egress-enabled') || operations.includes('egress-changed')));
 
   return {
     hasChanges: operations.length > 0,
@@ -150,6 +185,7 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
         fingerprintsAdded.length > FINGERPRINT_SAMPLE ||
         fingerprintsRemoved.length > FINGERPRINT_SAMPLE,
     },
+    egressControl: { from: egressBefore, to: egressAfter },
     quarantine: {
       from: published.quarantineExactFingerprints,
       to: draft.quarantineExactFingerprints,

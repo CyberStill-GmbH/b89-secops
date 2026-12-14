@@ -9,7 +9,8 @@
  */
 
 export const DLP_FINDINGS_ROUTE = '/api/b89_ops/dlp/findings';
-export const DLP_FINDING_RULES = ['101110', '101111', '101112'] as const;
+/** 101132: el hallazgo llegó a una zona de salida (USB, carpeta sincronizada con la nube). */
+export const DLP_FINDING_RULES = ['101110', '101111', '101112', '101132'] as const;
 /**
  * Salud del agente y control USB: 101113-101118 (política, escaneo, latido), 101119-101121 (USB:
  * conexión, varios dispositivos, política no aplicada) y 101122 (carpeta vigilada no disponible).

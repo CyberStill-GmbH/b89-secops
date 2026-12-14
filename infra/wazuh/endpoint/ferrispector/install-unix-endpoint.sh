@@ -30,6 +30,92 @@ restart_wazuh() {
   fi
 }
 
+# Agente Wazuh de un clic (docs/33): con un instalador aprovisionado, la consola entrega el
+# administrador y la contraseña de registro y aquí se instala el agente oficial (firma GPG o de
+# Apple verificada) con la misma versión que el administrador. Si algo falla después, se desinstala.
+WAZUH_AGENT_VERSION=4.14.8
+WAZUH_INSTALLED_NOW=false
+
+fetch_url() { # URL DESTINO
+  "$PYTHON" -I -c 'import shutil, sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=120) as response, open(sys.argv[2], "wb") as handle:
+    shutil.copyfileobj(response, handle)' "$1" "$2"
+}
+
+install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
+  manager="$(sed -n 1p "$1")"; group="$(sed -n 2p "$1")"; password="$(sed -n 3p "$1")"
+  agent_name="$(hostname -s 2>/dev/null || hostname)"
+  agent_name="$(printf '%s' "$agent_name" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-128)"
+  work="$(mktemp -d)"
+  echo "Instalando el agente Wazuh $WAZUH_AGENT_VERSION para $manager."
+  if [ "$OS" = macos ]; then
+    if [ "$ARCH" = arm64 ]; then pkg_arch=arm64; else pkg_arch=intel64; fi
+    pkg="$work/wazuh-agent.pkg"
+    fetch_url "https://packages.wazuh.com/4.x/macos/wazuh-agent-$WAZUH_AGENT_VERSION-1.$pkg_arch.pkg" "$pkg"
+    pkgutil --check-signature "$pkg" | grep -q 'Wazuh' || { rm -rf "$work"; echo "La firma del paquete de Wazuh no es válida." >&2; return 1; }
+    ( umask 077; printf 'WAZUH_MANAGER=%s\nWAZUH_AGENT_GROUP=%s\nWAZUH_AGENT_NAME=%s\nWAZUH_REGISTRATION_PASSWORD=%s\n' \
+        "$manager" "$group" "$agent_name" "$password" > /tmp/wazuh_envs )
+    installer -pkg "$pkg" -target / || { rm -f /tmp/wazuh_envs; rm -rf "$work"; return 1; }
+    rm -f /tmp/wazuh_envs
+    WAZUH_INSTALLED_NOW=true
+    printf '%s' "$password" > /Library/Ossec/etc/authd.pass; chmod 0640 /Library/Ossec/etc/authd.pass
+    /Library/Ossec/bin/wazuh-control restart >/dev/null 2>&1 || /Library/Ossec/bin/wazuh-control start
+  else
+    key="$work/wazuh.key"
+    fetch_url https://packages.wazuh.com/key/GPG-KEY-WAZUH "$key"
+    if command -v apt-get >/dev/null 2>&1; then
+      command -v gpg >/dev/null 2>&1 || { rm -rf "$work"; echo "Falta gpg para verificar el paquete de Wazuh (instala gnupg)." >&2; return 1; }
+      mkdir -p /usr/share/keyrings; chmod 0755 /usr/share/keyrings
+      gpg --batch --yes --dearmor -o /usr/share/keyrings/wazuh.gpg "$key"; chmod 0644 /usr/share/keyrings/wazuh.gpg
+      echo 'deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main' > /etc/apt/sources.list.d/wazuh.list
+      apt-get update -o Dir::Etc::sourcelist=sources.list.d/wazuh.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
+      WAZUH_MANAGER="$manager" WAZUH_AGENT_GROUP="$group" WAZUH_AGENT_NAME="$agent_name" WAZUH_REGISTRATION_PASSWORD="$password" \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "wazuh-agent=$WAZUH_AGENT_VERSION-1" || { rm -rf "$work"; return 1; }
+    elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+      rpm --import "$key"
+      printf '[wazuh]\ngpgcheck=1\ngpgkey=https://packages.wazuh.com/key/GPG-KEY-WAZUH\nenabled=1\nname=EL-$releasever - Wazuh\nbaseurl=https://packages.wazuh.com/4.x/yum/\nprotect=1\n' > /etc/yum.repos.d/wazuh.repo
+      if command -v dnf >/dev/null 2>&1; then manager_cmd=dnf; else manager_cmd=yum; fi
+      WAZUH_MANAGER="$manager" WAZUH_AGENT_GROUP="$group" WAZUH_AGENT_NAME="$agent_name" WAZUH_REGISTRATION_PASSWORD="$password" \
+        "$manager_cmd" -y install "wazuh-agent-$WAZUH_AGENT_VERSION-1" || { rm -rf "$work"; return 1; }
+    elif command -v zypper >/dev/null 2>&1; then
+      rpm --import "$key"
+      printf '[wazuh]\ngpgcheck=1\ngpgkey=https://packages.wazuh.com/key/GPG-KEY-WAZUH\nenabled=1\nname=Wazuh\nbaseurl=https://packages.wazuh.com/4.x/yum/\n' > /etc/zypp/repos.d/wazuh.repo
+      WAZUH_MANAGER="$manager" WAZUH_AGENT_GROUP="$group" WAZUH_AGENT_NAME="$agent_name" WAZUH_REGISTRATION_PASSWORD="$password" \
+        zypper --non-interactive install "wazuh-agent=$WAZUH_AGENT_VERSION-1" || { rm -rf "$work"; return 1; }
+    else
+      rm -rf "$work"; echo "No se reconoce el gestor de paquetes de esta distribución para instalar Wazuh." >&2; return 1
+    fi
+    WAZUH_INSTALLED_NOW=true
+    printf '%s' "$password" > /var/ossec/etc/authd.pass
+    chown root:wazuh /var/ossec/etc/authd.pass 2>/dev/null || true; chmod 0640 /var/ossec/etc/authd.pass
+    systemctl daemon-reload; systemctl enable wazuh-agent >/dev/null 2>&1 || true; systemctl restart wazuh-agent
+  fi
+  password=''
+  rm -rf "$work"
+  # Espera al registro (client.keys con contenido) hasta 60 s.
+  if [ "$OS" = macos ]; then keys=/Library/Ossec/etc/client.keys; else keys=/var/ossec/etc/client.keys; fi
+  waited=0
+  while [ ! -s "$keys" ] && [ "$waited" -lt 60 ]; do sleep 2; waited=$((waited + 2)); done
+  [ -s "$keys" ] || { echo "Wazuh no registró el agente en 60 s: revisa que el equipo llegue a $manager por TCP 1514 y 1515." >&2; return 1; }
+}
+
+remove_wazuh_installed_now() {
+  [ "$WAZUH_INSTALLED_NOW" = true ] || return 0
+  echo "Deshaciendo: se desinstala el agente Wazuh instalado en este intento." >&2
+  if [ "$OS" = macos ]; then
+    /Library/Ossec/bin/wazuh-control stop >/dev/null 2>&1 || true
+    launchctl bootout system/com.wazuh.agent >/dev/null 2>&1 || true
+    rm -rf /Library/Ossec /Library/LaunchDaemons/com.wazuh.agent.plist /Library/StartupItems/WAZUH
+    pkgutil --forget com.wazuh.pkg.wazuh-agent >/dev/null 2>&1 || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y wazuh-agent >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1; then dnf -y remove wazuh-agent >/dev/null 2>&1 || true
+  elif command -v yum >/dev/null 2>&1; then yum -y remove wazuh-agent >/dev/null 2>&1 || true
+  elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive remove wazuh-agent >/dev/null 2>&1 || true
+  fi
+  WAZUH_INSTALLED_NOW=false
+}
+
 remove_localfile() {
   cfg="$(wazuh_config)"
   [ -f "$cfg" ] || return 0
@@ -103,7 +189,10 @@ fi
 # Contrato compartido con los constructores (esquema b89.rabbitdlp.package-manifest/1):
 # plataforma, arquitectura y hashes del motor, reglas y huellas, antes de tocar el equipo.
 "$PYTHON" -I "$SCRIPT_DIR/package_contract.py" check "$SCRIPT_DIR" "$OS" "$ARCH"
-[ -f "$(wazuh_config)" ] || { echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1; }
+# Sin agente Wazuh solo continúa una instalación aprovisionada: la consola entrega sus datos.
+if [ ! -f "$(wazuh_config)" ] && [ "$ACTION" != install ]; then
+  echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1
+fi
 command -v "$PYTHON" >/dev/null
 [ -f "$SCRIPT_DIR/ferrispector.py" ] || { echo "Falta ferrispector.py." >&2; exit 1; }
 
@@ -157,9 +246,8 @@ start_service() {
   if [ "$OS" = macos ]; then
     launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
-    # The sandbox is read-only except for agent state and explicitly enrolled watch roots. In the
-    # fixed-volumes scope nothing else is writable: detection works, quarantine reports a failure
-    # instead of moving files (approved folders are the way to enable it on Linux).
+    # The sandbox is read-only except for agent state, explicitly enrolled watch roots and, in the
+    # fixed-volumes scope, the egress zones (homes with cloud folders and removable media).
     dropin=/etc/systemd/system/b89-ferrispector.service.d
     install -d -m 0755 "$dropin"
     "$PYTHON" -I - "$CONFIG" "$dropin/watch-roots.conf" <<'PY'
@@ -167,6 +255,10 @@ import json, os, pathlib, sys
 config = json.loads(pathlib.Path(sys.argv[1]).read_text())
 roots = [] if config.get("scope_mode") == "fixed-volumes" else config.get("watch_roots") or []
 lines = ["[Service]"]
+if config.get("scope_mode") == "fixed-volumes":
+    # Contención en zonas de salida (docs/33): retener en cuarentena lo que llega a un USB o a una
+    # carpeta sincronizada con la nube exige poder mover esos archivos.
+    lines.append('ReadWritePaths="-/home" "-/media" "-/run/media" "-/mnt"')
 for root in roots:
     if not os.path.isabs(root) or any(ord(char) < 32 for char in root):
         raise SystemExit("Ruta vigilada no válida para systemd.")
@@ -203,7 +295,7 @@ fi
 
 WATCH_ROOTS=""
 EXCLUDES=""
-SCOPE=folders
+SCOPE=""
 DISPLAY_NAME=""
 CONTROL_URL=""
 TOKEN_FILE=""
@@ -220,6 +312,10 @@ $2"; shift 2 ;;
     *) echo "Opción no reconocida: $1" >&2; exit 2 ;;
   esac
 done
+# RabbitDLP inspecciona todo el equipo salvo que un administrador indique carpetas explícitas.
+if [ -z "$SCOPE" ]; then
+  if [ -n "$WATCH_ROOTS" ]; then SCOPE=folders; else SCOPE=fixed-volumes; fi
+fi
 case "$SCOPE" in
   folders) [ -n "$WATCH_ROOTS" ] || { echo "Indica al menos una carpeta aprobada con --watch-root o usa --scope fixed-volumes." >&2; exit 2; } ;;
   fixed-volumes) [ -z "$WATCH_ROOTS" ] || { echo "--watch-root no se combina con --scope fixed-volumes." >&2; exit 2; } ;;
@@ -230,9 +326,26 @@ esac
 [ -z "$TOKEN_FILE" ] || [ -n "$CONTROL_URL" ] || { echo "--enrollment-token-file requiere --control-plane-url." >&2; exit 2; }
 # La autorización se comprueba (sin consumirla) antes de tocar el equipo: una autorización usada,
 # vencida o cancelada no deja archivos ni servicios a medias.
+WAZUH_FILE=""
 if [ -n "$TOKEN_FILE" ]; then
-  "$PYTHON" -I "$SCRIPT_DIR/ferrispector.py" check-provisioning --url "$CONTROL_URL" --token-file "$TOKEN_FILE"
+  WAZUH_FILE="$(mktemp)"
+  if ! "$PYTHON" -I "$SCRIPT_DIR/ferrispector.py" check-provisioning --url "$CONTROL_URL" --token-file "$TOKEN_FILE" --wazuh-out "$WAZUH_FILE"; then
+    rm -f "$WAZUH_FILE"; exit 1
+  fi
 fi
+if [ ! -f "$(wazuh_config)" ]; then
+  if [ -z "$WAZUH_FILE" ] || [ ! -s "$WAZUH_FILE" ]; then
+    rm -f "$WAZUH_FILE"
+    echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1
+  fi
+  if ! install_wazuh_agent "$WAZUH_FILE"; then
+    rm -f "$WAZUH_FILE"
+    remove_wazuh_installed_now
+    echo "RabbitDLP no se instaló; el equipo quedó como estaba." >&2
+    exit 1
+  fi
+fi
+rm -f "$WAZUH_FILE"
 DATA_CREATED=false
 [ -d "$DATA" ] || DATA_CREATED=true
 install -d -o root -g wheel -m 0700 "$DATA" 2>/dev/null || install -d -o root -g root -m 0700 "$DATA"
@@ -253,6 +366,7 @@ if ! "$PYTHON" "$DEST/ferrispector.py" init --config "$CONFIG" --release "$DEST"
   if [ "$DATA_CREATED" = true ]; then rm -rf -- "$DATA"; fi
   rm -rf -- "$DEST"
   rm -f "$DIAG_DESKTOP"; rm -rf "$DIAG_APP"
+  remove_wazuh_installed_now
   echo "RabbitDLP no se instaló; el equipo quedó como estaba." >&2
   exit 1
 fi

@@ -26,6 +26,7 @@ import type {
   DlpInvestigateWindow,
   DlpInvestigation,
 } from '../../common/dlp_investigate';
+import { DLP_EGRESS_ACTION_LABEL, DLP_EGRESS_ZONE_LABEL } from '../../common/dlp_evidence';
 import { DLP_INVESTIGATE_WINDOWS } from '../../common/dlp_investigate';
 import { getDlpInvestigation } from '../api/dlp';
 import { detectorLabel, formatBytes } from './dlp_model';
@@ -141,6 +142,12 @@ function Evidence({
     ['Línea', hit.matchLine === null ? 'Sin dato' : String(hit.matchLine)],
     ['Cuarentena', hit.quarantine ?? 'No aplica'],
   ];
+  if (hit.egressZone) {
+    rows.unshift(
+      ['Salida', `${DLP_EGRESS_ZONE_LABEL[hit.egressZone] ?? hit.egressZone} · ${hit.egressAction ? DLP_EGRESS_ACTION_LABEL[hit.egressAction] ?? hit.egressAction : 'acción no informada'}`],
+      ['Dueño del archivo', hit.fileOwner ? <Mono>{hit.fileOwner}</Mono> : 'Sin dato'],
+    );
+  }
   return (
     <EuiFlyout onClose={onClose} size="m" ownFocus aria-labelledby="b89-dlp-evidence-title" className="b89Investigate__flyout">
       <EuiFlyoutHeader hasBorder>

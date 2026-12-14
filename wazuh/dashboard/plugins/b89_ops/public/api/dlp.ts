@@ -15,8 +15,24 @@ export interface DlpPolicy {
   readonly fingerprintsSha256: readonly string[];
   readonly quarantineExactFingerprints: boolean;
   readonly usbControl: DlpUsbControlPolicy;
+  /** RabbitDLP ≥ 1.4.3. APIs anteriores no lo envían: equivale a desactivado. */
+  readonly egressControl?: DlpEgressControl;
   readonly updatedAt: string | null;
 }
+
+export type DlpEgressZone = 'cloud' | 'usb';
+/**
+ * Zonas de salida (docs/33): cuando un archivo con hallazgo aparece en una memoria USB o en una
+ * carpeta sincronizada con la nube (OneDrive, Dropbox, Google Drive, iCloud), el agente lo retiene
+ * en cuarentena (`quarantine`) o solo alerta (`alert`). Actúa al llegar, no antes de copiar.
+ */
+export interface DlpEgressControl {
+  readonly enabled: boolean;
+  readonly zones: readonly DlpEgressZone[];
+  readonly action: 'quarantine' | 'alert';
+}
+
+export const DISABLED_EGRESS_CONTROL: DlpEgressControl = { enabled: false, zones: ['cloud', 'usb'], action: 'quarantine' };
 
 export interface DlpUsbControlGroup {
   readonly id: string;
@@ -233,6 +249,7 @@ export async function saveDlpPolicy(
     readonly fingerprintsSha256: readonly string[];
     readonly quarantineExactFingerprints: boolean;
     readonly usbControl: DlpUsbControlPolicy;
+    readonly egressControl?: DlpEgressControl;
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
@@ -385,7 +402,7 @@ export interface DlpGroupList {
 
 export type DlpPolicyDocument = Pick<
   DlpPolicy,
-  'policyVersion' | 'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'
+  'policyVersion' | 'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl' | 'egressControl'
 >;
 
 export interface DlpGroupPublication {

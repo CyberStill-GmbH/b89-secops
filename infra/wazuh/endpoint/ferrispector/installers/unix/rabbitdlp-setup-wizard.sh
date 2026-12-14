@@ -139,8 +139,9 @@ has systemctl || fail 'RabbitDLP necesita systemd para ejecutarse como servicio.
 if ! has pkexec && ! has sudo; then
   fail 'No se encontró pkexec ni sudo para obtener permisos de administrador.'
 fi
-if [ ! -d /var/ossec ]; then
-  fail 'No se encontró el agente Wazuh (/var/ossec). Instálalo y conéctalo al administrador antes de instalar RabbitDLP.'
+# Con un instalador aprovisionado el agente Wazuh se instala y registra solo (datos de la consola).
+if [ ! -d /var/ossec ] && [ -z "$PROVISION_TOKEN" ]; then
+  fail 'No se encontró el agente Wazuh (/var/ossec). Descarga RabbitDLP desde la consola B89 para instalarlo todo en un paso.'
 fi
 
 MODE=install
@@ -199,12 +200,7 @@ Alias: ${DISPLAY_NAME:-(sin alias)}
 
 A continuación el sistema pedirá la contraseña de administrador." 'Instalar' 'Cancelar' || exit 0
 elif [ "$MODE" = install ]; then
-  if ! ask_yes 'Alcance' "¿Qué debe revisar RabbitDLP?
-
-• Discos locales fijos (recomendado): todo el disco interno, sin sistema, programas, cachés ni medios extraíbles.
-• Carpetas elegidas: solo las carpetas que apruebes a continuación." 'Discos locales fijos' 'Elegir carpetas'; then
-    SCOPE=folders
-  fi
+  # RabbitDLP revisa siempre todo el equipo (discos locales fijos sin sistema, programas ni cachés).
   [ "$SCOPE" = fixed-volumes ] || while :; do
     folder="$(ask_folder 'Selecciona una carpeta local aprobada para vigilar')" || folder=''
     if [ -n "$folder" ]; then

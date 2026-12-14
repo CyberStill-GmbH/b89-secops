@@ -37,6 +37,10 @@ export interface DlpEvidence {
   readonly filePath: string | null;
   readonly matchLine: number | null;
   readonly matchExcerpt: string | null;
+  /** Regla 101132: zona de salida (`usb`, `cloud`), acción del agente y dueño del archivo. */
+  readonly egressZone: string | null;
+  readonly egressAction: string | null;
+  readonly fileOwner: string | null;
 }
 
 /**
@@ -63,6 +67,22 @@ const KIND_OF_RULE: Readonly<Record<string, DlpEvidenceKind>> = {
   '101110': 'sensitive',
   '101111': 'credential',
   '101112': 'fingerprint',
+};
+
+/** 101132 cubre los tres tipos: el detector dice cuál. */
+function kindOfDetector(detector: string | null): DlpEvidenceKind {
+  if (!detector) return 'sensitive';
+  if (detector === 'B89_DLP_EXACT_FILE_FINGERPRINT') return 'fingerprint';
+  return /^B89_(CRED|SECRET)_/u.test(detector) ? 'credential' : 'sensitive';
+}
+
+/** «USB» / «nube» y qué hizo el agente, para títulos y la ficha. */
+export const DLP_EGRESS_ZONE_LABEL: Readonly<Record<string, string>> = { usb: 'memoria USB', cloud: 'carpeta sincronizada con la nube' };
+export const DLP_EGRESS_ACTION_LABEL: Readonly<Record<string, string>> = {
+  quarantined: 'Retenido en cuarentena',
+  alerted: 'Solo alerta (la política no retiene)',
+  bypassed: 'Permitido por un permiso temporal',
+  failed: 'No se pudo retener',
 };
 
 const SUMMARY: Readonly<Record<DlpEvidenceKind, string>> = {
@@ -100,8 +120,8 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
   const ruleId = text(rule.id, 16);
   if (!ruleId || !isDlpFindingRule(ruleId)) return null;
   if (data.integration !== undefined && data.integration !== 'b89_ferrispector') return null;
-  const kind = KIND_OF_RULE[ruleId]!;
   const detector = text(data.yara_rule_id, 96);
+  const kind = KIND_OF_RULE[ruleId] ?? kindOfDetector(detector);
   const what = detector
     ? DLP_DETECTOR_LABEL[detector] ?? 'Otro dato sensible'
     : kind === 'fingerprint'
@@ -130,6 +150,9 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
     filePath: text(data.file_path, 1024),
     matchLine: size(data.match_line),
     matchExcerpt: text(data.match_excerpt, 300),
+    egressZone: text(data.egress_zone, 16),
+    egressAction: text(data.egress_action, 24),
+    fileOwner: text(data.file_owner, 256),
   };
 }
 
@@ -149,7 +172,10 @@ export function formatDlpSize(bytes: number | null): string | null {
 
 /** Frase corta para un título o una notificación: «Tokens de GitHub en un archivo .txt · ADRIAN». */
 export function dlpHeadline(evidence: DlpEvidence): string {
-  const where = evidence.extension ? `en un archivo ${evidence.extension}` : 'en un archivo';
+  const zone = evidence.egressZone ? DLP_EGRESS_ZONE_LABEL[evidence.egressZone] : undefined;
+  const where = zone
+    ? `copiado a ${zone}`
+    : evidence.extension ? `en un archivo ${evidence.extension}` : 'en un archivo';
   return evidence.endpoint ? `${evidence.what} ${where} · ${evidence.endpoint}` : `${evidence.what} ${where}`;
 }
 

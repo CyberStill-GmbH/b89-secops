@@ -40,6 +40,8 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'b89-dlp-provisioning-'));
   delete process.env['B89_DLP_CONTROL_PLANE_URL'];
   delete process.env['B89_DLP_REQUIRE_SIGNED_INSTALLERS'];
+  delete process.env['B89_DLP_WAZUH_MANAGER'];
+  delete process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD'];
 });
 afterEach(async () => {
   process.env = { ...savedEnvironment };
@@ -225,8 +227,13 @@ describe('descarga de un clic', () => {
     const context = await provision('windows', { maxEnrollments: 3 });
     const token = context.parsed!.token;
     const id = context.headers['X-RabbitDLP-Provisioning-Id']!;
+    const checked = await context.controller.checkProvisioning(agent(token));
+    expect(checked).toMatchObject({ remaining: 3 });
+    expect(checked).not.toHaveProperty('wazuh');
+    process.env['B89_DLP_WAZUH_MANAGER'] = 'soc.example.test';
+    process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD'] = 'a'.repeat(48);
     expect(await context.controller.checkProvisioning(agent(token))).toMatchObject({
-      remaining: 3,
+      wazuh: { manager: 'soc.example.test', group: 'default', registrationPassword: 'a'.repeat(48) },
     });
     const credentials = new Set<string>();
     for (const host of ['PC-1', 'PC-2', 'PC-3']) {
@@ -833,5 +840,64 @@ describe('instalación fallida', () => {
     expect(
       await failure(() => context.controller.withdrawAgent(agent(second.endpointCredential))),
     ).toBe(404);
+  });
+});
+
+describe('contención en zonas de salida', () => {
+  const base = {
+    expectedRevision: 0,
+    policyVersion: '1.2.0',
+    enabledRuleIds: ['B89_CRED_GITHUB_TOKEN'],
+    fingerprintsSha256: [],
+    quarantineExactFingerprints: false,
+    usbControl: { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
+  };
+
+  it('la política la publica, el agente la recibe y activarla con cuarentena exige revisión de impacto', async () => {
+    const context = harness();
+    const preview = (await context.controller.previewPolicy(console(), {
+      ...base,
+      egressControl: { enabled: true, zones: ['usb', 'cloud'], action: 'quarantine' },
+    })) as { operations: string[]; requiresImpactReview: boolean };
+    expect(preview.operations).toContain('egress-enabled');
+    expect(preview.requiresImpactReview).toBe(true);
+    await context.controller.putPolicy(console(), {
+      ...base,
+      egressControl: { enabled: true, zones: ['usb', 'cloud'], action: 'quarantine' },
+    });
+    const enrollment = await context.controller.createEnrollmentToken(console());
+    const { endpointCredential } = await context.controller.enrollAgent(agent(enrollment.token), {
+      hostname: 'PC-1',
+      agentId: 'a1',
+    });
+    const policy = (await context.controller.getAgentPolicy(agent(endpointCredential))) as {
+      egressControl: unknown;
+    };
+    expect(policy.egressControl).toEqual({
+      enabled: true,
+      zones: ['cloud', 'usb'],
+      action: 'quarantine',
+    });
+  });
+
+  it('rechaza zonas o acciones desconocidas y los documentos anteriores quedan apagados', async () => {
+    const context = harness();
+    for (const egressControl of [
+      { enabled: true, zones: ['email'], action: 'quarantine' },
+      { enabled: true, zones: [], action: 'quarantine' },
+      { enabled: true, zones: ['usb'], action: 'delete' },
+      { enabled: 'yes', zones: ['usb'], action: 'alert' },
+    ]) {
+      expect(
+        await failure(() => context.controller.putPolicy(console(), { ...base, egressControl })),
+      ).toBe(422);
+    }
+    await context.controller.putPolicy(console(), base);
+    const current = (await context.controller.getPolicy(console())) as { egressControl: unknown };
+    expect(current.egressControl).toEqual({
+      enabled: false,
+      zones: ['cloud', 'usb'],
+      action: 'quarantine',
+    });
   });
 });

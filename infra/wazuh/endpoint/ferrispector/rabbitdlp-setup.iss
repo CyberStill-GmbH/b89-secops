@@ -621,7 +621,11 @@ begin
     ((PageID = WazuhCredentialsPage.ID) and WazuhAlreadyEnrolled);
   { Instalación de un clic: el servidor y la autorización ya están en el instalador y el alcance
     por defecto son los discos locales fijos. Una reparación conserva conexión y alcance. }
-  if (PageID = WatchPage.ID) and (Provisioned or KeepScope) then Result := True;
+  { Instalación aprovisionada: el administrador Wazuh y su contraseña de registro llegan de la
+    consola con la autorización; quien instala solo escribe el nombre del equipo. }
+  if Provisioned and ((PageID = WazuhPage.ID) or (PageID = WazuhCredentialsPage.ID)) then Result := True;
+  { RabbitDLP inspecciona siempre todo el equipo (discos locales fijos con exclusiones técnicas). }
+  if PageID = WatchPage.ID then Result := True;
   if (PageID = DlpPage.ID) and (Provisioned or KeepScope) then Result := True;
   if (PageID = wpReady) and (Provisioned or KeepScope) then Result := True;
 end;
@@ -636,6 +640,7 @@ begin
   if WazuhAlreadyEnrolled then begin
     if IsValidManager(Trim(WazuhPage.Values[0])) then LastPage := wpWelcome else LastPage := WazuhPage.ID;
   end;
+  if Provisioned then LastPage := wpWelcome;
   if (Provisioned or KeepScope) and (CurPageID = LastPage) then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
   if CurPageID = wpFinished then begin
@@ -718,14 +723,13 @@ end;
 function MissingInstallData: String;
 begin
   Result := '';
-  if not IsValidManager(Trim(WazuhPage.Values[0])) then
+  if not Provisioned and not IsValidManager(Trim(WazuhPage.Values[0])) then
     Result := 'Falta el administrador Wazuh: este equipo no tiene un agente Wazuh inscrito. Usa /WAZUHMANAGER=host o el asistente.'
   else if Copy(Lowercase(Trim(DlpPage.Values[0])), 1, 8) <> 'https://' then
     Result := 'Falta la URL HTTPS de la consola B89.'
   else if (Trim(DlpPage.Values[1]) = '') and not KeepScope then
     Result := 'Falta la autorización de instalación. Descarga RabbitDLP desde «DLP de endpoints» en la consola B89.'
-  else if not Provisioned and not KeepScope and ScopeFolders.Checked and (WatchRoots.Items.Count = 0) then
-    Result := 'Añade al menos una carpeta local aprobada o elige los discos locales fijos.';
+  ;
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -784,8 +788,7 @@ var
   TokenValue: String;
 begin
   if KeepScope then ScopeValue := 'keep'
-  else if Provisioned or ScopeVolumes.Checked then ScopeValue := 'fixed-volumes'
-  else ScopeValue := 'folders';
+  else ScopeValue := 'fixed-volumes';
   { La autorización no se consume al reparar el mismo equipo. }
   TokenValue := DlpPage.Values[1];
   if KeepScope then TokenValue := '';

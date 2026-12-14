@@ -367,6 +367,7 @@ describe('políticas DLP por grupo', () => {
       enabledRuleIds: ['B89_CRED_SLACK_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL'],
       fingerprintCount: 1,
       quarantineExactFingerprints: true,
+      egressControl: { enabled: false, zones: ['cloud', 'usb'], action: 'quarantine' },
       usbControl: { enabled: true, engine: 'windows-local', access: 'read-only' },
     });
     // Hereda: sin mapa propio (la consola muestra el de la base). Nunca expone huellas.

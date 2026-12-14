@@ -41,8 +41,11 @@ import type {
   DlpPolicyDocument,
   DlpPolicyMap,
   DlpUsbControlPolicy,
+  DlpEgressControl,
+  DlpEgressZone,
 } from '../api/dlp';
 import {
+  DISABLED_EGRESS_CONTROL,
   cancelDlpEnrollmentToken,
   createDlpEnrollmentToken,
   createDlpGroup,
@@ -945,6 +948,104 @@ const USB_MODE_HINT: Record<Exclude<UsbMode, 'defender'>, string> = {
   block: 'Windows no permite leer ni escribir en almacenamiento extraíble, teléfonos (MTP) ni CD/DVD.',
 };
 
+const EGRESS_ZONES: ReadonlyArray<{ zone: DlpEgressZone; label: string; hint: string }> = [
+  { zone: 'usb', label: 'Memorias y discos USB', hint: 'Unidades extraíbles en Windows, /media y /run/media en Linux, /Volumes en macOS.' },
+  { zone: 'cloud', label: 'Carpetas sincronizadas con la nube', hint: 'OneDrive, Dropbox, Google Drive, iCloud Drive y Box del usuario.' },
+];
+
+/**
+ * Zonas de salida (docs/33): si un archivo con hallazgo aparece en un USB o en una carpeta que se
+ * sincroniza con la nube, el agente lo retiene en cuarentena y alerta (regla 101132) con el dueño
+ * del archivo. Actúa en cuanto el archivo llega; no intercepta el copiar y pegar antes de que ocurra.
+ */
+export function EgressControlPanel({
+  policy,
+  canConfigure,
+  onChange,
+}: {
+  policy: DlpEgressControl;
+  canConfigure: boolean;
+  onChange: (policy: DlpEgressControl) => void;
+}) {
+  const toggleZone = (zone: DlpEgressZone, on: boolean) => {
+    const zones = on ? [...new Set([...policy.zones, zone])] : policy.zones.filter((item) => item !== zone);
+    if (zones.length === 0) return;
+    onChange({ ...policy, zones: [...zones].sort() as DlpEgressZone[] });
+  };
+  const status = !policy.enabled ? 'Desactivado' : policy.action === 'quarantine' ? 'Retener y alertar' : 'Solo alertar';
+  return (
+    <section className="b89Panel" aria-labelledby="b89-dlp-egress">
+      <div className="b89Panel__header">
+        <div>
+          <h2 id="b89-dlp-egress">Zonas de salida</h2>
+          <p className="b89Dlp__sub">
+            Archivos con credenciales o datos sensibles que se copian a un USB o a la nube quedan
+            retenidos en cuarentena y generan una alerta crítica con el archivo, la línea y el dueño.
+            Windows, macOS y Linux.
+          </p>
+        </div>
+        <span className="b89Panel__meta">{status}</span>
+      </div>
+      <div className="b89Dlp__actionSetting">
+        <EuiSwitch
+          compressed
+          label="Vigilar las zonas de salida"
+          checked={policy.enabled}
+          disabled={!canConfigure}
+          onChange={(event) => onChange({ ...policy, enabled: event.target.checked })}
+        />
+      </div>
+      <fieldset className="b89Dlp__choice" disabled={!canConfigure || !policy.enabled}>
+        <legend className="b89VisuallyHidden">Zonas vigiladas</legend>
+        {EGRESS_ZONES.map(({ zone, label, hint }) => (
+          <label
+            key={zone}
+            className={`b89Dlp__choiceCard${policy.zones.includes(zone) ? ' b89Dlp__choiceCard--selected' : ''}`}
+          >
+            <input
+              type="checkbox"
+              checked={policy.zones.includes(zone)}
+              onChange={(event) => toggleZone(zone, event.target.checked)}
+            />
+            <span>
+              <strong>{label}</strong>
+              <small>{hint}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="b89Dlp__choice" disabled={!canConfigure || !policy.enabled}>
+        <legend className="b89VisuallyHidden">Qué hace el agente</legend>
+        {([
+          ['quarantine', 'Retener y alertar', 'Mueve el archivo a la cuarentena local protegida; se puede restaurar con permisos de administrador.'],
+          ['alert', 'Solo alertar', 'Deja el archivo donde está y envía la alerta.'],
+        ] as const).map(([action, label, hint]) => (
+          <label
+            key={action}
+            className={`b89Dlp__choiceCard${policy.action === action ? ' b89Dlp__choiceCard--selected' : ''}`}
+          >
+            <input
+              type="radio"
+              name="b89-dlp-egress-action"
+              checked={policy.action === action}
+              onChange={() => onChange({ ...policy, action })}
+            />
+            <span>
+              <strong>{label}</strong>
+              <small>{hint}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="b89Dlp__hint">
+        Actúa en cuanto el archivo llega al USB o a la carpeta, antes de que termine de
+        sincronizarse en la mayoría de los casos. Bloquear el copiar y pegar antes de que ocurra
+        requiere un controlador del kernel y no está incluido.
+      </p>
+    </section>
+  );
+}
+
 /**
  * Control de USB sin Active Directory: la directiva local «Acceso a almacenamiento extraíble» de
  * Windows aplica a todas las cuentas del equipo. El modo por SID de Defender solo se muestra si la
@@ -1587,6 +1688,7 @@ function DlpWorkspace({
     allowedGroups: [],
   });
   const [usbControlError, setUsbControlError] = useState<string | null>(null);
+  const [egressControl, setEgressControl] = useState<DlpEgressControl>(DISABLED_EGRESS_CONTROL);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveStepUp, setSaveStepUp] = useState(false);
@@ -1617,6 +1719,7 @@ function DlpWorkspace({
     setFingerprintsText(data.fingerprintsSha256.join('\n'));
     setQuarantineExactFingerprints(data.quarantineExactFingerprints);
     setUsbControl(data.usbControl);
+    setEgressControl(data.egressControl ?? DISABLED_EGRESS_CONTROL);
     setFingerprintError(null);
     setConflict(false);
   };
@@ -1627,6 +1730,7 @@ function DlpWorkspace({
     setFingerprintsText(document.fingerprintsSha256.join('\n'));
     setQuarantineExactFingerprints(document.quarantineExactFingerprints);
     setUsbControl(document.usbControl);
+    setEgressControl(document.egressControl ?? DISABLED_EGRESS_CONTROL);
   };
 
   const groupId = group?.id ?? null;
@@ -1748,7 +1852,7 @@ function DlpWorkspace({
   const diff = useMemo(
     () =>
       policy
-        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl)
+        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl)
         : {
             enabled: [],
             disabled: [],
@@ -1756,8 +1860,9 @@ function DlpWorkspace({
             fingerprintsRemoved: 0,
             quarantineChanged: false,
             usbControlChanged: false,
+            egressControlChanged: false,
           },
-    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl],
+    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
   // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
@@ -1841,6 +1946,7 @@ function DlpWorkspace({
       fingerprintsSha256: parsed.values,
       quarantineExactFingerprints,
       usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
+      egressControl,
     };
 
   /** Alcance confirmado en la vista previa del grupo: publicar exige el mismo. */
@@ -2193,6 +2299,7 @@ function DlpWorkspace({
                 fingerprintsSha256: source.fingerprintsSha256,
                 quarantineExactFingerprints: source.quarantineExactFingerprints,
                 usbControl: source.usbControl,
+                egressControl: source.egressControl ?? DISABLED_EGRESS_CONTROL,
               };
             }}
             onRename={(target, name) =>
@@ -2335,6 +2442,11 @@ function DlpWorkspace({
                   setUsbControl({ ...next, allowedGroups: [...next.allowedGroups] });
                   setUsbControlError(null);
                 }}
+              />
+              <EgressControlPanel
+                policy={egressControl}
+                canConfigure={canConfigure}
+                onChange={setEgressControl}
               />
               {canConfigure && (
                 <SaveBar

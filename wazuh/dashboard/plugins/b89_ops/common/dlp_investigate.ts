@@ -11,7 +11,7 @@
  */
 
 export const DLP_INVESTIGATE_ROUTE = '/api/b89_ops/dlp/investigate';
-export const DLP_INVESTIGATE_RULES = ['101110', '101111', '101112', '101128'] as const;
+export const DLP_INVESTIGATE_RULES = ['101110', '101111', '101112', '101128', '101132'] as const;
 export const DLP_INVESTIGATE_WINDOWS = ['1h', '24h', '7d', '30d'] as const;
 export type DlpInvestigateWindow = (typeof DLP_INVESTIGATE_WINDOWS)[number];
 const PAGE_SIZE = 50;
@@ -53,6 +53,10 @@ export interface DlpInvestigateHit {
   /** Extracto enmascarado de la coincidencia (nunca el dato en claro). */
   readonly matchExcerpt: string | null;
   readonly quarantine: string | null;
+  /** Zona de salida donde apareció (`usb`, `cloud`), qué hizo el agente y el dueño del archivo. */
+  readonly egressZone: string | null;
+  readonly egressAction: string | null;
+  readonly fileOwner: string | null;
 }
 
 export interface DlpInvestigation {
@@ -139,7 +143,7 @@ export function dlpInvestigateQuery(filters: DlpInvestigateFilters): Json {
       'timestamp', 'agent.name', 'agent.id', 'rule.id', 'rule.level', 'data.endpoint', 'data.yara_rule_id',
       'data.file_name', 'data.file_path', 'data.file_directory', 'data.file_extension', 'data.file_size_bytes',
       'data.file_sha256', 'data.file_modified_at', 'data.match_count', 'data.match_line', 'data.match_pattern',
-      'data.match_excerpt', 'data.quarantine_status',
+      'data.match_excerpt', 'data.quarantine_status', 'data.egress_zone', 'data.egress_action', 'data.file_owner',
     ],
     query: { bool: { filter } },
     aggs: {
@@ -191,6 +195,9 @@ export function parseDlpInvestigation(filters: DlpInvestigateFilters, response: 
       matchPattern: str(data.match_pattern, 64),
       matchExcerpt: str(data.match_excerpt, 300),
       quarantine: str(data.quarantine_status, 32),
+      egressZone: str(data.egress_zone, 16),
+      egressAction: str(data.egress_action, 24),
+      fileOwner: str(data.file_owner, 256),
     };
   });
   return {

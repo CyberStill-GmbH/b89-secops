@@ -10,7 +10,7 @@ param(
   [string] $PolicyVersion = '1.0.0',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $ProductVersion = '1.4.2',
+  [string] $ProductVersion = '1.4.3',
 
   [Parameter(Mandatory = $true)]
   [string] $OutputPath

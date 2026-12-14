@@ -62,6 +62,55 @@ El servidor que se escribe en el nombre es `B89_DLP_CONTROL_PLANE_URL`, o la URL
 esa variable no existe. Tiene que ser un origen HTTPS sin ruta. Si no lo es, la API responde 503
 y no emite nada.
 
+## Solo el nombre del equipo y contención en zonas de salida (1.4.3)
+
+**Quien instala solo escribe el nombre del equipo.** Todo lo demás llega con la autorización.
+
+- `POST /api/dlp/agent/provisioning/check` devuelve, con una clave vigente, `wazuh: {manager,
+  group, registrationPassword}`.
+- Esos datos salen de `B89_DLP_WAZUH_MANAGER`, `B89_DLP_WAZUH_AGENT_GROUP` (por defecto `default`) y
+  `B89_DLP_WAZUH_REGISTRATION_PASSWORD`.
+- `deploy-host.sh` los escribe en `secrets/api.env` a partir de `/opt/b89/secrets/wazuh-authd.pass`.
+  Sin contraseña no se ofrece nada y el instalador avisa.
+- Windows: el asistente aprovisionado omite las páginas de Wazuh y de alcance.
+  `install-windows-endpoint.ps1` usa los datos de la consola (`Use-RabbitDlpCloudWazuh`), o el
+  administrador de un agente ya instalado.
+- Linux y macOS: `install-unix-endpoint.sh` instala el agente Wazuh oficial si falta:
+  - Linux: repositorio con firma GPG para apt, dnf, yum o zypper.
+  - macOS: `.pkg` con la firma de Wazuh verificada por `pkgutil`.
+  - Lo registra con `authd.pass` y espera a `client.keys`.
+  - Si un paso posterior falla, lo desinstala.
+- La versión del agente es 4.14.8, la misma que el administrador. Antes, Windows descargaba la
+  4.14.11, y Wazuh rechaza agentes más nuevos que su administrador.
+
+**Siempre todo el equipo.** No hay pregunta de alcance en ningún sistema:
+
+- Una instalación nueva usa los discos locales fijos, con las exclusiones técnicas de siempre.
+- Una reparación o actualización que estaba limitada a carpetas pasa también a todo el equipo.
+  Conserva sus exclusiones y límites.
+- `--watch-root` sigue disponible solo por línea de comandos, para administradores.
+
+**Zonas de salida (`egressControl` de la política).** Se activa en «DLP de endpoints → Zonas de
+salida» y está desactivada por defecto.
+
+- **Qué vigila:**
+  - Memorias y discos USB (unidades extraíbles en Windows; `/media`, `/run/media` y `/mnt` en Linux;
+    `/Volumes` en macOS).
+  - Carpetas sincronizadas con la nube: OneDrive, Dropbox, Google Drive, iCloud Drive, Box, y
+    `~/Library/CloudStorage` en macOS.
+- **Cuándo:** las zonas se recorren cada 30 s y, en Windows, también al conectar un USB.
+- **Qué hace:** un archivo con hallazgo (credencial, dato sensible o huella) se retiene en la
+  cuarentena local (`action: quarantine`) o solo se alerta (`alert`).
+- **Qué informa:** el evento lleva `egress_zone`, `egress_action` (`quarantined`, `alerted`,
+  `bypassed` o `failed`) y `file_owner`. Además lleva la ruta, la línea y el extracto enmascarado.
+- **Alerta:** la regla 101132 (nivel 12, MITRE T1052.001 y T1567.002) la muestra en «Investigar» y
+  en la ficha de la alerta, con la zona, la acción y el dueño.
+- **Linux:** en modo de discos completos, el servicio puede escribir en `/home`, `/media`,
+  `/run/media` y `/mnt` para poder mover el archivo.
+- **Límite:** actúa en cuanto el archivo llega, normalmente antes de que termine la sincronización.
+  Bloquear el copiar o pegar antes de que ocurra, o el portapapeles, exige un controlador de kernel y
+  no está incluido. El control de USB de Windows (solo lectura o bloqueo) sigue disponible aparte.
+
 ## Instalación atómica y fin del ruido de escaneo (1.4.2)
 
 **Windows: o se instala todo o no se instala nada.**

@@ -213,12 +213,13 @@ if ($SetupConfigPath) {
   if ($setup.excludePaths) { $ExcludePath = @($setup.excludePaths | ForEach-Object { [string]$_ }) }
   $script:RabbitDlpPreviousLimits = @{}
   if ([string]$setup.scopeMode -eq 'keep') {
-    # Reparación o actualización: el alcance, las exclusiones y los límites no cambian.
+    # Reparación o actualización: las exclusiones y los límites no cambian.
     $previousPath = Join-Path $env:ProgramData 'B89\Ferrispector\config.json'
     try { $previous = Get-Content -LiteralPath $previousPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'No se pudo leer el alcance actual de RabbitDLP para conservarlo. Desinstala RabbitDLP y vuelve a instalarlo.' }
-    if ([string]$previous.scope_mode -eq 'fixed-volumes') { $ScopeMode = 'fixed-volumes'; $WatchRoot = @() }
-    else { $ScopeMode = 'folders'; $WatchRoot = @($previous.watch_roots | ForEach-Object { [string]$_ }) }
+    # Desde 1.4.3 RabbitDLP inspecciona siempre todo el equipo: una instalación anterior limitada
+    # a carpetas pasa a los discos locales fijos y conserva sus exclusiones y límites.
+    $ScopeMode = 'fixed-volumes'; $WatchRoot = @()
     $ExcludePath = @($previous.exclude_paths | Where-Object { $_ } | ForEach-Object { [string]$_ })
     foreach ($limitName in @('max_file_bytes', 'max_files_per_cycle', 'file_pause_ms', 'approved_volumes')) {
       if ($null -ne $previous.$limitName) { $script:RabbitDlpPreviousLimits[$limitName] = $previous.$limitName }
@@ -420,7 +421,7 @@ function Install-WazuhAgentIfMissing {
   }
 
   if (-not $RegistrationPassword -and $script:RabbitDlpSetupMode) {
-    throw 'Wazuh is not installed; rerun RabbitDLP setup with its Wazuh registration password.'
+    throw 'Este equipo no tiene el agente Wazuh y la consola B89 no entregó sus datos de registro. Pide a tu equipo de seguridad que revise la configuración de RabbitDLP en la consola; no se modificó el equipo.'
   }
   if (-not $RegistrationPassword) {
     $script:RegistrationPassword = Read-Host 'Wazuh enrollment password' -AsSecureString
@@ -429,7 +430,7 @@ function Install-WazuhAgentIfMissing {
     throw 'A Wazuh enrollment password is required when installing a new Wazuh agent.'
   }
 
-  $version = '4.14.11'
+  $version = '4.14.8'  # igual que el administrador: Wazuh rechaza agentes más nuevos que él
   Write-RabbitDlpProgress -Step 2 -Percent 18 -Message 'Descargando el instalador oficial de Wazuh.'
   $msiPath = Join-Path ([IO.Path]::GetTempPath()) ("wazuh-agent-$version-1-$([guid]::NewGuid().ToString('N')).msi")
   $msiUrl = "https://packages.wazuh.com/4.x/windows/wazuh-agent-$version-1.msi"
@@ -544,10 +545,35 @@ function Test-RabbitDlpProvisioning {
     throw "No se pudo comprobar la autorización con la consola B89 ($($ControlPlane.Host)). Revisa la conexión HTTPS del equipo; no se modificó el equipo."
   }
   if ($answer.valid -ne $true) { throw 'La consola B89 no confirmó la autorización de este instalador; no se modificó el equipo.' }
+  return $answer
+}
+
+function Use-RabbitDlpCloudWazuh {
+  # Instalación de un clic (docs/33): la consola entrega con la clave vigente el administrador Wazuh
+  # y la contraseña de registro; quien instala no escribe nada salvo el nombre del equipo. Un
+  # administrador o una contraseña ya indicados (o un agente Wazuh existente) se respetan.
+  param($Answer)
+  $wazuh = $Answer.wazuh
+  if (-not $wazuh) { return }
+  if ([string]::IsNullOrWhiteSpace($script:WazuhManager) -and [string]$wazuh.manager -match '^[A-Za-z0-9.-]{1,253}$') {
+    $script:WazuhManager = [string]$wazuh.manager
+  }
+  if (([string]::IsNullOrWhiteSpace($script:WazuhAgentGroup) -or $script:WazuhAgentGroup -eq 'default') -and [string]$wazuh.group -match '^[A-Za-z0-9_.,-]{1,255}$') {
+    $script:WazuhAgentGroup = [string]$wazuh.group
+  }
+  if (-not $script:RegistrationPassword -and $wazuh.registrationPassword) {
+    $script:RabbitDlpSecrets += [string]$wazuh.registrationPassword
+    $script:RegistrationPassword = ConvertTo-SecureString -String ([string]$wazuh.registrationPassword) -AsPlainText -Force
+  }
 }
 
 Assert-Administrator
-if ($WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$') { throw 'WazuhManager must be a host name or IPv4 address.' }
+if ([string]::IsNullOrWhiteSpace($WazuhAgentGroup)) { $WazuhAgentGroup = 'default' }
+$script:RabbitDlpCloudProvisioned = [bool]($DlpControlPlaneUrl -and $DlpEnrollmentToken)
+# Con aprovisionamiento desde la nube el administrador puede llegar de la consola (más abajo).
+if ($WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$' -and -not ($script:RabbitDlpCloudProvisioned -and [string]::IsNullOrWhiteSpace($WazuhManager))) {
+  throw 'WazuhManager must be a host name or IPv4 address.'
+}
 Write-RabbitDlpProgress -Step 1 -Percent 5 -Message 'Verificando el paquete y la arquitectura de Windows.'
 $architecture = Get-WindowsArchitecture
 if ($script:RabbitDlpPackagesByArchitecture -and $script:RabbitDlpPackagesByArchitecture.Count -gt 0) {
@@ -625,7 +651,18 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   # The one-time authorization is checked (not consumed) before anything on the endpoint changes.
   if ($DlpControlPlaneUrl -and $DlpEnrollmentToken) {
     Write-RabbitDlpProgress -Step 1 -Percent 10 -Message 'Comprobando la autorización con la consola B89.'
-    Test-RabbitDlpProvisioning -ControlPlane ([Uri]$DlpControlPlaneUrl) -Token $DlpEnrollmentToken
+    $provisioning = Test-RabbitDlpProvisioning -ControlPlane ([Uri]$DlpControlPlaneUrl) -Token $DlpEnrollmentToken
+    Use-RabbitDlpCloudWazuh -Answer $provisioning
+    $provisioning = $null
+  }
+  $existingWazuhConfig = 'C:\Program Files (x86)\ossec-agent\ossec.conf'
+  if ([string]::IsNullOrWhiteSpace($WazuhManager) -and (Test-Path -LiteralPath $existingWazuhConfig -PathType Leaf)) {
+    # Agente Wazuh ya instalado: conserva su administrador.
+    $existingAddress = [regex]::Match((Get-Content -LiteralPath $existingWazuhConfig -Raw), '<address>\s*([A-Za-z0-9.-]{1,253})\s*</address>')
+    if ($existingAddress.Success) { $WazuhManager = $existingAddress.Groups[1].Value }
+  }
+  if ($WazuhManager -notmatch '^[A-Za-z0-9.-]{1,253}$') {
+    throw 'No se pudo obtener el administrador Wazuh de la consola B89. Pide a tu equipo de seguridad un instalador nuevo; no se modificó el equipo.'
   }
 
   # All package/configuration checks complete before changing the endpoint.

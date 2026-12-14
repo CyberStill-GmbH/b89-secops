@@ -438,6 +438,63 @@ function Add-FerrispectorFileFacts([hashtable] $Event, [IO.FileInfo] $Item) {
   $Event['file_modified_at'] = $Item.LastWriteTimeUtc.ToString('o')
 }
 
+# --- Contención en zonas de salida (docs/33) ----------------------------------------------------
+# Un archivo con hallazgo que llega a una memoria USB o a una carpeta sincronizada con la nube se pone
+# en cuarentena (o solo se alerta) en segundos. Lo decide la política (`egressControl`, apagada por
+# defecto). Sin un driver de kernel no se puede impedir la copia antes de que ocurra: se deshace.
+$script:EgressControl = @{ enabled = $false; zones = @(); action = 'quarantine' }
+$script:RemovableDrives = @{}
+$script:CloudFolderPattern = [regex]::new('^[A-Za-z]:\\Users\\[^\\]+\\(?:OneDrive[^\\]*|Dropbox[^\\]*|Google Drive|iCloudDrive|Box)(?:\\|$)', 'IgnoreCase, CultureInvariant')
+
+function Test-FerrispectorRemovableDrive([string] $Letter) {
+  $key = $Letter.ToUpperInvariant()
+  if (-not $script:RemovableDrives.ContainsKey($key)) {
+    $removable = $false
+    try { $removable = [IO.DriveInfo]::new($key + ':\').DriveType -eq [IO.DriveType]::Removable } catch { }
+    if (-not $removable) { $removable = Test-FerrispectorUsbVolume -DriveLetter $key }
+    $script:RemovableDrives[$key] = $removable
+  }
+  return [bool]$script:RemovableDrives[$key]
+}
+
+function Get-FerrispectorEgressZone([string] $Path) {
+  if ($script:CloudFolderPattern.IsMatch($Path)) { return 'cloud' }
+  if ($Path -match '^([A-Za-z]):\\' -and (Test-FerrispectorRemovableDrive $Matches[1])) { return 'usb' }
+  return $null
+}
+
+function Get-FerrispectorFileOwner([string] $Path) {
+  try { return [string](Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner } catch { return '' }
+}
+
+function Get-FerrispectorCloudRoots {
+  $roots = [Collections.Generic.List[string]]::new()
+  $users = Join-Path $env:SystemDrive 'Users'
+  foreach ($profile in @(Get-ChildItem -LiteralPath $users -Directory -Force -ErrorAction SilentlyContinue)) {
+    foreach ($folder in @(Get-ChildItem -LiteralPath $profile.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+      if ($script:CloudFolderPattern.IsMatch($folder.FullName)) { $roots.Add($folder.FullName) }
+    }
+  }
+  return $roots.ToArray()
+}
+
+# Revisa una unidad extraíble al conectarse (o al arrancar) y la vigila mientras esté conectada.
+function Invoke-FerrispectorRemovableScan([string] $DriveName) {
+  if (-not $script:EgressControl.enabled -or 'usb' -notin @($script:EgressControl.zones)) { return }
+  $letter = $DriveName.Trim().TrimEnd('\').TrimEnd(':')
+  if ($letter -notmatch '^[A-Za-z]$') { return }
+  $script:RemovableDrives.Remove($letter.ToUpperInvariant())
+  if (-not (Test-FerrispectorRemovableDrive $letter)) { return }
+  $root = $letter.ToUpperInvariant() + ':\'
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { return }
+  if ($script:WatchRoots -notcontains $root) { $script:WatchRoots = @($script:WatchRoots) + $root; Connect-FerrispectorWatchers }
+  $budget = 20000
+  foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+    if ($budget-- -le 0) { break }
+    $null = Invoke-FerrispectorScopedFile -Item $file
+  }
+}
+
 # SHA-256 con lectura compartida. Un archivo en uso lanza IOException (Get-FileHash la envolvía en
 # WriteErrorException y cada archivo bloqueado acababa como alerta de escaneo).
 function Get-FerrispectorSha256 {
@@ -528,7 +585,41 @@ function Invoke-FerrispectorScan {
     }
   } }
 
-  if ($fingerprintEvent) {
+  # Zona de salida: USB o nube. Se marca cada evento con la zona, el dueño del archivo y la acción.
+  $egressHandled = $false
+  $zone = $null
+  if ($script:EgressControl.enabled -and ($fingerprintEvent -or $ruleEvents.Count -gt 0)) {
+    $zone = Get-FerrispectorEgressZone $fullPath
+    if ($zone -and $zone -in @($script:EgressControl.zones)) {
+      $owner = Get-FerrispectorFileOwner $fullPath
+      $action = 'alerted'
+      $quarantineId = $null
+      if ($script:EgressControl.action -eq 'quarantine') {
+        if (Test-FerrispectorBypass -Control 'quarantine') { $action = 'bypassed' }
+        else {
+          $blocked = Get-FerrispectorQuarantineBlock -Incoming ([long]$item.Length)
+          if ($blocked) { $script:StorageFlags.QuarantineBlocked = $blocked; $action = 'failed' }
+          else {
+            $result = Move-RabbitDlpFileToQuarantine -Path $fullPath -Sha256 $fileHash -DataRoot $script:DataRoot
+            $action = if ($result.status -eq 'quarantined') { 'quarantined' } else { 'failed' }
+            $quarantineId = $result.id
+          }
+        }
+      }
+      $egressHandled = $true
+      foreach ($egressEvent in @($ruleEvents) + @($fingerprintEvent | Where-Object { $_ })) {
+        $egressEvent['egress_zone'] = $zone
+        $egressEvent['egress_action'] = $action
+        $egressEvent['file_owner'] = $owner
+        if ($quarantineId) { $egressEvent['quarantine_id'] = $quarantineId; $egressEvent['quarantine_status'] = 'quarantined' }
+      }
+    }
+  }
+
+  if ($fingerprintEvent -and $egressHandled) {
+    Write-FerrispectorEvent $fingerprintEvent
+  }
+  elseif ($fingerprintEvent) {
     if ($script:QuarantineExactFingerprints -and (Test-FerrispectorBypass -Control 'quarantine')) {
       # Permiso temporal: se detecta y se informa, pero el archivo no se mueve.
       $fingerprintEvent['quarantine_status'] = 'bypassed'
@@ -895,6 +986,16 @@ function Sync-FerrispectorPolicy {
     Set-FerrispectorPolicyState -EnabledRuleIds (@($policy.enabledRuleIds) + $extended) -Fingerprints $policy.fingerprintsSha256 `
       -QuarantineExactFingerprints $policy.quarantineExactFingerprints -UsbControl $policy.usbControl `
       -Revision $revision -Version $policy.policyVersion
+    # Contención en zonas de salida (una API anterior no envía el campo: apagada).
+    $egress = $null
+    if ($policy.PSObject.Properties.Name -contains 'egressControl') { $egress = $policy.egressControl }
+    $wasEgress = $script:EgressControl.enabled
+    $script:EgressControl = @{
+      enabled = [bool]($egress -and $egress.enabled -is [bool] -and $egress.enabled)
+      zones = @($egress.zones | Where-Object { $_ -in @('usb', 'cloud') })
+      action = if ($egress -and $egress.action -eq 'alert') { 'alert' } else { 'quarantine' }
+    }
+    if ($script:EgressControl.enabled -and -not $wasEgress) { $script:EgressActivated = $true }
     # Permiso temporal de este equipo (una API anterior no envía el campo: sin permiso).
     $grantedBypass = $null
     if ($policy.PSObject.Properties.Name -contains 'bypass') { $grantedBypass = $policy.bypass }
@@ -1425,7 +1526,21 @@ try {
   if (-not $script:RestartForUpdate) { Invoke-FerrispectorReconciliation }
   $lastReconciliation = [DateTime]::UtcNow
   $script:PolicyRescanNeeded = $false
+  $script:EgressActivated = $script:EgressControl.enabled
   while ($true) {
+    if ($script:EgressActivated) {
+      $script:EgressActivated = $false
+      try {
+        if ($script:ScopeMode -ne 'fixed-volumes' -and 'cloud' -in @($script:EgressControl.zones)) {
+          $cloudRoots = @(Get-FerrispectorCloudRoots | Where-Object { $script:WatchRoots -notcontains $_ })
+          if ($cloudRoots.Count) { $script:WatchRoots = @($script:WatchRoots) + $cloudRoots; Connect-FerrispectorWatchers; $script:PolicyRescanNeeded = $true }
+        }
+        foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+          if ($drive.DriveType -eq [IO.DriveType]::Removable -and $drive.IsReady) { Invoke-FerrispectorRemovableScan -DriveName $drive.Name }
+        }
+      }
+      catch { }
+    }
     # Versión nueva instalada: termina para que la tarea programada arranque la nueva.
     if ($script:RestartForUpdate) { break }
     $path = $null
@@ -1450,6 +1565,7 @@ try {
     }
     if ($path.StartsWith($script:UsbSentinel)) {
       try { Write-FerrispectorUsbEvent -DriveName $path.Substring($script:UsbSentinel.Length) } catch { }
+      try { Invoke-FerrispectorRemovableScan -DriveName $path.Substring($script:UsbSentinel.Length) } catch { }
       continue
     }
     if ($path -eq $script:ReconcileSentinel) {

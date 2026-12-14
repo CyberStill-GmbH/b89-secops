@@ -120,6 +120,7 @@ describe('cambios sin guardar', () => {
       fingerprintsRemoved: 1,
       quarantineChanged: false,
       usbControlChanged: false,
+      egressControlChanged: false,
     });
     expect(describeDiff(diff)).toEqual([
       'Activa: Números de DNI',

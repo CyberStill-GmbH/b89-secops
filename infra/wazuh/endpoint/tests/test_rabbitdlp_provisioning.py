@@ -8,6 +8,7 @@ Run: python infra/wazuh/endpoint/tests/test_rabbitdlp_provisioning.py
 
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import re
@@ -325,6 +326,22 @@ class WindowsWizardContractTest(unittest.TestCase):
         self.assertLess(check, wazuh)
         self.assertIn("device = (Get-RabbitDlpDeviceFacts -Architecture $architecture)", self.install)
 
+    def test_provisioned_install_asks_only_for_the_device_name(self):
+        # Wazuh: administrador y contraseña llegan de la consola; el alcance es siempre todo el equipo.
+        self.assertIn("if Provisioned and ((PageID = WazuhPage.ID) or (PageID = WazuhCredentialsPage.ID)) then Result := True;", self.iss)
+        self.assertIn("if PageID = WatchPage.ID then Result := True;", self.iss)
+        self.assertIn("else ScopeValue := 'fixed-volumes';", self.iss)
+        self.assertIn("Use-RabbitDlpCloudWazuh -Answer $provisioning", self.install)
+        self.assertIn("$version = '4.14.8'", self.install, "el agente no puede ser más nuevo que el administrador")
+        unix = (ROOT / "install-unix-endpoint.sh").read_text(encoding="utf-8")
+        self.assertIn("--wazuh-out", unix)
+        self.assertIn("WAZUH_AGENT_VERSION=4.14.8", unix)
+        self.assertIn("remove_wazuh_installed_now", unix)
+        wizard = (ROOT / "installers" / "unix" / "rabbitdlp-setup-wizard.sh").read_text(encoding="utf-8")
+        postinstall = (ROOT / "installers" / "macos" / "postinstall").read_text(encoding="utf-8")
+        self.assertNotIn("'Elegir carpetas'", wizard)
+        self.assertNotIn("'Elegir carpetas'", postinstall)
+
     def test_pe_authenticode_detection(self):
         self.assertFalse(installers.pe_has_authenticode(b"not a pe"))
         # Minimal PE32+ header with an empty certificate directory.
@@ -337,6 +354,86 @@ class WindowsWizardContractTest(unittest.TestCase):
         security = 0x98 + 112 + 4 * 8
         image[security:security + 8] = (512).to_bytes(4, "little") + (256).to_bytes(4, "little")
         self.assertTrue(installers.pe_has_authenticode(bytes(image)))
+
+
+
+class EgressContainmentTest(unittest.TestCase):
+    """Zonas de salida (docs/33): un hallazgo que llega a un USB o a la nube queda en cuarentena."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.usb = root / "usb"
+        self.data = root / "data"
+        self.usb.mkdir()
+        self.data.mkdir()
+        (self.data / "fingerprints.sha256").write_text("", encoding="utf-8")
+        self.config = {
+            "events_path": str(self.data / "events.jsonl"),
+            "fingerprints_path": str(self.data / "fingerprints.sha256"),
+            "quarantine_path": str(self.data / "quarantine"),
+            "rules_path": str(self.data / "rules.yarc"),
+            "yara_path": "yr",
+            "watch_roots": [],
+            "scope_mode": "fixed-volumes",
+            "max_file_bytes": 1024 * 1024,
+            "max_files_per_cycle": 100,
+        }
+        self.state = {"files": {}, "revision": 3, "policy_sha256": "f" * 64, "remote_policy_ready": True,
+                      "enabled_rule_ids": ["B89_CRED_GITHUB_TOKEN"], "policy_version": "1.1.0",
+                      "egress_control": {"enabled": True, "zones": ["usb"], "action": "quarantine"}}
+        output = json.dumps({"path": "x", "rules": [{"identifier": "B89_CRED_GITHUB_TOKEN", "strings": []}]})
+        self.saved = (ferrispector.subprocess.run, ferrispector.removable_mounts, ferrispector.cloud_roots)
+        ferrispector.subprocess.run = lambda *args, **kwargs: types.SimpleNamespace(returncode=0, stdout=output)
+        ferrispector.removable_mounts = lambda *args, **kwargs: [str(self.usb)]
+        ferrispector.cloud_roots = lambda *args, **kwargs: []
+        ferrispector.EGRESS_CACHE["at"] = float("-inf")
+
+    def tearDown(self):
+        ferrispector.subprocess.run, ferrispector.removable_mounts, ferrispector.cloud_roots = self.saved
+        ferrispector.EGRESS_CACHE["at"] = float("-inf")
+        self.temp.cleanup()
+
+    def events(self):
+        path = self.data / "events.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def test_credential_copied_to_usb_is_quarantined_with_owner(self):
+        secret = self.usb / "claves.txt"
+        secret.write_text("token=ghp_" + "a" * 36, encoding="utf-8")
+        ferrispector.walk_egress(self.config, self.state)
+        self.assertFalse(secret.exists(), "el archivo debe salir del USB")
+        matches = [event for event in self.events() if event.get("event_type") == "match"]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual((matches[0]["egress_zone"], matches[0]["egress_action"]), ("usb", "quarantined"))
+        self.assertTrue(matches[0]["file_owner"])
+        self.assertTrue(matches[0]["quarantine_id"])
+
+    def test_alert_only_leaves_the_file(self):
+        self.state["egress_control"]["action"] = "alert"
+        secret = self.usb / "claves.txt"
+        secret.write_text("token", encoding="utf-8")
+        ferrispector.walk_egress(self.config, self.state)
+        self.assertTrue(secret.exists())
+        self.assertEqual(self.events()[0]["egress_action"], "alerted")
+
+    def test_disabled_policy_walks_nothing(self):
+        self.state["egress_control"]["enabled"] = False
+        (self.usb / "claves.txt").write_text("token", encoding="utf-8")
+        ferrispector.walk_egress(self.config, self.state)
+        self.assertEqual(self.events(), [])
+
+    def test_policy_parsing(self):
+        self.assertEqual(ferrispector.parse_egress_control(None)["enabled"], False)
+        self.assertEqual(ferrispector.parse_egress_control({"enabled": True, "zones": ["usb", "cloud"], "action": "alert"}),
+                         {"enabled": True, "zones": ["cloud", "usb"], "action": "alert"})
+        with self.assertRaises(ValueError):
+            ferrispector.parse_egress_control({"enabled": True, "zones": ["ftp"], "action": "alert"})
+
+    def test_cloud_folder_names(self):
+        for name in ("OneDrive", "OneDrive - Contoso", "Dropbox", "Google Drive", "iCloud Drive"):
+            self.assertTrue(ferrispector.CLOUD_FOLDER.match(name), name)
+        self.assertIsNone(ferrispector.CLOUD_FOLDER.match("Documentos"))
 
 
 if __name__ == "__main__":

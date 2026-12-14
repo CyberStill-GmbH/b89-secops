@@ -12,6 +12,8 @@ import React from 'react';
 import { EuiButton, EuiCallOut, EuiFlexGroup, EuiFlexItem, EuiSpacer, EuiText, EuiTitle } from '@elastic/eui';
 
 import {
+  DLP_EGRESS_ACTION_LABEL,
+  DLP_EGRESS_ZONE_LABEL,
   DLP_FIRST_STEPS,
   dlpBunnyQuestion,
   DlpEvidence,
@@ -96,6 +98,22 @@ export function DlpEvidencePanel({
             </>
           )}
         </dd>
+        {evidence.egressZone && (
+          <>
+            <dt>Salida del equipo</dt>
+            <dd>
+              <strong>{DLP_EGRESS_ZONE_LABEL[evidence.egressZone] ?? evidence.egressZone}</strong>
+              {' · '}
+              {evidence.egressAction ? DLP_EGRESS_ACTION_LABEL[evidence.egressAction] ?? evidence.egressAction : 'Acción no informada'}
+              {evidence.fileOwner && (
+                <>
+                  <br />
+                  Dueño del archivo: <Mono>{evidence.fileOwner}</Mono>
+                </>
+              )}
+            </dd>
+          </>
+        )}
         {evidence.matchExcerpt && (
           <>
             <dt>Coincidencia{evidence.matchLine !== null ? ` (línea ${evidence.matchLine})` : ''}</dt>

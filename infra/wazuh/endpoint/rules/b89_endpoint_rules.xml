@@ -48,6 +48,21 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_endpoint,</group>
   </rule>
+  <!--
+    Contención en zonas de salida (docs/33): un archivo con hallazgo llegó a una memoria USB o a una
+    carpeta sincronizada con la nube. egress_action: quarantined, alerted, failed o bypassed.
+  -->
+  <rule id="101132" level="12">
+    <if_sid>101110,101111,101112</if_sid>
+    <field name="egress_zone">^usb$|^cloud$</field>
+    <description>B89 DLP: $(file_name) con $(yara_rule_id) llegó a $(egress_zone) en $(endpoint) (dueño $(file_owner)); acción: $(egress_action).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+      <id>T1567.002</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_egress,</group>
+  </rule>
   <!-- Copia exacta encontrada mientras un permiso temporal suspendía la cuarentena del equipo. -->
   <rule id="101128" level="10">
     <if_sid>101112</if_sid>

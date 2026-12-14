@@ -244,6 +244,17 @@ else
 fi
 chmod 600 "$SECRETS/api.env"
 unset cf_response_token cf_response_token_ref cf_account_id cf_auto_list cf_night_list cf_exclusion_list cf_waf_zone cf_waf_rule cf_night_enabled
+# RabbitDLP de un clic (docs/33): el instalador aprovisionado recibe del API el administrador Wazuh
+# y la contraseña de registro (authd) solo con una clave de aprovisionamiento vigente; así quien
+# instala no escribe nada salvo el nombre del equipo. La contraseña nunca sale de secrets/.
+sed -i '/^B89_DLP_WAZUH_/d' "$SECRETS/api.env"
+printf 'B89_DLP_WAZUH_MANAGER=%s\n' "$SOC_HOSTNAME" >>"$SECRETS/api.env"
+if [[ -s $SECRETS/wazuh-authd.pass ]]; then
+  printf "B89_DLP_WAZUH_REGISTRATION_PASSWORD='%s'\n" "$(tr -d '\r\n' <"$SECRETS/wazuh-authd.pass")" >>"$SECRETS/api.env"
+else
+  log 'RabbitDLP: falta wazuh-authd.pass; los instaladores pedirán la contraseña de registro de Wazuh'
+fi
+chmod 600 "$SECRETS/api.env"
 # Cuentas demo por rol (B89_DEMO_ACCOUNTS, docs/04-identidad-y-acceso.md): la fuente es
 # secrets/demo-accounts.txt (0600, una cuenta por línea: `usuario rol contraseña`; `#` comenta).
 # Una línea B89_DEMO_ACCOUNTS ya presente en secrets/api.env se conserva tal cual; si falta (p. ej.
