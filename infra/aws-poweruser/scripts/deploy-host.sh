@@ -248,7 +248,16 @@ unset cf_response_token cf_response_token_ref cf_account_id cf_auto_list cf_nigh
 # y la contraseña de registro (authd) solo con una clave de aprovisionamiento vigente; así quien
 # instala no escribe nada salvo el nombre del equipo. La contraseña nunca sale de secrets/.
 sed -i '/^B89_DLP_WAZUH_/d' "$SECRETS/api.env"
-printf 'B89_DLP_WAZUH_MANAGER=%s\n' "$SOC_HOSTNAME" >>"$SECRETS/api.env"
+# Los agentes Wazuh (TCP 1514/1515) no pasan por el ALB de $SOC_HOSTNAME: van a la EIP, publicada
+# como agents.$SOC_HOSTNAME (main.tf). Si ese nombre no resuelve, la IP pública del host.
+wazuh_manager="agents.$SOC_HOSTNAME"
+if ! getent hosts "$wazuh_manager" >/dev/null 2>&1; then
+  imds_token="$(curl -s -m 3 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' || true)"
+  wazuh_manager="$(curl -s -m 3 -H "X-aws-ec2-metadata-token: $imds_token" http://169.254.169.254/latest/meta-data/public-ipv4 || true)"
+  unset imds_token
+  [[ $wazuh_manager =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || wazuh_manager="$SOC_HOSTNAME"
+fi
+printf 'B89_DLP_WAZUH_MANAGER=%s\n' "$wazuh_manager" >>"$SECRETS/api.env"
 if [[ -s $SECRETS/wazuh-authd.pass ]]; then
   printf "B89_DLP_WAZUH_REGISTRATION_PASSWORD='%s'\n" "$(tr -d '\r\n' <"$SECRETS/wazuh-authd.pass")" >>"$SECRETS/api.env"
 else

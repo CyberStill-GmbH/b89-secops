@@ -468,6 +468,17 @@ function Get-FerrispectorFileOwner([string] $Path) {
   try { return [string](Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner } catch { return '' }
 }
 
+# Cuentas del sistema por SID (el nombre cambia con el idioma de Windows): SYSTEM, LOCAL SERVICE,
+# NETWORK SERVICE, grupos integrados (S-1-5-32-*) y TrustedInstaller.
+function Test-FerrispectorSystemAccount([string] $Account) {
+  if (-not $Account) { return $true }
+  try {
+    $sid = if ($Account -match '^S-1-') { $Account } else { ([Security.Principal.NTAccount]$Account).Translate([Security.Principal.SecurityIdentifier]).Value }
+  }
+  catch { return $false }
+  return $sid -match '^S-1-5-(18|19|20|32-\d+|80-956008885-.*)$'
+}
+
 # Persona con sesión en la consola: una memoria USB en FAT/exFAT no guarda dueño del archivo.
 $script:ConsoleUser = @{ name = ''; at = [DateTime]::MinValue }
 function Get-FerrispectorConsoleUser {
@@ -504,7 +515,7 @@ function Set-FerrispectorUserAction([hashtable] $Event, [string] $Zone, [string]
     }
   }
   $user = $Owner
-  if (-not $user -or $user -match '^(BUILTIN\\|NT AUTHORITY\\|S-1-)') { $user = Get-FerrispectorConsoleUser }
+  if (Test-FerrispectorSystemAccount $user) { $user = Get-FerrispectorConsoleUser }
   if (-not $user) { $user = 'Alguien' }
   $Event['user_name'] = $user
 }
@@ -605,7 +616,7 @@ function Publish-FerrispectorClipboardGuard {
 function Get-FerrispectorSpoolOwner([string] $Path) {
   try {
     $owner = [string](Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner
-    if ($owner -and $owner -notmatch '^(BUILTIN\\|NT AUTHORITY\\)') { return $owner }
+    if ($owner -and -not (Test-FerrispectorSystemAccount $owner)) { return $owner }
   } catch { }
   return ''
 }
