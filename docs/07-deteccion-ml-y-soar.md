@@ -152,6 +152,8 @@ ciego de efectos externos (ADR-028).
 | Step Functions (B89 Respond) | Servicio gestionado | Medio: máquinas de estado, Lambdas de acción y gobernanza en B89 |
 | Security Analytics y Sigma | Nativo en Wazuh 5; en 4.x hay reportes de problemas de arranque | Esperar GA; no recomendado en 4.x |
 
+El [runner de SigmaHQ en sombra](../detections/sigma/README.md) evalúa consultas de solo lectura por fuente sobre el Indexer vigente. Los resultados quedan en un canal separado de las alertas Wazuh y del SOAR.
+
 ### Aprendizaje con conclusiones del Analista IA
 
 En un despliegue de un tenant, Logstash puede leer cada minuto los expedientes completados con

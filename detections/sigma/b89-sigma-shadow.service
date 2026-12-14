@@ -1,0 +1,14 @@
+[Unit]
+Description=B89 SigmaHQ shadow scan
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=12min
+Environment=B89_SIGMA_INDEXER_URL=https://wazuh.indexer:9200
+Environment=B89_SIGMA_INDEXER_USER=b89_reader
+Environment=B89_SIGMA_INDEXER_PASSWORD_FILE=/run/b89-sigma-password
+Environment=B89_SIGMA_INDEXER_CA_FILE=/run/b89-indexer-ca.pem
+ExecStart=/usr/bin/docker run --rm --name b89-sigma-shadow --network b89_default --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m --security-opt no-new-privileges --cap-drop ALL --pids-limit 128 --memory 512m --cpus 1 --env B89_SIGMA_INDEXER_URL --env B89_SIGMA_INDEXER_USER --env B89_SIGMA_INDEXER_PASSWORD_FILE --env B89_SIGMA_INDEXER_CA_FILE --mount type=bind,src=/opt/b89/sigma/reader-password,dst=/run/b89-sigma-password,readonly --mount type=bind,src=/opt/b89/pki/gateway/indexer-ca.pem,dst=/run/b89-indexer-ca.pem,readonly b89/sigma-shadow:local scan --catalog /catalog --minutes 15 --delay-minutes 15 --summary
+ExecStop=-/usr/bin/docker stop b89-sigma-shadow
