@@ -234,7 +234,12 @@ describe('descarga de un clic', () => {
     process.env['B89_DLP_WAZUH_MANAGER'] = 'soc.example.test';
     process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD'] = 'a'.repeat(48);
     expect(await context.controller.checkProvisioning(agent(token))).toMatchObject({
-      wazuh: { manager: 'soc.example.test', group: 'default', registrationPassword: 'a'.repeat(48) },
+      wazuh: { manager: 'soc.example.test', managers: ['soc.example.test'], group: 'default', registrationPassword: 'a'.repeat(48) },
+    });
+    // Varias direcciones: la primera sigue en `manager` para instaladores anteriores.
+    process.env['B89_DLP_WAZUH_MANAGER'] = 'agents.example.test, 203.0.113.7,bad host,agents.example.test';
+    expect(await context.controller.checkProvisioning(agent(token))).toMatchObject({
+      wazuh: { manager: 'agents.example.test', managers: ['agents.example.test', '203.0.113.7'] },
     });
     const credentials = new Set<string>();
     for (const host of ['PC-1', 'PC-2', 'PC-3']) {
