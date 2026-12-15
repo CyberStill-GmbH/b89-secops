@@ -490,6 +490,17 @@ def _build_macos_pkg(payloads: dict[str, pathlib.Path], output: pathlib.Path, *,
 
 # ------------------------------------------------------------------------------------- Windows
 
+def wazuh_msi_defines(tool_path) -> list[str]:
+    """MSI oficial de Wazuh incluido en el instalador de Windows (RABBITDLP_WAZUH_MSI), si existe."""
+    configured = os.environ.get("RABBITDLP_WAZUH_MSI", "").strip()
+    if not configured:
+        return []
+    msi = pathlib.Path(configured)
+    if not msi.is_file():
+        raise RuntimeError(f"RABBITDLP_WAZUH_MSI no existe: {msi}")
+    return [f"/DWazuhMsiPath={tool_path(msi)}", f"/DWazuhMsiName={msi.name}"]
+
+
 def iscc_command() -> list[str] | None:
     configured = os.environ.get("RABBITDLP_ISCC", "").strip()
     return shlex.split(configured) if configured else None
@@ -517,6 +528,7 @@ def build_windows_exe(zip_path: pathlib.Path, output: pathlib.Path, *, platform:
             f"/DArchitecture={architecture}",
             f"/DPayloadPath={tool_path(payload)}",
             f"/DPayloadSha256={sha256(payload.read_bytes())}",
+            *wazuh_msi_defines(tool_path),
             f"/DOutputDirectory={tool_path(work)}",
             f"/F{base_name}",
             tool_path(ROOT / "rabbitdlp-setup.iss"),
@@ -549,7 +561,8 @@ def build_windows_bootstrapper(payloads: dict[str, pathlib.Path], output: pathli
             defines += [f"/DPayload{label}Path={tool_path(payload)}",
                         f"/DPayload{label}Sha256={sha256(payload.read_bytes())}"]
         base_name = output.stem
-        command = [*iscc, "/Q", f"/DAppVersion={version}", *defines, f"/DOutputDirectory={tool_path(work)}",
+        command = [*iscc, "/Q", f"/DAppVersion={version}", *defines, *wazuh_msi_defines(tool_path),
+                   f"/DOutputDirectory={tool_path(work)}",
                    f"/F{base_name}", tool_path(ROOT / "rabbitdlp-setup.iss")]
         subprocess.run(command, check=True, cwd=ROOT, timeout=1800)
         produced = work / f"{base_name}.exe"

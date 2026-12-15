@@ -1536,13 +1536,15 @@ def check_provisioning(url, token_file, wazuh_out=None):
         # Instalación de un clic (docs/33): administrador Wazuh y contraseña de registro entregados por
         # la consola con la autorización. Solo root lo lee y el instalador lo borra al terminar.
         manager = str(wazuh.get("manager") or "")
+        listed = [str(item) for item in (wazuh.get("managers") or []) if isinstance(item, str)]
+        managers = [item for item in dict.fromkeys([manager] + listed) if re.fullmatch(r"[A-Za-z0-9.-]{1,253}", item)]
         group = str(wazuh.get("group") or "default")
         password = str(wazuh.get("registrationPassword") or "")
         if (re.fullmatch(r"[A-Za-z0-9.-]{1,253}", manager) and re.fullmatch(r"[A-Za-z0-9._,-]{1,128}", group)
                 and re.fullmatch(r"[^\s'\"\\]{8,256}", password)):
             descriptor = os.open(wazuh_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write("%s\n%s\n%s\n" % (manager, group, password))
+                handle.write("%s\n%s\n%s\n" % (",".join(managers), group, password))
         password = ""
 
 

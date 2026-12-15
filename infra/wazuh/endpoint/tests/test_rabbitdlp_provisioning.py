@@ -362,6 +362,7 @@ class WindowsWizardContractTest(unittest.TestCase):
         # 1514/1515 no pasan por el ALB del nombre web: van a la EIP publicada como agents.<host>.
         deploy = (ROOT.parents[2] / "aws-poweruser" / "scripts" / "deploy-host.sh").read_text(encoding="utf-8")
         self.assertIn('wazuh_manager="agents.$SOC_HOSTNAME"', deploy)
+        self.assertIn('wazuh_manager="${wazuh_manager:+$wazuh_manager,}$wazuh_public_ip"', deploy)
         self.assertNotIn("printf 'B89_DLP_WAZUH_MANAGER=%s\\n' \"$SOC_HOSTNAME\"", deploy)
         self.assertIn("if PageID = WatchPage.ID then Result := True;", self.iss)
         self.assertIn("else ScopeValue := 'fixed-volumes';", self.iss)

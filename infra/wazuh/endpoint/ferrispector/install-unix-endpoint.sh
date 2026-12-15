@@ -96,7 +96,10 @@ install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
   if [ "$OS" = macos ]; then keys=/Library/Ossec/etc/client.keys; else keys=/var/ossec/etc/client.keys; fi
   waited=0
   while [ ! -s "$keys" ] && [ "$waited" -lt 60 ]; do sleep 2; waited=$((waited + 2)); done
-  [ -s "$keys" ] || { echo "Wazuh no registró el agente en 60 s: revisa que el equipo llegue a $manager por TCP 1514 y 1515." >&2; return 1; }
+  # El registro de Wazuh nunca deshace RabbitDLP: el agente queda con authd.pass y servicio activo y
+  # termina de registrarse solo en cuanto el administrador responda.
+  [ -s "$keys" ] || echo "Aviso: Wazuh aún no registra el agente; se completará solo cuando $manager responda por TCP 1514/1515." >&2
+  return 0
 }
 
 remove_wazuh_installed_now() {

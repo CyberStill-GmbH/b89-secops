@@ -2325,13 +2325,19 @@ export class DlpPolicyController {
  */
 const WAZUH_MANAGER = /^[A-Za-z0-9.-]{1,253}$/u;
 const WAZUH_GROUP = /^[A-Za-z0-9._,-]{1,128}$/u;
-function wazuhEnrollment(): { manager: string; group: string; registrationPassword: string } | null {
-  const manager = process.env['B89_DLP_WAZUH_MANAGER']?.trim() ?? '';
+/**
+ * `B89_DLP_WAZUH_MANAGER` admite varias direcciones separadas por comas (`agents.<host>,<EIP>`):
+ * `manager` es la primera (instaladores anteriores) y `managers` todas, para que el agente Wazuh
+ * tenga a dónde conmutar si un nombre no resuelve o una ruta no responde.
+ */
+export function wazuhEnrollment(): { manager: string; managers: string[]; group: string; registrationPassword: string } | null {
+  const managers = [...new Set((process.env['B89_DLP_WAZUH_MANAGER'] ?? '').split(',').map((entry) => entry.trim()).filter((entry) => WAZUH_MANAGER.test(entry)))].slice(0, 4);
   const registrationPassword = process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
   const group = process.env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
-  if (!WAZUH_MANAGER.test(manager) || !WAZUH_GROUP.test(group)) return null;
+  const manager = managers[0];
+  if (!manager || !WAZUH_GROUP.test(group)) return null;
   if (registrationPassword.length < 8 || registrationPassword.length > 256 || /[\s'"]/u.test(registrationPassword)) return null;
-  return { manager, group, registrationPassword };
+  return { manager, managers, group, registrationPassword };
 }
 
 /**

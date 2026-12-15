@@ -82,6 +82,8 @@ $script:RabbitDlpRestoreToolsCreated = @{}
 $script:RabbitDlpPreviousLimits = @{}
 $script:RabbitDlpPackagesByArchitecture = @{}
 $script:RabbitDlpWazuhInstalledNow = $false
+$script:RabbitDlpCloudWazuhManagers = @()
+$script:RabbitDlpWazuhPending = $null
 $script:RabbitDlpNewCredential = $null
 $script:RabbitDlpEnrolledUrl = $null
 $temporaryRoot = $null
@@ -344,10 +346,10 @@ function Set-WazuhRegistrationPassword {
 }
 
 function Wait-WazuhEnrollment {
-  param([Parameter(Mandatory = $true)][string]$AgentHome)
+  param([Parameter(Mandatory = $true)][string]$AgentHome, [int] $Seconds = 60)
 
   $clientKeyPath = Join-Path $AgentHome 'client.keys'
-  $enrollmentDeadline = [DateTime]::UtcNow.AddSeconds(60)
+  $enrollmentDeadline = [DateTime]::UtcNow.AddSeconds($Seconds)
   while (-not (Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -and [DateTime]::UtcNow -lt $enrollmentDeadline) {
     Start-Sleep -Seconds 2
     $agentService = Get-Service -Name 'WazuhSvc' -ErrorAction Stop
@@ -375,19 +377,97 @@ function Invoke-WazuhAgentEnrollment {
   }
   $script:RabbitDlpEnrollmentStdOutPath = Join-Path $temporaryRoot 'wazuh-agent-auth.stdout.log'
   $script:RabbitDlpEnrollmentStdErrPath = Join-Path $temporaryRoot 'wazuh-agent-auth.stderr.log'
-  $arguments = @('-m', $AgentManager, '-A', $WazuhAgentName, '-G', $WazuhAgentGroup) -join ' '
-  $process = Start-Process -FilePath $agentAuthPath -ArgumentList $arguments -WorkingDirectory $AgentHome -RedirectStandardOutput $script:RabbitDlpEnrollmentStdOutPath -RedirectStandardError $script:RabbitDlpEnrollmentStdErrPath -PassThru -WindowStyle Hidden
-  if (-not $process.WaitForExit(60000)) {
-    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-    throw 'El registro directo de Wazuh agotó el tiempo de espera de 60 segundos. Consulta la conectividad y la salida de agent-auth.'
-  }
-  $process.Refresh()
-  if ($process.ExitCode -ne 0) {
-    throw "agent-auth.exe terminó con código $($process.ExitCode). Revisa si el grupo existe, si la contraseña coincide y si TCP 1515 está accesible."
-  }
   $clientKeyPath = Join-Path $AgentHome 'client.keys'
-  if (-not (Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -or (Get-Item -LiteralPath $clientKeyPath).Length -eq 0) {
-    throw 'agent-auth.exe terminó correctamente, pero no creó una clave Wazuh local. Revisa la salida de agent-auth y el ossec.log del agente.'
+  # Primero los administradores que responden en TCP 1515; los demás se intentan al final.
+  $candidates = @(Get-WazuhManagerCandidates -AgentManager $AgentManager)
+  $reachable = @($candidates | Where-Object { Test-WazuhPort -Address $_ -Port 1515 })
+  $ordered = @($reachable) + @($candidates | Where-Object { $_ -notin $reachable })
+  $lastError = 'ningún administrador Wazuh respondió en TCP 1515'
+  # Con un grupo que no exista en el administrador, el registro se repite en 'default'.
+  $groups = @($WazuhAgentGroup) + @(if ($WazuhAgentGroup -ne 'default') { 'default' })
+  $attempts = foreach ($group in $groups) { foreach ($candidate in $ordered) { [pscustomobject]@{ Manager = $candidate; Group = $group } } }
+  foreach ($attempt in $attempts) {
+    $candidate = $attempt.Manager
+    $arguments = @('-m', $candidate, '-A', $WazuhAgentName, '-G', $attempt.Group) -join ' '
+    $process = Start-Process -FilePath $agentAuthPath -ArgumentList $arguments -WorkingDirectory $AgentHome -RedirectStandardOutput $script:RabbitDlpEnrollmentStdOutPath -RedirectStandardError $script:RabbitDlpEnrollmentStdErrPath -PassThru -WindowStyle Hidden
+    $null = $process.Handle  # sin el handle, PowerShell 5.1 devuelve ExitCode vacío
+    if (-not $process.WaitForExit(30000)) {
+      Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+      $lastError = "$candidate no respondió al registro en 30 segundos"
+      continue
+    }
+    # La prueba del registro es la clave local, no el código de salida.
+    if ((Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -and (Get-Item -LiteralPath $clientKeyPath).Length -gt 0) { return $candidate }
+    $reason = @(Get-Content -LiteralPath $script:RabbitDlpEnrollmentStdOutPath, $script:RabbitDlpEnrollmentStdErrPath -ErrorAction SilentlyContinue |
+        Where-Object { $_ -match 'ERROR' } | Select-Object -Last 1) -join ''
+    $lastError = "agent-auth contra $candidate no obtuvo la clave ($(if ($reason) { $reason.Trim() } else { 'código ' + $process.ExitCode }))"
+  }
+  throw "El registro directo de Wazuh no terminó: $lastError."
+}
+
+# Administradores del agente: el indicado y los que entregó la consola B89 (agents.<host> y la IP
+# pública), sin repetir. Wazuh conmuta solo entre ellos si uno no responde.
+function Get-WazuhManagerCandidates([string] $AgentManager) {
+  $all = @($AgentManager) + @($script:RabbitDlpCloudWazuhManagers)
+  $seen = @{}
+  foreach ($entry in $all) {
+    $value = ([string]$entry).Trim()
+    if ($value -match '^[A-Za-z0-9.-]{1,253}$' -and -not $seen.ContainsKey($value.ToLowerInvariant())) {
+      $seen[$value.ToLowerInvariant()] = $true
+      $value
+    }
+  }
+}
+
+function Test-WazuhPort([string] $Address, [int] $Port) {
+  $client = New-Object Net.Sockets.TcpClient
+  try { return [bool]($client.ConnectAsync($Address, $Port).Wait(5000) -and $client.Connected) }
+  catch { return $false }
+  finally { $client.Close() }
+}
+
+# Deja en ossec.conf un <server> por administrador y el bloque <enrollment> con nombre, grupo y
+# authd.pass: aunque el registro no termine durante la instalación, el agente se registra solo en
+# cuanto llegue a cualquiera de ellos (Wazuh reintenta sin límite).
+function Set-WazuhClientConfig {
+  param([Parameter(Mandatory = $true)][string] $AgentHome, [Parameter(Mandatory = $true)][string] $AgentManager)
+  $agentConfig = Join-Path $AgentHome 'ossec.conf'
+  $current = Get-Content -LiteralPath $agentConfig -Raw
+  $clientMatch = [regex]::Match($current, '(?s)<client>.*?</client>')
+  if (-not $clientMatch.Success) { throw 'Wazuh ossec.conf has no <client> section.' }
+  $client = $clientMatch.Value
+  $servers = (@(Get-WazuhManagerCandidates -AgentManager $AgentManager) | ForEach-Object {
+      "    <server>`r`n      <address>$_</address>`r`n      <port>1514</port>`r`n      <protocol>tcp</protocol>`r`n    </server>"
+    }) -join "`r`n"
+  $client = [regex]::Replace($client, '(?s)\s*<server>.*?</server>', '')
+  $client = [regex]::Replace($client, '(?s)\s*<enrollment>.*?</enrollment>', '')
+  $name = [Security.SecurityElement]::Escape($WazuhAgentName)
+  $group = [Security.SecurityElement]::Escape($WazuhAgentGroup)
+  $enrollment = "    <enrollment>`r`n      <enabled>yes</enabled>`r`n      <agent_name>$name</agent_name>`r`n      <groups>$group</groups>`r`n      <authorization_pass_path>authd.pass</authorization_pass_path>`r`n    </enrollment>"
+  $client = "<client>`r`n" + $servers + "`r`n" + $enrollment + $client.Substring('<client>'.Length)
+  $updated = $current.Remove($clientMatch.Index, $clientMatch.Length).Insert($clientMatch.Index, $client)
+  if ($updated -ceq $current) { return $false }
+  [IO.File]::WriteAllText($agentConfig, $updated, [Text.UTF8Encoding]::new($false))
+  return $true
+}
+
+# El registro de Wazuh nunca deshace RabbitDLP: si el administrador tarda o no responde, el agente
+# queda configurado (administradores, contraseña, servicio automático) y termina de registrarse
+# solo. RabbitDLP protege el equipo desde ya y reporta a la consola B89 por HTTPS.
+function Complete-WazuhEnrollment {
+  param([Parameter(Mandatory = $true)][string] $AgentHome, [Parameter(Mandatory = $true)][string] $AgentManager)
+  $script:RabbitDlpWazuhPending = $null
+  try { Invoke-WazuhAgentEnrollment -AgentHome $AgentHome -AgentManager $AgentManager | Out-Null }
+  catch { $script:RabbitDlpWazuhPending = $_.Exception.Message }
+  Set-Service -Name 'WazuhSvc' -StartupType Automatic
+  try { Start-Service -Name 'WazuhSvc' -ErrorAction Stop }
+  catch { if (-not $script:RabbitDlpWazuhPending) { $script:RabbitDlpWazuhPending = $_.Exception.Message } }
+  if (-not $script:RabbitDlpWazuhPending) {
+    try { Wait-WazuhEnrollment -AgentHome $AgentHome -Seconds 20 } catch { $script:RabbitDlpWazuhPending = $_.Exception.Message }
+  }
+  if ($script:RabbitDlpWazuhPending) {
+    Write-RabbitDlpProgress -Step 2 -Percent 26 -Message 'Wazuh terminará de registrarse solo en cuanto responda; RabbitDLP sigue con la instalación.'
+    Write-Warning ('Registro de Wazuh pendiente (se completa solo): ' + $script:RabbitDlpWazuhPending)
   }
 }
 
@@ -426,14 +506,9 @@ function Install-WazuhAgentIfMissing {
       $wasRunning = $agentService.Status -eq 'Running'
       if ($wasRunning) { Stop-Service -Name 'WazuhSvc' -Force }
       try {
-        $updated = [regex]::Replace($configText, '(<server>\s*<address>)\s*[^<]*\s*(</address>)', ('${1}' + $AgentManager + '${2}'))
-        [IO.File]::WriteAllText($agentConfig, $updated, [Text.UTF8Encoding]::new($false))
+        Set-WazuhClientConfig -AgentHome $agentHome -AgentManager $AgentManager | Out-Null
         if (Test-Path -LiteralPath $clientKeyPath) { [IO.File]::WriteAllText($clientKeyPath, '') }
         Set-WazuhRegistrationPassword -AgentHome $agentHome
-        Invoke-WazuhAgentEnrollment -AgentHome $agentHome -AgentManager $AgentManager
-        Set-Service -Name 'WazuhSvc' -StartupType Automatic
-        Start-Service -Name 'WazuhSvc'
-        Wait-WazuhEnrollment -AgentHome $agentHome
       }
       catch {
         Stop-Service -Name 'WazuhSvc' -Force -ErrorAction SilentlyContinue
@@ -442,6 +517,7 @@ function Install-WazuhAgentIfMissing {
         if ($wasRunning) { Start-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue }
         throw
       }
+      Complete-WazuhEnrollment -AgentHome $agentHome -AgentManager $AgentManager
       return
     }
     $clientKeyPath = Join-Path $agentHome 'client.keys'
@@ -451,21 +527,22 @@ function Install-WazuhAgentIfMissing {
       if ($wasRunning) { Stop-Service -Name 'WazuhSvc' -Force }
       try {
         Set-WazuhRegistrationPassword -AgentHome $agentHome
-        Invoke-WazuhAgentEnrollment -AgentHome $agentHome -AgentManager $AgentManager
+        Set-WazuhClientConfig -AgentHome $agentHome -AgentManager $AgentManager | Out-Null
       }
       catch {
         if ($wasRunning) { Start-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue }
         throw
       }
-      Set-Service -Name 'WazuhSvc' -StartupType Automatic
-      Start-Service -Name 'WazuhSvc'
-      Wait-WazuhEnrollment -AgentHome $agentHome
+      Complete-WazuhEnrollment -AgentHome $agentHome -AgentManager $AgentManager
     }
     else {
       Write-RabbitDlpProgress -Step 2 -Percent 22 -Message 'Agente Wazuh existente: comprobando la conexión.'
       # Si el agente pierde su clave vuelve a registrarse solo con authd.pass: se deja la contraseña
       # vigente que entregó la consola (una antigua producía «Invalid password» en bucle).
       if ($RegistrationPassword) { Set-WazuhRegistrationPassword -AgentHome $agentHome }
+      if (@($script:RabbitDlpCloudWazuhManagers).Count -gt 1 -and (Set-WazuhClientConfig -AgentHome $agentHome -AgentManager $AgentManager)) {
+        Restart-Service -Name 'WazuhSvc' -Force -ErrorAction SilentlyContinue
+      }
     }
     return
   }
@@ -486,7 +563,16 @@ function Install-WazuhAgentIfMissing {
   $msiUrl = "https://packages.wazuh.com/4.x/windows/wazuh-agent-$version-1.msi"
   $script:RabbitDlpMsiLogPath = $msiPath + '.log'
   try {
-    Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath
+    # El MSI viaja dentro del instalador (verificado por SHA-256 al compilar): no depende de que el
+    # equipo llegue a packages.wazuh.com. Sin él, se descarga con reintentos. La firma se verifica igual.
+    $bundledMsi = Join-Path $PSScriptRoot "wazuh-agent-$version-1.msi"
+    if (Test-Path -LiteralPath $bundledMsi -PathType Leaf) { Copy-Item -LiteralPath $bundledMsi -Destination $msiPath -Force }
+    else {
+      for ($attempt = 1; ; $attempt++) {
+        try { Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -TimeoutSec 180; break }
+        catch { if ($attempt -ge 3) { throw }; Start-Sleep -Seconds (5 * $attempt) }
+      }
+    }
     Write-RabbitDlpProgress -Step 2 -Percent 21 -Message 'Verificando la firma digital de Wazuh.'
     $signature = Get-AuthenticodeSignature -LiteralPath $msiPath
     if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) {
@@ -522,17 +608,17 @@ function Install-WazuhAgentIfMissing {
   Write-RabbitDlpProgress -Step 2 -Percent 24 -Message 'Conectando el agente Wazuh con el administrador.'
   try {
     Set-WazuhRegistrationPassword -AgentHome $agentHome
-    if (-not (Test-Path -LiteralPath (Join-Path $agentHome 'client.keys') -PathType Leaf) -or
-        (Get-Item -LiteralPath (Join-Path $agentHome 'client.keys') -ErrorAction SilentlyContinue).Length -eq 0) {
-      Invoke-WazuhAgentEnrollment -AgentHome $agentHome -AgentManager $AgentManager
-    }
+    Set-WazuhClientConfig -AgentHome $agentHome -AgentManager $AgentManager | Out-Null
   }
   catch {
     if ($wasRunning) { Start-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue }
     throw
   }
-  Start-Service -Name 'WazuhSvc'
-  Wait-WazuhEnrollment -AgentHome $agentHome
+  if (-not (Test-Path -LiteralPath (Join-Path $agentHome 'client.keys') -PathType Leaf) -or
+      (Get-Item -LiteralPath (Join-Path $agentHome 'client.keys') -ErrorAction SilentlyContinue).Length -eq 0) {
+    Complete-WazuhEnrollment -AgentHome $agentHome -AgentManager $AgentManager
+  }
+  else { Start-Service -Name 'WazuhSvc' }
   Write-Output "Installed Wazuh agent $version for $AgentManager in group $WazuhAgentGroup."
 }
 
@@ -606,6 +692,7 @@ function Use-RabbitDlpCloudWazuh {
   $wazuh = $Answer.wazuh
   if (-not $wazuh) { return }
   $script:RabbitDlpCloudWazuhManager = [string]$wazuh.manager
+  $script:RabbitDlpCloudWazuhManagers = @(@($wazuh.managers) + @([string]$wazuh.manager) | Where-Object { [string]$_ -match '^[A-Za-z0-9.-]{1,253}$' } | ForEach-Object { [string]$_ })
   if ([string]::IsNullOrWhiteSpace($script:WazuhManager) -and [string]$wazuh.manager -match '^[A-Za-z0-9.-]{1,253}$') {
     $script:WazuhManager = [string]$wazuh.manager
   }
