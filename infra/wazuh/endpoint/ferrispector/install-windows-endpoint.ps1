@@ -84,6 +84,8 @@ $script:RabbitDlpPackagesByArchitecture = @{}
 $script:RabbitDlpWazuhInstalledNow = $false
 $script:RabbitDlpCloudWazuhManagers = @()
 $script:RabbitDlpWazuhPending = $null
+$script:RabbitDlpWazuhEnrolledGroup = $null
+$script:RabbitDlpExistingWazuhManagers = @()
 $script:RabbitDlpNewCredential = $null
 $script:RabbitDlpEnrolledUrl = $null
 $temporaryRoot = $null
@@ -383,8 +385,8 @@ function Invoke-WazuhAgentEnrollment {
   $reachable = @($candidates | Where-Object { Test-WazuhPort -Address $_ -Port 1515 })
   $ordered = @($reachable) + @($candidates | Where-Object { $_ -notin $reachable })
   $lastError = 'ningún administrador Wazuh respondió en TCP 1515'
-  # Con un grupo que no exista en el administrador, el registro se repite en 'default'.
-  $groups = @($WazuhAgentGroup) + @(if ($WazuhAgentGroup -ne 'default') { 'default' })
+  $script:RabbitDlpWazuhEnrolledGroup = $null
+  $groups = @(Get-WazuhGroupCandidates)
   $attempts = foreach ($group in $groups) { foreach ($candidate in $ordered) { [pscustomobject]@{ Manager = $candidate; Group = $group } } }
   foreach ($attempt in $attempts) {
     $candidate = $attempt.Manager
@@ -396,8 +398,16 @@ function Invoke-WazuhAgentEnrollment {
       $lastError = "$candidate no respondió al registro en 30 segundos"
       continue
     }
-    # La prueba del registro es la clave local, no el código de salida.
-    if ((Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -and (Get-Item -LiteralPath $clientKeyPath).Length -gt 0) { return $candidate }
+    # La prueba del registro es la clave local, no el código de salida. Con código 0 Windows puede
+    # terminar de escribir client.keys un instante después: se espera hasta 10 s antes de seguir.
+    $deadline = (Get-Date).AddSeconds($(if ($process.ExitCode -eq 0) { 10 } else { 0 }))
+    do {
+      if ((Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -and (Get-Item -LiteralPath $clientKeyPath).Length -gt 0) {
+        $script:RabbitDlpWazuhEnrolledGroup = $attempt.Group
+        return $candidate
+      }
+      if ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    } while ((Get-Date) -lt $deadline)
     $reason = @(Get-Content -LiteralPath $script:RabbitDlpEnrollmentStdOutPath, $script:RabbitDlpEnrollmentStdErrPath -ErrorAction SilentlyContinue |
         Where-Object { $_ -match 'ERROR' } | Select-Object -Last 1) -join ''
     $lastError = "agent-auth contra $candidate no obtuvo la clave ($(if ($reason) { $reason.Trim() } else { 'código ' + $process.ExitCode }))"
@@ -407,8 +417,20 @@ function Invoke-WazuhAgentEnrollment {
 
 # Administradores del agente: el indicado y los que entregó la consola B89 (agents.<host> y la IP
 # pública), sin repetir. Wazuh conmuta solo entre ellos si uno no responde.
+# Grupos a pedir, en orden: el indicado (parámetro o consola) o, si es 'default', el perfil DLP de
+# Windows (DLP-WAZUH-GROUPS.md). Un grupo que no exista en el administrador hace fallar el registro,
+# así que siempre se termina en 'default', que existe en todo administrador.
+function Get-WazuhGroupCandidates {
+  $preferred = if ($WazuhAgentGroup -and $WazuhAgentGroup -ne 'default') { @($WazuhAgentGroup) } else { @('windows-workstations,dlp-windows', 'dlp-windows') }
+  @($preferred) + @('default') | Select-Object -Unique
+}
+
 function Get-WazuhManagerCandidates([string] $AgentManager) {
   $all = @($AgentManager) + @($script:RabbitDlpCloudWazuhManagers)
+  # Al reparar la consola ya no entrega la lista (la autorización se usó): las direcciones que el
+  # agente ya tenía se conservan si son del mismo administrador, para no perder la de respaldo.
+  $existing = @($script:RabbitDlpExistingWazuhManagers)
+  if (@($existing | Where-Object { $_ -in $all }).Count -gt 0) { $all = @($all) + $existing }
   $seen = @{}
   foreach ($entry in $all) {
     $value = ([string]$entry).Trim()
@@ -442,7 +464,9 @@ function Set-WazuhClientConfig {
   $client = [regex]::Replace($client, '(?s)\s*<server>.*?</server>', '')
   $client = [regex]::Replace($client, '(?s)\s*<enrollment>.*?</enrollment>', '')
   $name = [Security.SecurityElement]::Escape($WazuhAgentName)
-  $group = [Security.SecurityElement]::Escape($WazuhAgentGroup)
+  # Para el registro automático solo un grupo comprobado: el que aceptó el administrador o 'default'.
+  # Uno inexistente dejaría al agente reintentando sin fin.
+  $group = [Security.SecurityElement]::Escape($(if ($script:RabbitDlpWazuhEnrolledGroup) { $script:RabbitDlpWazuhEnrolledGroup } else { 'default' }))
   $enrollment = "    <enrollment>`r`n      <enabled>yes</enabled>`r`n      <agent_name>$name</agent_name>`r`n      <groups>$group</groups>`r`n      <authorization_pass_path>authd.pass</authorization_pass_path>`r`n    </enrollment>"
   $client = "<client>`r`n" + $servers + "`r`n" + $enrollment + $client.Substring('<client>'.Length)
   $updated = $current.Remove($clientMatch.Index, $clientMatch.Length).Insert($clientMatch.Index, $client)
@@ -457,7 +481,10 @@ function Set-WazuhClientConfig {
 function Complete-WazuhEnrollment {
   param([Parameter(Mandatory = $true)][string] $AgentHome, [Parameter(Mandatory = $true)][string] $AgentManager)
   $script:RabbitDlpWazuhPending = $null
-  try { Invoke-WazuhAgentEnrollment -AgentHome $AgentHome -AgentManager $AgentManager | Out-Null }
+  try {
+    Invoke-WazuhAgentEnrollment -AgentHome $AgentHome -AgentManager $AgentManager | Out-Null
+    Set-WazuhClientConfig -AgentHome $AgentHome -AgentManager $AgentManager | Out-Null
+  }
   catch { $script:RabbitDlpWazuhPending = $_.Exception.Message }
   Set-Service -Name 'WazuhSvc' -StartupType Automatic
   try { Start-Service -Name 'WazuhSvc' -ErrorAction Stop }
@@ -806,6 +833,10 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     $provisioning = $null
   }
   $existingWazuhConfig = 'C:\Program Files (x86)\ossec-agent\ossec.conf'
+  if (Test-Path -LiteralPath $existingWazuhConfig -PathType Leaf) {
+    $existingClient = [regex]::Match((Get-Content -LiteralPath $existingWazuhConfig -Raw), '(?s)<client>.*?</client>').Value
+    $script:RabbitDlpExistingWazuhManagers = @([regex]::Matches($existingClient, '<address>\s*([A-Za-z0-9.-]{1,253})\s*</address>') | ForEach-Object { $_.Groups[1].Value })
+  }
   if ([string]::IsNullOrWhiteSpace($WazuhManager) -and (Test-Path -LiteralPath $existingWazuhConfig -PathType Leaf)) {
     # Agente Wazuh ya instalado: conserva su administrador.
     $existingAddress = [regex]::Match((Get-Content -LiteralPath $existingWazuhConfig -Raw), '<address>\s*([A-Za-z0-9.-]{1,253})\s*</address>')
