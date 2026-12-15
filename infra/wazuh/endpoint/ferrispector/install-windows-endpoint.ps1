@@ -390,15 +390,17 @@ function Invoke-WazuhAgentEnrollment {
     $candidate = $attempt.Manager
     $arguments = @('-m', $candidate, '-A', $WazuhAgentName, '-G', $attempt.Group) -join ' '
     $process = Start-Process -FilePath $agentAuthPath -ArgumentList $arguments -WorkingDirectory $AgentHome -RedirectStandardOutput $script:RabbitDlpEnrollmentStdOutPath -RedirectStandardError $script:RabbitDlpEnrollmentStdErrPath -PassThru -WindowStyle Hidden
+    $null = $process.Handle  # sin el handle, PowerShell 5.1 devuelve ExitCode vacío
     if (-not $process.WaitForExit(30000)) {
       Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
       $lastError = "$candidate no respondió al registro en 30 segundos"
       continue
     }
-    $process.Refresh()
-    if ($process.ExitCode -ne 0) { $lastError = "agent-auth contra $candidate terminó con código $($process.ExitCode)"; continue }
+    # La prueba del registro es la clave local, no el código de salida.
     if ((Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -and (Get-Item -LiteralPath $clientKeyPath).Length -gt 0) { return $candidate }
-    $lastError = "agent-auth contra $candidate no creó la clave local"
+    $reason = @(Get-Content -LiteralPath $script:RabbitDlpEnrollmentStdOutPath, $script:RabbitDlpEnrollmentStdErrPath -ErrorAction SilentlyContinue |
+        Where-Object { $_ -match 'ERROR' } | Select-Object -Last 1) -join ''
+    $lastError = "agent-auth contra $candidate no obtuvo la clave ($(if ($reason) { $reason.Trim() } else { 'código ' + $process.ExitCode }))"
   }
   throw "El registro directo de Wazuh no terminó: $lastError."
 }
