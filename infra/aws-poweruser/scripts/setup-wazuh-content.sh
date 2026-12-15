@@ -59,6 +59,15 @@ docker exec -u 0 "$M" bash -euo pipefail -c '
     sed -i "0,/<\/ruleset>/s##  <list>etc/lists/b89-break-glass</list>\n  </ruleset>#" $O/etc/ossec.conf
   install -o root -g wazuh -m 0640 $S/authd.pass $O/etc/authd.pass
   sed -i "/<auth>/,/<\/auth>/s#<use_password>no</use_password>#<use_password>yes</use_password>#" $O/etc/ossec.conf
+  # Reinstalar un equipo (mismo nombre) reemplaza siempre su registro anterior: sin esto authd
+  # responde «Duplicate agent name» durante 1 h. Si authd no acepta la configuración, se deshace.
+  cp -a $O/etc/ossec.conf /tmp/b89-ossec-before-force.conf
+  sed -i "/<auth>/,/<\/auth>/{s#<disconnected_time enabled=\"yes\">#<disconnected_time enabled=\"no\">#;s#<after_registration_time>[^<]*</after_registration_time>#<after_registration_time>0</after_registration_time>#}" $O/etc/ossec.conf
+  if ! $O/bin/wazuh-authd -t >/tmp/b89-authd.log 2>&1; then
+    cp -a /tmp/b89-ossec-before-force.conf $O/etc/ossec.conf
+    echo "authd no aceptó el reemplazo de agentes: se mantiene la configuración anterior" >&2
+  fi
+  rm -f /tmp/b89-ossec-before-force.conf
   install -o root -g wazuh -m 0750 $S/integrations/* $O/integrations/
   for d in $S/groups/*/; do
     g=$(basename "$d")

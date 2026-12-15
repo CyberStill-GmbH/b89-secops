@@ -17,9 +17,14 @@ RUN apt-get update \
 COPY --chown=xclient infra/wazuh/endpoint/ferrispector/ /src/ferrispector/
 USER xclient
 ARG B89_BUILD_COMMIT=unknown
+# Agente Wazuh de la misma versión que el administrador, dentro del instalador de Windows.
+ARG WAZUH_MSI_SHA256=a696449694e797b70cc16eddc95e52ef53e6ef97ff65c0b0b2b4d6b9e23b0885
+RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.8-1.msi', '/tmp/wazuh-agent-4.14.8-1.msi')" \
+    && echo "$WAZUH_MSI_SHA256  /tmp/wazuh-agent-4.14.8-1.msi" | sha256sum -c -
 RUN iscc="$(find "$HOME/.wine/drive_c" -iname ISCC.exe -print -quit)" \
     && test -n "$iscc" \
     && B89_BUILD_COMMIT="$B89_BUILD_COMMIT" RABBITDLP_ISCC="wine '$iscc'" RABBITDLP_ISCC_PATHS=wine \
+       RABBITDLP_WAZUH_MSI=/tmp/wazuh-agent-4.14.8-1.msi \
        RABBITDLP_REQUIRE_INSTALLERS=1 python3 /src/ferrispector/build-release-packages.py /rabbitdlp-packages
 
 FROM --platform=linux/amd64 node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS build

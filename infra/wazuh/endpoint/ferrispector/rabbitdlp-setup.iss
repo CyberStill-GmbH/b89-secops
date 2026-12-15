@@ -134,6 +134,11 @@ Source: "{#PayloadPath}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
 ; Instalación atómica (docs/33): el instalador corre desde {tmp} en PrepareToInstall, antes de
 ; copiar nada; si falla, Setup aborta sin archivos ni desinstalador y el script ya revirtió el equipo.
 Source: "install-windows-endpoint.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+#ifdef WazuhMsiPath
+; Agente Wazuh oficial (firma de Wazuh, Inc. y SHA-256 fijado al compilar): la instalación no
+; depende de llegar a packages.wazuh.com.
+Source: "{#WazuhMsiPath}"; DestDir: "{tmp}"; Flags: dontcopy noencryption
+#endif
 Source: "rabbitdlp-package-contract.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "install-windows-endpoint.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "rabbitdlp-package-contract.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -949,6 +954,9 @@ begin
   ExtractTemporaryFile(PayloadNameValue);
   ExtractTemporaryFile('install-windows-endpoint.ps1');
   ExtractTemporaryFile('rabbitdlp-package-contract.ps1');
+#ifdef WazuhMsiPath
+  ExtractTemporaryFile('{#WazuhMsiName}');
+#endif
   Settings := BuildSetupSettings;
   if not SaveStringToFile(SetupSettingsPath, Utf8Encode(Settings), False) then begin
     ErrorText := 'No se pudieron preparar los datos temporales de RabbitDLP.';

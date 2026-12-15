@@ -383,8 +383,12 @@ function Invoke-WazuhAgentEnrollment {
   $reachable = @($candidates | Where-Object { Test-WazuhPort -Address $_ -Port 1515 })
   $ordered = @($reachable) + @($candidates | Where-Object { $_ -notin $reachable })
   $lastError = 'ningún administrador Wazuh respondió en TCP 1515'
-  foreach ($candidate in $ordered) {
-    $arguments = @('-m', $candidate, '-A', $WazuhAgentName, '-G', $WazuhAgentGroup) -join ' '
+  # Con un grupo que no exista en el administrador, el registro se repite en 'default'.
+  $groups = @($WazuhAgentGroup) + @(if ($WazuhAgentGroup -ne 'default') { 'default' })
+  $attempts = foreach ($group in $groups) { foreach ($candidate in $ordered) { [pscustomobject]@{ Manager = $candidate; Group = $group } } }
+  foreach ($attempt in $attempts) {
+    $candidate = $attempt.Manager
+    $arguments = @('-m', $candidate, '-A', $WazuhAgentName, '-G', $attempt.Group) -join ' '
     $process = Start-Process -FilePath $agentAuthPath -ArgumentList $arguments -WorkingDirectory $AgentHome -RedirectStandardOutput $script:RabbitDlpEnrollmentStdOutPath -RedirectStandardError $script:RabbitDlpEnrollmentStdErrPath -PassThru -WindowStyle Hidden
     if (-not $process.WaitForExit(30000)) {
       Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
@@ -557,7 +561,16 @@ function Install-WazuhAgentIfMissing {
   $msiUrl = "https://packages.wazuh.com/4.x/windows/wazuh-agent-$version-1.msi"
   $script:RabbitDlpMsiLogPath = $msiPath + '.log'
   try {
-    Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath
+    # El MSI viaja dentro del instalador (verificado por SHA-256 al compilar): no depende de que el
+    # equipo llegue a packages.wazuh.com. Sin él, se descarga con reintentos. La firma se verifica igual.
+    $bundledMsi = Join-Path $PSScriptRoot "wazuh-agent-$version-1.msi"
+    if (Test-Path -LiteralPath $bundledMsi -PathType Leaf) { Copy-Item -LiteralPath $bundledMsi -Destination $msiPath -Force }
+    else {
+      for ($attempt = 1; ; $attempt++) {
+        try { Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -TimeoutSec 180; break }
+        catch { if ($attempt -ge 3) { throw }; Start-Sleep -Seconds (5 * $attempt) }
+      }
+    }
     Write-RabbitDlpProgress -Step 2 -Percent 21 -Message 'Verificando la firma digital de Wazuh.'
     $signature = Get-AuthenticodeSignature -LiteralPath $msiPath
     if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) {
