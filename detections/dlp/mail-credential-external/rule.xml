@@ -1,0 +1,53 @@
+<!--
+  B89 SOC · detección como código · detections/dlp/mail-credential-external.
+  Hallazgos de correo RabbitDLP ingeridos desde message trace (integration=b89_mail_dlp).
+  El collector omite asunto, cuerpo, adjuntos y rutas. 101133 auditoría de credencial,
+  101134 rechazo, 101135 posible contraseña corta (siempre auditoría).
+  Se instala como b89_soc_dlp_mail_credential_external.xml.
+-->
+<group name="b89_dlp,b89_mail_dlp,">
+  <rule id="101133" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_mail_dlp$</field>
+    <field name="event_type">^credential_mail_external$</field>
+    <field name="rule_kind">^credential$</field>
+    <field name="action">^audit$</field>
+    <field name="recipient_scope">^external$</field>
+    <description>B89 DLP: correo con credencial hacia $(recipient) desde $(sender) (auditoría, regla $(rule_name)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1048</id>
+      <id>T1552.001</id>
+    </mitre>
+    <group>b89_dlp,b89_mail_dlp,b89_exfiltration,</group>
+  </rule>
+  <rule id="101134" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_mail_dlp$</field>
+    <field name="event_type">^credential_mail_external$</field>
+    <field name="rule_kind">^credential$</field>
+    <field name="action">^blocked$</field>
+    <field name="recipient_scope">^external$</field>
+    <description>B89 DLP: Exchange rechazó un correo con credencial hacia $(recipient) desde $(sender) (regla $(rule_name)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1048</id>
+      <id>T1552.001</id>
+    </mitre>
+    <group>b89_dlp,b89_mail_dlp,b89_exfiltration,</group>
+  </rule>
+  <rule id="101135" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_mail_dlp$</field>
+    <field name="event_type">^credential_mail_external$</field>
+    <field name="rule_kind">^short_password$</field>
+    <field name="action">^audit$</field>
+    <field name="recipient_scope">^external$</field>
+    <description>B89 DLP: correo con posible contraseña hacia $(recipient) desde $(sender) (solo auditoría).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1048</id>
+    </mitre>
+    <group>b89_dlp,b89_mail_dlp,b89_exfiltration,</group>
+  </rule>
+</group>

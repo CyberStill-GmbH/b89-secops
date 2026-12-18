@@ -105,6 +105,7 @@ describe('dlpFinding para Bunny', () => {
   it('sin documento crudo da solo lo de la regla; fuera de 101110–101112 no da nada', () => {
     expect(dlpFindingFacts('101112')).toMatchObject({ kind: 'copia de documento protegido', fileSha256: null });
     expect(dlpFindingFacts('101113', raw)).toBeNull();
+    expect(dlpFindingFacts('101133')).toMatchObject({ kind: 'credencial en correo', filePath: null });
     expect(dlpFindingFacts('101111', { data: { ...raw.data, integration: 'otra' } })?.endpoint).toBeNull();
   });
 });

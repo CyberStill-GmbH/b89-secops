@@ -293,12 +293,22 @@ describe('C-16 · promoción 1.3.0: hallazgos DLP de endpoint', () => {
     ['101110', 'medium', 'P3'],
     ['101111', 'high', 'P2'],
     ['101112', 'high', 'P2'],
+    ['101133', 'high', 'P2'],
+    ['101135', 'high', 'P2'],
   ] as const)('la regla %s (%s) abre alerta %s sin otro contexto', (ruleId, severity, priority) => {
     const decision = decidePromotion(dlpEvent(ruleId, severity), NO_CONTEXT, undefined, NOW);
 
     expect(decision.evaluation.reasons.map((r) => r.code)).toContain('DATA_EXPOSURE');
     expect(decision.outcome).toBe('promoted');
     expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe(priority);
+  });
+
+  it('la regla 101134 (crítica) abre alerta P1 por exposición de datos', () => {
+    const decision = decidePromotion(dlpEvent('101134', 'critical'), NO_CONTEXT, undefined, NOW);
+
+    expect(decision.evaluation.reasons.map((r) => r.code)).toContain('DATA_EXPOSURE');
+    expect(decision.outcome).toBe('promoted');
+    expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe('P1');
   });
 
   it('la salud del agente DLP no se trata como exposición de datos', () => {
