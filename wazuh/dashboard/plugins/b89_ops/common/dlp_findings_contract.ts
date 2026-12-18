@@ -19,7 +19,13 @@
  * - `outcome` distingue `results`, `empty`, `error` y `forbidden`: «Sin hallazgos» solo con `empty`.
  */
 
-import { DLP_FINDING_RULES, DlpFinding, DlpFindings, DlpWindow, emptyDlpFindings } from './dlp_findings';
+import {
+  DLP_FINDING_RULES,
+  DlpFinding,
+  DlpFindings,
+  DlpWindow,
+  emptyDlpFindings,
+} from './dlp_findings';
 
 export const DLP_FINDINGS_CONTRACT_REVISION = 2;
 
@@ -38,7 +44,8 @@ export const DLP_AGENT_FAILURE_CAUSES = {
   '101121': 'usb_policy_not_applied',
   '101122': 'watch_root_unavailable',
 } as const;
-export type DlpFailureCause = (typeof DLP_AGENT_FAILURE_CAUSES)[keyof typeof DLP_AGENT_FAILURE_CAUSES];
+export type DlpFailureCause =
+  (typeof DLP_AGENT_FAILURE_CAUSES)[keyof typeof DLP_AGENT_FAILURE_CAUSES];
 export const DLP_AGENT_FAILURE_RULES = Object.keys(DLP_AGENT_FAILURE_CAUSES);
 export const DLP_HEALTH_KQL = `rule.id:(${DLP_AGENT_FAILURE_RULES.join(' or ')})`;
 
@@ -52,9 +59,9 @@ export const DLP_HOSTS_PRECISION_THRESHOLD = 3000;
 export const DLP_EXACT_FINGERPRINT_DETECTOR = 'B89_DLP_EXACT_FILE_FINGERPRINT';
 
 const WINDOW_MS: Record<DlpWindow, number> = {
-  '24h': 24 * 3_600_000,
-  '7d': 7 * 24 * 3_600_000,
-  '30d': 30 * 24 * 3_600_000,
+  '24h': 24 * 3600000,
+  '7d': 7 * 24 * 3600000,
+  '30d': 30 * 24 * 3600000,
 };
 
 /** Resultado de la consulta: solo `empty` autoriza a decir «Sin hallazgos». */
@@ -148,10 +155,13 @@ export type DlpFindingsWithContract = Omit<DlpFindings, 'latest'> & DlpFindingsC
 
 type Json = Record<string, unknown>;
 
-const obj = (value: unknown): Json => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {});
+const obj = (value: unknown): Json =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
 const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.slice(0, 256) : null);
-const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const str = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() ? value.slice(0, 256) : null;
+const num = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 const EXTRA_SOURCE = [
   'id',
@@ -185,7 +195,9 @@ export function withDlpContractQuery(base: Json, window: DlpWindow): Json {
         global: {},
         aggs: {
           scoped: {
-            filter: { bool: { filter: [range, { terms: { 'rule.id': DLP_AGENT_FAILURE_RULES } }] } },
+            filter: {
+              bool: { filter: [range, { terms: { 'rule.id': DLP_AGENT_FAILURE_RULES } }] },
+            },
             aggs: {
               agents: {
                 terms: { field: 'agent.id', size: DLP_ISSUE_HOSTS_LIMIT },
@@ -209,7 +221,11 @@ export function withDlpContractQuery(base: Json, window: DlpWindow): Json {
 
 function buckets(value: unknown): Array<{ key: string; count: number; raw: Json }> {
   return arr(obj(value).buckets)
-    .map((bucket) => ({ key: String(obj(bucket).key ?? ''), count: num(obj(bucket).doc_count) ?? 0, raw: obj(bucket) }))
+    .map((bucket) => ({
+      key: String(obj(bucket).key ?? ''),
+      count: num(obj(bucket).doc_count) ?? 0,
+      raw: obj(bucket),
+    }))
     .filter((bucket) => bucket.key);
 }
 
@@ -221,10 +237,16 @@ function maxTime(value: unknown): string | null {
 
 const distinct = (value: unknown): DlpDistinctCount | null => {
   const count = num(obj(value).value);
-  return count === null ? null : { value: count, approximate: true, precisionThreshold: DLP_HOSTS_PRECISION_THRESHOLD };
+  return count === null
+    ? null
+    : { value: count, approximate: true, precisionThreshold: DLP_HOSTS_PRECISION_THRESHOLD };
 };
 
-const zero = (): DlpDistinctCount => ({ value: 0, approximate: true, precisionThreshold: DLP_HOSTS_PRECISION_THRESHOLD });
+const zero = (): DlpDistinctCount => ({
+  value: 0,
+  approximate: true,
+  precisionThreshold: DLP_HOSTS_PRECISION_THRESHOLD,
+});
 
 /** `sum_other_doc_count` es exacto: hay documentos de claves que no entraron en los buckets. */
 const truncated = (value: unknown): boolean => (num(obj(value).sum_other_doc_count) ?? 0) > 0;
@@ -235,12 +257,23 @@ export function dlpRange(window: DlpWindow, now: Date): { from: string; to: stri
   return { from: new Date(now.getTime() - WINDOW_MS[window]).toISOString(), to: now.toISOString() };
 }
 
-export function dlpActionState(detector: string | null, quarantineStatus: string | null): DlpActionState {
-  if (quarantineStatus === 'quarantined' || quarantineStatus === 'failed' || quarantineStatus === 'disabled') {
+export function dlpActionState(
+  detector: string | null,
+  quarantineStatus: string | null,
+): DlpActionState {
+  if (
+    quarantineStatus === 'quarantined' ||
+    quarantineStatus === 'failed' ||
+    quarantineStatus === 'disabled'
+  ) {
     return quarantineStatus;
   }
   // Las reglas de contenido nunca actúan sobre el archivo; un estado desconocido no se interpreta.
-  if (quarantineStatus === null && detector !== null && detector !== DLP_EXACT_FINGERPRINT_DETECTOR) {
+  if (
+    quarantineStatus === null &&
+    detector !== null &&
+    detector !== DLP_EXACT_FINGERPRINT_DETECTOR
+  ) {
     return 'alert_only';
   }
   return 'unconfirmed';
@@ -250,7 +283,9 @@ export function dlpActionState(detector: string | null, quarantineStatus: string
  * Resultado de cualquier `DlpFindings`, tenga o no los campos de la revisión 2 (p. ej. el vacío
  * que arma el cliente ante un fallo de red).
  */
-export function dlpOutcome(findings: DlpFindings | (DlpFindings & { outcome?: DlpOutcome })): DlpOutcome {
+export function dlpOutcome(
+  findings: DlpFindings | (DlpFindings & { outcome?: DlpOutcome }),
+): DlpOutcome {
   if ('outcome' in findings && findings.outcome) return findings.outcome;
   if (findings.readable !== 'ok') return findings.readable;
   return findings.total > 0 ? 'results' : 'empty';
@@ -272,7 +307,11 @@ function detail(finding: DlpFinding, hit: unknown): DlpFindingDetail {
     quarantineId: str(data.quarantine_id),
     actionCode: str(data.action_code),
     action: dlpActionState(finding.detector, quarantineStatus),
-    discoverQuery: alertId ? `id:${quoteKql(alertId)}` : finding.id ? `_id:${quoteKql(finding.id)}` : DLP_FINDINGS_KQL,
+    discoverQuery: alertId
+      ? `id:${quoteKql(alertId)}`
+      : finding.id
+        ? `_id:${quoteKql(finding.id)}`
+        : DLP_FINDINGS_KQL,
   };
 }
 

@@ -57,8 +57,8 @@ function minutes(ms: number): string {
 
 function lag(value: number | null): string {
   if (value === null) return 'Sin muestra';
-  if (value < 1_000) return `${value} ms`;
-  return `${(value / 1_000).toFixed(1)} s`;
+  if (value < 1000) return `${value} ms`;
+  return `${(value / 1000).toFixed(1)} s`;
 }
 
 /**
@@ -117,9 +117,7 @@ function SourcesContent({ basePath }: { basePath: string }) {
     >
       <div lang="es-PE" translate="no">
         {health.error != null && <ErrorCallout error={health.error} onRetry={refresh} />}
-        {health.loading && !health.data && health.error == null && (
-          <EuiLoadingContent lines={4} />
-        )}
+        {health.loading && !health.data && health.error == null && <EuiLoadingContent lines={4} />}
         {health.data && (
           <>
             <SourceVerdicts
@@ -331,41 +329,41 @@ export function verdictSignalItems(
 ): { title: string; description: NonNullable<React.ReactNode> }[] {
   const run = item.heartbeat;
   return [
-          {
-            title: 'Último reporte del colector',
-            description:
-              item.expectedHeartbeatMs === null && item.id !== 'wazuh-indexer' ? (
-                <span className="b89Muted">No aplica (sin colector propio)</span>
-              ) : (
-                <Timestamp iso={item.lastHeartbeatAt} />
-              ),
-          },
-          { title: 'Última lectura correcta', description: <Timestamp iso={item.lastSuccessfulRunAt} /> },
-          { title: 'Última autenticación correcta', description: <Timestamp iso={item.lastAuthOkAt} /> },
-          { title: 'Último evento', description: <Timestamp iso={item.lastEventAt} /> },
-          { title: 'Volumen vs lo esperado', description: volumeText(item.volume) },
-          { title: 'Retraso hasta el SIEM', description: ingestLagText(item.ingestLag) },
-          { title: 'Atraso del proveedor', description: seconds(item.providerLagSeconds) },
-          { title: 'Evento de prueba automático', description: <Timestamp iso={item.canaryAt} /> },
-          {
-            title: 'Última lectura',
-            description: run ? (
-              <span>
-                <Mono>{`${run.outcome ?? '?'} · auth ${run.auth ?? '?'} · HTTP ${
-                  run.httpStatusClass ?? '?'
-                }`}</Mono>
-                {run.errorCode ? (
-                  <>
-                    {' '}
-                    <Mono>{run.errorCode}</Mono>
-                  </>
-                ) : null}
-                {run.consecutiveFailures > 0 ? ` · ${run.consecutiveFailures} fallo(s) seguidos` : ''}
-              </span>
-            ) : (
-              <span className="b89Muted">Sin dato</span>
-            ),
-          },
+    {
+      title: 'Último reporte del colector',
+      description:
+        item.expectedHeartbeatMs === null && item.id !== 'wazuh-indexer' ? (
+          <span className="b89Muted">No aplica (sin colector propio)</span>
+        ) : (
+          <Timestamp iso={item.lastHeartbeatAt} />
+        ),
+    },
+    { title: 'Última lectura correcta', description: <Timestamp iso={item.lastSuccessfulRunAt} /> },
+    { title: 'Última autenticación correcta', description: <Timestamp iso={item.lastAuthOkAt} /> },
+    { title: 'Último evento', description: <Timestamp iso={item.lastEventAt} /> },
+    { title: 'Volumen vs lo esperado', description: volumeText(item.volume) },
+    { title: 'Retraso hasta el SIEM', description: ingestLagText(item.ingestLag) },
+    { title: 'Atraso del proveedor', description: seconds(item.providerLagSeconds) },
+    { title: 'Evento de prueba automático', description: <Timestamp iso={item.canaryAt} /> },
+    {
+      title: 'Última lectura',
+      description: run ? (
+        <span>
+          <Mono>{`${run.outcome ?? '?'} · auth ${run.auth ?? '?'} · HTTP ${
+            run.httpStatusClass ?? '?'
+          }`}</Mono>
+          {run.errorCode ? (
+            <>
+              {' '}
+              <Mono>{run.errorCode}</Mono>
+            </>
+          ) : null}
+          {run.consecutiveFailures > 0 ? ` · ${run.consecutiveFailures} fallo(s) seguidos` : ''}
+        </span>
+      ) : (
+        <span className="b89Muted">Sin dato</span>
+      ),
+    },
   ];
 }
 

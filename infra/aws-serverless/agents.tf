@@ -351,7 +351,7 @@ resource "aws_ssm_activation" "agents" {
   # (comportamiento documentado por SSM; no verificado en este repositorio). Se usa el valor
   # "hybrid" para que los incluya la asociación híbrida, que apunta a la IP pública del manager.
   tags = {
-    "${local.agent_tag_key}" = "hybrid"
+    (local.agent_tag_key) = "hybrid"
   }
 
   lifecycle {

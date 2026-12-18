@@ -75,13 +75,15 @@ export interface DlpInvestigation {
 }
 
 type Json = Record<string, unknown>;
-const obj = (value: unknown): Json => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {});
+const obj = (value: unknown): Json =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
 const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const str = (value: unknown, max = 1024): string | null =>
   typeof value === 'string' && value.trim() ? value.slice(0, max) : null;
 const num = (value: unknown): number | null => {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value)))
+    return Number(value);
   return null;
 };
 
@@ -92,7 +94,9 @@ function text(value: unknown, pattern: RegExp, max: number): string | null {
 }
 
 /** Filtros desde la URL o el cuerpo: valores acotados, nunca sintaxis de consulta. */
-export function normalizeDlpInvestigateFilters(input: Record<string, unknown>): DlpInvestigateFilters {
+export function normalizeDlpInvestigateFilters(
+  input: Record<string, unknown>,
+): DlpInvestigateFilters {
   const window = (DLP_INVESTIGATE_WINDOWS as readonly unknown[]).includes(input.window)
     ? (input.window as DlpInvestigateWindow)
     : '7d';
@@ -103,21 +107,43 @@ export function normalizeDlpInvestigateFilters(input: Record<string, unknown>): 
     detector: text(input.detector, /^B89_[A-Z0-9_]+$/u, 64),
     // Sin comodines ni comillas: se buscan literales dentro del nombre o la ruta.
     file: text(input.file, /^[^*?"\\\u0000-\u001f]+$/u, 200),
-    extension: text(typeof input.extension === 'string' ? input.extension.toLowerCase() : input.extension, /^\.[a-z0-9]{1,16}$/u, 17),
-    sha256: text(typeof input.sha256 === 'string' ? input.sha256.toLowerCase() : input.sha256, /^[0-9a-f]{64}$/u, 64),
+    extension: text(
+      typeof input.extension === 'string' ? input.extension.toLowerCase() : input.extension,
+      /^\.[a-z0-9]{1,16}$/u,
+      17,
+    ),
+    sha256: text(
+      typeof input.sha256 === 'string' ? input.sha256.toLowerCase() : input.sha256,
+      /^[0-9a-f]{64}$/u,
+      64,
+    ),
     directory: text(input.directory, /^[^\u0000-\u001f]+$/u, 512),
     page,
   };
 }
 
-const INTERVAL: Readonly<Record<DlpInvestigateWindow, string>> = { '1h': '5m', '24h': '1h', '7d': '6h', '30d': '1d' };
+const INTERVAL: Readonly<Record<DlpInvestigateWindow, string>> = {
+  '1h': '5m',
+  '24h': '1h',
+  '7d': '6h',
+  '30d': '1d',
+};
 
 export function dlpInvestigateQuery(filters: DlpInvestigateFilters): Json {
   const filter: Json[] = [
     { range: { timestamp: { gte: `now-${filters.window}`, lte: 'now' } } },
     { terms: { 'rule.id': [...DLP_INVESTIGATE_RULES] } },
   ];
-  if (filters.host) filter.push({ bool: { should: [{ term: { 'agent.name': filters.host } }, { term: { 'data.endpoint': filters.host } }], minimum_should_match: 1 } });
+  if (filters.host)
+    filter.push({
+      bool: {
+        should: [
+          { term: { 'agent.name': filters.host } },
+          { term: { 'data.endpoint': filters.host } },
+        ],
+        minimum_should_match: 1,
+      },
+    });
   if (filters.detector) filter.push({ term: { 'data.yara_rule_id': filters.detector } });
   if (filters.extension) filter.push({ term: { 'data.file_extension': filters.extension } });
   if (filters.sha256) filter.push({ term: { 'data.file_sha256': filters.sha256 } });
@@ -140,35 +166,66 @@ export function dlpInvestigateQuery(filters: DlpInvestigateFilters): Json {
     track_total_hits: true,
     sort: [{ timestamp: { order: 'desc' } }],
     _source: [
-      'timestamp', 'agent.name', 'agent.id', 'rule.id', 'rule.level', 'data.endpoint', 'data.yara_rule_id',
-      'data.file_name', 'data.file_path', 'data.file_directory', 'data.file_extension', 'data.file_size_bytes',
-      'data.file_sha256', 'data.file_modified_at', 'data.match_count', 'data.match_line', 'data.match_pattern',
-      'data.match_excerpt', 'data.quarantine_status', 'data.egress_zone', 'data.egress_action', 'data.file_owner',
+      'timestamp',
+      'agent.name',
+      'agent.id',
+      'rule.id',
+      'rule.level',
+      'data.endpoint',
+      'data.yara_rule_id',
+      'data.file_name',
+      'data.file_path',
+      'data.file_directory',
+      'data.file_extension',
+      'data.file_size_bytes',
+      'data.file_sha256',
+      'data.file_modified_at',
+      'data.match_count',
+      'data.match_line',
+      'data.match_pattern',
+      'data.match_excerpt',
+      'data.quarantine_status',
+      'data.egress_zone',
+      'data.egress_action',
+      'data.file_owner',
     ],
     query: { bool: { filter } },
     aggs: {
-      timeline: { date_histogram: { field: 'timestamp', fixed_interval: INTERVAL[filters.window], min_doc_count: 0, extended_bounds: { min: `now-${filters.window}`, max: 'now' } } },
+      timeline: {
+        date_histogram: {
+          field: 'timestamp',
+          fixed_interval: INTERVAL[filters.window],
+          min_doc_count: 0,
+          extended_bounds: { min: `now-${filters.window}`, max: 'now' },
+        },
+      },
       hosts: { terms: { field: 'agent.name', size: 10 } },
       detectors: { terms: { field: 'data.yara_rule_id', size: 15 } },
       directories: { terms: { field: 'data.file_directory', size: 10 } },
       extensions: { terms: { field: 'data.file_extension', size: 10 } },
-      uniqueFiles: { cardinality: { field: 'data.file_sha256', precision_threshold: 1_000 } },
-      affectedHosts: { cardinality: { field: 'agent.name', precision_threshold: 1_000 } },
+      uniqueFiles: { cardinality: { field: 'data.file_sha256', precision_threshold: 1000 } },
+      affectedHosts: { cardinality: { field: 'agent.name', precision_threshold: 1000 } },
     },
   };
 }
 
 function buckets(value: unknown): Array<{ key: string; count: number }> {
   return arr(obj(value).buckets)
-    .map((bucket) => ({ key: String(obj(bucket).key ?? ''), count: num(obj(bucket).doc_count) ?? 0 }))
+    .map((bucket) => ({
+      key: String(obj(bucket).key ?? ''),
+      count: num(obj(bucket).doc_count) ?? 0,
+    }))
     .filter((bucket) => bucket.key);
 }
 
-export function parseDlpInvestigation(filters: DlpInvestigateFilters, response: unknown): DlpInvestigation {
+export function parseDlpInvestigation(
+  filters: DlpInvestigateFilters,
+  response: unknown,
+): DlpInvestigation {
   const body = obj(response);
   const hitsBlock = obj(body.hits);
   const totalRaw = hitsBlock.total;
-  const total = typeof totalRaw === 'number' ? totalRaw : num(obj(totalRaw).value) ?? 0;
+  const total = typeof totalRaw === 'number' ? totalRaw : (num(obj(totalRaw).value) ?? 0);
   const aggs = obj(body.aggregations);
   const hits = arr(hitsBlock.hits).map((hit): DlpInvestigateHit => {
     const source = obj(obj(hit)._source);

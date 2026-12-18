@@ -17,9 +17,14 @@ const credential = {
   timestamp: '2026-12-07T21:24:54.117+0000',
   rule: {
     level: 8,
-    description: 'B89 DLP: Ferrispector encontró una credencial guardada en un archivo del equipo ADRIAN (regla B89_CRED_GITHUB_TOKEN).',
+    description:
+      'B89 DLP: Ferrispector encontró una credencial guardada en un archivo del equipo ADRIAN (regla B89_CRED_GITHUB_TOKEN).',
     id: '101111',
-    mitre: { id: ['T1552.001'], tactic: ['Credential Access'], technique: ['Credentials In Files'] },
+    mitre: {
+      id: ['T1552.001'],
+      tactic: ['Credential Access'],
+      technique: ['Credentials In Files'],
+    },
     groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_endpoint'],
   },
   agent: { id: '002', name: 'adrian' },
@@ -65,7 +70,9 @@ describe('evidencia DLP de una alerta', () => {
   });
 
   it('ignora lo que no es un hallazgo DLP (salud del agente, otras reglas, otra integración)', () => {
-    expect(dlpEvidenceOf({ rule: { id: '101113' }, data: { integration: 'b89_ferrispector' } })).toBeNull();
+    expect(
+      dlpEvidenceOf({ rule: { id: '101113' }, data: { integration: 'b89_ferrispector' } }),
+    ).toBeNull();
     expect(dlpEvidenceOf({ rule: { id: '5716' } })).toBeNull();
     expect(dlpEvidenceOf({ rule: { id: '101110' }, data: { integration: 'otra' } })).toBeNull();
     expect(dlpEvidenceOf(null)).toBeNull();
@@ -76,7 +83,7 @@ describe('evidencia DLP de una alerta', () => {
   it('tamaños legibles', () => {
     expect(formatDlpSize(36)).toBe('36 bytes');
     expect(formatDlpSize(1)).toBe('1 byte');
-    expect(formatDlpSize(2_400_000)).toMatch(/^2[.,]3 MB$/u);
+    expect(formatDlpSize(2400000)).toMatch(/^2[.,]3 MB$/u);
     expect(formatDlpSize(null)).toBeNull();
   });
 

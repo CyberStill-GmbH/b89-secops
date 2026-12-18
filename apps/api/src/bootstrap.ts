@@ -777,6 +777,7 @@ export async function buildApi(
           : undefined;
   let runtime!: SecOpsRuntime;
   runtime = new SecOpsRuntime({
+    environment,
     caseFieldReveal: environment['B89_SOC_CASE_FIELD_REVEAL'] === 'true',
     access,
     ...(demoMfaExceptionUntil ? { demoMfaExceptionUntil } : {}),

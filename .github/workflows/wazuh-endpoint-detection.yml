@@ -54,7 +54,7 @@ jobs:
           docker exec b89-wazuh-endpoint-test /var/ossec/bin/wazuh-analysisd -t
           python infra/wazuh/endpoint/tests/validate-fixtures.py
           python infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
-      - name: RabbitDLP frequency rules in wazuh-logtest (101114 and 101116 with same agent.id)
+      - name: RabbitDLP frequency rules in wazuh-logtest (101114 and 101116, counted per agent)
         run: |
           tr -d '\r' < infra/wazuh/endpoint/tests/dlp-logtest-cases.jsonl \
             | docker exec -i b89-wazuh-endpoint-test /var/ossec/bin/wazuh-logtest > "$RUNNER_TEMP/dlp-logtest.txt" 2>&1 || true

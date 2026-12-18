@@ -61,6 +61,15 @@ async function provisionDatabase() {
   const url = parsed.toString();
   try {
     await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
+    await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
       {
@@ -757,6 +766,7 @@ describe.skipIf(!databaseUrl)('C-17 · persistencia SOC sobre PostgreSQL', () =>
       tenantId: TENANT,
       entityRef: refOf(TENANT, USER_KEY),
       ruleId: '100510',
+      now: new Date('2026-10-11T13:00:00.000Z'),
     });
     expect(stats.falsePositive).toBeGreaterThanOrEqual(1);
 
@@ -792,6 +802,7 @@ describe.skipIf(!databaseUrl)('C-17 · persistencia SOC sobre PostgreSQL', () =>
         entityRef: refOf(TENANT, USER_KEY),
         ruleId: '100510',
         excludeIds: [],
+        now: new Date('2026-10-11T13:00:00.000Z'),
       });
       expect(afterAi.falsePositive).toBe(stats.falsePositive - 1);
     } finally {

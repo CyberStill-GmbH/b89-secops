@@ -256,7 +256,9 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       !Array.isArray(rawEgress['zones']) ||
       rawEgress['zones'].length < 1 ||
       rawEgress['zones'].length > 3 ||
-      rawEgress['zones'].some((zone) => zone !== 'usb' && zone !== 'cloud' && zone !== 'clipboard') ||
+      rawEgress['zones'].some(
+        (zone) => zone !== 'usb' && zone !== 'cloud' && zone !== 'clipboard',
+      ) ||
       new Set(rawEgress['zones']).size !== rawEgress['zones'].length ||
       (rawEgress['action'] !== 'quarantine' && rawEgress['action'] !== 'alert')
     ) {
@@ -278,7 +280,10 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     if (!isRecord(rawNames)) return invalid('fingerprintNames');
     for (const [hash, name] of Object.entries(rawNames)) {
       if (typeof name !== 'string') return invalid('fingerprintNames');
-      const clean = name.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 255);
+      const clean = name
+        .replace(/[\u0000-\u001f\u007f]/gu, '')
+        .trim()
+        .slice(0, 255);
       if (fingerprints.has(hash) && clean) fingerprintNames[hash] = clean;
     }
   }
@@ -483,7 +488,9 @@ const CLIPBOARD_MIN_VERSION: Readonly<Record<string, string>> = { windows: '1.4.
 
 function egressForAgent(
   egress: DlpEgressControl | undefined,
-  reported: { readonly agentVersion?: string | undefined; readonly agentPlatform?: string | undefined } | undefined,
+  reported:
+    | { readonly agentVersion?: string | undefined; readonly agentPlatform?: string | undefined }
+    | undefined,
 ): DlpEgressControl {
   const control = egress ?? DISABLED_EGRESS_CONTROL;
   if (!control.zones.includes('clipboard')) return control;
@@ -493,7 +500,9 @@ function egressForAgent(
     minimum !== undefined &&
     reported?.agentVersion !== undefined &&
     (compareAgentVersions(reported.agentVersion, minimum) ?? -1) >= 0;
-  return supported ? control : { ...control, zones: control.zones.filter((zone) => zone !== 'clipboard') };
+  return supported
+    ? control
+    : { ...control, zones: control.zones.filter((zone) => zone !== 'clipboard') };
 }
 
 function currentPolicy(
@@ -1404,7 +1413,8 @@ export class DlpPolicyController {
   ) {
     try {
       const info = await stat(path);
-      if (!info.isFile() || info.size !== (tag ? tag.baseSize : file.size)) throw new Error('changed');
+      if (!info.isFile() || info.size !== (tag ? tag.baseSize : file.size))
+        throw new Error('changed');
     } catch {
       throw new ApiError('DEPENDENCY_DEGRADED', file.correlationId);
     }
@@ -1499,7 +1509,7 @@ export class DlpPolicyController {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['maxEnrollments']);
     }
     const origin = controlPlaneOrigin(
-      process.env['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
+      this.runtime.environment['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
     );
     if (!origin) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     // Solo un instalador que figura como aceptado en el catálogo verificado (SHA-256 de la release
@@ -1509,7 +1519,7 @@ export class DlpPolicyController {
     if (!catalog || !artifact?.accepted || !artifact.fileName || !artifact.sha256) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
-    if (process.env['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
+    if (this.runtime.environment['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
     const delivery = isRecord(body) ? body['delivery'] : undefined;
@@ -1737,7 +1747,13 @@ export class DlpPolicyController {
       expiresAt: uninstall.expiresAt,
     });
     if (!issued) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    await this.audit(actor, correlationId, 'dlp.endpoint.uninstall_code_issued', { type: 'dlp_endpoint', id }, {});
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.endpoint.uninstall_code_issued',
+      { type: 'dlp_endpoint', id },
+      {},
+    );
     return {
       correlationId,
       id,
@@ -1926,7 +1942,9 @@ export class DlpPolicyController {
       valid: true,
       expiresAt: pending.expiresAt.toISOString(),
       remaining: pending.remaining,
-      ...(wazuhEnrollment() ? { wazuh: wazuhEnrollment() } : {}),
+      ...(wazuhEnrollment(this.runtime.environment)
+        ? { wazuh: wazuhEnrollment(this.runtime.environment) }
+        : {}),
     };
   }
 
@@ -2017,7 +2035,8 @@ export class DlpPolicyController {
     const correlationId = correlationIdOf(request);
     const token = bearer(request);
     const raw = isRecord(body) ? body['code'] : undefined;
-    if (!token || typeof raw !== 'string' || raw.length > 64) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (!token || typeof raw !== 'string' || raw.length > 64)
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     const store = this.store(correlationId);
     if (!store.redeemUninstallCode) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     const result = await store.redeemUninstallCode({
@@ -2041,7 +2060,11 @@ export class DlpPolicyController {
         metadata: { hostname: result.hostname ?? null },
       }).catch(() => undefined);
     }
-    return { correlationId, authorized: result.status === 'ok', reason: result.status === 'ok' ? null : result.status };
+    return {
+      correlationId,
+      authorized: result.status === 'ok',
+      reason: result.status === 'ok' ? null : result.status,
+    };
   }
 
   @Post('agent/withdraw')
@@ -2105,7 +2128,7 @@ export class DlpPolicyController {
         endpointId: endpoint.id,
         agentVersion: reported?.agentVersion,
         platform: reported?.agentPlatform,
-        settings: agentUpdateSettings(),
+        settings: agentUpdateSettings(this.runtime.environment),
       })
       .catch(() => null);
     const bypass = activeBypass(endpoint.bypass, now);
@@ -2330,13 +2353,27 @@ const WAZUH_GROUP = /^[A-Za-z0-9._,-]{1,128}$/u;
  * `manager` es la primera (instaladores anteriores) y `managers` todas, para que el agente Wazuh
  * tenga a dónde conmutar si un nombre no resuelve o una ruta no responde.
  */
-export function wazuhEnrollment(): { manager: string; managers: string[]; group: string; registrationPassword: string } | null {
-  const managers = [...new Set((process.env['B89_DLP_WAZUH_MANAGER'] ?? '').split(',').map((entry) => entry.trim()).filter((entry) => WAZUH_MANAGER.test(entry)))].slice(0, 4);
-  const registrationPassword = process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
-  const group = process.env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
+export function wazuhEnrollment(
+  env: Readonly<Record<string, string | undefined>>,
+): { manager: string; managers: string[]; group: string; registrationPassword: string } | null {
+  const managers = [
+    ...new Set(
+      (env['B89_DLP_WAZUH_MANAGER'] ?? '')
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => WAZUH_MANAGER.test(entry)),
+    ),
+  ].slice(0, 4);
+  const registrationPassword = env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
+  const group = env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
   const manager = managers[0];
   if (!manager || !WAZUH_GROUP.test(group)) return null;
-  if (registrationPassword.length < 8 || registrationPassword.length > 256 || /[\s'"]/u.test(registrationPassword)) return null;
+  if (
+    registrationPassword.length < 8 ||
+    registrationPassword.length > 256 ||
+    /[\s'"]/u.test(registrationPassword)
+  )
+    return null;
   return { manager, managers, group, registrationPassword };
 }
 
@@ -2351,11 +2388,18 @@ export function normalizeUninstallCode(value: string): string {
   return value.toUpperCase().replace(/[\s-]/gu, '');
 }
 export function uninstallCodeHash(value: string): string {
-  return createHash('sha256').update(`rabbitdlp-uninstall:${normalizeUninstallCode(value)}`, 'utf8').digest('hex');
+  return createHash('sha256')
+    .update(`rabbitdlp-uninstall:${normalizeUninstallCode(value)}`, 'utf8')
+    .digest('hex');
 }
 function newUninstallCode(now: Date): { code: string; hash: string; expiresAt: Date } {
   let plain = '';
-  for (let index = 0; index < 12; index += 1) plain += UNINSTALL_ALPHABET[randomInt(UNINSTALL_ALPHABET.length)];
+  for (let index = 0; index < 12; index += 1)
+    plain += UNINSTALL_ALPHABET[randomInt(UNINSTALL_ALPHABET.length)];
   const code = `${plain.slice(0, 4)}-${plain.slice(4, 8)}-${plain.slice(8, 12)}`;
-  return { code, hash: uninstallCodeHash(code), expiresAt: new Date(now.getTime() + UNINSTALL_TTL_MS) };
+  return {
+    code,
+    hash: uninstallCodeHash(code),
+    expiresAt: new Date(now.getTime() + UNINSTALL_TTL_MS),
+  };
 }

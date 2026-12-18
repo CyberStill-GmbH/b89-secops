@@ -20,7 +20,7 @@ import type { B89ApiClient } from './api/client';
  * por su id: una ráfaga (p. ej. una recuperación histórica que crea miles de alertas P3) generaba
  * cientos de peticiones por minuto desde cada pestaña y el WAF bloqueaba la IP (403, 2026-11-18).
  */
-export const P1_LOOKUP_INTERVAL_MS = 30_000;
+export const P1_LOOKUP_INTERVAL_MS = 30000;
 const P1_LOOKUP_PAGE = 20;
 
 /**

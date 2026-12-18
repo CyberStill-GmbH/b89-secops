@@ -11,6 +11,12 @@
 
 import type { Citation } from '../ports.js';
 import { assessEvidence } from './assessment.js';
+import {
+  UNHEALTHY_SOURCE_STATES,
+  evidenceSources,
+  isCorrelatedEvidence,
+  unhealthySources,
+} from './evidence-facts.js';
 import { IP_REPUTATION_MALICIOUS_SCORE } from './types.js';
 import type {
   EvidenceBundle,
@@ -46,7 +52,7 @@ export const TRIAGE_CONFIG: TriageConfig = Object.freeze({
   knownBenignMinFalsePositives: 5,
   ambiguousMinSources: 2,
   ambiguousMinTactics: 2,
-  unhealthySourceStates: Object.freeze(['degraded', 'failed', 'unknown']),
+  unhealthySourceStates: UNHEALTHY_SOURCE_STATES,
   // 2026-11-18: 700/1200 cortaban el JSON (MALFORMED_JSON) con el expediente ampliado (reputación de IP,
   // eventos de tráfico). El tope efectivo sigue acotado por el ajuste del administrador (≤ 4000).
   maxOutputTokens: Object.freeze({ economy: 2000, advanced: 4000 }),
@@ -117,9 +123,7 @@ function distinct(values: readonly (string | null | undefined)[]): string[] {
   return [...new Set(values.filter((value): value is string => !!value))];
 }
 
-export function isCorrelatedEvidence(bundle: EvidenceBundle): boolean {
-  return isCorrelated(bundle);
-}
+export { evidenceSources, isCorrelatedEvidence, unhealthySources };
 
 /**
  * IP de la alerta con reputación maliciosa conocida (AbuseIPDB ≥ umbral y no en lista blanca).
@@ -134,31 +138,6 @@ export function maliciousIpReputation(bundle: EvidenceBundle): string[] {
           entry.isWhitelisted !== true,
       )
       .map((entry) => entry.entityRef),
-  );
-}
-
-export function evidenceSources(bundle: EvidenceBundle): string[] {
-  return distinct([
-    ...bundle.alerts.map((alert) => alert.source),
-    ...bundle.relatedAlerts.map((alert) => alert.source),
-    ...(bundle.candidate?.sources ?? []),
-  ]);
-}
-
-export function unhealthySources(bundle: EvidenceBundle, config: TriageConfig = TRIAGE_CONFIG) {
-  return bundle.sourceHealth.filter(
-    (source) =>
-      source.state !== 'disabled' &&
-      (!source.fresh || config.unhealthySourceStates.includes(source.state)),
-  );
-}
-
-function isCorrelated(bundle: EvidenceBundle): boolean {
-  return (
-    bundle.alerts.length > 1 ||
-    bundle.relatedAlerts.length > 0 ||
-    bundle.alerts.some((alert) => alert.relatedAlertIds.length > 0) ||
-    (bundle.candidate?.memberCount ?? 0) > 1
   );
 }
 
@@ -194,7 +173,7 @@ export function triagePolicy(
     bundle.alerts.length === 0 ||
     unhealthySources(bundle, config).length > 0;
   const sources = evidenceSources(bundle);
-  const correlated = isCorrelated(bundle);
+  const correlated = isCorrelatedEvidence(bundle);
   // Origen malicioso conocido: anula el atajo benigno y lleva P3/P4 aislados a análisis.
   const maliciousIp = maliciousIpReputation(bundle).length > 0;
   const tactics = distinct([
@@ -371,7 +350,9 @@ export function buildDeterministicResult(input: {
     ].filter(Boolean);
     facts.push({
       text: `Eventos de origen: ${parts.join(' y ')}${
-        summaryOfEvents.byAction.length > 0 ? `; acciones más frecuentes: ${top(summaryOfEvents.byAction)}` : ''
+        summaryOfEvents.byAction.length > 0
+          ? `; acciones más frecuentes: ${top(summaryOfEvents.byAction)}`
+          : ''
       }${summaryOfEvents.byOutcome.length > 0 ? `; resultados: ${top(summaryOfEvents.byOutcome)}` : ''}${
         summaryOfEvents.bySource.length > 0 ? `; fuentes: ${top(summaryOfEvents.bySource)}` : ''
       }.`,
@@ -421,12 +402,21 @@ export function buildDeterministicResult(input: {
       .map(([key, value]) => `${key}=${String(value)}`)
       .join(', ');
     if (shown) {
-      facts.unshift({ text: `Datos del evento de la alerta: ${shown}.`, citations: alertIds.slice(0, 1) });
+      facts.unshift({
+        text: `Datos del evento de la alerta: ${shown}.`,
+        citations: alertIds.slice(0, 1),
+      });
     }
   }
   const inferences = [
-    ...assessment.risk.map((signal) => ({ text: `Señal de riesgo: ${signal.text}`, citations: alertIds.slice(0, 1) })),
-    ...assessment.benign.map((signal) => ({ text: `Señal de actividad habitual: ${signal.text}`, citations: alertIds.slice(0, 1) })),
+    ...assessment.risk.map((signal) => ({
+      text: `Señal de riesgo: ${signal.text}`,
+      citations: alertIds.slice(0, 1),
+    })),
+    ...assessment.benign.map((signal) => ({
+      text: `Señal de actividad habitual: ${signal.text}`,
+      citations: alertIds.slice(0, 1),
+    })),
   ];
   const knownFalsePositives = context?.rule?.knownFalsePositives ?? [];
   if (knownFalsePositives.length > 0) {
@@ -466,7 +456,8 @@ export function buildDeterministicResult(input: {
 
   // La política manda cuando ya concluyó (patrón benigno conocido); si no, la valoración por reglas.
   const verdict = decision.verdict !== 'inconclusive' ? decision.verdict : assessment.verdict;
-  const confidence = decision.verdict !== 'inconclusive' ? decision.confidence : assessment.confidence;
+  const confidence =
+    decision.verdict !== 'inconclusive' ? decision.confidence : assessment.confidence;
 
   const escalateWhen = context?.rule?.escalateWhen ?? [];
   const baseSteps = reasons.includes('DUPLICATE_OF_OPEN_INCIDENT')
@@ -474,7 +465,9 @@ export function buildDeterministicResult(input: {
     : verdict === 'likely_true_positive'
       ? [
           'Revisar la alerta con prioridad: las señales de riesgo de arriba indican qué confirmar primero.',
-          ...(context?.rule?.runbooks.length ? [`Seguir el runbook: ${context.rule.runbooks.slice(0, 2).join(', ')}.`] : []),
+          ...(context?.rule?.runbooks.length
+            ? [`Seguir el runbook: ${context.rule.runbooks.slice(0, 2).join(', ')}.`]
+            : []),
         ]
       : verdict === 'likely_false_positive'
         ? [
@@ -485,7 +478,9 @@ export function buildDeterministicResult(input: {
           ? ['Atender la alerta en la cola humana según su prioridad.']
           : ['Revisar la alerta en la cola humana; el expediente no reemplaza el triaje.'];
   const nextSteps = [
-    ...(explanation && !reasons.includes('DUPLICATE_OF_OPEN_INCIDENT') ? explanation.actions : baseSteps),
+    ...(explanation && !reasons.includes('DUPLICATE_OF_OPEN_INCIDENT')
+      ? explanation.actions
+      : baseSteps),
     ...escalateWhen.slice(0, 4).map((criterion) => `Escalar si: ${criterion}`),
   ];
 

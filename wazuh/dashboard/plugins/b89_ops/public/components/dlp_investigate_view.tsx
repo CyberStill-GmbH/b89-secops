@@ -89,12 +89,21 @@ function Ranking({
         <ol>
           {items.map((item) => (
             <li key={item.key}>
-              <button type="button" onClick={() => onPick(item.key)} title={`Filtrar por ${item.key}`}>
+              <button
+                type="button"
+                onClick={() => onPick(item.key)}
+                title={`Filtrar por ${item.key}`}
+              >
                 <span className="b89Investigate__rankLabel" data-b89-no-translate="">
                   {label ? label(item.key) : item.key}
                 </span>
-                <span className="b89Investigate__rankCount">{item.count.toLocaleString('es-PE')}</span>
-                <span className="b89Investigate__rankBar" style={{ width: `${(item.count / max) * 100}%` }} />
+                <span className="b89Investigate__rankCount">
+                  {item.count.toLocaleString('es-PE')}
+                </span>
+                <span
+                  className="b89Investigate__rankBar"
+                  style={{ width: `${(item.count / max) * 100}%` }}
+                />
               </button>
             </li>
           ))}
@@ -135,24 +144,45 @@ function Evidence({
     ['Tipo de dato', hit.detector ? detectorLabel(hit.detector) : 'Sin dato'],
     ['Equipo', <span data-b89-no-translate="">{hit.host}</span>],
     ['Visto', <Timestamp iso={hit.at} focusable={false} />],
-    ['Carpeta', hit.directory ? <Mono>{hit.directory}</Mono> : 'Sin dato (agente anterior a 1.4.1)'],
+    [
+      'Carpeta',
+      hit.directory ? <Mono>{hit.directory}</Mono> : 'Sin dato (agente anterior a 1.4.1)',
+    ],
     ['Tamaño', formatBytes(hit.sizeBytes)],
-    ['Modificado', hit.modifiedAt ? <Timestamp iso={hit.modifiedAt} focusable={false} /> : 'Sin dato'],
+    [
+      'Modificado',
+      hit.modifiedAt ? <Timestamp iso={hit.modifiedAt} focusable={false} /> : 'Sin dato',
+    ],
     ['Coincidencias', hit.matchCount === null ? 'Sin dato' : String(hit.matchCount)],
     ['Línea', hit.matchLine === null ? 'Sin dato' : String(hit.matchLine)],
     ['Cuarentena', hit.quarantine ?? 'No aplica'],
   ];
   if (hit.egressZone) {
     rows.unshift(
-      ['Salida', `${DLP_EGRESS_ZONE_LABEL[hit.egressZone] ?? hit.egressZone} · ${hit.egressAction ? DLP_EGRESS_ACTION_LABEL[hit.egressAction] ?? hit.egressAction : 'acción no informada'}`],
+      [
+        'Salida',
+        `${DLP_EGRESS_ZONE_LABEL[hit.egressZone] ?? hit.egressZone} · ${hit.egressAction ? (DLP_EGRESS_ACTION_LABEL[hit.egressAction] ?? hit.egressAction) : 'acción no informada'}`,
+      ],
       ['Dueño del archivo', hit.fileOwner ? <Mono>{hit.fileOwner}</Mono> : 'Sin dato'],
     );
   }
   return (
-    <EuiFlyout onClose={onClose} size="m" ownFocus aria-labelledby="b89-dlp-evidence-title" className="b89Investigate__flyout">
+    <EuiFlyout
+      onClose={onClose}
+      size="m"
+      ownFocus
+      aria-labelledby="b89-dlp-evidence-title"
+      className="b89Investigate__flyout"
+    >
       <EuiFlyoutHeader hasBorder>
-        <span className="b89Investigate__eyebrow">{hit.detector ? detectorLabel(hit.detector) : 'Hallazgo DLP'}</span>
-        <h2 id="b89-dlp-evidence-title" className="b89Investigate__fileTitle" data-b89-no-translate="">
+        <span className="b89Investigate__eyebrow">
+          {hit.detector ? detectorLabel(hit.detector) : 'Hallazgo DLP'}
+        </span>
+        <h2
+          id="b89-dlp-evidence-title"
+          className="b89Investigate__fileTitle"
+          data-b89-no-translate=""
+        >
           {hit.fileName ?? (hit.extension ? `Archivo ${hit.extension}` : 'Archivo sin nombre')}
         </h2>
         {hit.filePath && (
@@ -169,7 +199,9 @@ function Evidence({
           <h3>Evidencia</h3>
           {hit.matchExcerpt ? (
             <pre className="b89Investigate__excerpt" data-b89-no-translate="">
-              {hit.matchLine !== null && <span className="b89Investigate__lineNo">{hit.matchLine}</span>}
+              {hit.matchLine !== null && (
+                <span className="b89Investigate__lineNo">{hit.matchLine}</span>
+              )}
               {hit.matchExcerpt}
             </pre>
           ) : (
@@ -180,7 +212,8 @@ function Evidence({
             </p>
           )}
           <p className="b89Investigate__note">
-            El dato sensible se muestra enmascarado: RabbitDLP nunca envía el archivo ni la credencial en claro.
+            El dato sensible se muestra enmascarado: RabbitDLP nunca envía el archivo ni la
+            credencial en claro.
           </p>
         </section>
         <dl className="b89Investigate__facts">
@@ -206,20 +239,38 @@ function Evidence({
           <h3>Seguir investigando</h3>
           <div>
             {hit.sha256 && (
-              <EuiButton size="s" iconType="inspect" onClick={() => onPivot({ sha256: hit.sha256, host: null, directory: null, file: null })}>
+              <EuiButton
+                size="s"
+                iconType="inspect"
+                onClick={() =>
+                  onPivot({ sha256: hit.sha256, host: null, directory: null, file: null })
+                }
+              >
                 Este archivo en todos los equipos
               </EuiButton>
             )}
-            <EuiButton size="s" iconType="desktop" onClick={() => onPivot({ host: hit.host, sha256: null })}>
+            <EuiButton
+              size="s"
+              iconType="desktop"
+              onClick={() => onPivot({ host: hit.host, sha256: null })}
+            >
               Todo en {hit.host}
             </EuiButton>
             {hit.directory && (
-              <EuiButton size="s" iconType="folderOpen" onClick={() => onPivot({ directory: hit.directory, sha256: null })}>
+              <EuiButton
+                size="s"
+                iconType="folderOpen"
+                onClick={() => onPivot({ directory: hit.directory, sha256: null })}
+              >
                 Esta carpeta
               </EuiButton>
             )}
             {hit.detector && (
-              <EuiButton size="s" iconType="tag" onClick={() => onPivot({ detector: hit.detector, sha256: null })}>
+              <EuiButton
+                size="s"
+                iconType="tag"
+                onClick={() => onPivot({ detector: hit.detector, sha256: null })}
+              >
                 Este tipo de dato
               </EuiButton>
             )}
@@ -256,14 +307,19 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
     () => (Object.keys(FILTER_LABEL) as FilterKey[]).filter((key) => filters[key]),
     [filters],
   );
-  const pages = result ? Math.max(1, Math.ceil(Math.min(result.total, 1_000) / result.pageSize)) : 1;
+  const pages = result ? Math.max(1, Math.ceil(Math.min(result.total, 1000) / result.pageSize)) : 1;
 
   return (
     <section className="b89Investigate" aria-label="Investigar hallazgos de RabbitDLP">
       <div className="b89Investigate__toolbar">
         <div className="b89Investigate__windows" role="group" aria-label="Periodo">
           {DLP_INVESTIGATE_WINDOWS.map((value) => (
-            <button key={value} type="button" aria-pressed={filters.window === value} onClick={() => apply({ window: value })}>
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filters.window === value}
+              onClick={() => apply({ window: value })}
+            >
               {WINDOW_LABEL[value]}
             </button>
           ))}
@@ -273,7 +329,11 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
           onSubmit={(event) => {
             event.preventDefault();
             const value = search.trim();
-            apply(/^[0-9a-f]{64}$/iu.test(value) ? { sha256: value.toLowerCase(), file: null } : { file: value || null });
+            apply(
+              /^[0-9a-f]{64}$/iu.test(value)
+                ? { sha256: value.toLowerCase(), file: null }
+                : { file: value || null },
+            );
           }}
         >
           <EuiFieldSearch
@@ -295,15 +355,30 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
       {active.length > 0 && (
         <div className="b89Investigate__chips">
           {active.map((key) => (
-            <button key={key} type="button" onClick={() => apply({ [key]: null })} title="Quitar filtro">
+            <button
+              key={key}
+              type="button"
+              onClick={() => apply({ [key]: null })}
+              title="Quitar filtro"
+            >
               <strong>{FILTER_LABEL[key]}:</strong>{' '}
               <span data-b89-no-translate="">
-                {key === 'sha256' ? shortSha(filters.sha256 ?? '') : key === 'detector' ? detectorLabel(filters.detector ?? '') : filters[key]}
+                {key === 'sha256'
+                  ? shortSha(filters.sha256 ?? '')
+                  : key === 'detector'
+                    ? detectorLabel(filters.detector ?? '')
+                    : filters[key]}
               </span>{' '}
               ✕
             </button>
           ))}
-          <EuiButtonEmpty size="xs" onClick={() => { setSearch(''); apply({ ...EMPTY_FILTERS, window: filters.window }); }}>
+          <EuiButtonEmpty
+            size="xs"
+            onClick={() => {
+              setSearch('');
+              apply({ ...EMPTY_FILTERS, window: filters.window });
+            }}
+          >
             Limpiar filtros
           </EuiButtonEmpty>
         </div>
@@ -320,26 +395,57 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
       ) : (
         <>
           <div className="b89Investigate__tiles">
-            <div><span>Hallazgos</span><strong>{result.total.toLocaleString('es-PE')}</strong></div>
-            <div><span>Archivos únicos</span><strong>{result.uniqueFiles.toLocaleString('es-PE')}</strong></div>
-            <div><span>Equipos afectados</span><strong>{result.affectedHosts.toLocaleString('es-PE')}</strong></div>
-            <div><span>Tipos de dato</span><strong>{result.byDetector.length}</strong></div>
+            <div>
+              <span>Hallazgos</span>
+              <strong>{result.total.toLocaleString('es-PE')}</strong>
+            </div>
+            <div>
+              <span>Archivos únicos</span>
+              <strong>{result.uniqueFiles.toLocaleString('es-PE')}</strong>
+            </div>
+            <div>
+              <span>Equipos afectados</span>
+              <strong>{result.affectedHosts.toLocaleString('es-PE')}</strong>
+            </div>
+            <div>
+              <span>Tipos de dato</span>
+              <strong>{result.byDetector.length}</strong>
+            </div>
           </div>
           <Timeline points={result.timeline} />
           <div className="b89Investigate__rankings">
             <Ranking title="Equipos" items={result.byHost} onPick={(host) => apply({ host })} />
-            <Ranking title="Tipos de dato" items={result.byDetector} label={detectorLabel} onPick={(detector) => apply({ detector })} />
-            <Ranking title="Carpetas" items={result.byDirectory} onPick={(directory) => apply({ directory })} />
-            <Ranking title="Extensiones" items={result.byExtension} onPick={(extension) => apply({ extension })} />
+            <Ranking
+              title="Tipos de dato"
+              items={result.byDetector}
+              label={detectorLabel}
+              onPick={(detector) => apply({ detector })}
+            />
+            <Ranking
+              title="Carpetas"
+              items={result.byDirectory}
+              onPick={(directory) => apply({ directory })}
+            />
+            <Ranking
+              title="Extensiones"
+              items={result.byExtension}
+              onPick={(extension) => apply({ extension })}
+            />
           </div>
 
           <div className="b89Investigate__results">
             <div className="b89Investigate__resultsHead">
               <h3>Hallazgos</h3>
-              <span>{loading ? 'Actualizando…' : `${result.total.toLocaleString('es-PE')} en ${WINDOW_LABEL[filters.window]}`}</span>
+              <span>
+                {loading
+                  ? 'Actualizando…'
+                  : `${result.total.toLocaleString('es-PE')} en ${WINDOW_LABEL[filters.window]}`}
+              </span>
             </div>
             {result.hits.length === 0 ? (
-              <p className="b89Investigate__empty">No hay hallazgos con estos filtros en el periodo elegido.</p>
+              <p className="b89Investigate__empty">
+                No hay hallazgos con estos filtros en el periodo elegido.
+              </p>
             ) : (
               <div className="b89TableScroll">
                 <table className="b89Investigate__table">
@@ -354,22 +460,40 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
                   </thead>
                   <tbody>
                     {result.hits.map((hit) => (
-                      <tr key={hit.id} onClick={() => setSelected(hit)} tabIndex={0}
-                        onKeyDown={(event) => { if (event.key === 'Enter') setSelected(hit); }}
-                        data-level={hit.ruleId === '101112' ? 'high' : undefined}>
-                        <td><Timestamp iso={hit.at} focusable={false} /></td>
+                      <tr
+                        key={hit.id}
+                        onClick={() => setSelected(hit)}
+                        tabIndex={0}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') setSelected(hit);
+                        }}
+                        data-level={hit.ruleId === '101112' ? 'high' : undefined}
+                      >
+                        <td>
+                          <Timestamp iso={hit.at} focusable={false} />
+                        </td>
                         <td data-b89-no-translate="">{hit.host}</td>
                         <td>{hit.detector ? detectorLabel(hit.detector) : 'Sin dato'}</td>
                         <td className="b89Investigate__fileCell">
-                          <strong data-b89-no-translate="">{hit.fileName ?? (hit.extension ? `Archivo ${hit.extension}` : 'Sin nombre')}</strong>
-                          <small data-b89-no-translate="">{hit.directory ?? (hit.sha256 ? `SHA-256 ${shortSha(hit.sha256)}` : '')}</small>
+                          <strong data-b89-no-translate="">
+                            {hit.fileName ??
+                              (hit.extension ? `Archivo ${hit.extension}` : 'Sin nombre')}
+                          </strong>
+                          <small data-b89-no-translate="">
+                            {hit.directory ?? (hit.sha256 ? `SHA-256 ${shortSha(hit.sha256)}` : '')}
+                          </small>
                         </td>
                         <td className="b89Investigate__excerptCell" data-b89-no-translate="">
                           {hit.matchExcerpt ? (
-                            <code>{hit.matchLine !== null ? `L${hit.matchLine} · ` : ''}{hit.matchExcerpt}</code>
+                            <code>
+                              {hit.matchLine !== null ? `L${hit.matchLine} · ` : ''}
+                              {hit.matchExcerpt}
+                            </code>
                           ) : (
                             <span className="b89Investigate__muted">
-                              {hit.detector === 'B89_DLP_EXACT_FILE_FINGERPRINT' ? 'Copia exacta' : '—'}
+                              {hit.detector === 'B89_DLP_EXACT_FILE_FINGERPRINT'
+                                ? 'Copia exacta'
+                                : '—'}
                             </span>
                           )}
                         </td>
@@ -381,11 +505,24 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
             )}
             {result.total > result.pageSize && (
               <div className="b89Investigate__pager">
-                <EuiButtonEmpty size="s" iconType="arrowLeft" isDisabled={filters.page === 0} onClick={() => apply({ page: filters.page - 1 })}>
+                <EuiButtonEmpty
+                  size="s"
+                  iconType="arrowLeft"
+                  isDisabled={filters.page === 0}
+                  onClick={() => apply({ page: filters.page - 1 })}
+                >
                   Anteriores
                 </EuiButtonEmpty>
-                <span>Página {filters.page + 1} de {pages}</span>
-                <EuiButtonEmpty size="s" iconType="arrowRight" iconSide="right" isDisabled={filters.page + 1 >= pages} onClick={() => apply({ page: filters.page + 1 })}>
+                <span>
+                  Página {filters.page + 1} de {pages}
+                </span>
+                <EuiButtonEmpty
+                  size="s"
+                  iconType="arrowRight"
+                  iconSide="right"
+                  isDisabled={filters.page + 1 >= pages}
+                  onClick={() => apply({ page: filters.page + 1 })}
+                >
                   Siguientes
                 </EuiButtonEmpty>
               </div>

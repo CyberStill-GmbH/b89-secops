@@ -11,7 +11,7 @@ import {
 import type { EntityKind, RelatedWindow } from '../../common/investigation';
 import { groupInvestigationActivity } from './investigation_activity_grouping';
 
-export const REPORT_EVENT_LIMIT = 10_000;
+export const REPORT_EVENT_LIMIT = 10000;
 export const REPORT_ARTIFACT_LIMIT_BYTES = 50 * 1024 * 1024;
 
 export type ReportEmailMetadata = NonNullable<InvestigationEventSummary['email']>;

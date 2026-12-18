@@ -13,3 +13,8 @@ docs
 # Su formato lo fija el generador; reformatearlos rompería la comprobación de deriva.
 apps/api/src/assistant/soc-knowledge.generated.ts
 modules/detection/src/high-impact-rules.generated.ts
+
+# Informe MITRE generado por detections/tools/b89_detections.py coverage.
+# El job de detections regenera estos archivos y compara el diff; Prettier no debe reescribirlos.
+detections/reports/mitre-coverage.json
+detections/reports/mitre-coverage.md

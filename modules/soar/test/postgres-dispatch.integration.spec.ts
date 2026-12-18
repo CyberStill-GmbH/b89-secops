@@ -54,6 +54,15 @@ async function provisionDatabase() {
   const url = parsed.toString();
   try {
     await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
+    await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
       {
@@ -350,7 +359,7 @@ describe.skipIf(!databaseUrl)('C-20 · despacho durable sobre PostgreSQL', () =>
     }
   });
 
-  it('serializa el mismo grupo entre réplicas y deja el perdedor en la bandeja de digest', async () => {
+  it('serializa el mismo grupo entre réplicas y no repite al perdedor en el resumen', async () => {
     const replica = PostgresNotificationAttemptStore.connect({
       connectionString: database!.url,
       maxConnections: 4,
@@ -420,14 +429,11 @@ describe.skipIf(!databaseUrl)('C-20 · despacho durable sobre PostgreSQL', () =>
       releaseResolve();
       const first = await firstTask;
       expect(first.code).toBe('delivered');
+      // Cubierta por el aviso en curso: queda marcada y no vuelve a salir en el resumen.
+      expect(second.attempt?.digestId).toBe(second.attempt?.supersededBy);
+      expect(second.attempt?.digestId).toBe(first.attempt?.id);
       const undigested = await replica.listUndigested(tenantId, 10);
-      expect(undigested).toHaveLength(1);
-      expect(undigested[0]).toMatchObject({
-        idempotencyKey: messages[1]!.idempotencyKey,
-        status: 'suppressed',
-        suppressionReason: 'grouped',
-        digestId: null,
-      });
+      expect(undigested).toHaveLength(0);
       expect(published).toContain(messages[1]!.messageId);
     } finally {
       releaseResolve();

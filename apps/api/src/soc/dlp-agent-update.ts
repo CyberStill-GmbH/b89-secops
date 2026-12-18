@@ -43,7 +43,9 @@ export interface AgentUpdateOffer {
   readonly downloadPath: typeof AGENT_PACKAGE_PATH;
 }
 
-export function agentUpdateSettings(env: NodeJS.ProcessEnv = process.env): AgentUpdateSettings {
+export function agentUpdateSettings(
+  env: Readonly<Record<string, string | undefined>>,
+): AgentUpdateSettings {
   const flag = (env['B89_DLP_AUTO_UPDATE'] ?? '').trim().toLowerCase();
   const percent = Number.parseInt(env['B89_DLP_AUTO_UPDATE_PERCENT'] ?? '', 10);
   return {

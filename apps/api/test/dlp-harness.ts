@@ -778,7 +778,12 @@ export class MemoryDlpStore implements DlpPolicyStore {
   }) {
     const row = this.rows.get(input.id);
     if (!row || row.tenantId !== input.tenantId || !row.enrolledAt || !row.revokedAt) return false;
-    this.uninstallCodes.set(input.id, { hash: input.codeHash, expiresAt: input.expiresAt, usedAt: null, attempts: 0 });
+    this.uninstallCodes.set(input.id, {
+      hash: input.codeHash,
+      expiresAt: input.expiresAt,
+      usedAt: null,
+      attempts: 0,
+    });
     return true;
   }
 
@@ -788,13 +793,19 @@ export class MemoryDlpStore implements DlpPolicyStore {
     codeHash: string;
     at: Date;
     maxAttempts: number;
-  }): Promise<{ status: 'ok' | 'invalid' | 'locked' | 'unknown'; endpointId?: string; hostname?: string }> {
+  }): Promise<{
+    status: 'ok' | 'invalid' | 'locked' | 'unknown';
+    endpointId?: string;
+    hostname?: string;
+  }> {
     const row = [...this.rows.values()].find(
-      (candidate) => candidate.tokenHash === input.tokenHash && candidate.tenantId === input.tenantId,
+      (candidate) =>
+        candidate.tokenHash === input.tokenHash && candidate.tenantId === input.tenantId,
     );
     const code = row && this.uninstallCodes.get(row.id);
     if (!row || !row.enrolledAt || !row.revokedAt || !code) return { status: 'unknown' };
-    if (code.usedAt || code.expiresAt <= input.at || code.attempts >= input.maxAttempts) return { status: 'locked' };
+    if (code.usedAt || code.expiresAt <= input.at || code.attempts >= input.maxAttempts)
+      return { status: 'locked' };
     if (code.hash !== input.codeHash) {
       code.attempts += 1;
       return { status: 'invalid' };
@@ -825,6 +836,7 @@ export function harness(
   const lifecycleKicks = { count: 0 };
   const runtime = {
     tenantId: TENANT,
+    environment: process.env,
     consoleBaseUrl: 'https://b89.example.test',
     kickDlpLifecycleNotices: () => {
       lifecycleKicks.count += 1;

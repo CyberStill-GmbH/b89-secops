@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 /**
  * Aprendizaje SOC · prueba de carga: ¿el motor degrada la ingesta?
  *
@@ -75,6 +76,15 @@ async function main(): Promise<void> {
   parsed.pathname = `/${name}`;
   const url = parsed.toString();
   try {
+    await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
     await exec(
       'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],

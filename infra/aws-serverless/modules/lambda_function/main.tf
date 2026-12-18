@@ -6,6 +6,8 @@
 # por eso hay dos recursos excluyentes con count.
 
 terraform {
+  required_version = ">= 1.9.0"
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -127,8 +129,6 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
-
-data "aws_partition" "current" {}
 
 locals {
   use_s3 = var.s3_artifact != null
