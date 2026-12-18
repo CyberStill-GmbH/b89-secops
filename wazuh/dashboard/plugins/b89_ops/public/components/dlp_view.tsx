@@ -125,6 +125,14 @@ import { activeBypass, BypassModal, BypassStatus } from './dlp_bypass';
 import { DlpAlertsSection } from './dlp_alerts';
 import { InstallerDownloads } from './dlp_install';
 import { DlpInvestigateView } from './dlp_investigate_view';
+import {
+  DISABLED_DETECTION_DEPTH,
+  DetectionDepthPanel,
+  describeDetectionDepthChange,
+  detectionDepthOf,
+  sameDetectionDepth,
+  type DlpDetectionDepth,
+} from './dlp_detectors';
 
 const DLP_SECTIONS = ['Alertas', 'Investigar', 'Monitoreo', 'Equipos', 'Grupos', 'Política', 'Instalación'] as const;
 type DlpSection = (typeof DLP_SECTIONS)[number];
@@ -1285,6 +1293,7 @@ export function SaveBar({
   onDiscard,
   onReload,
   onDismissStepUp,
+  extraLines = [],
 }: {
   diff: PolicyDiff;
   saving: boolean;
@@ -1295,8 +1304,9 @@ export function SaveBar({
   onDiscard: () => void;
   onReload: () => void;
   onDismissStepUp: () => void;
+  extraLines?: readonly string[];
 }) {
-  if (!hasChanges(diff) && !conflict) return null;
+  if (!hasChanges(diff) && extraLines.length === 0 && !conflict) return null;
   return (
     <div className="b89Dlp__saveBar" role="region" aria-label="Cambios sin guardar">
       {conflict ? (
@@ -1310,7 +1320,7 @@ export function SaveBar({
           <div>
             <strong>Cambios sin guardar</strong>
             <ul className="b89Dlp__diff">
-              {describeDiff(diff).map((line) => (
+              {[...describeDiff(diff), ...extraLines].map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
@@ -1837,6 +1847,7 @@ function DlpWorkspace({
   });
   const [usbControlError, setUsbControlError] = useState<string | null>(null);
   const [egressControl, setEgressControl] = useState<DlpEgressControl>(DISABLED_EGRESS_CONTROL);
+  const [detectionDepth, setDetectionDepth] = useState<DlpDetectionDepth>(DISABLED_DETECTION_DEPTH);
   const [fingerprintNames, setFingerprintNames] = useState<Record<string, string>>({});
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1872,6 +1883,7 @@ function DlpWorkspace({
     setQuarantineExactFingerprints(data.quarantineExactFingerprints);
     setUsbControl(data.usbControl);
     setEgressControl(data.egressControl ?? DISABLED_EGRESS_CONTROL);
+    setDetectionDepth(detectionDepthOf(data.detectionDepth));
     setFingerprintNames({ ...(data.fingerprintNames ?? {}) });
     setFingerprintError(null);
     setConflict(false);
@@ -1884,6 +1896,7 @@ function DlpWorkspace({
     setQuarantineExactFingerprints(document.quarantineExactFingerprints);
     setUsbControl(document.usbControl);
     setEgressControl(document.egressControl ?? DISABLED_EGRESS_CONTROL);
+    setDetectionDepth(detectionDepthOf(document.detectionDepth));
     setFingerprintNames({ ...(document.fingerprintNames ?? {}) });
   };
 
@@ -2019,6 +2032,9 @@ function DlpWorkspace({
           },
     [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames],
   );
+  const publishedDepth = detectionDepthOf(policy?.detectionDepth);
+  const depthLines = policy ? describeDetectionDepthChange(publishedDepth, detectionDepth) : [];
+  const depthDirty = Boolean(policy) && !sameDetectionDepth(publishedDepth, detectionDepth);
   const summary = endpoints ? summarizeFleet(endpoints) : null;
   // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
   const fimEndpoints = endpoints ?? [];
@@ -2103,6 +2119,7 @@ function DlpWorkspace({
       usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
       egressControl,
       fingerprintNames: namesFor(parsed.values, fingerprintNames),
+      detectionDepth,
     };
 
   /** Alcance confirmado en la vista previa del grupo: publicar exige el mismo. */
@@ -2112,7 +2129,7 @@ function DlpWorkspace({
   const persistPolicy = async () => {
     const document = editedDocument();
     if (!policy || !document) return;
-    const changes = describeDiff(diff);
+    const changes = [...describeDiff(diff), ...depthLines];
     setActionError(null);
     setSaving(true);
     setFingerprintError(null);
@@ -2370,7 +2387,7 @@ function DlpWorkspace({
             <button type="button" key={name} aria-current={section === name ? 'page' : undefined}
               onClick={() => setSection(name)}>
               {name}
-              {name === 'Política' && hasChanges(diff) && <small>Sin guardar</small>}
+              {name === 'Política' && (hasChanges(diff) || depthDirty) && <small>Sin guardar</small>}
             </button>
           ))}
         </nav>
@@ -2401,7 +2418,7 @@ function DlpWorkspace({
             policy={groupPolicy}
             members={groupMembers(endpoints, groupPolicy.group.id)}
             canConfigure={canConfigure}
-            dirty={hasChanges(diff)}
+            dirty={hasChanges(diff) || depthDirty}
             onBack={() => onScope(null, 'Grupos')}
             onSaveDraft={async () => {
               const document = editedDocument();
@@ -2470,6 +2487,7 @@ function DlpWorkspace({
                 quarantineExactFingerprints: source.quarantineExactFingerprints,
                 usbControl: source.usbControl,
                 egressControl: source.egressControl ?? DISABLED_EGRESS_CONTROL,
+                detectionDepth: detectionDepthOf(source.detectionDepth),
                 fingerprintNames: source.fingerprintNames ?? {},
               };
             }}
@@ -2635,9 +2653,16 @@ function DlpWorkspace({
                 canConfigure={canConfigure}
                 onChange={setEgressControl}
               />
+              {/* EDM, shingling y OCR: visibles y apagados hasta que el operador los encienda. */}
+              <DetectionDepthPanel
+                value={detectionDepth}
+                canConfigure={canConfigure}
+                onChange={setDetectionDepth}
+              />
               {canConfigure && (
                 <SaveBar
                   diff={diff}
+                  extraLines={depthLines}
                   saving={saving}
                   stepUp={saveStepUp}
                   conflict={conflict}

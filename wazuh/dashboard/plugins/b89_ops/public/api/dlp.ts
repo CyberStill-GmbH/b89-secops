@@ -19,6 +19,12 @@ export interface DlpPolicy {
   readonly egressControl?: DlpEgressControl;
   /** SHA-256 → nombre del documento protegido. APIs anteriores no lo envían. */
   readonly fingerprintNames?: Readonly<Record<string, string>>;
+  /** EDM, shingling y OCR. APIs anteriores no lo envían: equivale a los tres apagados. */
+  readonly detectionDepth?: {
+    readonly edm: { readonly enabled: boolean };
+    readonly shingling: { readonly enabled: boolean };
+    readonly ocr: { readonly enabled: boolean };
+  };
   readonly updatedAt: string | null;
 }
 
@@ -254,6 +260,7 @@ export async function saveDlpPolicy(
     readonly usbControl: DlpUsbControlPolicy;
     readonly egressControl?: DlpEgressControl;
     readonly fingerprintNames?: Readonly<Record<string, string>>;
+    readonly detectionDepth?: DlpPolicy['detectionDepth'];
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
@@ -432,6 +439,7 @@ export type DlpPolicyDocument = Pick<
   | 'usbControl'
   | 'egressControl'
   | 'fingerprintNames'
+  | 'detectionDepth'
 >;
 
 export interface DlpGroupPublication {
