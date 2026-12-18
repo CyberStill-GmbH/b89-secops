@@ -79,6 +79,11 @@ import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
+import {
+  DLP_TEXT_FINGERPRINT_COMMAND,
+  fingerprintWithProtect,
+  textCatalogOf,
+} from './dlp-text-fingerprint.js';
 
 const DLP_EIGHT_DIGITS_RULE_ID = 'B89_PII_EIGHT_DIGITS';
 
@@ -282,6 +287,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       if (fingerprints.has(hash) && clean) fingerprintNames[hash] = clean;
     }
   }
+  const textCatalog = textCatalogOf(value['fingerprintsTextV1'], value['fingerprintTextNames'], invalid);
   if (
     !isRecord(usbControl) ||
     typeof usbControl['enabled'] !== 'boolean' ||
@@ -356,6 +362,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     enabledRuleIds: [...rules].sort(),
     fingerprintsSha256: [...fingerprints].sort(),
     ...(Object.keys(fingerprintNames).length > 0 ? { fingerprintNames } : {}),
+    ...(textCatalog !== undefined ? textCatalog : {}),
     quarantineExactFingerprints,
     egressControl,
     usbControl: {
@@ -383,6 +390,8 @@ function parsePolicyUpdate(
       enabledRuleIds: body['enabledRuleIds'],
       fingerprintsSha256: body['fingerprintsSha256'],
       fingerprintNames: body['fingerprintNames'],
+      fingerprintsTextV1: body['fingerprintsTextV1'],
+      fingerprintTextNames: body['fingerprintTextNames'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
       egressControl: body['egressControl'],
       usbControl: body['usbControl'],
@@ -404,6 +413,26 @@ function parsePolicyDraft(
   return {
     basedOnRevision,
     document: parsePolicyUpdate({ ...body, expectedRevision: 0 }, correlationId).document,
+  };
+}
+
+/**
+ * Un cliente anterior no envía `fingerprintsTextV1`. El PUT reemplaza el documento entero:
+ * si se omite el campo, se conserva el catálogo ya publicado (incluido `[]`). Enviarlo,
+ * aunque vacío, es la forma de vaciar el catálogo que reciben los equipos.
+ */
+function carryTextCatalog(
+  document: DlpPolicyDocument,
+  body: unknown,
+  previous: DlpPolicyDocument | undefined,
+): DlpPolicyDocument {
+  if (isRecord(body) && Object.hasOwn(body, 'fingerprintsTextV1')) return document;
+  if (!previous || previous.fingerprintsTextV1 === undefined) return document;
+  const names = previous.fingerprintTextNames;
+  return {
+    ...document,
+    fingerprintsTextV1: [...previous.fingerprintsTextV1],
+    ...(names && Object.keys(names).length > 0 ? { fingerprintTextNames: { ...names } } : {}),
   };
 }
 
@@ -433,6 +462,7 @@ function policyAuditMetadata(
     enabledRuleIds: policy.enabledRuleIds.join(',').slice(0, 1_000),
     enabledRuleCount: policy.enabledRuleIds.length,
     fingerprintCount: policy.fingerprintsSha256.length,
+    textFingerprintCount: policy.fingerprintsTextV1?.length ?? 0,
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
     usbControlEnabled: policy.usbControl.enabled,
     usbControlEngine: policy.usbControl.engine,
@@ -453,6 +483,7 @@ function policyMap(policy: DlpPolicyDocument) {
     policyVersion: policy.policyVersion,
     enabledRuleIds: [...policy.enabledRuleIds],
     fingerprintCount: policy.fingerprintsSha256.length,
+    textFingerprintCount: policy.fingerprintsTextV1?.length ?? 0,
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
     egressControl: policy.egressControl ?? DISABLED_EGRESS_CONTROL,
     usbControl: {
@@ -705,14 +736,18 @@ export class DlpPolicyController {
   private readonly packages: AgentPackageSource;
   /** Directorio de instaladores (el de la imagen; las pruebas lo sustituyen). */
   private readonly installerDirectory: string;
+  private readonly textFingerprintCommand: string;
   private readonly downloadTickets = new Map<string, DownloadTicket>();
 
   public constructor(
     @Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime,
     @Optional() @Inject(DLP_PACKAGES_DIRECTORY) packagesDirectory?: string,
+    @Optional() @Inject(DLP_TEXT_FINGERPRINT_COMMAND) textFingerprintCommand?: string,
   ) {
     this.installerDirectory = packagesDirectory ?? INSTALLER_DIR;
     this.packages = new AgentPackageSource(this.installerDirectory, () => this.runtime.now());
+    this.textFingerprintCommand =
+      textFingerprintCommand ?? process.env['RABBITDLP_PROTECT'] ?? 'rabbitdlp-protect';
   }
 
   private store(correlationId: string) {
@@ -1008,7 +1043,8 @@ export class DlpPolicyController {
     ]);
     if (!row || !detail) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     const published = currentPolicy(row, correlationId);
-    const changes = policyDiff(published, draft.document);
+    const document = carryTextCatalog(draft.document, body, published);
+    const changes = policyDiff(published, document);
     return {
       correlationId,
       scope: detail.scope,
@@ -1034,10 +1070,25 @@ export class DlpPolicyController {
     const id = groupIdOf(rawId, correlationId);
     const draft = parsePolicyDraft(body, correlationId);
     const expectedDraftRevision = draftRevisionOf(body, correlationId);
-    const saved = await this.store(correlationId).saveGroupDraft({
+    const store = this.store(correlationId);
+    const [row, detail] = await Promise.all([
+      store.groupPolicy(actor.tenantId, id),
+      store.groupDetail(actor.tenantId, id),
+    ]);
+    let previous: DlpPolicyDocument | undefined = row ? currentPolicy(row, correlationId) : undefined;
+    if (detail?.draft != null) {
+      try {
+        const storedDraft = documentOf(detail.draft, correlationId);
+        if (storedDraft.fingerprintsTextV1 !== undefined) previous = storedDraft;
+      } catch {
+        // Un borrador ilegible no borra el catálogo publicado.
+      }
+    }
+    const document = carryTextCatalog(draft.document, body, previous);
+    const saved = await store.saveGroupDraft({
       tenantId: actor.tenantId,
       id,
-      document: draft.document,
+      document,
       expectedDraftRevision,
     });
     if (!saved) throw new ApiError('STATE_CONFLICT', correlationId);
@@ -1058,8 +1109,15 @@ export class DlpPolicyController {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['scope']);
     }
     const inherit = body['inherit'] === true;
-    const document = inherit ? null : parsePolicyUpdate(body, correlationId).document;
     const store = this.store(correlationId);
+    const current = inherit ? undefined : await store.groupPolicy(actor.tenantId, id);
+    const document = inherit
+      ? null
+      : carryTextCatalog(
+          parsePolicyUpdate(body, correlationId).document,
+          body,
+          current ? currentPolicy(current, correlationId) : undefined,
+        );
     const published = await store.publishGroup({
       tenantId: actor.tenantId,
       id,
@@ -1181,9 +1239,11 @@ export class DlpPolicyController {
       if (error instanceof ApiError) throw error;
       throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
     }
+    const previous = currentPolicy(await store.policy(actor.tenantId), correlationId);
+    const document = carryTextCatalog(update.document, body, previous);
     const saved = await store.putPolicy(
       actor.tenantId,
-      update.document,
+      document,
       update.expectedRevision,
       actor.subjectId,
       this.runtime.now(),
@@ -1204,6 +1264,39 @@ export class DlpPolicyController {
       policyAuditMetadata(policy),
     );
     return { correlationId, ...policy, propagationIntervalSeconds: 30 };
+  }
+
+  /**
+   * Registra un PDF o un Word para la coincidencia por texto. El cuerpo es el archivo en crudo
+   * (`application/octet-stream`, hasta 8 MiB). No se guarda el archivo ni su nombre: la respuesta
+   * trae `text-v1:…` para que la consola lo publique en `fingerprintsTextV1`.
+   */
+  @Post('policy/text-fingerprint')
+  public async registerTextFingerprint(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const bytes = Buffer.isBuffer(body)
+      ? body
+      : body instanceof Uint8Array
+        ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+        : undefined;
+    if (!bytes) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+    const result = await fingerprintWithProtect(bytes, this.textFingerprintCommand);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.policy.text_fingerprint_computed',
+      { type: 'dlp_policy', id: actor.tenantId },
+      {
+        status: result.status,
+        code: result.status === 'failed' ? result.code : null,
+        bytes: bytes.byteLength,
+      },
+    );
+    return {
+      correlationId,
+      status: result.status,
+      ...(result.status === 'fingerprinted' ? { fingerprint: result.fingerprint } : { code: result.code }),
+    };
   }
 
   /**
@@ -1228,7 +1321,8 @@ export class DlpPolicyController {
       store.endpoints(actor.tenantId),
     ]);
     const published = currentPolicy(row, correlationId);
-    const changes = policyDiff(published, draft.document);
+    const document = carryTextCatalog(draft.document, body, published);
+    const changes = policyDiff(published, document);
     return {
       correlationId,
       published: {

@@ -24,8 +24,11 @@ Fuentes del repositorio: [agente y empaquetado](../infra/wazuh/endpoint/ferrispe
 - La política permite activar la detección de ocho dígitos ASCII en bytes visibles al escáner. La regla
   queda apagada por defecto. Los agentes anteriores siguen aplicando sus reglas y su acuse queda pendiente
   mientras la nueva regla esté activa. La extracción de celdas XLSX sigue en el alcance pendiente.
-- El núcleo local de huella de texto incluye pruebas de PDF textual y DOCX. Su uso desde el catálogo y los
-  agentes queda pendiente. [Contrato del extractor](../infra/wazuh/endpoint/ferrispector/document_fingerprint/README.md)
+- La consola registra un PDF o un Word con `POST /api/dlp/policy/text-fingerprint`. La huella la calcula
+  `rabbitdlp-protect fingerprint`, el mismo comando que los equipos, y se publica en `fingerprintsTextV1`.
+  La biblioteca Python de Ferrispector no se usa para registrar: Word y LibreOffice aún no coinciden en
+  algunos PDF. La coincidencia alerta; no pone el archivo en cuarentena.
+  [Contrato del extractor](../infra/wazuh/endpoint/ferrispector/document_fingerprint/README.md)
 - La vista por grupos, la prevención y la excepción administrativa requieren las integraciones definidas
   abajo. El instalador gráfico existente está disponible como código. Validar el EXE requiere un compilador
   Inno Setup autorizado y un equipo Windows de pruebas.

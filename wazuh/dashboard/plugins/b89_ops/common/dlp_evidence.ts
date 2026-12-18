@@ -61,6 +61,7 @@ export const DLP_DETECTOR_LABEL: Readonly<Record<string, string>> = {
   B89_PII_EIGHT_DIGITS: 'Números de ocho dígitos (posible DNI)',
   B89_PII_PERU_RUC_CONTEXTUAL: 'Números de RUC',
   B89_DLP_EXACT_FILE_FINGERPRINT: 'Copia de un documento protegido',
+  B89_DLP_TEXT_FINGERPRINT: 'Mismo texto que un documento registrado',
 };
 
 const KIND_OF_RULE: Readonly<Record<string, DlpEvidenceKind>> = {
@@ -72,7 +73,9 @@ const KIND_OF_RULE: Readonly<Record<string, DlpEvidenceKind>> = {
 /** 101132 cubre los tres tipos: el detector dice cuál. */
 function kindOfDetector(detector: string | null): DlpEvidenceKind {
   if (!detector) return 'sensitive';
-  if (detector === 'B89_DLP_EXACT_FILE_FINGERPRINT') return 'fingerprint';
+  if (detector === 'B89_DLP_EXACT_FILE_FINGERPRINT' || detector === 'B89_DLP_TEXT_FINGERPRINT') {
+    return 'fingerprint';
+  }
   return /^B89_(CRED|SECRET)_/u.test(detector) ? 'credential' : 'sensitive';
 }
 
@@ -138,7 +141,10 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
     ruleId,
     detector,
     what,
-    summary: SUMMARY[kind],
+    summary:
+      detector === 'B89_DLP_TEXT_FINGERPRINT'
+        ? 'Apareció un PDF o un Word con el mismo texto que un documento registrado. La coincidencia alerta; no mueve el archivo.'
+        : SUMMARY[kind],
     endpoint: text(data.endpoint, 128) ?? text(obj(source.agent).name, 128),
     extension: extension ? (extension.startsWith('.') ? extension : `.${extension}`).toLowerCase() : null,
     sizeBytes: size(data.file_size_bytes),

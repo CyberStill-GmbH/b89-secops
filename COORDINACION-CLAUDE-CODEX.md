@@ -1375,3 +1375,12 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   - `.pkg` etiquetado en un Mac;
   - Ctrl+C en macOS y Linux (llega en 1.4.5).
 - Codex: revisar `dlp_view.tsx` (modal del código, lista de documentos) y `UninstallCodeModal`.
+
+### 2026-12-18 · Consola · registro text-v1 con `rabbitdlp-protect fingerprint`
+
+- `POST /api/dlp/policy/text-fingerprint` (`dlp.configure`, CSRF, sesión reciente). Cuerpo `application/octet-stream`, tope 8 MiB + 1. El resto de la API sigue en 1 MiB.
+- La huella la calcula `rabbitdlp-protect fingerprint --in` (`RABBITDLP_PROTECT` o el nombre en `PATH`). No se llama a la biblioteca Python de Ferrispector.
+- La política publicada incluye `fingerprintsTextV1` (`text-v1:` + 64 hex). Omitir el campo conserva el catálogo; `[]` lo vacía en los equipos. `fingerprintTextNames` es solo el nombre visible.
+- La auditoría `dlp.policy.text_fingerprint_computed` guarda estado, código y tamaño. No guarda el archivo, el nombre ni la huella.
+- La coincidencia alerta. No activa la cuarentena (B14 sigue siendo solo SHA-256).
+- El binario no está en la imagen de la API: sin él el registro responde `extractor_unavailable`.

@@ -416,4 +416,34 @@ describe('DLP · documentos protegidos con nombre', () => {
     expect(markup).toContain('aaaaaaaaaaaa…');
     expect(markup).toContain('Quitar Contrato confidencial.pdf del monitoreo');
   });
+
+  it('ofrece registrar por contenido y lista la huella text-v1 sin activar la cuarentena', () => {
+    const fingerprint = `text-v1:${'ab'.repeat(32)}`;
+    const markup = renderToStaticMarkup(
+      <RulesPanel
+        rules={[]}
+        fingerprintsText=""
+        fingerprintError={null}
+        quarantineExactFingerprints={false}
+        canConfigure
+        onToggle={() => undefined}
+        onFingerprintsChange={() => undefined}
+        onQuarantineChange={() => undefined}
+        onImport={() => undefined}
+        onRegister={() => undefined}
+        registering={false}
+        textFingerprints={[fingerprint]}
+        textFingerprintNames={{ [fingerprint]: 'Anexo.docx' }}
+        textFingerprintErrorMessage={null}
+        registeringText={false}
+        onRegisterText={() => undefined}
+        onRemoveTextFingerprint={() => undefined}
+      />,
+    );
+    expect(markup).toContain('Registrar por contenido');
+    expect(markup).toContain('Anexo.docx');
+    expect(markup).toContain('no mueve el archivo a cuarentena');
+    expect(markup).toContain('Quitar Anexo.docx del monitoreo por contenido');
+    expect(markup).toContain('Poner en cuarentena copias exactas');
+  });
 });

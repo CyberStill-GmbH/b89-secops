@@ -69,6 +69,7 @@ import {
   previewDlpGroupPolicy,
   publishDlpGroupPolicy,
   reissueDlpUninstallCode,
+  registerDlpTextFingerprint,
   revokeDlpEndpoint,
   saveDlpGroupDraft,
   saveDlpPolicy,
@@ -102,6 +103,8 @@ import {
   nextVersion,
   parseFingerprints,
   fingerprintDocument,
+  textFingerprintError,
+  textFingerprintFileError,
   groupMembers,
   policyDiff,
   rolloutProgress,
@@ -932,6 +935,12 @@ export function RulesPanel({
   onImport,
   onRegister,
   registering,
+  textFingerprints = [],
+  textFingerprintNames = {},
+  textFingerprintErrorMessage = null,
+  registeringText = false,
+  onRegisterText = () => undefined,
+  onRemoveTextFingerprint = () => undefined,
 }: {
   rules: readonly string[];
   fingerprintsText: string;
@@ -948,6 +957,13 @@ export function RulesPanel({
   onImport: (event: React.ChangeEvent<HTMLInputElement>) => void;
   onRegister: (event: React.ChangeEvent<HTMLInputElement>) => void;
   registering: boolean;
+  /** Huellas `text-v1:` ya en el borrador. */
+  textFingerprints?: readonly string[];
+  textFingerprintNames?: Readonly<Record<string, string>>;
+  textFingerprintErrorMessage?: string | null;
+  registeringText?: boolean;
+  onRegisterText?: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  onRemoveTextFingerprint?: (fingerprint: string) => void;
 }) {
   const basic = DLP_RULES.filter((rule) => !rule.advanced);
   const advanced = DLP_RULES.filter((rule) => rule.advanced);
@@ -1074,6 +1090,66 @@ export function RulesPanel({
           </p>
         )}
         </details>
+      </div>
+      <div className="b89Dlp__docs" aria-labelledby="b89-dlp-text-docs">
+        <div className="b89Dlp__docsHeader">
+          <div>
+            <h3 id="b89-dlp-text-docs">Mismo texto en PDF y Word · {textFingerprints.length}</h3>
+            <p className="b89Dlp__hint">
+              Una copia convertida entre PDF y Word sigue coincidiendo. La huella la calcula en el
+              servidor el mismo comando que usan los equipos, y el archivo no se guarda. Esta
+              coincidencia alerta; no mueve el archivo a cuarentena.
+            </p>
+          </div>
+          {canConfigure && (
+            <label className="b89Dlp__addDocs">
+              <EuiIcon type="plusInCircle" aria-hidden="true" />
+              <span>{registeringText ? 'Calculando huella por contenido…' : 'Registrar por contenido'}</span>
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={onRegisterText}
+                disabled={registeringText}
+              />
+            </label>
+          )}
+        </div>
+        {textFingerprints.length === 0 ? (
+          <p className="b89Dlp__docsEmpty">
+            Aún no hay documentos por contenido. Elige un PDF o un Word de hasta 8 MiB.
+          </p>
+        ) : (
+          <ul className="b89Dlp__docList">
+            {textFingerprints.map((fingerprint) => (
+              <li key={fingerprint} className="b89Dlp__doc">
+                <EuiIcon type="document" aria-hidden="true" />
+                <span className="b89Dlp__docName" data-b89-no-translate="">
+                  {textFingerprintNames[fingerprint] ?? 'Documento sin nombre'}
+                </span>
+                <EuiToolTip content={fingerprint}>
+                  <code className="b89Dlp__docHash">{fingerprint.slice(8, 20)}…</code>
+                </EuiToolTip>
+                {canConfigure && (
+                  <EuiButtonEmpty
+                    size="xs"
+                    color="danger"
+                    iconType="cross"
+                    onClick={() => onRemoveTextFingerprint(fingerprint)}
+                    aria-label={`Quitar ${textFingerprintNames[fingerprint] ?? fingerprint} del monitoreo por contenido`}
+                  >
+                    Quitar
+                  </EuiButtonEmpty>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {textFingerprintErrorMessage && (
+          <p className="b89Dlp__error" role="alert">
+            {textFingerprintErrorMessage}
+          </p>
+        )}
       </div>
       {fingerprintError && (
         <p className="b89Dlp__error" role="alert">
@@ -1827,6 +1903,11 @@ function DlpWorkspace({
   const [fingerprintsText, setFingerprintsText] = useState('');
   const [registering, setRegistering] = useState(false);
   const fingerprintRequest = useRef(0);
+  const [textFingerprints, setTextFingerprints] = useState<string[]>([]);
+  const [textFingerprintNames, setTextFingerprintNames] = useState<Record<string, string>>({});
+  const [textFingerprintErrorMessage, setTextFingerprintErrorMessage] = useState<string | null>(null);
+  const [registeringText, setRegisteringText] = useState(false);
+  const textFingerprintRequest = useRef(0);
   const [quarantineExactFingerprints, setQuarantineExactFingerprints] = useState(false);
   const [usbControl, setUsbControl] = useState<DlpUsbControlPolicy>({
     enabled: false,
@@ -1865,15 +1946,20 @@ function DlpWorkspace({
 
   const applyPolicy = (data: DlpPolicy) => {
     fingerprintRequest.current += 1;
+    textFingerprintRequest.current += 1;
     setRegistering(false);
+    setRegisteringText(false);
     setPolicy(data);
     setRules([...data.enabledRuleIds]);
     setFingerprintsText(data.fingerprintsSha256.join('\n'));
+    setTextFingerprints([...(data.fingerprintsTextV1 ?? [])]);
+    setTextFingerprintNames({ ...(data.fingerprintTextNames ?? {}) });
     setQuarantineExactFingerprints(data.quarantineExactFingerprints);
     setUsbControl(data.usbControl);
     setEgressControl(data.egressControl ?? DISABLED_EGRESS_CONTROL);
     setFingerprintNames({ ...(data.fingerprintNames ?? {}) });
     setFingerprintError(null);
+    setTextFingerprintErrorMessage(null);
     setConflict(false);
   };
 
@@ -1881,6 +1967,8 @@ function DlpWorkspace({
   const loadIntoEditor = (document: DlpPolicyDocument) => {
     setRules([...document.enabledRuleIds]);
     setFingerprintsText(document.fingerprintsSha256.join('\n'));
+    setTextFingerprints([...(document.fingerprintsTextV1 ?? [])]);
+    setTextFingerprintNames({ ...(document.fingerprintTextNames ?? {}) });
     setQuarantineExactFingerprints(document.quarantineExactFingerprints);
     setUsbControl(document.usbControl);
     setEgressControl(document.egressControl ?? DISABLED_EGRESS_CONTROL);
@@ -2006,18 +2094,41 @@ function DlpWorkspace({
   const diff = useMemo(
     () =>
       policy
-        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames)
+        ? policyDiff(
+            policy,
+            rules,
+            parsed.values,
+            quarantineExactFingerprints,
+            usbControl,
+            egressControl,
+            fingerprintNames,
+            textFingerprints,
+            textFingerprintNames,
+          )
         : {
             enabled: [],
             disabled: [],
             fingerprintsAdded: 0,
             fingerprintsRemoved: 0,
+            textFingerprintsAdded: 0,
+            textFingerprintsRemoved: 0,
             quarantineChanged: false,
             usbControlChanged: false,
             egressControlChanged: false,
             fingerprintNamesChanged: false,
+            textFingerprintNamesChanged: false,
           },
-    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames],
+    [
+      policy,
+      rules,
+      parsed.values,
+      quarantineExactFingerprints,
+      usbControl,
+      egressControl,
+      fingerprintNames,
+      textFingerprints,
+      textFingerprintNames,
+    ],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
   // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
@@ -2056,7 +2167,7 @@ function DlpWorkspace({
 
   /** Valida lo editado; devuelve `false` y deja el mensaje junto al campo si algo no cuadra. */
   const validatePolicy = (): boolean => {
-    if (registering || !policy) return false;
+    if (registering || registeringText || !policy) return false;
     if (parsed.invalid.length > 0) {
       setFingerprintError('Corrige las huellas marcadas antes de guardar.');
       return false;
@@ -2065,7 +2176,7 @@ function DlpWorkspace({
       setFingerprintError('Agrega al menos una huella exacta o desactiva la cuarentena.');
       return false;
     }
-    if (rules.length === 0 && parsed.values.length === 0 && !usbControl.enabled) {
+    if (rules.length === 0 && parsed.values.length === 0 && textFingerprints.length === 0 && !usbControl.enabled) {
       setFingerprintError('Activa al menos una regla o agrega un documento.');
       return false;
     }
@@ -2099,6 +2210,8 @@ function DlpWorkspace({
       policyVersion: nextVersion(policy.policyVersion),
       enabledRuleIds: rules,
       fingerprintsSha256: parsed.values,
+      fingerprintsTextV1: [...textFingerprints].sort(),
+      fingerprintTextNames: namesFor(textFingerprints, textFingerprintNames),
       quarantineExactFingerprints,
       usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
       egressControl,
@@ -2148,6 +2261,7 @@ function DlpWorkspace({
       parsed.values,
       quarantineExactFingerprints,
       usbControl,
+      textFingerprints,
     );
     if (reductions.length > 0) {
       setReductionConfirm(reductions);
@@ -2273,6 +2387,45 @@ function DlpWorkspace({
       );
     }
     return null;
+  };
+
+  const registerTextDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    if (files.length === 0 || !canConfigure || registeringText || registering || saving || conflict) return;
+    const request = ++textFingerprintRequest.current;
+    const isCurrent = () => mounted.current && textFingerprintRequest.current === request;
+    setRegisteringText(true);
+    setTextFingerprintErrorMessage(null);
+    try {
+      for (const file of files) {
+        const local = textFingerprintFileError(file);
+        if (local) throw new Error(local);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!isCurrent()) return;
+        const result = await registerDlpTextFingerprint(api, bytes);
+        if (!isCurrent()) return;
+        if (result.status !== 'fingerprinted') throw new Error(textFingerprintError(result.code));
+        const fingerprint = result.fingerprint;
+        const name = file.name.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 255);
+        setTextFingerprints((previous) =>
+          previous.includes(fingerprint) ? previous : [...previous, fingerprint].sort(),
+        );
+        if (name) setTextFingerprintNames((previous) => ({ ...previous, [fingerprint]: name }));
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        setTextFingerprintErrorMessage(
+          error instanceof B89ApiError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : 'No se pudo calcular la huella por contenido.',
+        );
+      }
+    } finally {
+      if (isCurrent()) setRegisteringText(false);
+    }
   };
 
   const registerDocument = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2620,6 +2773,20 @@ function DlpWorkspace({
                 onImport={importFile}
                 onRegister={(event) => void registerDocument(event)}
                 registering={registering}
+                textFingerprints={textFingerprints}
+                textFingerprintNames={textFingerprintNames}
+                textFingerprintErrorMessage={textFingerprintErrorMessage}
+                registeringText={registeringText}
+                onRegisterText={(event) => void registerTextDocument(event)}
+                onRemoveTextFingerprint={(fingerprint) => {
+                  setTextFingerprints((previous) => previous.filter((item) => item !== fingerprint));
+                  setTextFingerprintNames((previous) => {
+                    const next = { ...previous };
+                    delete next[fingerprint];
+                    return next;
+                  });
+                  setTextFingerprintErrorMessage(null);
+                }}
               />
               <UsbControlPanel
                 policy={usbControl}

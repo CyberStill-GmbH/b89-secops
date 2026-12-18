@@ -465,7 +465,7 @@ export function PolicyMapTable({
                         {MAP_CATEGORIES.map((category) => (
                           <CategoryCell key={category.key} map={map} ids={category.ids} />
                         ))}
-                        <td className={`b89Dlp__policyMapCell${map.fingerprintCount > 0 ? ' b89Dlp__policyMapCell--on' : ''}`}>
+                        <td className={`b89Dlp__policyMapCell${map.fingerprintCount + (map.textFingerprintCount ?? 0) > 0 ? ' b89Dlp__policyMapCell--on' : ''}`}>
                           {documentsLabel(map)}
                         </td>
                         <td
@@ -531,7 +531,8 @@ export interface PolicyChoice {
 export function choiceOf(template: DlpPolicyDocument): PolicyChoice {
   return {
     rules: DLP_RULES.map((rule) => rule.id).filter((id) => template.enabledRuleIds.includes(id)),
-    keepDocuments: template.fingerprintsSha256.length > 0,
+    keepDocuments:
+      template.fingerprintsSha256.length > 0 || (template.fingerprintsTextV1?.length ?? 0) > 0,
     quarantine: template.quarantineExactFingerprints,
     usb: usbModeOf(template.usbControl),
   };
@@ -543,10 +544,19 @@ export function documentFromChoice(
   choice: PolicyChoice,
 ): DlpPolicyDocument {
   const fingerprints = choice.keepDocuments ? [...template.fingerprintsSha256] : [];
+  // Siempre se envía el arreglo: si falta, el equipo conserva el catálogo que ya tenía.
+  const textFingerprints = choice.keepDocuments ? [...(template.fingerprintsTextV1 ?? [])] : [];
+  const textNames: Record<string, string> = {};
+  for (const fingerprint of textFingerprints) {
+    const name = template.fingerprintTextNames?.[fingerprint];
+    if (name) textNames[fingerprint] = name;
+  }
   return {
     policyVersion: template.policyVersion,
     enabledRuleIds: [...choice.rules],
     fingerprintsSha256: fingerprints,
+    fingerprintsTextV1: textFingerprints,
+    ...(Object.keys(textNames).length > 0 ? { fingerprintTextNames: textNames } : {}),
     quarantineExactFingerprints: choice.quarantine && fingerprints.length > 0,
     usbControl: usbPolicyForMode(choice.usb, template.usbControl),
   };
@@ -645,6 +655,7 @@ export function GroupCreateWizard(props: GroupCreateWizardProps) {
         document &&
         document.enabledRuleIds.length === 0 &&
         document.fingerprintsSha256.length === 0 &&
+        (document.fingerprintsTextV1?.length ?? 0) === 0 &&
         !document.usbControl.enabled
       ) {
         return 'Activa al menos una regla, conserva documentos o restringe el USB.';
@@ -830,7 +841,7 @@ export function PolicyPicker({
   readonly sourceName: string;
   readonly onChange: (next: Partial<PolicyChoice>) => void;
 }) {
-  const documents = template.fingerprintsSha256.length;
+  const documents = template.fingerprintsSha256.length + (template.fingerprintsTextV1?.length ?? 0);
   const toggle = (id: string, on: boolean) =>
     onChange({
       rules: DLP_RULES.map((rule) => rule.id).filter((rule) =>

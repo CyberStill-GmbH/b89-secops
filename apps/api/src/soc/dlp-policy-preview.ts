@@ -32,6 +32,13 @@ export interface DlpPolicyDocument {
   readonly fingerprintsSha256: readonly string[];
   /** Nombre visible de cada documento protegido (SHA-256 → nombre). Ausente en documentos anteriores. */
   readonly fingerprintNames?: Readonly<Record<string, string>>;
+  /**
+   * Huellas `text-v1:` del mismo texto en PDF y Word. Ausente: el agente conserva su catálogo.
+   * `[]` lo vacía. La coincidencia alerta; no pone el archivo en cuarentena.
+   */
+  readonly fingerprintsTextV1?: readonly string[];
+  /** `text-v1:…` → nombre visible. Solo de huellas presentes en `fingerprintsTextV1`. */
+  readonly fingerprintTextNames?: Readonly<Record<string, string>>;
   readonly quarantineExactFingerprints: boolean;
   /** Ausente en documentos anteriores: equivale a `DISABLED_EGRESS_CONTROL`. */
   readonly egressControl?: DlpEgressControl;
@@ -73,6 +80,8 @@ export type DlpPolicyOperation =
   | 'privacy-rules-enabled'
   | 'fingerprints-added'
   | 'fingerprints-removed'
+  | 'text-fingerprints-added'
+  | 'text-fingerprints-removed'
   | 'quarantine-enabled'
   | 'quarantine-disabled'
   | 'usb-enabled'
@@ -91,6 +100,11 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
   const rulesDisabled = difference(published.enabledRuleIds, draft.enabledRuleIds);
   const fingerprintsAdded = difference(draft.fingerprintsSha256, published.fingerprintsSha256);
   const fingerprintsRemoved = difference(published.fingerprintsSha256, draft.fingerprintsSha256);
+  const textAdded = difference(draft.fingerprintsTextV1 ?? [], published.fingerprintsTextV1 ?? []);
+  const textRemoved = difference(
+    published.fingerprintsTextV1 ?? [],
+    draft.fingerprintsTextV1 ?? [],
+  );
 
   const before = new Map(published.usbControl.allowedGroups.map((group) => [group.id, group]));
   const after = new Map(draft.usbControl.allowedGroups.map((group) => [group.id, group]));
@@ -133,6 +147,8 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
   }
   if (fingerprintsAdded.length) operations.push('fingerprints-added');
   if (fingerprintsRemoved.length) operations.push('fingerprints-removed');
+  if (textAdded.length) operations.push('text-fingerprints-added');
+  if (textRemoved.length) operations.push('text-fingerprints-removed');
   if (!published.quarantineExactFingerprints && draft.quarantineExactFingerprints) {
     operations.push('quarantine-enabled');
   }
@@ -188,6 +204,7 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
         fingerprintsAdded.length > FINGERPRINT_SAMPLE ||
         fingerprintsRemoved.length > FINGERPRINT_SAMPLE,
     },
+    textFingerprints: { added: textAdded.length, removed: textRemoved.length },
     egressControl: { from: egressBefore, to: egressAfter },
     quarantine: {
       from: published.quarantineExactFingerprints,
