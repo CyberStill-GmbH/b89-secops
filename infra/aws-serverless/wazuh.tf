@@ -236,9 +236,9 @@ resource "aws_instance" "wazuh" {
   }
 
   tags = {
-    Name                     = "${local.name}-wazuh"
-    "${local.agent_tag_key}" = "disabled"
-    "${var.project}-backup"  = "wazuh-daily"
+    Name                    = "${local.name}-wazuh"
+    (local.agent_tag_key)   = "disabled"
+    "${var.project}-backup" = "wazuh-daily"
   }
 
   lifecycle {
