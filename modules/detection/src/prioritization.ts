@@ -29,6 +29,8 @@
  *   que recibe análisis con modelo y aviso inmediato. La salud del agente no cambia.
  * - 1.4.0 (2026-12-08): operaciones críticas de remittance (reglas 102071–102074) son P1 y no se silencian
  *   por ventanas de mantenimiento o reglas benignas: cada llamada exige atención humana.
+ * - 1.5.0 (2026-12-18): hallazgos DLP de correo (101160–101162) siguen el mismo motivo
+ *   `DATA_EXPOSURE` que los de endpoint, para que la auditoría de credenciales abra alerta SOC.
  */
 
 import type { SecurityEvent } from '@b89/contracts';
@@ -36,7 +38,7 @@ import type { SecurityEvent } from '@b89/contracts';
 import type { CorrelationSignal } from './correlation.js';
 
 export const PRIORITIZATION_RULESET_ID = 'b89.detection.prioritization' as const;
-export const PRIORITIZATION_RULESET_VERSION = '1.4.0' as const;
+export const PRIORITIZATION_RULESET_VERSION = '1.5.0' as const;
 
 export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type Priority = (typeof PRIORITIES)[number];
@@ -138,15 +140,19 @@ export const PROMOTION_CONTEXT_REASONS: ReadonlySet<ReasonCode> = new Set<Reason
 ]);
 
 /**
- * Reglas de hallazgos DLP de endpoint (Ferrispector, `detections/dlp/ferrispector-findings`).
- * Solo hallazgos de contenido: las reglas de salud del agente (101113 en adelante) siguen el camino
- * normal y necesitan su propio contexto para abrir alerta.
+ * Hallazgos DLP de contenido: endpoint (101110–101112) y correo externo (101160–101162).
+ * La salud del agente sigue el camino normal y necesita su propio contexto para abrir alerta.
  */
-export const DLP_FINDING_RULE_IDS: ReadonlySet<string> = new Set(['101110', '101111', '101112']);
+export const DLP_FINDING_RULE_IDS: ReadonlySet<string> = new Set([
+  '101110', '101111', '101112', '101160', '101161', '101162',
+]);
 const DLP_FINDING_LABEL: Readonly<Record<string, string>> = Object.freeze({
   '101110': 'dato sensible',
   '101111': 'credencial',
   '101112': 'copia exacta de un documento protegido',
+  '101160': 'credencial en correo externo (auditoría)',
+  '101161': 'credencial en correo externo (rechazado)',
+  '101162': 'posible contraseña en correo externo',
 });
 
 /**
@@ -301,7 +307,9 @@ export function prioritize(
     reasons.push({
       code: 'DATA_EXPOSURE',
       delta: 15,
-      detail: `Hallazgo DLP de endpoint (regla ${ruleId}): ${DLP_FINDING_LABEL[ruleId]} en un archivo del equipo.`,
+      detail: ['101160', '101161', '101162'].includes(ruleId)
+        ? `Hallazgo DLP de correo (regla ${ruleId}): ${DLP_FINDING_LABEL[ruleId]}.`
+        : `Hallazgo DLP de endpoint (regla ${ruleId}): ${DLP_FINDING_LABEL[ruleId]} en un archivo del equipo.`,
     });
   }
 

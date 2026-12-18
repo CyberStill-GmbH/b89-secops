@@ -1,0 +1,61 @@
+{
+  "schema": "b89.mail-dlp.transport-rules/1",
+  "default_mode": "Audit",
+  "block_mode_after_audit": true,
+  "sent_to_scope": "NotInOrganization",
+  "incident_report_content": ["Sender", "Recipients", "Severity", "RuleDetections"],
+  "forbidden_report_content": ["IdMatch", "AttachOriginalMail", "AttachOriginalMailWithHeaders"],
+  "comments": "RabbitDLP Phase 1: credenciales hacia destinatarios externos. Auditoría primero; el bloqueo solo aplica a credenciales reconocibles.",
+  "rules": [
+    {
+      "name": "RabbitDLP - Credenciales en el texto",
+      "condition": "SubjectOrBodyMatchesPatterns",
+      "channel": "subject_or_body",
+      "rule_kind": "credential",
+      "can_block": true,
+      "audit_severity": "High",
+      "patterns": [
+        "-----BEGIN \\w*\\s*PRIVATE KEY",
+        "(ghp|gho|ghu|ghs|ghr)_\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w",
+        "github_pat_\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w",
+        "xox(a|b|p|r|s)-\\d\\d\\d\\d\\d\\d\\d\\d\\w*-",
+        "AIza\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S",
+        "AccountKey=\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S",
+        "sk-(proj|svcacct|admin|ant)-\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S",
+        "sk-\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w\\w",
+        "aws_secret_access_key\\W*\\s*(=|:)\\s*\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S",
+        "(postgres|postgresql|mysql|mongodb|mongodb\\+srv)://\\S*:\\S*@",
+        "(client_secret|api_key|apikey|access_token)\\W*\\s*(=|:)\\s*\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S\\S"
+      ]
+    },
+    {
+      "name": "RabbitDLP - Credenciales en adjuntos",
+      "condition": "AttachmentMatchesPatterns",
+      "channel": "attachment",
+      "rule_kind": "credential",
+      "can_block": true,
+      "audit_severity": "High",
+      "patterns_ref": "RabbitDLP - Credenciales en el texto"
+    },
+    {
+      "name": "RabbitDLP - Posible contraseña en el texto",
+      "condition": "SubjectOrBodyMatchesPatterns",
+      "channel": "subject_or_body",
+      "rule_kind": "short_password",
+      "can_block": false,
+      "audit_severity": "Medium",
+      "patterns": [
+        "(contraseña|contrasena|password|clave)\\s*(=|:)\\s*\\S\\S\\S\\S\\S\\S"
+      ]
+    },
+    {
+      "name": "RabbitDLP - Posible contraseña en adjuntos",
+      "condition": "AttachmentMatchesPatterns",
+      "channel": "attachment",
+      "rule_kind": "short_password",
+      "can_block": false,
+      "audit_severity": "Medium",
+      "patterns_ref": "RabbitDLP - Posible contraseña en el texto"
+    }
+  ]
+}
