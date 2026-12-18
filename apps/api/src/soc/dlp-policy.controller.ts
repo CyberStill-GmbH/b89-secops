@@ -47,6 +47,7 @@ import {
   type DlpEgressControl,
   type DlpPolicyDocument,
 } from './dlp-policy-preview.js';
+import { DISABLED_DETECTION_DEPTH, parseDetectionDepth } from './dlp-detection-depth.js';
 import {
   AGENT_PACKAGE_MEDIA_TYPE,
   AgentPackageSource,
@@ -332,6 +333,9 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   }
   if (typeof quarantineExactFingerprints !== 'boolean')
     return invalid('quarantineExactFingerprints');
+  // EDM, shingling y OCR: ausente = apagados. Un catálogo o una ruta invalidan el documento.
+  const detectionDepth = parseDetectionDepth(value['detectionDepth']);
+  if (!detectionDepth) return invalid('detectionDepth');
   // Contención en zonas de salida (docs/33). Ausente = apagada (documentos anteriores).
   const rawEgress = value['egressControl'];
   let egressControl: DlpEgressControl = DISABLED_EGRESS_CONTROL;
@@ -448,6 +452,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     ...(Object.keys(fingerprintNames).length > 0 ? { fingerprintNames } : {}),
     quarantineExactFingerprints,
     egressControl,
+    detectionDepth,
     usbControl: {
       enabled: usbControl['enabled'],
       engine: engine as DlpUsbEngine,
@@ -476,6 +481,7 @@ function parsePolicyUpdate(
       fingerprintNames: body['fingerprintNames'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
       egressControl: body['egressControl'],
+      detectionDepth: body['detectionDepth'],
       usbControl: body['usbControl'],
       egressProtection: body['egressProtection'],
     },
@@ -536,6 +542,9 @@ function policyAuditMetadata(
     egressProtectionMode: policy.egressProtection.mode,
     egressProtectionRecipient: policy.egressProtection.recipient,
     egressRootCount: policy.egressProtection.egressRoots.length,
+    detectionDepthEdm: policy.detectionDepth?.edm.enabled ?? false,
+    detectionDepthShingling: policy.detectionDepth?.shingling.enabled ?? false,
+    detectionDepthOcr: policy.detectionDepth?.ocr.enabled ?? false,
   };
 }
 
@@ -565,6 +574,7 @@ function defaultPolicy(): DlpPolicyDocument {
     fingerprintsSha256: [],
     quarantineExactFingerprints: false,
     egressControl: DISABLED_EGRESS_CONTROL,
+    detectionDepth: DISABLED_DETECTION_DEPTH,
     usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
     egressProtection: { ...DISABLED_EGRESS_PROTECTION, egressRoots: [] },
   };
