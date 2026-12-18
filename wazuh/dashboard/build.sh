@@ -198,6 +198,8 @@ for name in b89_ops b89_i18n; do
   rm -rf "$OSD/plugins/$name"
   mkdir -p "$OSD/plugins/$name"
   (cd "$plugin" && tar --exclude=node_modules --exclude=build --exclude=target -cf - .) | (cd "$OSD/plugins/$name" && tar -xf -)
+  # El optimizer de OSD 2.19 no entiende `60_000`: se quitan en la copia (el repo no cambia).
+  node "$HERE/tools/strip-numeric-separators.cjs" "$OSD/plugins/$name"
   build_plugin "$OSD/plugins/$name" "$PKG/app"
 done
 
