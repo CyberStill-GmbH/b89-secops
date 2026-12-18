@@ -737,6 +737,7 @@ export class DlpPolicyController {
   /** Directorio de instaladores (el de la imagen; las pruebas lo sustituyen). */
   private readonly installerDirectory: string;
   private readonly textFingerprintCommand: string;
+  private readonly protectEnv: { readonly PATH: string; readonly SYSTEMROOT?: string };
   private readonly downloadTickets = new Map<string, DownloadTicket>();
 
   public constructor(
@@ -748,6 +749,10 @@ export class DlpPolicyController {
     this.packages = new AgentPackageSource(this.installerDirectory, () => this.runtime.now());
     this.textFingerprintCommand =
       textFingerprintCommand ?? process.env['RABBITDLP_PROTECT'] ?? 'rabbitdlp-protect';
+    this.protectEnv = {
+      PATH: process.env['PATH'] ?? '',
+      ...(process.env['SYSTEMROOT'] ? { SYSTEMROOT: process.env['SYSTEMROOT'] } : {}),
+    };
   }
 
   private store(correlationId: string) {
@@ -1280,7 +1285,7 @@ export class DlpPolicyController {
         ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
         : undefined;
     if (!bytes) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
-    const result = await fingerprintWithProtect(bytes, this.textFingerprintCommand);
+    const result = await fingerprintWithProtect(bytes, this.textFingerprintCommand, this.protectEnv);
     await this.audit(
       actor,
       correlationId,

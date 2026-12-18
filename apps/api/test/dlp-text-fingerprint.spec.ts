@@ -20,6 +20,7 @@ import {
   installTextFingerprintTransport,
   isRabbitDlpProtectCommand,
   TEXT_FINGERPRINT_MAX_BYTES,
+  type TextFingerprintTransport,
 } from '../src/soc/dlp-text-fingerprint.js';
 
 const POLICY = {
@@ -330,7 +331,7 @@ describe('catálogo fingerprintsTextV1 en la política de los equipos', () => {
 describe('cuerpo octet-stream', () => {
   it('acepta más de 1 MiB solo en el registro y lo rechaza en el resto', async () => {
     const app = Fastify({ bodyLimit: 1024 * 1024 });
-    installTextFingerprintTransport(app);
+    installTextFingerprintTransport(app as unknown as TextFingerprintTransport);
     app.post('/api/dlp/policy/text-fingerprint', async (request) => ({
       bytes: Buffer.isBuffer(request.body) ? request.body.byteLength : -1,
     }));

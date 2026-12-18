@@ -12,8 +12,6 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
-import type { FastifyInstance } from 'fastify';
-
 /** Inyectable en pruebas. En producción manda `RABBITDLP_PROTECT` o el nombre en `PATH`. */
 export const DLP_TEXT_FINGERPRINT_COMMAND = Symbol('DLP_TEXT_FINGERPRINT_COMMAND');
 
@@ -37,7 +35,38 @@ const FAILURE_CODES = new Set([
   'extractor_unavailable',
 ]);
 
-const INSTALLED = Symbol('b89TextFingerprintTransport');
+const INSTALLED = new WeakSet<object>();
+
+/**
+ * El servidor HTTP que acepta el archivo. No importa Fastify aquí: el armado del servidor
+ * vive en `composition-root`.
+ */
+export interface TextFingerprintTransport {
+  hasContentTypeParser(contentType: string): boolean;
+  removeContentTypeParser(contentType: string): void;
+  addContentTypeParser(
+    contentType: string,
+    options: { readonly parseAs: 'buffer'; readonly bodyLimit: number },
+    parser: (request: unknown, body: unknown, done: (error: null, body: unknown) => void) => void,
+  ): void;
+  addHook(
+    name: 'onRequest',
+    hook: (
+      request: { method: string; url: string; headers: Record<string, unknown> },
+      reply: {
+        code(status: number): {
+          type(value: string): { send(body: unknown): unknown };
+        };
+      },
+    ) => Promise<void>,
+  ): void;
+}
+
+/** PATH y SYSTEMROOT que el proceso ya resolvió. Este módulo no lee el entorno. */
+export interface ProtectProcessEnv {
+  readonly PATH?: string;
+  readonly SYSTEMROOT?: string;
+}
 
 export type TextFingerprintResult =
   | { readonly status: 'fingerprinted'; readonly fingerprint: string }
@@ -62,10 +91,9 @@ export function isTextFingerprintUpload(method: string, url: string): boolean {
  * `application/octet-stream` solo en el registro, con tope propio. El resto de la API sigue
  * en 1 MiB: un PDF de 8 MiB no cabe en JSON y no debe subir el límite global.
  */
-export function installTextFingerprintTransport(app: FastifyInstance): void {
-  const marked = app as FastifyInstance & { [INSTALLED]?: boolean };
-  if (marked[INSTALLED]) return;
-  marked[INSTALLED] = true;
+export function installTextFingerprintTransport(app: TextFingerprintTransport): void {
+  if (INSTALLED.has(app)) return;
+  INSTALLED.add(app);
   if (app.hasContentTypeParser('application/octet-stream')) {
     app.removeContentTypeParser('application/octet-stream');
   }
@@ -129,9 +157,9 @@ export function interpretProtectOutput(
   return { status: 'failed', code };
 }
 
-function protectEnvironment(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'] ?? '' };
-  if (process.env['SYSTEMROOT']) env['SYSTEMROOT'] = process.env['SYSTEMROOT'];
+function protectEnvironment(base: ProtectProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: base.PATH ?? '' };
+  if (base.SYSTEMROOT) env['SYSTEMROOT'] = base.SYSTEMROOT;
   return env;
 }
 
@@ -142,6 +170,7 @@ function protectEnvironment(): NodeJS.ProcessEnv {
 export async function fingerprintWithProtect(
   bytes: Buffer,
   command: string,
+  baseEnv: ProtectProcessEnv = {},
 ): Promise<TextFingerprintResult> {
   if (bytes.byteLength > TEXT_FINGERPRINT_MAX_BYTES) {
     return { status: 'failed', code: 'limit_exceeded' };
@@ -170,7 +199,7 @@ export async function fingerprintWithProtect(
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
           shell: false,
-          env: protectEnvironment(),
+          env: protectEnvironment(baseEnv),
         },
         (error, stdout) => {
           const failed = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
