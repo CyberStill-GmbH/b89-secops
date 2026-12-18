@@ -1,31 +1,30 @@
 # syntax=docker/dockerfile:1.7
 
-# RabbitDLP: what the console's "DLP de endpoints" downloads. Each platform gets the verified
-# endpoint ZIP (input for unattended deployment) and a graphical installer built from it:
-# Inno Setup wizard (.exe) for Windows, macOS Installer package (.pkg) and a self-extracting
-# wizard (.run) for Linux. Inno Setup runs under Wine in this pinned image; every upstream
-# YARA-X archive is pinned by SHA-256. The builder checks each ZIP with the installer contract and
-# writes release-manifest.json plus a CycloneDX SBOM; B89_BUILD_COMMIT ties the manifest to the
-# source commit (.git is not in the context). RABBITDLP_REQUIRE_INSTALLERS fails the image if a
-# wizard is missing, so the console never falls back to serving a ZIP.
-FROM --platform=linux/amd64 amake/innosetup:innosetup6-bookworm@sha256:d2cbee59d65d6f3d93b590d16116b0f0494dca5cba527b944fac5f4a29aff26f AS rabbitdlp
+# RabbitDLP: la consola descarga instaladores ya publicados. Esta etapa no construye
+# paquetes: baja la release fijada rabbitdlp-v1.3.0 de CyberStill-GmbH/ferrispector,
+# ejecuta sha256sum -c SHA256SUMS y gh attestation verify, y copia el resultado a
+# /rabbitdlp-packages. Si falta la release, un activo, un instalador o la
+# attestation, el build falla. RABBITDLP_REQUIRE_INSTALLERS=1: hacen falta los seis
+# instaladores gráficos.
+FROM --platform=linux/amd64 node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS rabbitdlp
 USER root
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates python3 \
+    && apt-get install -y --no-install-recommends ca-certificates python3 curl \
     && rm -rf /var/lib/apt/lists/* \
-    && install -d -o xclient -m 0755 /rabbitdlp-packages
-COPY --chown=xclient infra/wazuh/endpoint/ferrispector/ /src/ferrispector/
-USER xclient
-ARG B89_BUILD_COMMIT=unknown
-# Agente Wazuh de la misma versión que el administrador, dentro del instalador de Windows.
-ARG WAZUH_MSI_SHA256=a696449694e797b70cc16eddc95e52ef53e6ef97ff65c0b0b2b4d6b9e23b0885
-RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.8-1.msi', '/tmp/wazuh-agent-4.14.8-1.msi')" \
-    && echo "$WAZUH_MSI_SHA256  /tmp/wazuh-agent-4.14.8-1.msi" | sha256sum -c -
-RUN iscc="$(find "$HOME/.wine/drive_c" -iname ISCC.exe -print -quit)" \
-    && test -n "$iscc" \
-    && B89_BUILD_COMMIT="$B89_BUILD_COMMIT" RABBITDLP_ISCC="wine '$iscc'" RABBITDLP_ISCC_PATHS=wine \
-       RABBITDLP_WAZUH_MSI=/tmp/wazuh-agent-4.14.8-1.msi \
-       RABBITDLP_REQUIRE_INSTALLERS=1 python3 /src/ferrispector/build-release-packages.py /rabbitdlp-packages
+    && curl --fail --silent --show-error --location \
+        --output /tmp/gh.tgz \
+        "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+    && echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/gh.tgz -C /tmp \
+    && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
+    && rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_amd64" \
+    && install -d -m 0755 /rabbitdlp-packages
+COPY scripts/docker/fetch-rabbitdlp-release.py /usr/local/bin/fetch-rabbitdlp-release.py
+# El token solo entra por secreto de BuildKit; no queda en capas de la imagen.
+RUN --mount=type=secret,id=github_token,required=false \
+    python3 /usr/local/bin/fetch-rabbitdlp-release.py /rabbitdlp-packages
 
 FROM --platform=linux/amd64 node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS build
 

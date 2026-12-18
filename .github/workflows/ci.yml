@@ -190,6 +190,12 @@ jobs:
           python3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_*.py' -v
           bash -n infra/wazuh/endpoint/ferrispector/install-unix-endpoint.sh
           bash -n infra/wazuh/endpoint/ferrispector/build-unix-package.sh
+      - name: RabbitDLP release download, checksums and endpoint freeze
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/docker/fetch-rabbitdlp-release.py scripts/ci/check-rabbitdlp-endpoint-freeze.py
+          python3 -m unittest discover -s scripts/docker -p 'test_*.py' -v
+          python3 scripts/ci/check-rabbitdlp-endpoint-freeze.py
 
   entrypoints:
     runs-on: ubuntu-24.04
@@ -368,6 +374,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify all production container images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash .github/ci/verify-container-images.sh
 
   gate:
