@@ -126,6 +126,41 @@ export class B89ApiClient {
     return this.request<T>('POST', path, body, session.csrfToken);
   }
 
+  /** POST del archivo en crudo. Lo usa el registro de huella por contenido (hasta 8 MiB). */
+  public async postOctet<T>(path: string, bytes: Uint8Array): Promise<T> {
+    const session = await this.session();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.options.apiPrefix}${path}`, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/octet-stream',
+          'x-csrf-token': session.csrfToken,
+        },
+        credentials: 'same-origin',
+        body: bytes,
+      });
+    } catch {
+      throw new B89ApiError('DEPENDENCY_DEGRADED', 0, null);
+    }
+    let parsed: unknown = null;
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+    if (!response.ok) {
+      const error = errorFrom(response.status, parsed);
+      if (error.code === 'AUTH_REQUIRED' || error.code === 'SESSION_EXPIRED') {
+        this.sessionPromise = null;
+        this.options.redirect?.(this.loginUrl());
+      }
+      throw error;
+    }
+    return parsed as T;
+  }
+
   /** POST with CSRF for APIs that return a streaming body instead of JSON. */
   public async postStream(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
     const session = await this.session();

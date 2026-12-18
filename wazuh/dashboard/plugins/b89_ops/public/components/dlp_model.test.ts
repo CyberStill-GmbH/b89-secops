@@ -18,6 +18,7 @@ import {
   DLP_RULES,
   endpointHealth,
   fingerprintDocument,
+  hasChanges,
   INSTALLER_LABEL,
   installerSteps,
   minutesLeft,
@@ -25,6 +26,8 @@ import {
   offlineSteps,
   parseFingerprints,
   policyDiff,
+  textFingerprintError,
+  textFingerprintFileError,
   rolloutProgress,
   sortEndpoints,
   summarizeFleet,
@@ -118,10 +121,13 @@ describe('cambios sin guardar', () => {
       disabled: ['B89_CRED_SLACK_TOKEN'],
       fingerprintsAdded: 1,
       fingerprintsRemoved: 1,
+      textFingerprintsAdded: 0,
+      textFingerprintsRemoved: 0,
       quarantineChanged: false,
       usbControlChanged: false,
       egressControlChanged: false,
       fingerprintNamesChanged: false,
+      textFingerprintNamesChanged: false,
     });
     expect(describeDiff(diff)).toEqual([
       'Activa: Números de DNI',
@@ -129,6 +135,44 @@ describe('cambios sin guardar', () => {
       'Agrega 1 documento',
       'Quita 1 documento',
     ]);
+  });
+
+  it('cuenta los documentos por contenido aparte de la huella exacta', () => {
+    const text = `text-v1:${'ab'.repeat(32)}`;
+    const other = `text-v1:${'cd'.repeat(32)}`;
+    const diff = policyDiff(
+      {
+        enabledRuleIds: [],
+        fingerprintsSha256: [],
+        fingerprintsTextV1: [text],
+        quarantineExactFingerprints: false,
+        usbControl: { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
+      },
+      [],
+      [],
+      false,
+      { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
+      undefined,
+      {},
+      [other],
+    );
+    expect(diff.textFingerprintsAdded).toBe(1);
+    expect(diff.textFingerprintsRemoved).toBe(1);
+    expect(diff.fingerprintsAdded).toBe(0);
+    expect(describeDiff(diff)).toEqual([
+      'Agrega 1 documento por contenido',
+      'Quita 1 documento por contenido',
+    ]);
+    expect(hasChanges(diff)).toBe(true);
+  });
+
+  it('explica por qué no se pudo registrar un documento por contenido', () => {
+    expect(textFingerprintFileError({ size: 0 })).toMatch(/vacío/u);
+    expect(textFingerprintFileError({ size: 8 * 1024 * 1024 + 1 })).toMatch(/8 MiB/u);
+    expect(textFingerprintFileError({ size: 12 })).toBeNull();
+    expect(textFingerprintError('no_text')).toMatch(/no tiene texto/u);
+    expect(textFingerprintError('extractor_unavailable')).toMatch(/comando de huellas/u);
+    expect(textFingerprintError('otra')).toMatch(/No se pudo calcular/u);
   });
 });
 

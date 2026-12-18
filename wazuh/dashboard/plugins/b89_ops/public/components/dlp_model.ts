@@ -115,6 +115,7 @@ export function ruleLabel(id: string): string {
 export function detectorLabel(id: string | null): string {
   if (!id) return 'Tipo desconocido';
   if (id === 'B89_DLP_EXACT_FILE_FINGERPRINT') return 'Copia de un documento protegido';
+  if (id === 'B89_DLP_TEXT_FINGERPRINT') return 'Mismo texto que un documento registrado';
   return RULE_LABEL.get(id) ?? 'Otro dato sensible';
 }
 
@@ -171,11 +172,14 @@ export interface PolicyDiff {
   readonly disabled: readonly string[];
   readonly fingerprintsAdded: number;
   readonly fingerprintsRemoved: number;
+  readonly textFingerprintsAdded: number;
+  readonly textFingerprintsRemoved: number;
   readonly quarantineChanged: boolean;
   readonly usbControlChanged: boolean;
   readonly egressControlChanged: boolean;
   /** Cambió el nombre de un documento que ya estaba (las altas y bajas cuentan aparte). */
   readonly fingerprintNamesChanged: boolean;
+  readonly textFingerprintNamesChanged: boolean;
 }
 
 /** Nombres solo de las huellas presentes (los de huellas quitadas no se envían). */
@@ -197,6 +201,8 @@ export function policyDiff(
     | 'usbControl'
     | 'egressControl'
     | 'fingerprintNames'
+    | 'fingerprintsTextV1'
+    | 'fingerprintTextNames'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
@@ -204,11 +210,15 @@ export function policyDiff(
   usbControl: DlpUsbControlPolicy = policy.usbControl,
   egressControl: DlpEgressControl = policy.egressControl ?? DISABLED_EGRESS_CONTROL,
   fingerprintNames: Readonly<Record<string, string>> = policy.fingerprintNames ?? {},
+  textFingerprints: readonly string[] = policy.fingerprintsTextV1 ?? [],
+  textFingerprintNames: Readonly<Record<string, string>> = policy.fingerprintTextNames ?? {},
 ): PolicyDiff {
   const before = new Set(policy.enabledRuleIds);
   const after = new Set(rules);
   const hashesBefore = new Set(policy.fingerprintsSha256);
   const hashesAfter = new Set(fingerprints);
+  const textBefore = new Set(policy.fingerprintsTextV1 ?? []);
+  const textAfter = new Set(textFingerprints);
   const order = (ids: string[]) =>
     DLP_RULES.map((rule) => rule.id).filter((id) => ids.includes(id));
   return {
@@ -216,11 +226,18 @@ export function policyDiff(
     disabled: order([...before].filter((id) => !after.has(id))),
     fingerprintsAdded: [...hashesAfter].filter((hash) => !hashesBefore.has(hash)).length,
     fingerprintsRemoved: [...hashesBefore].filter((hash) => !hashesAfter.has(hash)).length,
+    textFingerprintsAdded: [...textAfter].filter((fingerprint) => !textBefore.has(fingerprint)).length,
+    textFingerprintsRemoved: [...textBefore].filter((fingerprint) => !textAfter.has(fingerprint)).length,
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
     egressControlChanged: !sameEgress(egressControl, policy.egressControl ?? DISABLED_EGRESS_CONTROL),
     fingerprintNamesChanged: policy.fingerprintsSha256.some(
       (hash) => fingerprints.includes(hash) && (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
+    ),
+    textFingerprintNamesChanged: (policy.fingerprintsTextV1 ?? []).some(
+      (fingerprint) =>
+        textFingerprints.includes(fingerprint) &&
+        (textFingerprintNames[fingerprint] ?? '') !== (policy.fingerprintTextNames?.[fingerprint] ?? ''),
     ),
   };
 }
@@ -231,12 +248,18 @@ function sameEgress(a: DlpEgressControl, b: DlpEgressControl): boolean {
 
 export function hasChanges(diff: PolicyDiff): boolean {
   return (
-    diff.enabled.length + diff.disabled.length + diff.fingerprintsAdded + diff.fingerprintsRemoved >
+    diff.enabled.length +
+      diff.disabled.length +
+      diff.fingerprintsAdded +
+      diff.fingerprintsRemoved +
+      diff.textFingerprintsAdded +
+      diff.textFingerprintsRemoved >
       0 ||
     diff.quarantineChanged ||
     diff.usbControlChanged ||
     diff.egressControlChanged ||
-    diff.fingerprintNamesChanged
+    diff.fingerprintNamesChanged ||
+    diff.textFingerprintNamesChanged
   );
 }
 
@@ -253,11 +276,49 @@ export function describeDiff(diff: PolicyDiff): string[] {
     lines.push(`Agrega ${plural(diff.fingerprintsAdded, 'documento', 'documentos')}`);
   if (diff.fingerprintsRemoved)
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
+  if (diff.textFingerprintsAdded)
+    lines.push(`Agrega ${plural(diff.textFingerprintsAdded, 'documento por contenido', 'documentos por contenido')}`);
+  if (diff.textFingerprintsRemoved)
+    lines.push(`Quita ${plural(diff.textFingerprintsRemoved, 'documento por contenido', 'documentos por contenido')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
   if (diff.egressControlChanged) lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
   if (diff.fingerprintNamesChanged) lines.push('Cambia nombres de documentos');
+  if (diff.textFingerprintNamesChanged) lines.push('Cambia nombres de documentos por contenido');
   return lines;
+}
+
+/** PDF o Word que el comando de los equipos acepta. El tope es el del extractor (8 MiB). */
+export const TEXT_FINGERPRINT_MAX_BYTES = 8 * 1024 * 1024;
+
+export function textFingerprintFileError(file: { readonly size: number }): string | null {
+  if (file.size <= 0) return 'El archivo está vacío.';
+  if (file.size > TEXT_FINGERPRINT_MAX_BYTES) return 'Elige un PDF o un documento Word de hasta 8 MiB.';
+  return null;
+}
+
+/** Qué decirle a quien registra, a partir del código del comando. El archivo no se menciona. */
+export function textFingerprintError(code: string): string {
+  switch (code) {
+    case 'no_text':
+      return 'Ese archivo no tiene texto que se pueda comparar (por ejemplo, un PDF solo de imágenes).';
+    case 'unsupported_format':
+      return 'Solo se registran PDF y documentos Word (.docx).';
+    case 'encrypted_document':
+      return 'El documento está protegido con contraseña. Quítala y vuelve a intentarlo.';
+    case 'limit_exceeded':
+      return 'El documento supera el límite (8 MiB, 100 páginas o el texto extraíble).';
+    case 'invalid_document':
+      return 'El archivo no es un PDF o un Word válido.';
+    case 'unreadable_document':
+      return 'No se pudo leer el archivo.';
+    case 'timed_out':
+      return 'Tardó demasiado. Prueba con un documento más pequeño.';
+    case 'extractor_unavailable':
+      return 'El servidor no tiene el comando de huellas de los equipos. Avisa a quien administra B89.';
+    default:
+      return 'No se pudo calcular la huella por contenido.';
+  }
 }
 
 // ------------------------------------------------------------------ control USB
@@ -641,10 +702,12 @@ export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' |
 
 /** Lo que incluye un documento de política, en la forma que devuelve la lista de grupos. */
 export function policyMapOf(policy: DlpPolicyDocument): DlpPolicyMap {
+  const textFingerprintCount = policy.fingerprintsTextV1?.length ?? 0;
   return {
     policyVersion: policy.policyVersion,
     enabledRuleIds: [...policy.enabledRuleIds],
     fingerprintCount: policy.fingerprintsSha256.length,
+    ...(textFingerprintCount > 0 ? { textFingerprintCount } : {}),
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
     usbControl: {
       enabled: policy.usbControl.enabled,
@@ -672,18 +735,24 @@ export function usbModeOfMap(map: DlpPolicyMap): UsbMode {
 }
 
 export function documentsLabel(map: DlpPolicyMap): string {
-  if (map.fingerprintCount === 0) return 'Ninguno';
-  return `${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`;
+  const text = map.textFingerprintCount ?? 0;
+  if (map.fingerprintCount === 0 && text === 0) return 'Ninguno';
+  const parts: string[] = [];
+  if (map.fingerprintCount > 0) {
+    parts.push(`${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`);
+  }
+  if (text > 0) parts.push(`${text} por contenido`);
+  return parts.join(', ');
 }
 
 /** «7 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura». */
 export function policyIncludesSentence(map: DlpPolicyMap): string {
   const rules = DLP_RULES.filter((rule) => map.enabledRuleIds.includes(rule.id)).length;
   const parts = [`${rules} de ${DLP_RULES.length} reglas`];
-  if (map.fingerprintCount > 0) {
-    parts.push(
-      `${documentsLabel(map)} ${map.quarantineExactFingerprints ? '(cuarentena)' : '(solo alerta)'}`,
-    );
+  const textDocuments = map.textFingerprintCount ?? 0;
+  if (map.fingerprintCount > 0 || textDocuments > 0) {
+    const quarantine = map.fingerprintCount > 0 && map.quarantineExactFingerprints ? '(cuarentena)' : '(solo alerta)';
+    parts.push(`${documentsLabel(map)} ${quarantine}`);
   }
   parts.push(`USB: ${USB_MODE_LABEL[usbModeOfMap(map)]}`);
   return parts.join(' · ');

@@ -182,4 +182,22 @@ describe('protectionReductions', () => {
       'Relaja el control de USB: de «Bloquear» a «Sin restricción».',
     ]);
   });
+
+  it('quitar un documento por contenido es reducir protección; agregarlo no', () => {
+    const fingerprint = `text-v1:${'ab'.repeat(32)}`;
+    const policy = { ...POLICY, fingerprintsTextV1: [fingerprint] };
+    expect(
+      protectionReductions(policy, policy.enabledRuleIds, policy.fingerprintsSha256, true, policy.usbControl, []),
+    ).toEqual(['Deja de proteger 1 documento por contenido.']);
+    expect(
+      protectionReductions(
+        POLICY,
+        POLICY.enabledRuleIds,
+        POLICY.fingerprintsSha256,
+        POLICY.quarantineExactFingerprints,
+        POLICY.usbControl,
+        [fingerprint],
+      ),
+    ).toEqual([]);
+  });
 });

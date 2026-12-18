@@ -366,6 +366,7 @@ describe('políticas DLP por grupo', () => {
       policyVersion: '1.1.0',
       enabledRuleIds: ['B89_CRED_SLACK_TOKEN', 'B89_PII_PERU_DNI_CONTEXTUAL'],
       fingerprintCount: 1,
+      textFingerprintCount: 0,
       quarantineExactFingerprints: true,
       egressControl: { enabled: false, zones: ['cloud', 'usb'], action: 'quarantine' },
       usbControl: { enabled: true, engine: 'windows-local', access: 'read-only' },
