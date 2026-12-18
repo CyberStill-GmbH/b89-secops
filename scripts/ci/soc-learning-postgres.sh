@@ -35,11 +35,15 @@ step() { printf '\n== %s\n' "$*"; }
 step "Base desechable ${name}"
 psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE \"${name}\""
 
-migrate() { (cd "$root/platform/database" && DATABASE_URL="$db_url" pnpm exec prisma migrate deploy --schema prisma/schema.prisma); }
+ensure_roles() { DATABASE_URL="$1" node "$root/platform/database/ensure-migration-roles.mjs"; }
+migrate() {
+  ensure_roles "$db_url"
+  (cd "$root/platform/database" && DATABASE_URL="$db_url" pnpm exec prisma migrate deploy --schema prisma/schema.prisma)
+}
 
 step "1. Migraciones"
 migrate
-psql "$db_url" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM _prisma_migrations WHERE migration_name LIKE '%soc_learning%' AND finished_at IS NOT NULL" | grep -qx 12
+psql "$db_url" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM _prisma_migrations WHERE migration_name LIKE '%soc_learning%' AND finished_at IS NOT NULL" | grep -qx 13
 
 step "2. Etiquetado retroactivo (simulación, aplicado e idempotente)"
 psql "$db_url" -v ON_ERROR_STOP=1 -v apply=0 -f "$root/scripts/soc-learning/backfill-closure-origin.sql"
@@ -58,6 +62,7 @@ test "$(psql "$db_url" -tAc "SELECT to_regclass('soc_alert_groups') IS NOT NULL"
 
 step "4b. Desde el estado previo (etapa C con datos) hasta E"
 psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE \"${prior_name}\""
+ensure_roles "$prior_url"
 (cd "$root/platform/database" && DATABASE_URL="$prior_url" pnpm exec prisma migrate deploy --schema prisma/schema.prisma)
 psql "$prior_url" -v ON_ERROR_STOP=1 -v confirm=rollback-soc-learning-engine -f "$root/scripts/soc-learning/rollback-learning-engine.sql"
 test "$(psql "$prior_url" -tAc "SELECT to_regclass('soc_learning_patterns') IS NULL AND to_regclass('soc_alert_groups') IS NOT NULL")" = t
@@ -67,8 +72,9 @@ VALUES ('0199c1b0-0000-7000-8000-000000000001', 't-prior', '0199c1b0-0000-7000-8
 INSERT INTO soc_alerts (id, tenant_id, candidate_id, event_record_id, title, priority, score, reasons, status, occurred_at, updated_at, revision, closure_origin)
 VALUES ('0199c1b0-0000-7000-8000-000000000001', 't-prior', '0199c1b0-0000-7000-8000-000000000001', '0199c1b0-0000-7000-8000-000000000002', 't', 'P4', 30, '[]', 'closed', now(), now(), 2, 'human');
 SQL
+ensure_roles "$prior_url"
 (cd "$root/platform/database" && DATABASE_URL="$prior_url" pnpm exec prisma migrate deploy --schema prisma/schema.prisma)
-psql "$prior_url" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM _prisma_migrations WHERE migration_name LIKE '%soc_learning%' AND finished_at IS NOT NULL" | grep -qx 12
+psql "$prior_url" -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM _prisma_migrations WHERE migration_name LIKE '%soc_learning%' AND finished_at IS NOT NULL" | grep -qx 13
 test "$(psql "$prior_url" -tAc "SELECT count(*) FROM soc_alerts WHERE tenant_id = 't-prior'")" = 1
 
 step "4c. El rollback de D/E se niega si hay datos de D/E"

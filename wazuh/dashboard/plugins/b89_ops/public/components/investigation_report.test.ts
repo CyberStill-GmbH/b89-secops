@@ -313,7 +313,7 @@ describe('reportes de investigación', () => {
   });
 
   it('reporta progreso monotónico y permite cancelar durante el render XLSX', async () => {
-    const events = Array.from({ length: 1_001 }, (_, index) => event(`row-${index}`));
+    const events = Array.from({ length: 1001 }, (_, index) => event(`row-${index}`));
     const input = {
       alert: null,
       title: 'Carga de prueba',

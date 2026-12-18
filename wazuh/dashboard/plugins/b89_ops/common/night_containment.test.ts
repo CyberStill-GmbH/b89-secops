@@ -114,8 +114,8 @@ describe('entrega HTTP de Logpush', () => {
       expect(query).toContain(JSON.stringify(filter));
   });
   it('distingue entrega reciente, antigua, vacía e incompleta', () => {
-    expect(parseNightLogpush(result(12, now - 900_000), now).status).toBe('recent');
-    expect(parseNightLogpush(result(12, now - 900_001), now).status).toBe('stale');
+    expect(parseNightLogpush(result(12, now - 900000), now).status).toBe('recent');
+    expect(parseNightLogpush(result(12, now - 900001), now).status).toBe('stale');
     expect(parseNightLogpush(result(0, null), now).status).toBe('empty');
     expect(parseNightLogpush({}, now).status).toBe('error');
     expect(parseNightLogpush({ ...result(12, now), timed_out: true }, now).status).toBe('error');

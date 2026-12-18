@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
@@ -30,6 +31,15 @@ describe('C-11 con PostgreSQL + MinIO de C-06', () => {
     if (!postgres || !objectStorage)
       throw new Error('C-06 base debe proporcionar PostgreSQL y MinIO');
     const databaseRoot = new URL('../../../platform/database/', import.meta.url);
+    await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: postgres.connectionString } },
+    );
     await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],

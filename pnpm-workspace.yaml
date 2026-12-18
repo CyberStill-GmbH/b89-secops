@@ -5,10 +5,13 @@ packages:
   - packages/*
 
 overrides:
+  cross-spawn: 7.1.1
+  effect: 3.22.1
   deepmerge-ts: 8.0.2
   mysql2: 3.24.4
   source-map-js: 1.2.2
   undici: 8.12.2
+  vite: 8.3.7
 
 allowBuilds:
   '@prisma/engines': true

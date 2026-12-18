@@ -24,29 +24,49 @@ export function dlpOverviewModel(
   endpoints: readonly DlpEndpoint[] | null,
   findings: DlpFindings | null,
 ): DlpOverviewModel {
-  if (!endpoints) return { tone: 'unknown', text: 'No se pudo consultar el estado de los equipos.' };
+  if (!endpoints)
+    return { tone: 'unknown', text: 'No se pudo consultar el estado de los equipos.' };
   const fleet = summarizeFleet(endpoints);
-  const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
+  const issueHostCount = findings
+    ? new Set(findings.agentIssues.map((issue) => issue.host)).size
+    : 0;
   const parts: string[] = [];
   if (fleet.total === 0) parts.push('Ningún equipo conectado todavía');
   else if (fleet.attention > 0) parts.push(fleet.headline);
-  else parts.push(`${fleet.counts.ok + fleet.counts.updating} de ${fleet.total} ${fleet.total === 1 ? 'equipo protegido' : 'equipos protegidos'}`);
+  else
+    parts.push(
+      `${fleet.counts.ok + fleet.counts.updating} de ${fleet.total} ${fleet.total === 1 ? 'equipo protegido' : 'equipos protegidos'}`,
+    );
   let found = 0;
   if (findings && findings.readable === 'ok') {
     found = findings.total;
-    parts.push(found === 0 ? 'sin hallazgos en 24 h' : `${found} ${found === 1 ? 'hallazgo' : 'hallazgos'} en 24 h`);
+    parts.push(
+      found === 0
+        ? 'sin hallazgos en 24 h'
+        : `${found} ${found === 1 ? 'hallazgo' : 'hallazgos'} en 24 h`,
+    );
     if (issueHostCount) {
-      parts.push(`${issueHostCount} ${issueHostCount === 1 ? 'equipo' : 'equipos'} con fallas del agente`);
+      parts.push(
+        `${issueHostCount} ${issueHostCount === 1 ? 'equipo' : 'equipos'} con fallas del agente`,
+      );
     }
     if (findings.fim.total > 0) {
-      parts.push(`${findings.fim.total} ${findings.fim.total === 1 ? 'cambio FIM' : 'cambios FIM'}`);
+      parts.push(
+        `${findings.fim.total} ${findings.fim.total === 1 ? 'cambio FIM' : 'cambios FIM'}`,
+      );
     }
   }
   const warn = fleet.attention > 0 || found > 0 || issueHostCount > 0;
   return { tone: warn ? 'warn' : 'ok', text: parts.join(' · ') };
 }
 
-export function DlpOverviewLineView({ model, basePath }: { model: DlpOverviewModel; basePath: string }) {
+export function DlpOverviewLineView({
+  model,
+  basePath,
+}: {
+  model: DlpOverviewModel;
+  basePath: string;
+}) {
   return (
     <section className="b89DlpLine" data-tone={model.tone} aria-labelledby="b89-dlp-line">
       <FerrispectorMark size={24} basePath={basePath} />
@@ -64,12 +84,15 @@ export function DlpOverviewLine({ basePath }: { basePath: string }) {
   useEffect(() => {
     let active = true;
     const load = async () => {
-      const endpoints = await getDlpEndpoints(api).then((result) => result.items, () => null);
+      const endpoints = await getDlpEndpoints(api).then(
+        (result) => result.items,
+        () => null,
+      );
       const findings = await getDlpFindings(basePath, '24h', undefined, endpoints ?? []);
       if (active) setModel(dlpOverviewModel(endpoints, findings));
     };
     void load();
-    const timer = globalThis.setInterval(() => void load(), 60_000);
+    const timer = globalThis.setInterval(() => void load(), 60000);
     return () => {
       active = false;
       globalThis.clearInterval(timer);

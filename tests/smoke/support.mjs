@@ -98,11 +98,25 @@ export function events(runtime) {
 export function assertSafe(runtime) {
   assert.ok(!runtime.output.includes(fixtureToken));
   assert.ok(!runtime.output.includes('synthetic-private-fault'));
+  // Campos de arranque documentados en docs/18: estado del canal, nunca el destino.
+  const allowed = new Set([
+    'service',
+    'profile',
+    'event',
+    'timestamp',
+    'errorCode',
+    'channel',
+    'status',
+    'setup',
+    'enabled',
+    'configured',
+    'source',
+    'revision',
+    'initialized',
+    'secretSkipped',
+    'warning',
+  ]);
   for (const item of events(runtime)) {
-    assert.ok(
-      Object.keys(item).every((key) =>
-        ['service', 'profile', 'event', 'timestamp', 'errorCode'].includes(key),
-      ),
-    );
+    assert.ok(Object.keys(item).every((key) => allowed.has(key)));
   }
 }

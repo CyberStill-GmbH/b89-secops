@@ -109,6 +109,8 @@ resource "aws_s3_bucket_ownership_controls" "alb_logs" {
   }
 }
 
+# ALB access logs only support SSE-S3; a customer managed key stops delivery.
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "alb_logs" {
   bucket = aws_s3_bucket.alb_logs.id
   rule {
@@ -165,6 +167,8 @@ resource "aws_s3_bucket_policy" "alb_logs" {
 
 # --- ALB ---------------------------------------------------------------------
 
+# El ALB público es el punto de entrada de esta demo; retirarlo exige un origen privado.
+#trivy:ignore:AWS-0053
 resource "aws_lb" "soc" {
   name                       = "${var.name}-alb"
   load_balancer_type         = "application"
