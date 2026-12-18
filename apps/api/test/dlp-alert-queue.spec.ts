@@ -28,9 +28,9 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
     'B89 DLP: Ferrispector encontró una credencial guardada en un archivo del equipo PC-PRUEBA-01 (regla B89_CRED_GITHUB_TOKEN).',
   '101112': 'B89 DLP: apareció una copia exacta de un documento protegido en el equipo PC-PRUEBA-01.',
   '101113': 'B89 DLP: Ferrispector no pudo consultar la política en el servidor.',
-  '101133':
+  '101160':
     'B89 DLP: correo con credencial hacia externo@socio.example desde ana@empresa.example (auditoría, regla RabbitDLP - Credenciales en el texto).',
-  '101134':
+  '101161':
     'B89 DLP: Exchange rechazó un correo con credencial hacia fuera@partner.example desde luis@empresa.example (regla RabbitDLP - Credenciales en adjuntos).',
 };
 
@@ -158,7 +158,7 @@ describe('hallazgos RabbitDLP en la cola del SOC', () => {
         { id: '101113', level: 3, groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_dlp_health'] },
         { event_type: 'policy_sync_error', error_code: 'DLP_POLICY_UNAVAILABLE' },
       ),
-      mailAlert('mail-audit', minutesAgo(8), { id: '101133', level: 8 }, {
+      mailAlert('mail-audit', minutesAgo(8), { id: '101160', level: 8 }, {
         integration: 'b89_mail_dlp',
         event_type: 'credential_mail_external',
         sender: 'ana@empresa.example',
@@ -168,7 +168,7 @@ describe('hallazgos RabbitDLP en la cola del SOC', () => {
         rule_kind: 'credential',
         rule_name: 'RabbitDLP - Credenciales en el texto',
       }),
-      mailAlert('mail-block', minutesAgo(7), { id: '101134', level: 12 }, {
+      mailAlert('mail-block', minutesAgo(7), { id: '101161', level: 12 }, {
         integration: 'b89_mail_dlp',
         event_type: 'credential_mail_external',
         sender: 'luis@empresa.example',
@@ -205,12 +205,12 @@ describe('hallazgos RabbitDLP en la cola del SOC', () => {
 
     const queue = await runtime.soc.listAlerts({ tenantId, status: 'open', search: 'b89 dlp' });
     const byRule = new Map(queue.items.map((alert) => [alert.ruleId, alert]));
-    expect([...byRule.keys()].sort()).toEqual(['101110', '101111', '101112', '101133', '101134']);
+    expect([...byRule.keys()].sort()).toEqual(['101110', '101111', '101112', '101160', '101161']);
     expect(byRule.get('101110')?.priority).toBe('P3');
     expect(byRule.get('101111')?.priority).toBe('P2');
     expect(byRule.get('101112')?.priority).toBe('P2');
-    expect(byRule.get('101133')?.priority).toBe('P2');
-    expect(byRule.get('101134')?.priority).toBe('P1');
+    expect(byRule.get('101160')?.priority).toBe('P2');
+    expect(byRule.get('101161')?.priority).toBe('P1');
     for (const alert of queue.items) {
       expect(alert.title).toMatch(/^B89 DLP: /u);
       expect(alert.reasons.map((reason) => reason.code)).toContain('DATA_EXPOSURE');

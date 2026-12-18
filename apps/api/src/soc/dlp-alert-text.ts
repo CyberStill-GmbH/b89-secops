@@ -36,15 +36,15 @@ const FINDINGS: Readonly<Record<string, { why: string; next: string }>> = Object
     why: 'Apareció en el equipo una copia idéntica de un documento registrado como protegido: puede ser una fuga en curso.',
     next: 'Averigua con el usuario cómo llegó la copia al equipo, busca el mismo SHA-256 en otros equipos y, si no está autorizado, contén el equipo desde «DLP en equipos».',
   },
-  '101133': {
+  '101160': {
     why: 'Un correo hacia un destinatario externo coincidió con una regla de credenciales. En auditoría el mensaje salió; la credencial debe tratarse como expuesta.',
     next: 'Rota o revoca la credencial, confirma el destinatario y revisa si las reglas de transporte deben pasar a Block.',
   },
-  '101134': {
+  '101161': {
     why: 'Exchange rechazó un correo con credencial hacia un destinatario externo. El intento de salida ya ocurrió.',
     next: 'Rota o revoca la credencial y confirma con el remitente el canal aprobado (bóveda).',
   },
-  '101135': {
+  '101162': {
     why: 'Un correo externo coincidió con el patrón de contraseña corta. Ese patrón nunca bloquea: puede ser un falso positivo.',
     next: 'Confirma si el texto era una contraseña real; si lo era, rótala. No pases esta regla a Block.',
   },
@@ -117,9 +117,9 @@ const KIND: Readonly<Record<string, DlpFindingFacts['kind']>> = {
   '101110': 'dato sensible',
   '101111': 'credencial',
   '101112': 'copia de documento protegido',
-  '101133': 'credencial en correo',
-  '101134': 'credencial en correo',
-  '101135': 'posible contraseña en correo',
+  '101160': 'credencial en correo',
+  '101161': 'credencial en correo',
+  '101162': 'posible contraseña en correo',
 };
 
 /**

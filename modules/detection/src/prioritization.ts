@@ -29,7 +29,7 @@
  *   que recibe análisis con modelo y aviso inmediato. La salud del agente no cambia.
  * - 1.4.0 (2026-12-08): operaciones críticas de remittance (reglas 102071–102074) son P1 y no se silencian
  *   por ventanas de mantenimiento o reglas benignas: cada llamada exige atención humana.
- * - 1.5.0 (2026-12-18): hallazgos DLP de correo (101133–101135) siguen el mismo motivo
+ * - 1.5.0 (2026-12-18): hallazgos DLP de correo (101160–101162) siguen el mismo motivo
  *   `DATA_EXPOSURE` que los de endpoint, para que la auditoría de credenciales abra alerta SOC.
  */
 
@@ -140,19 +140,19 @@ export const PROMOTION_CONTEXT_REASONS: ReadonlySet<ReasonCode> = new Set<Reason
 ]);
 
 /**
- * Hallazgos DLP de contenido: endpoint (101110–101112) y correo externo (101133–101135).
+ * Hallazgos DLP de contenido: endpoint (101110–101112) y correo externo (101160–101162).
  * La salud del agente sigue el camino normal y necesita su propio contexto para abrir alerta.
  */
 export const DLP_FINDING_RULE_IDS: ReadonlySet<string> = new Set([
-  '101110', '101111', '101112', '101133', '101134', '101135',
+  '101110', '101111', '101112', '101160', '101161', '101162',
 ]);
 const DLP_FINDING_LABEL: Readonly<Record<string, string>> = Object.freeze({
   '101110': 'dato sensible',
   '101111': 'credencial',
   '101112': 'copia exacta de un documento protegido',
-  '101133': 'credencial en correo externo (auditoría)',
-  '101134': 'credencial en correo externo (rechazado)',
-  '101135': 'posible contraseña en correo externo',
+  '101160': 'credencial en correo externo (auditoría)',
+  '101161': 'credencial en correo externo (rechazado)',
+  '101162': 'posible contraseña en correo externo',
 });
 
 /**
@@ -307,7 +307,7 @@ export function prioritize(
     reasons.push({
       code: 'DATA_EXPOSURE',
       delta: 15,
-      detail: ['101133', '101134', '101135'].includes(ruleId)
+      detail: ['101160', '101161', '101162'].includes(ruleId)
         ? `Hallazgo DLP de correo (regla ${ruleId}): ${DLP_FINDING_LABEL[ruleId]}.`
         : `Hallazgo DLP de endpoint (regla ${ruleId}): ${DLP_FINDING_LABEL[ruleId]} en un archivo del equipo.`,
     });

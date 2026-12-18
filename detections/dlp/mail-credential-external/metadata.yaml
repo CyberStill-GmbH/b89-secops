@@ -20,9 +20,9 @@ data_sources:
 rules:
   file: detections/dlp/mail-credential-external/rule.xml
   ids:
-  - 101133
-  - 101134
-  - 101135
+  - 101160
+  - 101161
+  - 101162
   installed_as: etc/rules/b89_soc_dlp_mail_credential_external.xml
 mitre:
 - technique: T1048
@@ -31,7 +31,7 @@ mitre:
   tactic: credential-access
 severity:
   levels: '8 auditoría de credencial o contraseña corta · 12 rechazo de credencial'
-  priority_hint: P2 (101133, 101135) / P1 (101134)
+  priority_hint: P2 (101160, 101162) / P1 (101161)
   rationale: >-
     Una credencial que sale por correo es exposición confirmada. El rechazo (nivel 12) es el
     criterio de salida de la fase 1; la auditoría (nivel 8) abre alerta mientras se miden falsos positivos.
@@ -39,10 +39,10 @@ false_positives:
 - Secretos sintéticos de laboratorio o documentación enviados a un buzón externo de prueba.
 - Cadenas que coinciden con el patrón de contraseña corta en un texto de negocio.
 escalate_when:
-- 101134: el correo se rechazó; rotar la credencial igual, porque el intento existió.
-- El mismo remitente acumula 101133 o 101135 en el turno.
+- 101161: el correo se rechazó; rotar la credencial igual, porque el intento existió.
+- El mismo remitente acumula 101160 o 101162 en el turno.
 tuning:
-- Las contraseñas cortas nunca pasan a Block; se afinan con el recuento de 101135.
+- Las contraseñas cortas nunca pasan a Block; se afinan con el recuento de 101162.
 tests:
   runner: validator
   script: detections/dlp/mail-credential-external/validate-mail-fixtures.py

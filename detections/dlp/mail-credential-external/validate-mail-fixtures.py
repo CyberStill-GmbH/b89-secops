@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evalúa fixtures JSONL de correo RabbitDLP contra las reglas 101133-101135, sin Wazuh."""
+"""Evalúa fixtures JSONL de correo RabbitDLP contra las reglas 101160-101162, sin Wazuh."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def matches(rule_id: str, event: dict) -> bool:
 
 
 def classify(event: dict) -> str:
-    for rule_id in ("101134", "101133", "101135"):
+    for rule_id in ("101161", "101160", "101162"):
         if matches(rule_id, event):
             return rule_id
     return "-"

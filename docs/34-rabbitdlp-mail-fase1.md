@@ -10,7 +10,7 @@ El criterio de salida 3 de la fase 1 del roadmap RabbitDLP sigue abierto hasta e
 | Identidad de solo lectura | `wazuh/provider-ingestion/mail-trace/identity.json` | Forma Entra app-only, permiso `ExchangeMessageTrace.Read.All`. Solo nombres de entorno. |
 | Reglas de transporte | `wazuh/provider-ingestion/mail-trace/transport-rules.json` | Cuatro reglas hacia destinatarios externos. Modo por defecto `Audit`. |
 | Collector | `wazuh/provider-ingestion/mail-trace/mail_trace.py` | Lee Graph message trace, descarta asunto/cuerpo/rutas y emite JSONL `b89_mail_dlp`. |
-| Detecciones | `detections/dlp/mail-credential-external/` | 101133 auditoría de credencial, 101134 rechazo, 101135 contraseña corta. |
+| Detecciones | `detections/dlp/mail-credential-external/` | 101160 auditoría de credencial, 101161 rechazo, 101162 contraseña corta. |
 | Cola SOC | priorización `DATA_EXPOSURE` | Esos IDs abren alerta por el mismo camino que los hallazgos DLP de endpoint. |
 
 ## Configuración (solo nombres)
@@ -40,7 +40,7 @@ python3 wazuh/provider-ingestion/mail-trace/mail_trace.py --fixture wazuh/provid
 1. Consentir `ExchangeMessageTrace.Read.All` y aprovisionar el service principal de message trace.
 2. Publicar las reglas en Audit durante el periodo acordado.
 3. Enviar un correo sintético con credencial a un destinatario externo.
-4. Comprobar 101133 (Audit) o 101134 (Block) en la cola SOC en menos de 15 minutos.
+4. Comprobar 101160 (Audit) o 101161 (Block) en la cola SOC en menos de 15 minutos.
 5. Confirmar que el documento indexado no contiene asunto, cuerpo ni ruta.
 
 Hasta completar esos pasos, la fase 1 de correo no se declara salida.
