@@ -12,7 +12,7 @@
  */
 
 import { explainDomain, type DomainExplanation } from './domain.js';
-import { evidenceSources, isCorrelatedEvidence, unhealthySources } from './policy.js';
+import { evidenceSources, isCorrelatedEvidence, unhealthySources } from './evidence-facts.js';
 import type {
   EvidenceBundle,
   EvidenceCount,
@@ -97,7 +97,9 @@ export function assessEvidence(
     risk.push({
       code: 'HIGH_ENTITY_RISK',
       text: `El correlador da a la entidad un riesgo de ${Math.round(entityRisk.score)}/100${
-        entityRisk.tactics.length > 0 ? ` (tácticas: ${entityRisk.tactics.slice(0, 4).join(', ')})` : ''
+        entityRisk.tactics.length > 0
+          ? ` (tácticas: ${entityRisk.tactics.slice(0, 4).join(', ')})`
+          : ''
       }.`,
     });
   }
@@ -129,7 +131,9 @@ export function assessEvidence(
       text: `La entidad acumula ${failures} resultado(s) fallido(s) y ${successes} exitoso(s) en los eventos leídos: revisar si hubo acceso tras los fallos.`,
     });
   }
-  const openIncidents = (context?.incidents ?? []).filter((incident) => incident.status !== 'closed');
+  const openIncidents = (context?.incidents ?? []).filter(
+    (incident) => incident.status !== 'closed',
+  );
   if (openIncidents.length > 0) {
     risk.push({
       code: 'OPEN_INCIDENT',
@@ -224,7 +228,9 @@ export function assessEvidence(
         : risk.length === 1
           ? ' Hay una sola señal de riesgo: no alcanza para concluir, pero conviene revisarla.'
           : ' La evidencia no inclina la balanza en ningún sentido.';
-  const caveat = incomplete ? ' Parte de la evidencia no se pudo leer: tomar la conclusión con cautela.' : '';
+  const caveat = incomplete
+    ? ' Parte de la evidencia no se pudo leer: tomar la conclusión con cautela.'
+    : '';
   return {
     verdict,
     confidence,

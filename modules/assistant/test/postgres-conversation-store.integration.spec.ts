@@ -70,6 +70,15 @@ describe.skipIf(!databaseUrl)('Bunny · historial en PostgreSQL', () => {
     target.pathname = `/${name}`;
     url = target.toString();
     await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
+    await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
       {

@@ -324,7 +324,7 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
         state.reload();
         activity.reload();
       }
-    }, 60_000);
+    }, 60000);
     return () => window.clearInterval(timer);
   }, [allowedToRead, state.reload, activity.reload]);
   const data = state.error ? undefined : (state.data ?? undefined);
@@ -400,7 +400,7 @@ export function NightContainmentView({ basePath }: { basePath: string }) {
                       (lease) =>
                         ['active', 'cleanup_pending', 'removing', 'removed'].includes(
                           lease.status,
-                        ) && Date.parse(lease.startedAt) >= Date.now() - 72 * 60 * 60_000,
+                        ) && Date.parse(lease.startedAt) >= Date.now() - 72 * 60 * 60000,
                     ).length
                   : null
               }

@@ -192,11 +192,11 @@ export function parseNightLogpush(body: unknown, now = Date.now()): NightLogpush
     typeof last !== 'number' ||
     !Number.isFinite(last) ||
     last > now ||
-    last < now - 25 * 60 * 60_000
+    last < now - 25 * 60 * 60000
   )
     return { status: 'error' };
   return {
-    status: now - last <= 15 * 60_000 ? 'recent' : 'stale',
+    status: now - last <= 15 * 60000 ? 'recent' : 'stale',
     events24h: count,
     lastAt: new Date(last).toISOString(),
   };

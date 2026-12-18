@@ -260,7 +260,7 @@ export function DlpAlertsSection({
     void load();
     const timer = globalThis.setInterval(() => {
       if (active) void load();
-    }, 60_000);
+    }, 60000);
     return () => {
       active = false;
       globalThis.clearInterval(timer);

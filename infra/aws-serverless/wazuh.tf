@@ -90,6 +90,8 @@ resource "aws_vpc_security_group_ingress_rule" "wazuh_from_lambda" {
   referenced_security_group_id = aws_security_group.lambda.id
 }
 
+# Los destinos de paquetes, APIs de AWS y ACME no son fijos, así que no se puede acotar por IP.
+#trivy:ignore:AWS-0104
 resource "aws_vpc_security_group_egress_rule" "wazuh_https" {
   security_group_id = aws_security_group.wazuh.id
   description       = "HTTPS saliente (paquetes Wazuh, APIs AWS)"
@@ -99,6 +101,8 @@ resource "aws_vpc_security_group_egress_rule" "wazuh_https" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+# Los espejos apt no tienen un CIDR estable.
+#trivy:ignore:AWS-0104
 resource "aws_vpc_security_group_egress_rule" "wazuh_http" {
   security_group_id = aws_security_group.wazuh.id
   description       = "HTTP saliente (espejos apt de Ubuntu)"

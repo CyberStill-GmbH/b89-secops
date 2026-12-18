@@ -334,15 +334,18 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
         validate: {
           query: schema.object({
             window: schema.maybe(schema.string({ maxLength: 8 })),
-            hosts: schema.maybe(schema.string({ maxLength: 52_000 })),
-            agents: schema.maybe(schema.string({ maxLength: 13_000 })),
+            hosts: schema.maybe(schema.string({ maxLength: 52000 })),
+            agents: schema.maybe(schema.string({ maxLength: 13000 })),
           }),
         },
       },
       async (context, request, response) => {
         const query = request.query as { window?: string; hosts?: string; agents?: string };
         const window = dlpWindow(query.window);
-        const scope = normalizeDlpScope(query.hosts?.split(',') ?? [], query.agents?.split(',') ?? []);
+        const scope = normalizeDlpScope(
+          query.hosts?.split(',') ?? [],
+          query.agents?.split(',') ?? [],
+        );
         // Contrato v2 (common/dlp_findings_contract.ts): outcome, top N con límite, fallas por equipo.
         const findings = await readDlpFindings(currentUser(context), window, new Date(), {
           query: () => dlpFindingsQuery(window, scope.hosts, scope.agentIds),
@@ -378,20 +381,29 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
 
     // «Contención nocturna»: actividad de ataque en Cloudflare (7 días por hora, Lima) con la
     // identidad de quien mira. Sin permiso responde «forbidden» y la pantalla lo explica.
-    router.get({ path: NIGHT_ACTIVITY_ROUTE, validate: false }, async (context, _request, response) => {
-      const zone = config.nightZoneId;
-      if (!zone) return response.ok({ body: emptyNightActivity('error'), headers: json });
-      const client = currentUser(context);
-      const [activity, logpush] = await Promise.all([
-        client.search({ index: 'wazuh-alerts-*', body: nightActivityQuery(zone) })
-          .then((result) => parseNightActivity(result.body))
-          .catch((error) => emptyNightActivity(readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error')),
-        client.search({ index: TRAFFIC_INDEX, body: nightLogpushQuery(zone) })
-          .then((result) => parseNightLogpush(result.body))
-          .catch((error): NightLogpush => ({ status: readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error' })),
-      ]);
-      return response.ok({ body: { ...activity, logpush }, headers: json });
-    });
+    router.get(
+      { path: NIGHT_ACTIVITY_ROUTE, validate: false },
+      async (context, _request, response) => {
+        const zone = config.nightZoneId;
+        if (!zone) return response.ok({ body: emptyNightActivity('error'), headers: json });
+        const client = currentUser(context);
+        const [activity, logpush] = await Promise.all([
+          client
+            .search({ index: 'wazuh-alerts-*', body: nightActivityQuery(zone) })
+            .then((result) => parseNightActivity(result.body))
+            .catch((error) =>
+              emptyNightActivity(readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error'),
+            ),
+          client
+            .search({ index: TRAFFIC_INDEX, body: nightLogpushQuery(zone) })
+            .then((result) => parseNightLogpush(result.body))
+            .catch((error): NightLogpush => ({
+              status: readabilityOf(error) === 'forbidden' ? 'forbidden' : 'error',
+            })),
+        ]);
+        return response.ok({ body: { ...activity, logpush }, headers: json });
+      },
+    );
 
     // Bitbucket y Jira: postura y auditoría de Atlassian (30 días) con la identidad de quien
     // mira. El único parámetro es la fuente (validado); la consulta es fija y acotada.
@@ -400,7 +412,9 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
         path: ATLASSIAN_ACTIVITY_ROUTE,
         validate: {
           query: schema.object({
-            source: schema.maybe(schema.oneOf([schema.literal('bitbucket'), schema.literal('jira')])),
+            source: schema.maybe(
+              schema.oneOf([schema.literal('bitbucket'), schema.literal('jira')]),
+            ),
           }),
         },
       },

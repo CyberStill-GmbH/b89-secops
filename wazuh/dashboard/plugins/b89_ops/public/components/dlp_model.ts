@@ -123,7 +123,9 @@ export function detectorLabel(id: string | null): string {
 const HASH = /^[0-9a-f]{64}$/iu;
 
 /** Una huella SHA-256 por línea; `#` comenta. Devuelve los números de línea inválidos. */
-export async function fingerprintDocument(file: Pick<File, 'size' | 'arrayBuffer'>): Promise<string> {
+export async function fingerprintDocument(
+  file: Pick<File, 'size' | 'arrayBuffer'>,
+): Promise<string> {
   if (file.size === 0 || file.size > 25 * 1024 * 1024) {
     throw new Error('Selecciona un documento de entre 1 byte y 25 MiB.');
   }
@@ -132,7 +134,9 @@ export async function fingerprintDocument(file: Pick<File, 'size' | 'arrayBuffer
   }
   try {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
+      '',
+    );
   } catch {
     throw new Error('No se pudo leer el documento o calcular su huella.');
   }
@@ -218,15 +222,24 @@ export function policyDiff(
     fingerprintsRemoved: [...hashesBefore].filter((hash) => !hashesAfter.has(hash)).length,
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
-    egressControlChanged: !sameEgress(egressControl, policy.egressControl ?? DISABLED_EGRESS_CONTROL),
+    egressControlChanged: !sameEgress(
+      egressControl,
+      policy.egressControl ?? DISABLED_EGRESS_CONTROL,
+    ),
     fingerprintNamesChanged: policy.fingerprintsSha256.some(
-      (hash) => fingerprints.includes(hash) && (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
+      (hash) =>
+        fingerprints.includes(hash) &&
+        (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
     ),
   };
 }
 
 function sameEgress(a: DlpEgressControl, b: DlpEgressControl): boolean {
-  return a.enabled === b.enabled && a.action === b.action && [...a.zones].sort().join(',') === [...b.zones].sort().join(',');
+  return (
+    a.enabled === b.enabled &&
+    a.action === b.action &&
+    [...a.zones].sort().join(',') === [...b.zones].sort().join(',')
+  );
 }
 
 export function hasChanges(diff: PolicyDiff): boolean {
@@ -255,7 +268,8 @@ export function describeDiff(diff: PolicyDiff): string[] {
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
-  if (diff.egressControlChanged) lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
+  if (diff.egressControlChanged)
+    lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
   if (diff.fingerprintNamesChanged) lines.push('Cambia nombres de documentos');
   return lines;
 }
@@ -278,7 +292,12 @@ export function usbModeOf(policy: DlpUsbControlPolicy): UsbMode {
 export function usbPolicyForMode(mode: UsbMode, current: DlpUsbControlPolicy): DlpUsbControlPolicy {
   if (mode === 'defender') return { ...current, enabled: true, engine: 'defender' };
   if (mode === 'off') {
-    return { ...current, enabled: false, engine: 'windows-local', access: current.access ?? 'read-only' };
+    return {
+      ...current,
+      enabled: false,
+      engine: 'windows-local',
+      access: current.access ?? 'read-only',
+    };
   }
   return { ...current, enabled: true, engine: 'windows-local', access: mode };
 }
@@ -297,7 +316,8 @@ export function usbStatusLabel(
   mode: UsbMode,
 ): { text: string; tone: 'success' | 'primary' | 'warning' | 'danger' | 'subdued' } | null {
   if (mode === 'off') return null;
-  const target = mode === 'read-only' ? 'solo lectura' : mode === 'block' ? 'bloqueado' : 'Defender';
+  const target =
+    mode === 'read-only' ? 'solo lectura' : mode === 'block' ? 'bloqueado' : 'Defender';
   switch (status) {
     case 'active':
       return { text: `USB ${target}`, tone: 'success' };
@@ -406,7 +426,7 @@ export function agentVersionLabel(
 ): { text: string; outdated: boolean } {
   const agent = endpoint.agent;
   if (!agent) return { text: 'Versión no informada', outdated: false };
-  const platform = agent.platform ? PLATFORM_LABEL[agent.platform] ?? agent.platform : null;
+  const platform = agent.platform ? (PLATFORM_LABEL[agent.platform] ?? agent.platform) : null;
   return {
     text: `RabbitDLP ${agent.version}${platform ? ` · ${platform}` : ''}`,
     outdated: newest !== null && compareAgentVersions(agent.version, newest) < 0,
@@ -453,7 +473,7 @@ export function offlineSteps(endpoint: DlpEndpoint, now: number): string[] {
   const health = endpointHealth(endpoint);
   if (health !== 'offline' && health !== 'never') return [];
   const lastSeen = endpoint.lastSeenAt ? Date.parse(endpoint.lastSeenAt) : Number.NaN;
-  const days = Number.isFinite(lastSeen) ? Math.floor((now - lastSeen) / 86_400_000) : null;
+  const days = Number.isFinite(lastSeen) ? Math.floor((now - lastSeen) / 86400000) : null;
   const steps = [
     'Confirma que el equipo está encendido, con red y, si es portátil, conectado al cargador o con la versión actual instalada (las versiones anteriores no arrancaban con batería).',
     'En el equipo, abre «Diagnosticar RabbitDLP» como administrador (menú Inicio). Indica si la tarea está detenida, si el agente es antiguo o si no llega al servidor, y con «-Repair» corrige la tarea programada.',
@@ -618,7 +638,8 @@ export function groupRollout(members: readonly DlpEndpoint[]): GroupRollout {
 
 /** «12 equipos · 8 confirmados · 3 pendientes · 1 con error» (omite los ceros). */
 export function groupRolloutSentence(rollout: GroupRollout): string {
-  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
   const parts = [plural(rollout.total, 'equipo', 'equipos')];
   if (rollout.total === 0) return parts[0]!;
   if (rollout.confirmed) parts.push(plural(rollout.confirmed, 'confirmado', 'confirmados'));
@@ -629,7 +650,9 @@ export function groupRolloutSentence(rollout: GroupRollout): string {
 }
 
 /** Estado de un equipo dentro de su grupo, en texto (no solo color). */
-export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' | 'Sin conexión' | 'Con error' {
+export function memberState(
+  endpoint: DlpEndpoint,
+): 'Confirmada' | 'Pendiente' | 'Sin conexión' | 'Con error' {
   const one = groupRollout([endpoint]);
   if (one.failed) return 'Con error';
   if (one.confirmed) return 'Confirmada';
@@ -822,7 +845,7 @@ export async function checkEnrollment(api: B89ApiClient, id: string): Promise<En
 }
 
 export function minutesLeft(expiresAt: string, now: number): number {
-  return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 60_000));
+  return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 60000));
 }
 
 // ------------------------------------------------------------------ instalación de un clic (docs/33)
@@ -837,9 +860,24 @@ export interface InstallerChoice {
 
 /** Un instalador por sistema: cada uno lleva x64 y ARM64 e instala la versión nativa del equipo. */
 export const INSTALLER_CHOICES: readonly InstallerChoice[] = [
-  { target: 'windows', label: 'Windows', kind: '.exe', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
-  { target: 'macos', label: 'macOS', kind: '.pkg', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
-  { target: 'linux', label: 'Linux', kind: '.run', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
+  {
+    target: 'windows',
+    label: 'Windows',
+    kind: '.exe',
+    detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64',
+  },
+  {
+    target: 'macos',
+    label: 'macOS',
+    kind: '.pkg',
+    detail: 'Un solo instalador .pkg para Apple Silicon e Intel',
+  },
+  {
+    target: 'linux',
+    label: 'Linux',
+    kind: '.run',
+    detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64',
+  },
 ];
 
 /**
@@ -852,14 +890,18 @@ export function suggestedInstaller(agent: {
   readonly platform?: string;
   readonly userAgentData?: { readonly platform?: string } | undefined;
 }): DlpProvisioningTarget {
-  const platform = `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
+  const platform =
+    `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
   if (/mac|iphone|ipad/u.test(platform)) return 'macos';
   if (/linux|x11|cros/u.test(platform) && !/android/u.test(platform)) return 'linux';
   return 'windows';
 }
 
 /** Validez de la autorización que se ofrece al descargar (la API admite 1 h – 7 días). */
-export const PROVISIONING_TTL_OPTIONS: readonly { readonly hours: number; readonly label: string }[] = [
+export const PROVISIONING_TTL_OPTIONS: readonly {
+  readonly hours: number;
+  readonly label: string;
+}[] = [
   { hours: 8, label: '8 horas' },
   { hours: 24, label: '1 día' },
   { hours: 72, label: '3 días' },
@@ -872,14 +914,16 @@ export const ENROLLMENT_LIMIT_OPTIONS: readonly number[] = [1, 10, 50, 200, 1000
 /** «21,7 MB»; «—» si no se conoce. */
 export function formatBytes(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '—';
-  const megabytes = bytes / 1_000_000;
+  const megabytes = bytes / 1000000;
   return megabytes >= 1
     ? `${megabytes.toLocaleString('es-PE', { maximumFractionDigits: 1 })} MB`
-    : `${Math.max(1, Math.round(bytes / 1_000)).toLocaleString('es-PE')} kB`;
+    : `${Math.max(1, Math.round(bytes / 1000)).toLocaleString('es-PE')} kB`;
 }
 
 /** Estado legible de una clave de instalación. */
-export function provisioningKeyLabel(key: { readonly state: 'active' | 'exhausted' | 'expired' | 'revoked' }): string {
+export function provisioningKeyLabel(key: {
+  readonly state: 'active' | 'exhausted' | 'expired' | 'revoked';
+}): string {
   switch (key.state) {
     case 'active':
       return 'Activo';
@@ -893,13 +937,23 @@ export function provisioningKeyLabel(key: { readonly state: 'active' | 'exhauste
 }
 
 /** Nombre que se muestra: el alias si lo hay; el hostname real siempre queda visible aparte. */
-export function endpointDisplayName(endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>): string {
+export function endpointDisplayName(
+  endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>,
+): string {
   const alias = endpoint.displayName?.trim();
   return alias ? alias : endpoint.hostname;
 }
 
-const OS_LABEL: Readonly<Record<string, string>> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
-const ARCH_LABEL: Readonly<Record<string, string>> = { x64: '64 bits', arm64: 'ARM64', x86: '32 bits' };
+const OS_LABEL: Readonly<Record<string, string>> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+};
+const ARCH_LABEL: Readonly<Record<string, string>> = {
+  x64: '64 bits',
+  arm64: 'ARM64',
+  x86: '32 bits',
+};
 const CHASSIS_LABEL: Readonly<Record<string, string>> = {
   desktop: 'Escritorio',
   laptop: 'Portátil',
@@ -915,8 +969,12 @@ export function deviceSummary(endpoint: Pick<DlpEndpoint, 'device'>): string | n
   const os = device.osFamily && OS_LABEL[device.osFamily];
   const parts = [
     os ? (device.osVersion ? `${os} ${device.osVersion}` : os) : 'Sistema desconocido',
-    device.architecture && ARCH_LABEL[device.architecture] ? ARCH_LABEL[device.architecture] : 'Arquitectura desconocida',
-    device.chassisType && CHASSIS_LABEL[device.chassisType] ? CHASSIS_LABEL[device.chassisType] : 'Tipo de equipo desconocido',
+    device.architecture && ARCH_LABEL[device.architecture]
+      ? ARCH_LABEL[device.architecture]
+      : 'Arquitectura desconocida',
+    device.chassisType && CHASSIS_LABEL[device.chassisType]
+      ? CHASSIS_LABEL[device.chassisType]
+      : 'Tipo de equipo desconocido',
   ];
   return parts.join(' · ');
 }
@@ -929,10 +987,16 @@ export function connectionNoticeLabel(
   if (!notice) return null;
   if (notice.state === 'sent') return { tone: 'ok', text: 'Aviso de conexión enviado a Teams' };
   if (notice.state === 'failed') {
-    return { tone: 'warn', text: `Aviso de conexión no entregado a Teams (${notice.lastError ?? 'sin detalle'})` };
+    return {
+      tone: 'warn',
+      text: `Aviso de conexión no entregado a Teams (${notice.lastError ?? 'sin detalle'})`,
+    };
   }
   return {
     tone: 'muted',
-    text: notice.attempts > 0 ? `Aviso de conexión pendiente (reintento ${notice.attempts})` : 'Aviso de conexión pendiente',
+    text:
+      notice.attempts > 0
+        ? `Aviso de conexión pendiente (reintento ${notice.attempts})`
+        : 'Aviso de conexión pendiente',
   };
 }

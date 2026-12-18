@@ -299,6 +299,8 @@ export interface LearningConfigFingerprint {
 const LEARNING_COVERAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface RuntimeOptions {
+  /** Entorno ya resuelto por `buildApi`. Los controladores no leen `process`. */
+  readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly caseFieldReveal?: boolean;
   readonly access: AccessConfig;
   /** Clave CSRF compartida entre réplicas; solo efímera en perfiles de memoria/tests. */
@@ -1325,6 +1327,10 @@ export class SecOpsRuntime {
 
   public get consoleBaseUrl(): string {
     return this.options.access.consoleBaseUrl;
+  }
+
+  public get environment(): Readonly<Record<string, string | undefined>> {
+    return this.options.environment ?? {};
   }
 
   public get mailChannel(): MailChannel | undefined {

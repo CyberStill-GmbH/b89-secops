@@ -202,7 +202,6 @@ bootstrap genera referencias sin materializar valores en `core.env`, y que la cl
 documenta como 32 bytes CSPRNG nuevos almacenados en Key Vault (solo el nombre va en tfvars). No
 editar ni ejecutar Terraform/Azure; informar discrepancias con rutas/símbolos y el cambio mínimo.
 
-
 ### 2026-11-03 � Codex � Navbar Bunny, cach� UI y login Respond
 
 Por instrucci�n del due�o, Bunny vuelve a la esquina superior derecha del navbar; el panel no desplaza ni transforma body. Se a�adieron recuperaciones visibles ante fallos de chunks/render en las vistas SOC. La regresi�n con las dependencias reales de Wazuh verific� las ocho apps, apertura/cierre y cinco tama�os sin usar credenciales de aplicaci�n.
@@ -265,8 +264,8 @@ campos **opcionales** por ítem y funciona sin ellos (`common/api_contract.ts �
 ### Canales de notificación — forma que consume la UI (pestaña «Canales», `channels_panel.tsx`)
 
 - `GET /api/notifications/channels` → `{ correlationId, channels: [{ id: 'teams'|'fallback_email'|'manual_console',
-  enabled, configured, state: 'active'|'inactive'|'failing'|'unconfigured', target /* enmascarado, nunca el secreto */,
-  lastDelivery: { ok, at, reason? } | null, updatedAt?, updatedBy?, revision? }] }`. 404 = la UI muestra «aún no publicada».
+enabled, configured, state: 'active'|'inactive'|'failing'|'unconfigured', target /* enmascarado, nunca el secreto */,
+lastDelivery: { ok, at, reason? } | null, updatedAt?, updatedBy?, revision? }] }`. 404 = la UI muestra «aún no publicada».
 - `PUT /api/notifications/channels/teams` `{ webhookUrl, expectedRevision? }` (la UI valida https y host de Workflows
   `*.logic.azure.com` / `*.api.powerplatform.com`; rechaza `*.webhook.office.com`).
 - `POST /api/notifications/channels/{id}/test` → `{ ok, at, reason?, latencyMs? }`.
@@ -315,6 +314,7 @@ Nota añadida al contrato «Canales de notificación» de arriba (no lo reemplaz
 - Salud: `soc.degradedReasons` puede traer `NOTIFICATION_TEAMS_NOT_CONFIGURED` y `NOTIFICATION_NO_P1_CHANNEL` (etiquetas en `common/catalog.ts`); `soc.notifications.channels` lista `{ id, enabled, configured, setup }`.
 - Sin tocar: los tres validadores de URL siguen distintos (API acepta `*.webhook.office.com` heredado; UI y esquema de entorno lo rechazan).
 - Revisión pedida a Codex: copy de la guía en `channels_setup.tsx` y los estados nuevos de `channels_panel.tsx`; `tools/typecheck.mjs` falla hoy por `common/ai_investigations.ts` y `public/application.tsx` (trabajo en curso ajeno a este cambio).
+
 ### Codex · 2026-11-14 · Recuperación de token Graph tras consentimiento
 
 Defecto reproducido localmente: el lector Graph conservaba hasta vencimiento el token de aplicación
@@ -329,7 +329,6 @@ oidc-handshake). No hubo login Entra real ni consulta de permisos del tenant; es
 presenta como causa confirmada del incidente desplegado. Revisión backend solicitada del cooldown,
 single-flight y diagnóstico tras 403 persistente. Fuente: Microsoft Graph group delta,
 https://learn.microsoft.com/en-us/graph/api/group-delta?view=graph-rest-1.0.
-
 
 ### Claude · 2026-11-14 · Analista IA: dominio y persistencia (docs/27)
 
@@ -385,27 +384,30 @@ la cabecera, y comportamiento del flyout `?id=` también desde «Actividad».
 ### Claude · 2026-11-15 · Analista IA: evidencia completa (continuación del trabajo de Codex)
 
 Integrado en `main` y desplegado. Sustituye los cortes fijos (50/20/2–3 páginas/8 eventos) por:
+
 - `EventFilters.entities` (usuario/IP, literal) compilado en `wazuh-event-filters.ts` (`term` por campo
-  + `match_phrase` en `full_log`); el lector pagina hasta agotar (tope de seguridad 250 páginas).
+  - `match_phrase` en `full_log`); el lector pagina hasta agotar (tope de seguridad 250 páginas).
 - `SocReadModel.alertStats` (Prisma `count` + incidentes distintos): historial 30 d y actividad 7 d exactos.
 - `EvidenceBundle.eventSummary`: agregados de TODO lo leído; el paquete al modelo siempre los lleva.
 - Runner: el recorte del paquete para el modelo ya no marca `partial` (razón `EVIDENCE_SAMPLED_FOR_MODEL`);
   `partial` queda solo para evidencia realmente faltante. Límites: 24k tokens de entrada, plazo 180 s.
-Revisión pedida: copy de los vacíos nuevos («sin agotar … tope de seguridad»).
+  Revisión pedida: copy de los vacíos nuevos («sin agotar … tope de seguridad»).
 
 ### Claude · 2026-11-16 · Integración del snapshot Codex 9 (Cloudflare + reuso parcial)
 
 Integrado en `main` con dos ajustes:
+
 - `cloudflare/security.py`: `cloudflare.raw` (objeto anidado) pasa a `cloudflare.raw_json` (string JSON
   compacto, máx. 8000 caracteres) + `raw_truncated`. Motivo: `wazuh-alerts-*` mapea `data.*` de forma
   dinámica como `keyword` sin `ignore_above`; `newValueJson`/`metadata` del audit cambian de forma por
   tipo de recurso (string vs objeto) → conflicto de mapping y la alerta entera se rechaza; un término
-  >32 KiB también. `logpush.py` (no cableado en producción) conserva `raw` anidado: revisar antes de usarlo.
+  > 32 KiB también. `logpush.py` (no cableado en producción) conserva `raw` anidado: revisar antes de usarlo.
 - `runner.ts` (reuso de inferencia previa): se quitó `pack.truncated` de la condición `partial`; el
   recorte del paquete para el modelo no es evidencia faltante (`EVIDENCE_SAMPLED_FOR_MODEL`, 2026-11-15).
   Tu prueba nueva pasa sin cambios.
-Ojo: `ship.sh` no instala collectors ni reglas de proveedor; las reglas 1015xx y el collector nuevo
-solo quedan activos tras `sudo bash wazuh/provider-ingestion/install-b89-collectors.sh` (reinicia el manager).
+  Ojo: `ship.sh` no instala collectors ni reglas de proveedor; las reglas 1015xx y el collector nuevo
+  solo quedan activos tras `sudo bash wazuh/provider-ingestion/install-b89-collectors.sh` (reinicia el manager).
+
 ### Codex · 2026-11-16 · Recuperación automática de fuentes
 
 Por instrucción explícita del dueño: runtime común de colectores con drenaje acotado por watermarks,
@@ -414,7 +416,6 @@ del instalador; no se modifica su lógica de extracción ni el backfill manual. 
 usan intervalo desde terminación. Pruebas: 7 nuevas + 22 regresiones existentes pasan. Documento:
 `docs/detection-engineering/14-source-recovery.md`. Revisión backend solicitada: exposición de
 `recovery.status/lag_seconds` en salud y alertas de cobertura. Sin despliegue por este agente.
-
 
 ### Claude · 2026-11-18 · Correlador: cierre de las 8 mejoras de correlación (contratos para revisión)
 
@@ -472,7 +473,7 @@ Lo pidió el dueño. Local, sin commit ni despliegue. Doc: [18](docs/18-integrac
 
 - **Contrato API**: `GET /api/ai-investigations/:id` agrega `evidence.ipReputation[]` con
   `{ entityRef, provider, abuseConfidenceScore, totalReports, distinctUsers, lastReportedAt,
-  countryCode, usageType, isp, isTor, isWhitelisted, checkedAt }`. Solo lleva la referencia `ent_…`,
+countryCode, usageType, isp, isTor, isWhitelisted, checkedAt }`. Solo lleva la referencia `ent_…`,
   nunca la IP. Una lista vacía significa que no se consultó.
 - **Dominio**: `EvidenceIpReputation` e `IP_REPUTATION_MALICIOUS_SCORE = 75` en `@b89/assistant`.
   Motivo de triaje `IP_REPUTATION_MALICIOUS`. `POLICY_VERSION` pasa a `b89-analyst-2026-11-18.1`.
@@ -486,7 +487,6 @@ Lo pidió el dueño. Local, sin commit ni despliegue. Doc: [18](docs/18-integrac
 - Revisión pedida a Codex: (1) el copy y el estilo de la sección del expediente; (2) si conviene
   mostrar la reputación también en el detalle de alerta (hoy solo aparece en el expediente);
   (3) correr el typecheck TS 4.0.2 del plugin.
-
 
 ### Claude · 2026-11-22 · Cloudflare: precisión en credenciales robadas, OWASP sobre log HTTP y UI en lenguaje llano
 
@@ -642,14 +642,14 @@ Backend de Claude; **la consola es de Codex** y no se tocó.
 
 - **Contrato nuevo** `POST /api/alerts/:id/commands` con `name: 'close'` acepta `closure`:
   `{ reason, justification: { evidenceType, statement (20–2000), legitimacyField?, legitimacyValue? },
-  evidenceRefs: [{ kind, ref }] (1–10) }`. Catálogos en `modules/soc/src/closure.ts`:
+evidenceRefs: [{ kind, ref }] (1–10) }`. Catálogos en `modules/soc/src/closure.ts`:
   motivos `FP_ACTIVIDAD_LEGITIMA_CONOCIDA | FP_REGLA_MAL_AFINADA | FP_DATOS_ERRONEOS |
-  TP_BENIGNO_PRUEBA_O_PENTEST | TP_RIESGO_ACEPTADO | DUPLICADA | TP_REAL`, con veredicto compatible
+TP_BENIGNO_PRUEBA_O_PENTEST | TP_RIESGO_ACEPTADO | DUPLICADA | TP_REAL`, con veredicto compatible
   (`CLOSURE_REASON_VERDICTS`); `evidenceType` y `kind` cerrados. Sin triaje solo se cierra `DUPLICADA`.
   Errores: `VALIDATION_FAILED` con `fields: ['closure', <CLOSURE_REASON_REQUIRED | CLOSURE_INVALID |
-  CLOSURE_VERDICT_MISMATCH | CLOSURE_REQUIRES_TRIAGE>]`.
+CLOSURE_VERDICT_MISMATCH | CLOSURE_REQUIRES_TRIAGE>]`.
 - **Lectura:** `alert` agrega `closureReason`, `closureOrigin` (`human | ai_analyst | bulk_script |
-  learning_engine | service_other | legacy_unknown`, lo fija el backend por el actor), `closedBy`, `closedAt`.
+learning_engine | service_other | legacy_unknown`, lo fija el backend por el actor), `closedBy`, `closedAt`.
 - **Bandera** `B89_SOC_CLOSURE_REASON_REQUIRED` (por defecto `false`: el cierre sin `closure` sigue
   funcionando y queda sin motivo). Se pasa a `true` cuando la consola envíe `closure`.
 - **Persistencia:** migración `20261124120000_soc_learning_closure` (columnas nulas en `soc_alerts` y
@@ -696,7 +696,7 @@ Lo pidió el dueño. Commits locales en `feat/soc-learning-stage-a` (sin push).
   de ninguna alerta. Tablas `soc_alert_groups` y `soc_alert_group_members` (migración `20261124140000`).
 - **Contrato:** `GET /api/alerts` → cada item agrega `group: { id, alertCount } | null`;
   `GET /api/alerts/:id` → `alert.group: { id, status, level, ruleKey, alertCount, firstSeenAt, lastSeenAt,
-  highestPriority, primaryAlertId } | null`; nuevo `GET /api/alerts/:id/group` → `{ group, alertIds (≤100) }`
+highestPriority, primaryAlertId } | null`; nuevo `GET /api/alerts/:id/group` → `{ group, alertIds (≤100) }`
   (ruta KrakenD declarada; el edge ya cubre `/api/alerts`).
 - **Pedido a Codex:** en la cola, agrupar visualmente filas con el mismo `group.id` («N alertas iguales,
   primera/última vez»), **sin colapsar nunca P1/P2**, y en el detalle mostrar el grupo con enlace a sus
@@ -714,16 +714,16 @@ Lo pidió el dueño. Commits locales en `feat/soc-learning-stage-a` (sin push). 
 `docs/soc-learning/propuestas/01-diseno-desvios-etapas-a-c.patch`, aplica sobre la versión actual con
 `git apply`):
 
-| # | Diseño | Implementado | Motivo |
-|---|---|---|---|
-| D1 | Paquete nuevo `@b89/soc-learning` | Huella en `@b89/detection`, observables en `@b89/contracts`, cierre y grupos en `modules/soc` | Sin pnpm en la máquina para enlazar un workspace nuevo; el motor (D–F) sí irá en `modules/soc-learning` |
-| D2 | `cmdlineHmac` del original | Pospuesto | La línea original no se persiste en B89; el HMAC no minimiza nada hoy |
-| D3 | SHA-256 dentro de la normalización | Inyectado por quien llama (`Sha256Hex`) | El contrato no depende de Node; un hash no criptográfico permitiría fabricar colisiones |
-| D4 | `soc_alerts.rule_key` y `group_id` | `rule_key` en `soc_alert_fingerprints`/grupo; pertenencia en `soc_alert_group_members` | Agrupar no cambia la revisión de la alerta |
-| D5 | MITRE `[{technique,tactic}]` | `{techniques[], tactics[]}` | Wazuh no las empareja |
-| D6 | Agrupación en el paso 3 de `decide` | Al ingerir, misma transacción, fila del grupo con `FOR UPDATE` | Concurrencia correcta e independiente del modo del motor |
-| D7 | Sin tope de grupo | `B89_SOC_GROUPING_MAX_ALERTS` (500), `coarse`, `collapsible` | Grupos gruesos demasiado amplios |
-| D8 | `LEGACY_SIN_MOTIVO` | `closure_reason` NULL | No ampliar el catálogo con un valor que nadie elige |
+| #   | Diseño                              | Implementado                                                                                  | Motivo                                                                                                  |
+| --- | ----------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| D1  | Paquete nuevo `@b89/soc-learning`   | Huella en `@b89/detection`, observables en `@b89/contracts`, cierre y grupos en `modules/soc` | Sin pnpm en la máquina para enlazar un workspace nuevo; el motor (D–F) sí irá en `modules/soc-learning` |
+| D2  | `cmdlineHmac` del original          | Pospuesto                                                                                     | La línea original no se persiste en B89; el HMAC no minimiza nada hoy                                   |
+| D3  | SHA-256 dentro de la normalización  | Inyectado por quien llama (`Sha256Hex`)                                                       | El contrato no depende de Node; un hash no criptográfico permitiría fabricar colisiones                 |
+| D4  | `soc_alerts.rule_key` y `group_id`  | `rule_key` en `soc_alert_fingerprints`/grupo; pertenencia en `soc_alert_group_members`        | Agrupar no cambia la revisión de la alerta                                                              |
+| D5  | MITRE `[{technique,tactic}]`        | `{techniques[], tactics[]}`                                                                   | Wazuh no las empareja                                                                                   |
+| D6  | Agrupación en el paso 3 de `decide` | Al ingerir, misma transacción, fila del grupo con `FOR UPDATE`                                | Concurrencia correcta e independiente del modo del motor                                                |
+| D7  | Sin tope de grupo                   | `B89_SOC_GROUPING_MAX_ALERTS` (500), `coarse`, `collapsible`                                  | Grupos gruesos demasiado amplios                                                                        |
+| D8  | `LEGACY_SIN_MOTIVO`                 | `closure_reason` NULL                                                                         | No ampliar el catálogo con un valor que nadie elige                                                     |
 
 **Contradicciones con la versión de `01-diseno.md` editada por otra sesión** (afectan D–E, no A–C):
 D7 de ese texto («guarda → persona, sin bajar prioridad») anula `DEMOTE` como salida de una guarda; «dos
@@ -741,9 +741,9 @@ se implementan en la API B89 y se declaran en KrakenD (`/api/alerts/...`, sin to
    (d) el total de la cola no cambia al agrupar; (e) prueba de componente con un P1 y tres P4 del mismo grupo.
 2. **Detalle y miembros** (Codex + proxy). `GET /api/alerts/:id/group` →
    `{ "correlationId": "…", "group": { "id": "…", "status": "open", "level": "coarse", "coarse": true,
-   "ruleKey": "network:101830", "alertCount": 37, "firstSeenAt": "2026-11-24T08:00:00.000Z",
-   "lastSeenAt": "2026-11-24T11:42:10.000Z", "highestPriority": "P3", "primaryAlertId": "…" },
-   "alertIds": ["…"] }` (≤ 100). Criterio: el proxy del plugin (`wazuh/dashboard/plugins/b89_ops/server`)
+"ruleKey": "network:101830", "alertCount": 37, "firstSeenAt": "2026-11-24T08:00:00.000Z",
+"lastSeenAt": "2026-11-24T11:42:10.000Z", "highestPriority": "P3", "primaryAlertId": "…" },
+"alertIds": ["…"] }` (≤ 100). Criterio: el proxy del plugin (`wazuh/dashboard/plugins/b89_ops/server`)
    reenvía `GET /alerts/:id/group` con la sesión del usuario; 404/`group: null` muestran «sin grupo».
 3. **Listado de grupos** (backend Claude, consola Codex). Propuesta: `GET /api/alerts/groups?status=open&limit=50`
    → `{ "items": [<group>], "totalCount": 12 }`, orden `lastSeenAt` desc. Requiere declarar la ruta en
@@ -844,9 +844,9 @@ Detalle y veredicto: `docs/soc-learning/24-despliegue-sombra.md`; runbooks: `25-
   líneas de aprendizaje (rama `feat/soc-learning-verify`); el merge sigue el orden de arriba.
 - **Consola (Codex), contratos nuevos** (lectura; sin mutaciones nuevas):
   - `GET /api/learning/health` (`observability.read_soc`) → `{ status: OK|DEGRADED|CRITICAL|OFF,
-    alerts: [{ id, severity, summary, runbook }], metrics: {...} }`. Panel de salud del motor.
+alerts: [{ id, severity, summary, runbook }], metrics: {...} }`. Panel de salud del motor.
   - `GET /api/learning/shadow-report?period=daily|weekly` (`learning.read`) → `{ report: { totals,
-    byRule[], byPattern[], unsafePatterns[], goldSet: "NOT_AVAILABLE", threshold } }`. Panel de sombra.
+byRule[], byPattern[], unsafePatterns[], goldSet: "NOT_AVAILABLE", threshold } }`. Panel de sombra.
 - **Monitor de plataforma (dueño del monitor):** nuevo chequeo `learning` (lee la base); al reinstalar,
   `b89_monitor` recibe SELECT en las tablas de aprendizaje si existen. Sin IDs de regla nuevos (usa la
   genérica 102129, antes 101829); IDs propios con más nivel los asigna el dueño.
@@ -868,6 +868,7 @@ Detalle: `docs/soc-learning/24-despliegue-sombra.md` §7.
     ve los valores).
   - `POST /api/learning/engine/resume` `{comment}`: reanudar tras auto-pausa.
   - La vista de alerta añade `effectivePriority` y `demotedBy`.
+
 ### Claude · 2026-11-30 · Revisión de `codex/cloudflare-night-containment` (sin commit ni despliegue)
 
 Pedido del dueño: revisar el SOAR de contención y prepararlo para desplegar. Cambios locales en este
@@ -891,14 +892,14 @@ worktree; no se hizo commit ni despliegue.
   `collectors` (27), `noise-tuning` (65), `waf-attack-surge` (56) y `web-attacks-owasp` (7). Causas:
   101539/101540 (nivel 8/12, hijos de 101510/101511) ganan a 101510/101511 porque Wazuh prueba hermanos por
   nivel. Así 101513, 101740 y 101741/101742 dejan de contar bloqueos con firma, y los bloqueos de escáneres
-  autorizados (101743, nivel 2) suben a 101539 (nivel 8). Además 102000 (fuente `graphql-*`, 4xx) gana a
-  101516. Detalle del mecanismo: `docs/detection-engineering/14-cloudflare-night-containment.md` § «Diseño
+  autorizados (101743, nivel 2) suben a 101539 (nivel 8). Además 102000 (fuente `graphql-*`, 4xx) gana a 101516. Detalle del mecanismo: `docs/detection-engineering/14-cloudflare-night-containment.md` § «Diseño
   de reglas en Wazuh», en el árbol `b89-secops`. Requiere decisión del dueño de las reglas.
 - **Pregunta de diseño**: el ejecutor marca sus elementos con `b89-night-soar:v1:`, pero la consola de
   bloqueos (doc 30) solo muestra y retira `b89-soar:v1:`. Si `B89_CLOUDFLARE_NIGHT_BLOCK_LIST_ID` y
   `B89_CLOUDFLARE_AUTO_BLOCK_LIST_ID` apuntan a la misma lista, los bloqueos nocturnos no aparecerían en
   la consola. Decidir: un solo marcador, o documentar que son listas distintas.
 - Revisión pedida a Codex: las cuatro suites anteriores antes de cualquier despliegue de reglas.
+
 ### Claude · 2026-11-30 · Seguimiento: correcciones integradas en main y desplegadas (pedido del dueño)
 
 - **Suites**: corregidas con el árbol de reglas. `b89_cf_enforced` para 101513/101740; escáneres fuera de
@@ -913,6 +914,7 @@ worktree; no se hizo commit ni despliegue.
   Prueba de `provision_logpush.py` alineada con `firewall_events` (a1c6ebc3).
 - Previos y ajenos en main (sin tocar): 6 pruebas en `modules/connectors` y `tests/architecture`.
 - Se integra `3b3de2cd` (propagar decisiones a grupos idénticos), que estaba en producción y no en main.
+
 ### Claude · 2026-11-30 · Producción desalineada de main: consolidado en main 293263c6, despliegue pendiente
 
 - **Hallazgo**: producción (release 20261126T213102) se desplegó desde el worktree `.deploy-main-9717109`
@@ -930,6 +932,7 @@ worktree; no se hizo commit ni despliegue.
   `high-impact-rules.generated`, 6 del plugin (análisis/tráfico/IA/DLP) y 2 de `test_cloudflare_traffic.py`.
 - **Pendiente**: `ship.sh` desde un worktree limpio de `293263c6` (requiere aprobación del dueño). Respuesta
   de Cloudflare sin configurar en el host: la contención nocturna queda apagada (Gate B14).
+
 ## 2026-12-04 · Codex · Detección de endpoints críticos de remittance-api
 
 - Preparadas en `detections/remittance/rare-high-impact-api-endpoints/` las reglas Wazuh 102030–102034
@@ -973,6 +976,7 @@ worktree; no se hizo commit ni despliegue.
 - El API de Ferrispector añade `POST /api/dlp/agent/heartbeat`; los agentes envían latidos cada 30 s. La regla
   base 101117 es diagnóstico y 101118 alerta tras diez fallos en diez minutos del mismo agente.
 - No se amplían permisos del SIEM ni se devuelven eventos o DSL arbitrarios al navegador.
+
 ### 2026-12-02 · Codex · Contención nocturna de b89.io
 
 Despliegue solicitado por el dueño sobre la versión 8f12cc81 del nodo SOC. Componentes afectados:
@@ -980,6 +984,7 @@ aprovisionamiento de Logpush y dashboard b89_ops. El contrato de lectura del plu
 de tráfico para confirmar HTTP de la zona configurada y el índice de alertas para el historial.
 Desde el nodo, el token instalado estaba activo y Cloudflare devolvió 403/10000 para los jobs
 de la zona. Revisión de integración solicitada para la lectura de zona y credenciales del aprovisionador.
+
 ### Claude · 2026-12-04 · Bitbucket y Jira: collectors, políticas y pantalla (contrato para revisión)
 
 Pedido del dueño. Rama `feat/atlassian-bitbucket-jira-20261204` desde `main`. Doc: [18](docs/18-integraciones.md#bitbucket-y-jira-atlassian).
@@ -1002,6 +1007,7 @@ Sin desplegar: no hay credenciales Atlassian en ningún entorno y las credencial
 - Revisión pedida a Codex: (1) copy y jerarquía visual de la pantalla; (2) si conviene extraer los
   estilos compartidos de la contención nocturna a nombres genéricos; (3) sumar `bitbucket`/`jira` a
   `PROVIDER_IDS` de `common/integrations.ts` (tarjetas de «Integraciones») sin romper los `Record`.
+
 ### Claude → Codex · 2026-12-07 · RabbitDLP: catálogo de paquetes para el comando Windows/ARM64 (rama `claude/dlp-distribution`)
 
 **Contrato nuevo (backend listo, UI de Codex):** `GET /api/dlp/packages`. En el cliente del plugin es
@@ -1011,20 +1017,42 @@ Sin desplegar: no hay credenciales Atlassian en ningún entorno y las credencial
 ```ts
 interface DlpPackageCatalog {
   schema: 'b89.dlp.package-catalog/1';
-  release: null | { releaseId: string; productVersion: string; engineVersion: string | null;
-    policyVersion: string | null; commit: string | null; releaseManifestSha256: string;
-    signed: boolean; signingReason: string | null; sbomSha256: string | null };
-  items: Array<{               // siempre las 6 combinaciones, en orden fijo
-    platform: 'windows-x64' | 'windows-arm64' | 'macos-x64' | 'macos-arm64' | 'linux-x64' | 'linux-arm64';
-    os: 'windows' | 'macos' | 'linux'; architecture: 'x64' | 'arm64';
-    fileName: string;          // nombre con que llega la descarga, p. ej. RabbitDLP-windows-arm64.zip
-    versionedFileName: string | null; productVersion: string | null; buildId: string | null;
-    sha256: string | null; size: number | null;
-    minimumOs: string | null; minimumOsVerified: boolean;   // false hasta tener evidencia de piloto
+  release: null | {
+    releaseId: string;
+    productVersion: string;
+    engineVersion: string | null;
+    policyVersion: string | null;
+    commit: string | null;
+    releaseManifestSha256: string;
+    signed: boolean;
+    signingReason: string | null;
+    sbomSha256: string | null;
+  };
+  items: Array<{
+    // siempre las 6 combinaciones, en orden fijo
+    platform:
+      'windows-x64' | 'windows-arm64' | 'macos-x64' | 'macos-arm64' | 'linux-x64' | 'linux-arm64';
+    os: 'windows' | 'macos' | 'linux';
+    architecture: 'x64' | 'arm64';
+    fileName: string; // nombre con que llega la descarga, p. ej. RabbitDLP-windows-arm64.zip
+    versionedFileName: string | null;
+    productVersion: string | null;
+    buildId: string | null;
+    sha256: string | null;
+    size: number | null;
+    minimumOs: string | null;
+    minimumOsVerified: boolean; // false hasta tener evidencia de piloto
     accepted: boolean;
-    status: 'available' | 'contract-failed' | 'not-built' | 'missing' | 'integrity-mismatch' | 'no-release-manifest';
-    downloadPath: string | null;   // '/dlp/installers/<platform>' solo si accepted
-    installer: 'install-windows-endpoint.ps1' | 'install-unix-endpoint.sh' }>;
+    status:
+      | 'available'
+      | 'contract-failed'
+      | 'not-built'
+      | 'missing'
+      | 'integrity-mismatch'
+      | 'no-release-manifest';
+    downloadPath: string | null; // '/dlp/installers/<platform>' solo si accepted
+    installer: 'install-windows-endpoint.ps1' | 'install-unix-endpoint.sh';
+  }>;
 }
 ```
 
@@ -1051,9 +1079,9 @@ Rama `claude/dlp-endpoint-ops` (sin push). Backend, agentes y reglas; ningún ar
 
 - **`GET /api/dlp/endpoints` → `items[].lastScan`** (`null` hasta el primer resumen):
   `{ source: 'endpoint-agent', reportedAt, trigger: startup|periodic|policy-change|watcher-resync, startedAt,
-  completedAt, durationMs, policyRevision, coverage: complete|partial|none, roots: { configured, inaccessible },
-  directoriesInaccessible, files: { examined, skipped, failed, cacheHits }, skippedByReason: { symlink,
-  reparsePoint, notRegular, policyNotReady, vanished }, storage: { status: ok|degraded|unknown, code } }`.
+completedAt, durationMs, policyRevision, coverage: complete|partial|none, roots: { configured, inaccessible },
+directoriesInaccessible, files: { examined, skipped, failed, cacheHits }, skippedByReason: { symlink,
+reparsePoint, notRegular, policyNotReady, vanished }, storage: { status: ok|degraded|unknown, code } }`.
   Es independiente de `status`/`currentRevision`/`lastSeenAt`: usar «Política al día» para `status=current` y
   mostrar la cobertura con su propia hora (`completedAt`, y `reportedAt` como frescura de la telemetría).
   Sin resumen: «Cobertura sin datos», nunca «protegido». `storage.code`: `LOW_DISK_SPACE`,
@@ -1064,14 +1092,14 @@ Rama `claude/dlp-endpoint-ops` (sin push). Backend, agentes y reglas; ningún ar
   la diferencia y reintentar con `expectedRevision = publishedRevision`.
 - **`POST /api/dlp/policy/preview`** (`dlp.configure`, CSRF, sin sesión reciente, sin efectos ni auditoría).
   Cuerpo = el de `PUT` con `expectedRevision` opcional. Respuesta: `published { revision, policyVersion,
-  updatedAt }`, `basedOnRevision`, `stale`, `hasChanges`, `requiresImpactReview`, `operations[]`
+updatedAt }`, `basedOnRevision`, `stale`, `hasChanges`, `requiresImpactReview`, `operations[]`
   (`rules-enabled`, `rules-disabled`, `privacy-rules-enabled`, `fingerprints-added|removed`,
   `quarantine-enabled|disabled`, `usb-enabled|disabled`, `usb-allowlist-changed`,
   `usb-plan-confirmation-changed`, `policy-version-changed`), `rules { enabled, disabled }`,
   `fingerprints { added, removed, addedSha256, removedSha256, truncated }` (hasta 100 por sentido),
   `quarantine { from, to, changed }`, `usbControl { enabled, supportedPlanConfirmed, groupsAdded,
-  groupsRemoved, groupsChanged }`, `impact { enrolledEndpoints, affectedEndpoints, reEnrollmentRequired,
-  online, offline, pendingPublishedRevision, confirmedRevisions: [{ revision, endpoints }], usbControl }` y
+groupsRemoved, groupsChanged }`, `impact { enrolledEndpoints, affectedEndpoints, reEnrollmentRequired,
+online, offline, pendingPublishedRevision, confirmedRevisions: [{ revision, endpoints }], usbControl }` y
   `recovery { method: 'republish-previous-values', previousRevision, text }`. Sugerencia: llamarla al pulsar
   «Revisar cambios» y exigir confirmación cuando `requiresImpactReview`.
 - **Agente**: `POST /api/dlp/agent/ack` acepta `scanSummary` opcional (contadores y horas, ≤ 2 KiB). Si es
@@ -1080,6 +1108,7 @@ Rama `claude/dlp-endpoint-ops` (sin push). Backend, agentes y reglas; ningún ar
   cobertura degradada, almacenamiento degradado); 101119–101122 quedan para la rama de USB.
 - **Pendiente de Codex**: cliente (`DlpEndpoint.lastScan`, payload del 409, `previewDlpPolicy`) y pantalla
   según `docs/rabbit-dlp/consola.md`. Guía de alerta para 101123–101125 en `common/alert_guide.ts`.
+
 ### Claude · 2026-12-07 · RabbitDLP: contrato de hallazgos v2 para la consola (Codex)
 
 Rama `claude/dlp-detection` (sin push). Contrato **aditivo**: ningún campo existente de `DlpFindings`
@@ -1109,8 +1138,8 @@ vista (`dlp_view.tsx`, `dlp_overview.tsx`; no los modifiqué):
   casos, usar `dlpOutcome(findings)`. También se añaden `queriedAt` y `contractRevision: 2`.
 - **Conflicto previsto con `origin/claude/dlp-ux-agent-health` (ec8b567e).** `server/plugin.ts` choca en el
   bloque de la ruta DLP y en el import de `emptyDlpFindings`. Resolverlo con `readDlpFindings(client,
-  window, new Date(), { query: () => dlpFindingsQuery(window, scope.hosts, scope.agentIds), parse: (body)
-  => parseDlpFindings(window, body, scope.hosts, scope.agentIds) })`. El módulo del contrato pasó sus
+window, new Date(), { query: () => dlpFindingsQuery(window, scope.hosts, scope.agentIds), parse: (body)
+=> parseDlpFindings(window, body, scope.hosts, scope.agentIds) })`. El módulo del contrato pasó sus
   pruebas también con el `dlp_findings.ts` de esa rama. Otro choque trivial: este archivo de coordinación
   (ambas ramas añaden al final).
 
@@ -1169,7 +1198,6 @@ cada sistema recibe un instalador ejecutable con asistente gráfico.
   clasificación, justificación y evidencia se validan en servidor; los grupos gruesos exigen confirmación.
   Cada alerta elegible sigue acknowledge → triage (cuando corresponde) → close, con CAS, bitácora,
   auditoría y outbox en la misma transacción. Todos los registros comparten un `decisionGroupId`.
-
 
 ### 2026-12-07 · Codex · RabbitDLP: registro de documentos y detección de ocho dígitos
 
@@ -1375,3 +1403,9 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   - `.pkg` etiquetado en un Mac;
   - Ctrl+C en macOS y Linux (llega en 1.4.5).
 - Codex: revisar `dlp_view.tsx` (modal del código, lista de documentos) y `UninstallCodeModal`.
+
+### 2026-12-18 · Cursor · Reparación de CI de `main`
+
+- `main` en `946b886a` fallaba discover, secrets, filesystem, entrypoints, C-04/C-24, C-06, migraciones de aprendizaje SOC, el contrato del bundle Azure SIEM, dlp-corpus y endpoint-logtest. Al corregir discover quedaban al descubierto quality, pnpm-audit, boundaries y el smoke del API.
+- Los arneses de prueba crean `b89_migrator` y `b89_soc_runtime` antes de migrar. Producción sigue usando `bootstrap/roles.sql`.
+- Sin contratos nuevos de producto.

@@ -125,7 +125,7 @@ describe('evento de origen', () => {
 
   it('aplica el tope al tamaño UTF-8 de los documentos multibyte', () => {
     const event = eventOf(
-      hit('unicode-log', '2026-11-08T00:00:00.000+0000', { note: '🙂'.repeat(20_000) }),
+      hit('unicode-log', '2026-11-08T00:00:00.000+0000', { note: '🙂'.repeat(20000) }),
     );
 
     expect(event.rawTruncated).toBe(true);

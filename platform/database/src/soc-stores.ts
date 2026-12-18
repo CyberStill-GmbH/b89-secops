@@ -401,7 +401,10 @@ export class PrismaAlertGroupStore {
   public constructor(private readonly tx: Tx) {}
 
   /** Lee por ID y mantiene el bloqueo de la fila para serializar cierres e ingestas. */
-  public async byIdForUpdate(tenantId: string, groupId: string): Promise<AlertGroupRow | undefined> {
+  public async byIdForUpdate(
+    tenantId: string,
+    groupId: string,
+  ): Promise<AlertGroupRow | undefined> {
     if (!UUID_PATTERN.test(groupId)) return undefined;
     const rows = await this.tx.$queryRaw<AlertGroupRow[]>`
       SELECT id, tenant_id AS "tenantId", fingerprint, rule_key AS "ruleKey", level, status,
@@ -1422,7 +1425,7 @@ export class PrismaSocQueries {
                  alert_id, kind, actor_id, at, closure_reason, origin, decision_group_id
             FROM soc_alert_closures
            WHERE tenant_id = ${tenantId}
-           ORDER BY alert_id, at DESC, id DESC
+           ORDER BY alert_id, alert_revision DESC NULLS LAST, at DESC, recorded_at DESC
         ) c
         JOIN soc_alert_fingerprints f ON f.alert_id = c.alert_id AND f.tenant_id = ${tenantId}
         JOIN soc_alerts a ON a.id = c.alert_id AND a.tenant_id = ${tenantId}

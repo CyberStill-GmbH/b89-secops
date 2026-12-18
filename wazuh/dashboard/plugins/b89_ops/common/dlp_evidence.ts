@@ -77,7 +77,10 @@ function kindOfDetector(detector: string | null): DlpEvidenceKind {
 }
 
 /** «USB» / «nube» y qué hizo el agente, para títulos y la ficha. */
-export const DLP_EGRESS_ZONE_LABEL: Readonly<Record<string, string>> = { usb: 'memoria USB', cloud: 'carpeta sincronizada con la nube' };
+export const DLP_EGRESS_ZONE_LABEL: Readonly<Record<string, string>> = {
+  usb: 'memoria USB',
+  cloud: 'carpeta sincronizada con la nube',
+};
 export const DLP_EGRESS_ACTION_LABEL: Readonly<Record<string, string>> = {
   quarantined: 'Retenido en cuarentena',
   alerted: 'Solo alerta (la política no retiene)',
@@ -86,9 +89,12 @@ export const DLP_EGRESS_ACTION_LABEL: Readonly<Record<string, string>> = {
 };
 
 const SUMMARY: Readonly<Record<DlpEvidenceKind, string>> = {
-  sensitive: 'Un archivo del equipo contiene datos personales o de negocio que la política marca como sensibles.',
-  credential: 'Un archivo del equipo guarda una credencial en texto: quien abra el archivo puede usarla.',
-  fingerprint: 'Apareció en el equipo una copia idéntica de un documento registrado como protegido.',
+  sensitive:
+    'Un archivo del equipo contiene datos personales o de negocio que la política marca como sensibles.',
+  credential:
+    'Un archivo del equipo guarda una credencial en texto: quien abra el archivo puede usarla.',
+  fingerprint:
+    'Apareció en el equipo una copia idéntica de un documento registrado como protegido.',
 };
 
 type Json = Record<string, unknown>;
@@ -104,7 +110,12 @@ const hash = (value: unknown): string | null => {
 
 /** Wazuh guarda los números de `data.*` como texto (`"36"`); se aceptan ambos. */
 function size(value: unknown): number | null {
-  const parsed = typeof value === 'number' ? value : typeof value === 'string' && /^\d{1,15}$/u.test(value) ? Number(value) : NaN;
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d{1,15}$/u.test(value)
+        ? Number(value)
+        : NaN;
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
@@ -123,7 +134,7 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
   const detector = text(data.yara_rule_id, 96);
   const kind = KIND_OF_RULE[ruleId] ?? kindOfDetector(detector);
   const what = detector
-    ? DLP_DETECTOR_LABEL[detector] ?? 'Otro dato sensible'
+    ? (DLP_DETECTOR_LABEL[detector] ?? 'Otro dato sensible')
     : kind === 'fingerprint'
       ? DLP_DETECTOR_LABEL.B89_DLP_EXACT_FILE_FINGERPRINT!
       : kind === 'credential'
@@ -131,7 +142,9 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
         : 'Dato sensible';
   const extension = text(data.file_extension, 32);
   const mitre = Array.isArray(obj(rule.mitre).id)
-    ? (obj(rule.mitre).id as unknown[]).map((id) => text(id, 32)).filter((id): id is string => id !== null)
+    ? (obj(rule.mitre).id as unknown[])
+        .map((id) => text(id, 32))
+        .filter((id): id is string => id !== null)
     : [];
   return {
     kind,
@@ -140,7 +153,9 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
     what,
     summary: SUMMARY[kind],
     endpoint: text(data.endpoint, 128) ?? text(obj(source.agent).name, 128),
-    extension: extension ? (extension.startsWith('.') ? extension : `.${extension}`).toLowerCase() : null,
+    extension: extension
+      ? (extension.startsWith('.') ? extension : `.${extension}`).toLowerCase()
+      : null,
     sizeBytes: size(data.file_size_bytes),
     observedAt: text(data.observed_at, 40),
     fileSha256: hash(data.file_sha256),
@@ -156,7 +171,7 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
   };
 }
 
-/** `36` → «36 bytes»; `2_400_000` → «2,3 MB». */
+/** `36` → «36 bytes»; `2400000` → «2,3 MB». */
 export function formatDlpSize(bytes: number | null): string | null {
   if (bytes === null) return null;
   if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
@@ -175,8 +190,12 @@ export function dlpHeadline(evidence: DlpEvidence): string {
   const zone = evidence.egressZone ? DLP_EGRESS_ZONE_LABEL[evidence.egressZone] : undefined;
   const where = zone
     ? `copiado a ${zone}`
-    : evidence.extension ? `en un archivo ${evidence.extension}` : 'en un archivo';
-  return evidence.endpoint ? `${evidence.what} ${where} · ${evidence.endpoint}` : `${evidence.what} ${where}`;
+    : evidence.extension
+      ? `en un archivo ${evidence.extension}`
+      : 'en un archivo';
+  return evidence.endpoint
+    ? `${evidence.what} ${where} · ${evidence.endpoint}`
+    : `${evidence.what} ${where}`;
 }
 
 /** Qué hacer primero, por tipo de hallazgo. Lo completa la guía de la regla. */

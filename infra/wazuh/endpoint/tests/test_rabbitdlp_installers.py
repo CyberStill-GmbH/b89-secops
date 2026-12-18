@@ -165,7 +165,8 @@ class InstallerTests(unittest.TestCase):
         result = subprocess.run(["sh", str(self.output / "RabbitDLP-Setup-linux-x64.run")], capture_output=True,
                                 text=True, env=environment, stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("agente Wazuh", result.stderr)
+        self.assertIn("no trae la autorización de tu organización", result.stderr)
+        self.assertFalse(os.path.isdir("/var/ossec"))
 
     def test_macos_pkg_is_a_product_archive_with_a_payload_free_component(self):
         for platform, host in (("macos-x64", "x86_64"), ("macos-arm64", "arm64")):

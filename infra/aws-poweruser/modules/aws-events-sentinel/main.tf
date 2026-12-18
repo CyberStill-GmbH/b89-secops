@@ -2,8 +2,7 @@
 # sesión de consola registrado por CloudTrail en esta región → SNS regional → webhook B89.
 # Las reglas de EventBridge son regionales y reenviar a un bus central exige un rol IAM (no
 # disponible con SOC-PowerUser), por eso cada región tiene su propio tema.
-# Sin SSE: EventBridge no puede publicar en temas cifrados con la clave administrada alias/aws/sns
-# y una CMK por región costaría 1 USD/mes cada una; el tráfico va por TLS y el tema no persiste mensajes.
+# EventBridge no publica en alias/aws/sns. Cada región usa su propia CMK, con permiso solo para EventBridge.
 
 terraform {
   required_providers {
@@ -15,9 +14,38 @@ terraform {
 
 data "aws_region" "this" {}
 
+data "aws_iam_policy_document" "topic_key" {
+  statement {
+    sid = "AccountAdmin"
+    actions = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${var.account_id}:root"]
+    }
+  }
+  statement {
+    sid = "EventBridgePublish"
+    actions   = ["kms:GenerateDataKey*", "kms:Decrypt"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_kms_key" "topic" {
+  description             = "Cifrado del tema ${var.topic_name}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+  policy                  = data.aws_iam_policy_document.topic_key.json
+}
+
 resource "aws_sns_topic" "this" {
   name              = var.topic_name
   signature_version = 2
+  kms_master_key_id = aws_kms_key.topic.id
 }
 
 resource "aws_cloudwatch_event_rule" "activity" {

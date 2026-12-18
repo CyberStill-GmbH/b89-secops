@@ -175,6 +175,13 @@ describe.skipIf(!databaseUrl)('Aprendizaje SOC D/E · roles e inmutabilidad', ()
       `INSERT INTO soc_learning_reversals VALUES (gen_random_uuid(), $1, $2, $3, $4, 'ana', 'motivo de prueba', true, now())`,
       [T, DECISION, ALERT, PATTERN],
     );
+    // El trigger append-only es FOR EACH ROW: sin fila, el UPDATE del dueño no dispara y parece permitido.
+    await run(
+      runtimeUrl,
+      `INSERT INTO soc_learning_config_events (id, tenant_id, config_hash, max_mode, active_rules, kill_switch, at)
+       VALUES (gen_random_uuid(), $1, $2, 'shadow', 0, false, now())`,
+      [T, 'a'.repeat(64)],
+    );
   });
 
   afterAll(async () => {

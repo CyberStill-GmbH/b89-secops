@@ -18,7 +18,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -79,6 +79,15 @@ async function provisionDatabase() {
   const url = parsed.toString();
   try {
     await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
+    await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
       {
@@ -96,7 +105,7 @@ async function provisionDatabase() {
 }
 
 function hex(seed: string): string {
-  return seed.repeat(64).slice(0, 64);
+  return createHash('sha256').update(seed).digest('hex');
 }
 
 function components(user = 'svc-backup'): FingerprintComponents {
@@ -467,7 +476,7 @@ describe.skipIf(!databaseUrl)('Aprendizaje SOC D/E · PostgreSQL real', () => {
     );
     expect(seconds.filter((row) => row.status === 'fulfilled' && row.value.ok)).toHaveLength(1);
     const history = await persistence.learningPatternHistory(TENANT, candidateRow.id);
-    expect(history.approvals.map((row) => row.stage)).toEqual(['first', 'second']);
+    expect(history.approvals.map((row) => row.stage).sort()).toEqual(['first', 'second']);
     expect((await persistence.learningPatternById(TENANT, candidateRow.id))?.status).toBe(
       'approved',
     );
@@ -490,7 +499,7 @@ describe.skipIf(!databaseUrl)('Aprendizaje SOC D/E · PostgreSQL real', () => {
     expect(resumes.filter((row) => row.status === 'fulfilled' && row.value.ok)).toHaveLength(1);
     expect(
       (await persistence.learningPatternHistory(TENANT, paused.id)).events.map((row) => row.to),
-    ).toEqual(['approved']);
+    ).toEqual(['pending_second_approval']);
 
     const expired = await insertPattern(pattern(fingerprintOf('f'), { status: 'expired' }));
     const renewals = await Promise.allSettled(

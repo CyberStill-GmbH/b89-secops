@@ -396,7 +396,8 @@ class EgressContainmentTest(unittest.TestCase):
     """Zonas de salida (docs/33): un hallazgo que llega a un USB o a la nube queda en cuarentena."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # /tmp está en las exclusiones de fixed-volumes: el USB de prueba tiene que vivir fuera.
+        self.temp = tempfile.TemporaryDirectory(dir=str(Path.home()))
         root = Path(self.temp.name)
         self.usb = root / "usb"
         self.data = root / "data"

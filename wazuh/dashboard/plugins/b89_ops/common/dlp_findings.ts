@@ -16,11 +16,26 @@ export const DLP_FINDING_RULES = ['101110', '101111', '101112', '101132'] as con
  * conexión, varios dispositivos, política no aplicada) y 101122 (carpeta vigilada no disponible).
  */
 export const DLP_HEALTH_RULES = [
-  '101113', '101114', '101115', '101116', '101117', '101118',
-  '101119', '101120', '101121', '101122',
+  '101113',
+  '101114',
+  '101115',
+  '101116',
+  '101117',
+  '101118',
+  '101119',
+  '101120',
+  '101121',
+  '101122',
 ] as const;
 /** Solo estas reglas se cuentan como alertas que requieren atención. */
-export const DLP_ACTIONABLE_HEALTH_RULES = ['101114', '101116', '101118', '101120', '101121', '101122'] as const;
+export const DLP_ACTIONABLE_HEALTH_RULES = [
+  '101114',
+  '101116',
+  '101118',
+  '101120',
+  '101121',
+  '101122',
+] as const;
 /** Contexto y eventos sueltos: se cuentan, pero no marcan el equipo como «por revisar». */
 export const DLP_DIAGNOSTIC_HEALTH_RULES = ['101113', '101115', '101117', '101119'] as const;
 /** Reglas nativas Wazuh FIM: modificación, eliminación y alta de archivo. */
@@ -35,22 +50,33 @@ const MAX_FIM_HOSTS = 200;
 /** Lista cerrada de nombres de equipos; evita DSL libre y acota la consulta FIM. */
 export function normalizeDlpHosts(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value
-    .filter((host): host is string => typeof host === 'string')
-    .map((host) => host.trim())
-    .filter((host) => host.length <= 128 && /^[A-Za-z0-9_.-]+$/u.test(host)))].slice(0, MAX_FIM_HOSTS);
+  return [
+    ...new Set(
+      value
+        .filter((host): host is string => typeof host === 'string')
+        .map((host) => host.trim())
+        .filter((host) => host.length <= 128 && /^[A-Za-z0-9_.-]+$/u.test(host)),
+    ),
+  ].slice(0, MAX_FIM_HOSTS);
 }
 
 /** IDs asignados por Wazuh; no se acepta sintaxis de consulta enviada por el navegador. */
 export function normalizeDlpAgentIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value
-    .filter((id): id is string => typeof id === 'string')
-    .map((id) => id.trim())
-    .filter((id) => id.length <= 16 && /^[A-Za-z0-9_.-]+$/u.test(id)))].slice(0, MAX_FIM_HOSTS);
+  return [
+    ...new Set(
+      value
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => id.length <= 16 && /^[A-Za-z0-9_.-]+$/u.test(id)),
+    ),
+  ].slice(0, MAX_FIM_HOSTS);
 }
 
-export function normalizeDlpScope(hosts: unknown, agentIds: unknown): { hosts: string[]; agentIds: string[] } {
+export function normalizeDlpScope(
+  hosts: unknown,
+  agentIds: unknown,
+): { hosts: string[]; agentIds: string[] } {
   const normalizedIds = normalizeDlpAgentIds(agentIds);
   return {
     agentIds: normalizedIds,
@@ -87,7 +113,12 @@ export interface DlpFindings {
   /** Señales de diagnóstico de nivel 3: no son paging ni alertas sostenidas. */
   readonly byDiagnosticRule: ReadonlyArray<{ readonly ruleId: string; readonly count: number }>;
   /** Equipos con alertas sostenidas del agente. */
-  readonly agentIssues: ReadonlyArray<{ readonly host: string; readonly ruleId: string; readonly count: number; readonly last: string | null }>;
+  readonly agentIssues: ReadonlyArray<{
+    readonly host: string;
+    readonly ruleId: string;
+    readonly count: number;
+    readonly last: string | null;
+  }>;
   readonly fim: {
     /** Equipos DLP enrolados incluidos en el filtro FIM. */
     readonly scopedHosts: number;
@@ -113,23 +144,43 @@ export function dlpWindow(value: unknown): DlpWindow {
 
 type Json = Record<string, unknown>;
 
-export function dlpFindingsQuery(window: DlpWindow, enrolledHosts: readonly string[] = [], enrolledAgentIds: readonly string[] = []): Json {
+export function dlpFindingsQuery(
+  window: DlpWindow,
+  enrolledHosts: readonly string[] = [],
+  enrolledAgentIds: readonly string[] = [],
+): Json {
   const range = { range: { timestamp: { gte: `now-${window}`, lte: 'now' } } };
-  const { hosts: fimHosts, agentIds: fimAgentIds } = normalizeDlpScope(enrolledHosts, enrolledAgentIds);
+  const { hosts: fimHosts, agentIds: fimAgentIds } = normalizeDlpScope(
+    enrolledHosts,
+    enrolledAgentIds,
+  );
   const fimScope: Json[] = [];
   if (fimAgentIds.length) fimScope.push({ terms: { 'agent.id': fimAgentIds } });
   if (fimHosts.length) fimScope.push({ terms: { 'agent.name': fimHosts } });
-  const fimHostFilter = fimScope.length ? { bool: { should: fimScope, minimum_should_match: 1 } } : { match_none: {} };
+  const fimHostFilter = fimScope.length
+    ? { bool: { should: fimScope, minimum_should_match: 1 } }
+    : { match_none: {} };
   return {
     size: LATEST,
     track_total_hits: true,
     sort: [{ timestamp: { order: 'desc' } }],
-    _source: ['timestamp', 'agent.name', 'rule.id', 'data.endpoint', 'data.yara_rule_id', 'data.file_extension', 'data.file_size_bytes', 'data.file_sha256', 'data.file_name', 'data.file_path'],
+    _source: [
+      'timestamp',
+      'agent.name',
+      'rule.id',
+      'data.endpoint',
+      'data.yara_rule_id',
+      'data.file_extension',
+      'data.file_size_bytes',
+      'data.file_sha256',
+      'data.file_name',
+      'data.file_path',
+    ],
     query: { bool: { filter: [range, { terms: { 'rule.id': [...DLP_FINDING_RULES] } }] } },
     aggs: {
       detectors: { terms: { field: 'data.yara_rule_id', size: 20 } },
       hosts: { terms: { field: 'agent.name', size: MAX_FIM_HOSTS } },
-      affectedHosts: { cardinality: { field: 'agent.name', precision_threshold: 1_000 } },
+      affectedHosts: { cardinality: { field: 'agent.name', precision_threshold: 1000 } },
       findingRules: { terms: { field: 'rule.id', size: DLP_FINDING_RULES.length } },
       health: {
         global: {},
@@ -139,7 +190,12 @@ export function dlpFindingsQuery(window: DlpWindow, enrolledHosts: readonly stri
             aggs: {
               hosts: {
                 terms: { field: 'agent.name', size: MAX_FIM_HOSTS },
-                aggs: { rules: { terms: { field: 'rule.id', size: DLP_HEALTH_RULES.length }, aggs: { last: { max: { field: 'timestamp' } } } } },
+                aggs: {
+                  rules: {
+                    terms: { field: 'rule.id', size: DLP_HEALTH_RULES.length },
+                    aggs: { last: { max: { field: 'timestamp' } } },
+                  },
+                },
               },
               rules: { terms: { field: 'rule.id', size: DLP_HEALTH_RULES.length } },
             },
@@ -150,14 +206,24 @@ export function dlpFindingsQuery(window: DlpWindow, enrolledHosts: readonly stri
         global: {},
         aggs: {
           scoped: {
-            filter: { bool: { filter: [range, { terms: { 'rule.id': [...DLP_FIM_RULES] } }, fimHostFilter] } },
+            filter: {
+              bool: {
+                filter: [range, { terms: { 'rule.id': [...DLP_FIM_RULES] } }, fimHostFilter],
+              },
+            },
             aggs: {
               byRule: { terms: { field: 'rule.id', size: DLP_FIM_RULES.length } },
               latest: {
                 top_hits: {
                   size: FIM_LATEST,
                   sort: [{ timestamp: { order: 'desc' } }],
-                  _source: ['timestamp', 'agent.name', 'rule.id', 'syscheck.path', 'syscheck.sha256_after'],
+                  _source: [
+                    'timestamp',
+                    'agent.name',
+                    'rule.id',
+                    'syscheck.path',
+                    'syscheck.sha256_after',
+                  ],
                 },
               },
             },
@@ -168,18 +234,32 @@ export function dlpFindingsQuery(window: DlpWindow, enrolledHosts: readonly stri
   };
 }
 
-const obj = (value: unknown): Json => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {});
+const obj = (value: unknown): Json =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
 const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.slice(0, 256) : null);
-const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const str = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() ? value.slice(0, 256) : null;
+const num = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 function buckets(value: unknown): Array<{ key: string; count: number; raw: Json }> {
   return arr(obj(value).buckets)
-    .map((bucket) => ({ key: String(obj(bucket).key ?? ''), count: num(obj(bucket).doc_count) ?? 0, raw: obj(bucket) }))
+    .map((bucket) => ({
+      key: String(obj(bucket).key ?? ''),
+      count: num(obj(bucket).doc_count) ?? 0,
+      raw: obj(bucket),
+    }))
     .filter((bucket) => bucket.key);
 }
 
-const fimChange = (ruleId: string): DlpFimEvent['change'] => ruleId === '550' ? 'modified' : ruleId === '553' ? 'deleted' : ruleId === '554' ? 'added' : 'other';
+const fimChange = (ruleId: string): DlpFimEvent['change'] =>
+  ruleId === '550'
+    ? 'modified'
+    : ruleId === '553'
+      ? 'deleted'
+      : ruleId === '554'
+        ? 'added'
+        : 'other';
 
 export function parseDlpFindings(
   window: DlpWindow,
@@ -190,7 +270,7 @@ export function parseDlpFindings(
   const body = obj(response);
   const hits = obj(body.hits);
   const totalRaw = hits.total;
-  const total = typeof totalRaw === 'number' ? totalRaw : num(obj(totalRaw).value) ?? 0;
+  const total = typeof totalRaw === 'number' ? totalRaw : (num(obj(totalRaw).value) ?? 0);
   const aggs = obj(body.aggregations);
   const latest = arr(hits.hits).map((hit): DlpFinding => {
     const source = obj(obj(hit)._source);
@@ -202,23 +282,34 @@ export function parseDlpFindings(
       ruleId: str(obj(source.rule).id) ?? '',
       detector: str(data.yara_rule_id),
       extension: str(data.file_extension),
-      sizeBytes: num(data.file_size_bytes) ?? (typeof data.file_size_bytes === 'string' ? Number(data.file_size_bytes) || null : null),
+      sizeBytes:
+        num(data.file_size_bytes) ??
+        (typeof data.file_size_bytes === 'string' ? Number(data.file_size_bytes) || null : null),
       sha256: str(data.file_sha256),
       fileName: str(data.file_name),
-      filePath: typeof data.file_path === 'string' && data.file_path.trim() ? data.file_path.slice(0, 1024) : null,
+      filePath:
+        typeof data.file_path === 'string' && data.file_path.trim()
+          ? data.file_path.slice(0, 1024)
+          : null,
     };
   });
   const healthScoped = obj(obj(aggs.health).scoped);
-  const issues = buckets(healthScoped.hosts).flatMap((host) => buckets(host.raw.rules).map((rule) => {
-    const lastValue = obj(rule.raw.last);
-    const millis = num(lastValue.value);
-    return {
-      host: host.key,
-      ruleId: rule.key,
-      count: rule.count,
-      last: str(lastValue.value_as_string) ?? (millis !== null ? new Date(millis).toISOString() : null),
-    };
-  })).filter((issue) => (DLP_ACTIONABLE_HEALTH_RULES as readonly string[]).includes(issue.ruleId));
+  const issues = buckets(healthScoped.hosts)
+    .flatMap((host) =>
+      buckets(host.raw.rules).map((rule) => {
+        const lastValue = obj(rule.raw.last);
+        const millis = num(lastValue.value);
+        return {
+          host: host.key,
+          ruleId: rule.key,
+          count: rule.count,
+          last:
+            str(lastValue.value_as_string) ??
+            (millis !== null ? new Date(millis).toISOString() : null),
+        };
+      }),
+    )
+    .filter((issue) => (DLP_ACTIONABLE_HEALTH_RULES as readonly string[]).includes(issue.ruleId));
   const healthRuleBuckets = buckets(healthScoped.rules);
   const fimScoped = obj(obj(aggs.fim).scoped);
   const scope = normalizeDlpScope(enrolledHosts, enrolledAgentIds);
@@ -242,10 +333,16 @@ export function parseDlpFindings(
     readable: 'ok',
     total,
     affectedHosts: num(obj(aggs.affectedHosts).value) ?? buckets(aggs.hosts).length,
-    byDetector: buckets(aggs.detectors).map((bucket) => ({ detector: bucket.key, count: bucket.count })),
+    byDetector: buckets(aggs.detectors).map((bucket) => ({
+      detector: bucket.key,
+      count: bucket.count,
+    })),
     byHost: buckets(aggs.hosts).map((bucket) => ({ host: bucket.key, count: bucket.count })),
     latest,
-    byFindingRule: buckets(aggs.findingRules).map((bucket) => ({ ruleId: bucket.key, count: bucket.count })),
+    byFindingRule: buckets(aggs.findingRules).map((bucket) => ({
+      ruleId: bucket.key,
+      count: bucket.count,
+    })),
     byAlertRule: healthRuleBuckets
       .filter((bucket) => (DLP_ACTIONABLE_HEALTH_RULES as readonly string[]).includes(bucket.key))
       .map((bucket) => ({ ruleId: bucket.key, count: bucket.count })),
@@ -256,12 +353,31 @@ export function parseDlpFindings(
     fim: {
       scopedHosts: new Set([...scope.hosts, ...scope.agentIds]).size,
       total: fimTotal,
-      byRule: buckets(fimScoped.byRule).map((bucket) => ({ ruleId: bucket.key, count: bucket.count })),
+      byRule: buckets(fimScoped.byRule).map((bucket) => ({
+        ruleId: bucket.key,
+        count: bucket.count,
+      })),
       latest: fimLatest,
     },
   };
 }
 
-export function emptyDlpFindings(window: DlpWindow, readable: DlpFindings['readable']): DlpFindings {
-  return { window, readable, total: 0, affectedHosts: 0, byDetector: [], byHost: [], latest: [], byFindingRule: [], byAlertRule: [], byDiagnosticRule: [], agentIssues: [], fim: { scopedHosts: 0, total: 0, byRule: [], latest: [] } };
+export function emptyDlpFindings(
+  window: DlpWindow,
+  readable: DlpFindings['readable'],
+): DlpFindings {
+  return {
+    window,
+    readable,
+    total: 0,
+    affectedHosts: 0,
+    byDetector: [],
+    byHost: [],
+    latest: [],
+    byFindingRule: [],
+    byAlertRule: [],
+    byDiagnosticRule: [],
+    agentIssues: [],
+    fim: { scopedHosts: 0, total: 0, byRule: [], latest: [] },
+  };
 }

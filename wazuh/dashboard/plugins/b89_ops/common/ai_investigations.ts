@@ -1161,7 +1161,7 @@ export const AI_SETTINGS_LIMITS = {
   minHistoryMin: 3,
   minHistoryMax: 50,
   /** Mismo tope que `ANALYST_SETTINGS_LIMITS.maxDailyCeilingMicroUsd` del backend (US$1.000). */
-  dailyCeilingMicroUsdMax: 20_000_000,
+  dailyCeilingMicroUsdMax: 20000000,
   hourMin: 0,
   hourMax: 23,
   instructionsMax: 1000,
@@ -1323,7 +1323,12 @@ export function normalizeSettings(raw: unknown): AnalystSettings | null {
     escalation: { minConfidence, priorities: escalationPriorities },
     closeBenign: { maxPriority, minHistory },
     review: { notifyPriorities, notifyOnStatuses },
-    budget: { dailyCeilingMicroUsd: ceiling, overBudgetEnabled, maxOutputTokens, advancedTierEnabled },
+    budget: {
+      dailyCeilingMicroUsd: ceiling,
+      overBudgetEnabled,
+      maxOutputTokens,
+      advancedTierEnabled,
+    },
     reports: { perRun, digest, digestHourLima },
     instructions: value.instructions,
   };
@@ -1407,8 +1412,7 @@ export function draftFromSettings(
   const storedCeiling = settings.budget.dailyCeilingMicroUsd;
   const inferenceDisabledByDeployment =
     deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
-  const maximum =
-    effectiveDeploymentCeiling(deploymentCeilingMicroUsd);
+  const maximum = effectiveDeploymentCeiling(deploymentCeilingMicroUsd);
   const ceiling = inferenceDisabledByDeployment
     ? null
     : storedCeiling === null || storedCeiling <= 0
@@ -1428,7 +1432,8 @@ export function draftFromSettings(
     notifyOnStatuses: settings.review.notifyOnStatuses,
     inferenceOn: !inferenceDisabledByDeployment && ceiling !== null,
     overBudgetEnabled: settings.budget.overBudgetEnabled,
-    dailyCeilingUsd: ceiling === null || inferenceDisabledByDeployment ? '' : microUsdToUsdText(ceiling),
+    dailyCeilingUsd:
+      ceiling === null || inferenceDisabledByDeployment ? '' : microUsdToUsdText(ceiling),
     maxOutputTokens: String(settings.budget.maxOutputTokens),
     advancedTierEnabled: settings.budget.advancedTierEnabled,
     reportsPerRun: settings.reports.perRun,
@@ -1481,10 +1486,10 @@ export function settingsFromDraft(
   }
   // Con API antigua (undefined) sigue aplicándose el tope fijo. Si el despliegue declara `null`,
   // la inferencia no está disponible: se persiste sin techo para permitir guardar otros campos.
-  const inferenceUnavailable = deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
-  const ceiling = draft.inferenceOn && !inferenceUnavailable
-    ? usdTextToMicroUsd(draft.dailyCeilingUsd)
-    : null;
+  const inferenceUnavailable =
+    deploymentCeilingMicroUsd === null || deploymentCeilingMicroUsd === 0;
+  const ceiling =
+    draft.inferenceOn && !inferenceUnavailable ? usdTextToMicroUsd(draft.dailyCeilingUsd) : null;
   if (draft.inferenceOn && !inferenceUnavailable && ceiling === null) {
     errors['budget.dailyCeilingMicroUsd'] =
       'Escribe un monto en US$ mayor que cero, por ejemplo 2,50. Para no usar IA, desactívala.';
