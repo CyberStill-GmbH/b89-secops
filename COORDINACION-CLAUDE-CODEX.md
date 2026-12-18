@@ -1408,4 +1408,5 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
 
 - `main` en `946b886a` fallaba discover, secrets, filesystem, entrypoints, C-04/C-24, C-06, migraciones de aprendizaje SOC, el contrato del bundle Azure SIEM, dlp-corpus y endpoint-logtest. Al corregir discover quedaban al descubierto quality, pnpm-audit, boundaries y el smoke del API.
 - Los arneses de prueba crean `b89_migrator` y `b89_soc_runtime` antes de migrar. Producción sigue usando `bootstrap/roles.sql`.
+- El job `Terraform Serverless Validate / validate` no corre en `main` `946b886a` porque ese commit no toca `infra/aws-serverless/**`. Al tocar `wazuh.tf` el job falló en `tflint` por avisos ya presentes en `main`: `required_version` en los módulos, `data.aws_partition.current` sin uso en `lambda_function`, e interpolación solo de `local.agent_tag_key`. Se corrigen esos avisos; no se relaja tflint.
 - Sin contratos nuevos de producto.
