@@ -48,6 +48,8 @@ import type { InjectingServer } from './assistant/internal-client.js';
 import { ApiLifecycle, type ApiEvent } from './lifecycle.js';
 import { resolveApiSecretEnvironment } from './runtime/secret-environment.js';
 import { abuseIpdbFromEnvironment } from './runtime/abuseipdb.js';
+import { virusTotalIocFromEnvironment } from './runtime/virustotal-ioc.js';
+import { loadAgentGatewayConfig } from './agents/agent-gateway-config.js';
 import { createCloudflareTrafficSearch } from './runtime/cloudflare-traffic.js';
 import {
   CloudflareBlocksProvider,
@@ -755,6 +757,10 @@ export async function buildApi(
   // declarado para esta condición.
   // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; sin clave queda apagada.
   const ipReputation = abuseIpdbFromEnvironment(environment);
+  // VirusTotal para hash, dominio y URL (ioc_reputation); misma clave que el respaldo de IP.
+  const iocReputation = virusTotalIocFromEnvironment(environment);
+  // Pasarela MCP de agentes (N17): fail-closed, una configuración inválida detiene el arranque.
+  const agentGateway = loadAgentGatewayConfig(environment);
   // Tráfico de Cloudflare para Bunny/MCP: mismo gateway y token que la ingesta de Wazuh.
   const cloudflareTraffic =
     ingestionConfig.source !== 'wazuh'
@@ -827,6 +833,8 @@ export async function buildApi(
       ? { wazuhPushSecret: ingestionConfig.pushSecret.reveal() }
       : {}),
     ...(ipReputation ? { ipReputation } : {}),
+    ...(iocReputation ? { iocReputation } : {}),
+    agentGateway,
     ...(cloudflareTraffic ? { cloudflareTraffic } : {}),
     ...(environment['B89_CORRELATOR_SERVICE_TOKEN']
       ? { correlatorServiceToken: environment['B89_CORRELATOR_SERVICE_TOKEN'] }

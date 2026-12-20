@@ -173,9 +173,9 @@ No lo apliques tu.
 ## Pendiente
 
 - **Cuenta Dot:** el código de las cuentas de agente (N15) está en el árbol de Codex sin commitear. Hay
-  que agregar `dot@b89.io` a `SOC_AGENT_ACCOUNT_USERNAMES` y a `displayNameOf`. Además, se pide revisar
-  que esas cuentas no tengan `learning.reviews.resolve`: una aprobación de agente no debe contar como
-  humana.
+  que agregar `dot@b89.io` a `SOC_AGENT_ACCOUNT_USERNAMES` y a `displayNameOf`. Ya resuelto en N17:
+  ninguna sesión de agente ejerce `learning.reviews.resolve` (`withoutAgentDeniedCapabilities`). La
+  conexión 24/7 por MCP está en [36](36-pasarela-mcp-agentes.md).
 - **Deduplicación en la ingesta:** sumar ocurrencias al grupo abierto en vez de crear otra fila. Hoy el
   barrido y el cierre por grupo absorben las repetidas, pero las filas se siguen creando.
 - **Botones de aprobación** en el resumen diario y **PR semanal de tuning** de Dot: carril de Dot, sin

@@ -39,10 +39,14 @@ import { SocController } from './soc.controller.js';
 import { WazuhPushController } from './wazuh-push.controller.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
+import { AgentGateway } from '../agents/agent-gateway.js';
+import { AGENT_GATEWAY, AgentMcpController } from '../agents/agent-mcp.controller.js';
 
 @Module({})
 export class SocModule {
   public static compose(runtime: SecOpsRuntime): DynamicModule {
+    // N17: la configuración la valida el arranque (bootstrap) y es fail-closed.
+    const agentGateway = runtime.agentGateway;
     return {
       module: SocModule,
       controllers: [
@@ -73,6 +77,7 @@ export class SocModule {
         CorrelatorController,
         LearningController,
         RiskController,
+        ...(agentGateway.enabled ? [AgentMcpController] : []),
         ...(runtime.canAcceptWazuhPush ? [WazuhPushController] : []),
         ...(runtime.cloudflareNightContainment ? [CloudflareNightContainmentController] : []),
         // Las rutas del emisor local solo se registran cuando ese emisor existe.
@@ -80,6 +85,9 @@ export class SocModule {
       ],
       providers: [
         { provide: SECOPS_RUNTIME, useValue: runtime },
+        ...(agentGateway.enabled
+          ? [{ provide: AGENT_GATEWAY, useValue: new AgentGateway(agentGateway, runtime) }]
+          : []),
         ...(runtime.cloudflareNightContainment
           ? [
               {

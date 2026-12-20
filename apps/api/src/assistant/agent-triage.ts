@@ -84,6 +84,11 @@ export class AgentActionBudget {
 
 const SHARED_BUDGET = new AgentActionBudget();
 
+/** Cupo compartido por todas las escrituras de un agente (cierres, reaperturas, escalamientos). */
+export function sharedAgentBudget(): AgentActionBudget {
+  return SHARED_BUDGET;
+}
+
 export interface AgentCloseInput {
   readonly alertId: string;
   readonly reason: AgentCloseReason;
