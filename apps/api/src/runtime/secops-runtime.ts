@@ -196,7 +196,11 @@ import { CONNECTED_SOURCE_SIGNAL_CATALOG } from './signal-catalog.js';
 import { ANOMALY_DETECTION_PROVIDER } from './opensearch-anomaly-ingestion.js';
 import type { IpReputationLookup } from './abuseipdb.js';
 import type { IocReputationLookup } from './virustotal-ioc.js';
-import { DISABLED_AGENT_GATEWAY, type AgentGatewayConfig } from '../agents/agent-gateway-config.js';
+import {
+  agentOfSubject,
+  DISABLED_AGENT_GATEWAY,
+  type AgentGatewayConfig,
+} from '../agents/agent-gateway-config.js';
 
 /** C-23: el vocabulario de proveedor entra a la promoción por el borde, no desde el dominio. */
 const PROMOTION_OPTIONS = Object.freeze({
@@ -872,9 +876,31 @@ export class SecOpsRuntime {
     );
   }
 
-  private socAgentAccountSessionAllowed(subjectId: string, roles: readonly string[]): boolean {
+  private socAgentAccountSessionAllowed(
+    subjectId: string,
+    roles: readonly string[],
+    authenticationMethod: string | undefined,
+  ): boolean {
+    // Sesión emitida por la pasarela MCP (N17): la valida la configuración de la pasarela, no las
+    // cuentas de consola de N15 (Dot no tiene login de consola por diseño).
+    if (authenticationMethod === 'agent') {
+      const agent = agentOfSubject(subjectId);
+      return (
+        this.agentGateway.enabled &&
+        agent !== undefined &&
+        !this.agentGateway.disabled.has(agent) &&
+        roles.length === 1 &&
+        roles[0] === 'b89.soc.analyst'
+      );
+    }
     const account = this.options.socAgentAccountLogin?.accountForSubject(subjectId);
     return account !== undefined && roles.length === 1 && roles[0] === account.role;
+  }
+
+  private socAgentAllowedCidrsFor(authenticationMethod: string | undefined): readonly string[] {
+    return authenticationMethod === 'agent'
+      ? this.agentGateway.allowedCidrs
+      : (this.options.socAgentAllowedCidrs ?? []);
   }
 
   public get isLocalIdentity(): boolean {
@@ -2228,7 +2254,7 @@ export class SecOpsRuntime {
     if (evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX)) {
       const sourceAllowed =
         network.clientIp !== null &&
-        (this.options.socAgentAllowedCidrs ?? []).some((cidr) =>
+        this.socAgentAllowedCidrsFor(evaluation.session.authenticationMethod).some((cidr) =>
           matchesCidr(network.clientIp!, cidr),
         );
       if (!sourceAllowed) return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
@@ -2246,6 +2272,7 @@ export class SecOpsRuntime {
       !this.socAgentAccountSessionAllowed(
         evaluation.session.subjectId,
         evaluation.session.roles,
+        evaluation.session.authenticationMethod,
       )
     ) {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);

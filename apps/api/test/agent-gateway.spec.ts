@@ -344,6 +344,24 @@ describe('Pasarela de agentes · bearer', () => {
     });
   });
 
+  it('Dot (sin cuenta de consola N15) usa su token: la sesión la valida la pasarela', async () => {
+    const { gateway } = harness(loadAgentGatewayConfig(environment()));
+    const issued = await gateway.issueToken(
+      { clientId: 'dot@b89.io', clientSecret: 'dot-machine-secret-0123456789abcdef' },
+      origin(AGENT_IP),
+      'c',
+    );
+    if (!issued.ok) throw new Error('token');
+    const bearer = `Bearer ${issued.accessToken}`;
+    expect(await gateway.resolve(bearer, origin(AGENT_IP))).toMatchObject({
+      ok: true,
+      agent: 'dot@b89.io',
+      lane: { canEscalate: false },
+    });
+    // Una segunda llamada confirma que la sesión no fue revocada por el control de N15.
+    expect(await gateway.resolve(bearer, origin(AGENT_IP))).toMatchObject({ ok: true });
+  });
+
   it('una sesión humana nunca entra por la pasarela aunque viaje como bearer', async () => {
     const { gateway, sessions } = harness(loadAgentGatewayConfig(environment()));
     const id = 'H'.repeat(43);

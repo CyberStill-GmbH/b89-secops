@@ -18,7 +18,7 @@
  *   aprobación humana (N16).
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
   effectiveCapabilities,
@@ -31,13 +31,13 @@ import {
 } from '@b89/access';
 import type { AssistantTool, ToolOutcome } from '@b89/assistant';
 import { recordAudit } from '@b89/audit';
-import { AGENT_SUBJECT_PREFIX } from '@b89/soc';
 
 import { verifyScryptPassword } from '../access/demo-admin-credentials.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { BFF_SCOPES, withoutAgentDeniedCapabilities } from '../runtime/secops-runtime.js';
 import {
-  AGENT_GATEWAY_AGENTS,
+  agentOfSubject,
+  agentSubjectOf,
   type AgentGatewayConfig,
   type GatewayAgent,
 } from './agent-gateway-config.js';
@@ -90,22 +90,7 @@ export const AGENT_LANES: Readonly<Record<GatewayAgent, AgentLane>> = Object.fre
   },
 });
 
-/** Mismo sujeto que el login interactivo de N15: una sola identidad por agente en la auditoría. */
-export function agentSubjectOf(agent: GatewayAgent): string {
-  const key = createHash('sha256')
-    .update(`b89-soc-agent:${agent}`, 'utf8')
-    .digest('hex')
-    .slice(0, 16);
-  return `${AGENT_SUBJECT_PREFIX}${key}`;
-}
-
-const SUBJECT_TO_AGENT: ReadonlyMap<string, GatewayAgent> = new Map(
-  AGENT_GATEWAY_AGENTS.map((agent) => [agentSubjectOf(agent), agent]),
-);
-
-export function agentOfSubject(subjectId: string): GatewayAgent | undefined {
-  return SUBJECT_TO_AGENT.get(subjectId);
-}
+export { agentOfSubject, agentSubjectOf };
 
 /** Ventana deslizante de 1 minuto por clave. */
 class MinuteWindow {

@@ -13,6 +13,10 @@
  * (`dot@b89.io,grok@b89.io`).
  */
 
+import { createHash } from 'node:crypto';
+
+import { AGENT_SUBJECT_PREFIX } from '@b89/soc';
+
 import { parseScryptHash, type ScryptHash } from '../access/demo-admin-credentials.js';
 
 export const AGENT_GATEWAY_AGENTS = ['grok@b89.io', 'duet@b89.io', 'dot@b89.io'] as const;
@@ -49,6 +53,23 @@ const CIDR =
 
 const isAgent = (value: unknown): value is GatewayAgent =>
   typeof value === 'string' && (AGENT_GATEWAY_AGENTS as readonly string[]).includes(value);
+
+/** Mismo sujeto que el login interactivo de N15: una sola identidad por agente en la auditoría. */
+export function agentSubjectOf(agent: GatewayAgent): string {
+  const key = createHash('sha256')
+    .update(`b89-soc-agent:${agent}`, 'utf8')
+    .digest('hex')
+    .slice(0, 16);
+  return `${AGENT_SUBJECT_PREFIX}${key}`;
+}
+
+const SUBJECT_TO_AGENT: ReadonlyMap<string, GatewayAgent> = new Map(
+  AGENT_GATEWAY_AGENTS.map((agent) => [agentSubjectOf(agent), agent]),
+);
+
+export function agentOfSubject(subjectId: string): GatewayAgent | undefined {
+  return SUBJECT_TO_AGENT.get(subjectId);
+}
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
