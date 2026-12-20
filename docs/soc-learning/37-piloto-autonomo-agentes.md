@@ -167,19 +167,21 @@ Orden recomendado en `dev.security.b89.io`:
 2. Correr `detections/tools/backlog-cleanup.mjs` **en modo prueba** (dry-run, por defecto) y revisar
    cuántas cerraría por motivo y regla. Con `--apply` hace la limpieza única grande. Así el piloto empieza
    con el atraso ya reducido.
-3. En `/etc/b89/api.env`:
+3. En el host, en `/opt/b89/secrets/services.env` (lo lee `deploy-host.sh`; `config/api.env` se
+   regenera en cada despliegue y no se edita a mano):
 
    ```bash
-   B89_ANALYST_ENABLED=true                 # requerido por el piloto
-   B89_ANALYST_DAILY_CEILING_USD=20         # techo diario; sin techo no hay inferencia
+   B89_ANALYST_ENABLED=true                 # ya es el valor por defecto del despliegue
+   B89_ANALYST_DAILY_CEILING_USD=20         # techo diario estimado (por defecto 2)
    B89_ANALYST_MODEL_VERDICT_CLOSE=true     # N16: el analista cierra por veredicto verificado
    B89_AGENT_TRIAGE_ENABLED=true            # N16: herramientas de cierre de agentes
    B89_AGENT_AUTOPILOT_ENABLED=true         # N18: Grok, Duet y Dot trabajan solos
    # B89_AGENT_GATEWAY_DISABLED=dot@b89.io  # apaga un agente en el piloto y en la pasarela
    ```
 
-   Si `B89_AGENT_AUTOPILOT_ENABLED=true` llega sin `B89_ANALYST_ENABLED=true` o sin
-   `B89_AGENT_TRIAGE_ENABLED=true`, el API **no arranca**. Así un encendido incompleto nunca queda mudo.
+   Si el piloto llega encendido sin el analista o sin el triaje, `deploy-host.sh` se detiene antes de
+   tocar el API (y, si alguien edita el entorno a mano, el API no arranca). Un encendido incompleto
+   nunca queda mudo.
 4. Desplegar el API. En los registros debe aparecer `agent.autopilot.started` con los agentes activos.
 5. Durante la primera semana: revisar a diario las muestras de QA y los incidentes que abrieron los
    agentes (ver «Operación»).

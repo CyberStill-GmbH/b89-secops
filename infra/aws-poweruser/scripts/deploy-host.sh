@@ -388,6 +388,33 @@ else
   unset analyst_enabled analyst_ceiling
 fi
 
+# Autonomía L1 de agentes (N16–N18, docs/soc-learning/35–37). Apagada por defecto; services.env la
+# enciende con B89_ANALYST_MODEL_VERDICT_CLOSE, B89_AGENT_TRIAGE_ENABLED y B89_AGENT_AUTOPILOT_ENABLED
+# (true|false). B89_AGENT_GATEWAY_DISABLED (lista de agentes) apaga a uno en el piloto y la pasarela.
+# El piloto sin analista o sin triaje se rechaza AQUÍ: el API no arrancaría (assistant.schema.ts).
+if grep -q "'B89_AGENT_AUTOPILOT_ENABLED'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  analyst_now="$(grep -s '^B89_ANALYST_ENABLED=' "$ROOT/config/api.env" | tail -1 | cut -d= -f2- || true)"
+  for flag in B89_ANALYST_MODEL_VERDICT_CLOSE B89_AGENT_TRIAGE_ENABLED B89_AGENT_AUTOPILOT_ENABLED; do
+    value="$(grep -s "^$flag=" "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+    value="${value:-false}"
+    [[ $value == true || $value == false ]] || { echo "$flag inválido en secrets/services.env (true|false)" >&2; exit 1; }
+    printf '%s=%s\n' "$flag" "$value" >>"$ROOT/config/api.env"
+    declare "l1_${flag}=$value"
+  done
+  if [[ $l1_B89_AGENT_AUTOPILOT_ENABLED == true && ( ${analyst_now:-false} != true || $l1_B89_AGENT_TRIAGE_ENABLED != true ) ]]; then
+    echo 'B89_AGENT_AUTOPILOT_ENABLED=true exige B89_ANALYST_ENABLED=true y B89_AGENT_TRIAGE_ENABLED=true' >&2; exit 1
+  fi
+  disabled_agents="$(grep -s '^B89_AGENT_GATEWAY_DISABLED=' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+  if [[ -n $disabled_agents ]]; then
+    [[ $disabled_agents =~ ^(grok|duet|dot)@b89\.io(,(grok|duet|dot)@b89\.io)*$ ]] || {
+      echo 'B89_AGENT_GATEWAY_DISABLED inválido en secrets/services.env' >&2; exit 1;
+    }
+    printf 'B89_AGENT_GATEWAY_DISABLED=%s\n' "$disabled_agents" >>"$ROOT/config/api.env"
+  fi
+  log "Agentes SOC: cierre por veredicto=${l1_B89_ANALYST_MODEL_VERDICT_CLOSE} triaje=${l1_B89_AGENT_TRIAGE_ENABLED} piloto=${l1_B89_AGENT_AUTOPILOT_ENABLED} apagados=${disabled_agents:-ninguno}"
+  unset analyst_now flag value disabled_agents l1_B89_ANALYST_MODEL_VERDICT_CLOSE l1_B89_AGENT_TRIAGE_ENABLED l1_B89_AGENT_AUTOPILOT_ENABLED
+fi
+
 # MFA relajado temporal para Entra (decisión del dueño, 2026-11-17): Entra no emite `amr` en el
 # id_token v2, así que el MFA queda a cargo del Acceso condicional del tenant hasta la fecha que
 # fije services.env (B89_ENTRA_MFA_RELAXED_UNTIL=AAAA-MM-DD, como máximo 90 días). Sin la línea,
