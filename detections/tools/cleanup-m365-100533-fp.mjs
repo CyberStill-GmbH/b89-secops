@@ -26,4 +26,4 @@ process.argv = [
   '--limit', limit,
   ...(apply ? ['--apply'] : []),
 ];
-await import('./close-false-positives.mjs');
+await import(implementation);
