@@ -983,7 +983,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "falsePositives": [
     "Un cliente cambió de IP o agregó un servidor y no lo avisó (agrega la IP en Cloudflare → Lista blanca).",
     "IPs de monitoreo o pruebas de B89 que no están cargadas como «Infraestructura B89».",
-    "Un cliente «No requiere» que sí llama a la API sin identificador configurado."
+    "Un backend o integrador de un cliente que no está cargado como «Proveedor» o «Infraestructura B89»."
    ],
    "dataSources": [
     "Cloudflare Logpush (http_requests) enriquecido por el colector con la lista blanca de la consola"
@@ -1736,7 +1736,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "100535",
     "100539",
     "100540",
-    "100541"
+    "100541",
+    "100542",
+    "100543",
+    "100544"
    ],
    "mitre": [
     "T1114.002"
@@ -2740,6 +2743,45 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "runbooks": [
     "100533-m365-delegated-access"
+   ]
+  },
+  "100542": {
+   "id": "100542",
+   "level": 3,
+   "description": "B89 M365: acceso de sistema de Exchange (RESTSystem) al buzón $(office365.MailboxOwnerUPN); auditado.",
+   "mitre": [],
+   "groups": [],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
+   "useCases": [
+    "B89-DET-M365-006"
+   ]
+  },
+  "100543": {
+   "id": "100543",
+   "level": 3,
+   "description": "B89 M365: $(office365.UserId) accedió al buzón de $(office365.MailboxOwnerUPN) como delegado con una aplicación aprobada ($(office365.ClientAppId)); auditado.",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
+   "useCases": [
+    "B89-DET-M365-006"
+   ]
+  },
+  "100544": {
+   "id": "100544",
+   "level": 10,
+   "description": "B89 M365: $(office365.UserId) accedió con una aplicación aprobada a 10 o más buzones ajenos distintos en 15 minutos (posible recolección de correo).",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [
+    "b89_attack"
+   ],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
+   "useCases": [
+    "B89-DET-M365-006"
    ]
   },
   "101100": {
@@ -4575,15 +4617,12 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "101548": {
    "id": "101548",
-   "level": 12,
-   "description": "B89 Cloudflare: login o pago aceptado ($(cloudflare.http.status)) en la API de pagos desde una IP fuera de la lista blanca ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path). Una alerta por IP por hora.",
-   "mitre": [
-    "T1078"
-   ],
+   "level": 3,
+   "description": "B89 Cloudflare: login o pago ($(cloudflare.http.status)) en la API de pagos sin empresa identificable desde una IP no registrada ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path). Flujo normal, solo auditoría.",
+   "mitre": [],
    "groups": [
     "b89_http",
-    "b89_allowlist",
-    "b89_attack"
+    "b89_allowlist"
    ],
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
    "useCases": [

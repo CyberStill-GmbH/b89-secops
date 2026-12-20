@@ -333,18 +333,15 @@ const ALLOWLIST_CLIENT_FOREIGN_IP: AlertGuide = {
 };
 
 const ALLOWLIST_UNKNOWN_SENSITIVE: AlertGuide = {
-  urgency: 'act',
-  headline: 'Hubo un login o un pago en la API de pagos desde una IP que no está en la lista blanca.',
+  urgency: 'info',
+  headline: 'Login o pago en la API de pagos desde una IP no registrada, sin empresa identificable.',
   whatHappened:
-    'La IP no pertenece a ningún cliente, proveedor ni a la infraestructura de B89 registrados, y la petición fue a un inicio de sesión, pago, payin o payout.',
+    'La petición no trae el identificador de ninguna empresa con IPs registradas. Por decisión del dueño (2026-12-20) es flujo normal: queda solo como auditoría (nivel 3) y no abre alerta.',
   isItReal: [
-    'Mira si el login tuvo éxito y si después hubo movimientos de dinero.',
-    'Busca la IP en Cloudflare → Lista blanca: quizá es de un cliente que aún no la registró.',
+    'Solo importa si la misma IP aparece en una fuerza bruta (102025) o usando el identificador de un cliente (101547).',
   ],
   whatToDo: [
-    'Si nadie la reconoce, bloquea la IP en Cloudflare y revoca la sesión o la credencial usada.',
-    'Si es legítima, agrégala a la lista blanca con el cliente que corresponde.',
-    'Clasifica la alerta con la conclusión.',
+    'No requiere acción. Si la IP es de un cliente, agrégala en Cloudflare → Lista blanca con su identificador.',
   ],
 };
 

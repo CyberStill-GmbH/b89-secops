@@ -445,7 +445,13 @@
        la misma combinación veredicto/cliente/IP/tipo en la última hora; los registros históricos de
        GraphQL nunca son «primera»). Solo la primera petición aceptada abre la alerta crítica; las
        repeticiones y los sondeos rechazados quedan indexados (nivel 3) y la ráfaga de sondeos tiene su
-       propia regla (102025). Las condiciones de los hijos son excluyentes: no dependen del orden. -->
+       propia regla (102025). Las condiciones de los hijos son excluyentes: no dependen del orden.
+       Revisión 4 (2026-12-20, decisión del dueño; registro en detection-engineering/07): una IP fuera de la
+       lista blanca, por sí sola, deja de alertar. Solo alerta cuando la petición se atribuye expresamente a
+       una empresa (identificador del cliente, campo `markers` de la lista, como palabra completa en
+       host + ruta → cloudflare.http.allowlist_client) que tiene IPs registradas y la IP de origen no es suya
+       (veredicto outside: 101547/102020). Sin empresa identificable (unknown) o empresa sin IPs
+       (client_without_ip) es flujo normal: 101548 baja de 12 a 3 (solo auditoría, sin promoción). -->
   <rule id="101546" level="0">
     <if_sid>101515</if_sid>
     <field name="cloudflare.http.allowlist_verdict" type="pcre2">^(allowed|client_without_ip|outside|unknown|verified_bot)$</field>
@@ -485,16 +491,16 @@
     <group>b89_http,b89_allowlist,</group>
   </rule>
 
-  <rule id="101548" level="12">
+  <!-- Auditoría (3), no alerta: sin empresa identificable la IP fuera de lista es flujo normal (revisión 4). -->
+  <rule id="101548" level="3">
     <if_sid>101546</if_sid>
     <field name="cloudflare.http.allowlist_verdict">^unknown$</field>
     <field name="cloudflare.http.allowlist_sensitive">^true$</field>
     <field name="cloudflare.http.allowlist_first">^true$</field>
     <field name="cloudflare.http.allowlist_effect" type="pcre2">^(accepted|error|unknown)$</field>
-    <description>B89 Cloudflare: login o pago aceptado ($(cloudflare.http.status)) en la API de pagos desde una IP fuera de la lista blanca ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path). Una alerta por IP por hora.</description>
+    <description>B89 Cloudflare: login o pago ($(cloudflare.http.status)) en la API de pagos sin empresa identificable desde una IP no registrada ($(cloudflare.http.client_ip)): $(cloudflare.http.method) $(cloudflare.http.path). Flujo normal, solo auditoría.</description>
     <options>no_full_log</options>
-    <mitre><id>T1078</id></mitre>
-    <group>b89_http,b89_allowlist,b89_attack,</group>
+    <group>b89_http,b89_allowlist,</group>
   </rule>
 
   <rule id="102022" level="3">

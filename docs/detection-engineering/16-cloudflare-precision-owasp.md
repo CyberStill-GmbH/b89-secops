@@ -117,6 +117,8 @@ desde otra IP es alerta crítica (sobre todo login, pagos, payins y payouts); un
   `outside` o `unknown`, más `allowlist_client`, `allowlist_sensitive` y `allowlist_revision`. Sin
   archivo no hay veredicto ni alerta. `B89_CF_ALLOWLIST_HOSTS` cambia los hosts vigilados.
 - **Reglas:** 101546 (base, 0), 101547 (cliente con IP desde otra IP, 13), 101548 (login o pago desde
-  IP fuera de la lista, 12), 101549 (resto de la API desde IP fuera de la lista, 5). Caso de uso
+  IP fuera de la lista, 3 desde 2026-12-20: sin empresa identificable es flujo normal, solo auditoría),
+  101549 (resto de la API desde IP fuera de la lista, 3). Solo alerta lo atribuible a una empresa con IPs
+  registradas (veredicto `outside`). Caso de uso
   `detections/cloudflare/payments-api-allowlist`. Pruebas: `tests/test_cloudflare_allowlist.py` y 5 casos en la suite
   `collector-cases.jsonl`. Pendiente: correr `detections/tools/test-in-container.sh` (`wazuh-logtest`).

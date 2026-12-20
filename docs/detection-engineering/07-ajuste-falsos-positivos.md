@@ -63,6 +63,7 @@ De entorno (no van a git): `b89-break-glass`, `b89-internet-facing-projects` (ce
 | 2026-11-08 | 101453/101455/101456 → 101732/101733/101734 | Baja sin exploit → 2; alta/crítica sin exposición ni exploit → 7/10 | 600 bajas, 224 altas (nivel 10 = correo) | `snyk/severity-calibration` casos 2, 4, 5, 7, 8 | casos 1, 3, 6 |
 | 2026-11-09 | 521 (328 alertas B89) | Cerradas como `false_positive` con auditoría (3 eventos por alerta, cadena hash) | Correlación `close-fp-521-*`, actor `svc:b89-detection-engineering` | — | 328/328 cerradas |
 | 2026-11-25 | 101547/101548/101549 → 102020–102025 | Lista blanca de la API de pagos, revisión 2: «sensible» solo por palabras de la ruta; identificador de cliente como palabra completa; efecto (aceptada/rechazada/bloqueada/5xx); una crítica por veredicto/cliente/IP/tipo y hora (deduplicación en el colector); la recuperación histórica de GraphQL nunca alerta; bots verificados aparte; 101549 de 5 a 3 | Pendiente de `measure-noise.sh` (P1 de Cloudflare entre las más ruidosas del backlog de +64 000 alertas) | `collectors` casos 88, 89, 93, 99–108 (102025); `test_cloudflare_allowlist.py` | casos 94–98; pruebas `NoiseReductionTests` |
+| 2026-12-20 | 101548 | Lista blanca de la API de pagos, revisión 4 (decisión del dueño): una IP fuera de la lista blanca ya no alerta por sí sola. Solo alerta lo atribuible a una empresa con IPs registradas (identificador del cliente en host o ruta → `outside`: 101547/102020). Sin empresa identificable (`unknown`) o empresa sin IPs (`client_without_ip`) es flujo normal: 101548 de 12 a 3, sin `b89_attack` (solo auditoría). 102025 (10+ rechazos en 5 min) se mantiene | 193 alertas en 24 h y 5 738 abiertas, todas falsos positivos según el dueño | `collectors` caso 89 sigue en 101548 (ahora nivel 3); 101547 sin cambios | 101548 en 3 bajo el umbral de promoción |
 | 2026-11-25 | 91578 → 100531–100535 | MailItemsAccessed: dueño 5 → 3; dueño con app no reconocida → 6; delegado/admin 5; buzón compartido declarado → 3; acceso a 10+ buzones ajenos en 15 min → 10 (nueva) | Pendiente de `measure-noise.sh` (≈99 % del volumen es sincronización del dueño, según el caso de uso estándar) | `m365/mailbox-access-noise` casos 3, 4, 6–15 | casos 1, 2, 5 |
 | 2026-11-25 | 100510 → 100536 | Regla de bandeja que SOLO mueve a carpeta: 12 → 7; con reenvío, borrado o marcar como leído sigue en 12; 101702 la eleva tras compromiso | Volumen bajo; error de calibración | `office365` caso 50 (mover + marcar como leído → 100510) | caso 49 |
 | 2026-11-25 | 100528 | Ya no alerta al ACTIVAR la auditoría (`AuditEnabled=True`) | Error de lógica (la regex aceptaba False o True) | `office365` casos 4 y 52 | caso 51 (`!100528`) |
@@ -156,5 +157,6 @@ docker run --rm --network b89_default --env-file <env de b89-api-1> \
   --evidence "<PR del ajuste>" [--apply]
 ```
 
-Para 101548/101549 se cierra igual, pero **101547 (cliente desde IP ajena) y 101548 de las últimas 24 h
-se revisan antes**: son los únicos con probabilidad real de ser verdaderos.
+Para 101548/101549 se cierra igual (desde 2026-12-20 ambas son solo auditoría: IP fuera de la lista sin
+empresa identificable = flujo normal), pero **101547 (cliente identificado desde IP ajena) se revisa
+antes**: es el único con probabilidad real de ser verdadero.

@@ -8,8 +8,9 @@ Regla del dueño (2026-11-23), solo sobre los hosts de la API de pagos (por defe
   («No requiere», «Pendiente»…): no alerta, venga de la IP que venga.
 - ``outside``: la petición trae el identificador de un cliente CON IPs y llega desde otra IP:
   alerta crítica.
-- ``unknown``: ni la IP ni un identificador son conocidos. Crítica en login, pagos, payins y payouts
-  (los clientes sin IP operan por subida de archivos); informativa en el resto.
+- ``unknown``: ni la IP ni un identificador son conocidos. Desde la revisión 4 (2026-12-20) es flujo
+  normal en toda la API, incluidos login y pagos: solo auditoría (101548/101549 en nivel 3). Solo
+  ``outside`` (empresa identificada con IPs registradas) alerta.
 
 La lista llega de la API (``GET /api/cloudflare/allowlist/feed``) por ``sync_allowlist.py`` a un
 archivo JSON local; si falta o está dañado, no se marca nada (sin veredicto no hay alerta falsa).
