@@ -38,7 +38,7 @@ args=("--limit" "$limit")
 cleanup_script="/tmp/b89-m365-cleanup-$$.mjs"
 cleanup_support="/tmp/b89-m365-close-$$.mjs"
 cleanup_container_files() {
-  docker exec "$API_CONTAINER" node -e \
+  docker exec "$API_CONTAINER" /nodejs/bin/node -e \
     'const fs=require("node:fs"); for (const p of process.argv.slice(1)) fs.rmSync(p,{force:true})' \
     "$cleanup_script" "$cleanup_support" >/dev/null 2>&1 || true
 }
@@ -46,4 +46,4 @@ trap cleanup_container_files EXIT
 docker cp "$SRC/detections/tools/cleanup-m365-100533-fp.mjs" "$API_CONTAINER:$cleanup_script"
 docker cp "$SRC/detections/tools/close-false-positives.mjs" "$API_CONTAINER:$cleanup_support"
 docker exec -e "B89_CLOSE_FP_MODULE=$cleanup_support" \
-  "$API_CONTAINER" node "$cleanup_script" "${args[@]}"
+  "$API_CONTAINER" /nodejs/bin/node "$cleanup_script" "${args[@]}"
