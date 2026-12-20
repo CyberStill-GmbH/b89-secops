@@ -91,6 +91,7 @@ jobs:
           python3 -m unittest discover -s wazuh/azure-release/tests -p 'test_*.py' -v
           python3 -m unittest discover -s infra/wazuh/teams/tests -p 'test_*.py' -v
           python3 -m unittest discover -s wazuh/provider-ingestion/tests -p 'test_*.py' -v
+          python3 -m unittest discover -s wazuh/provider-ingestion/mail-trace/tests -p 'test_*.py' -v
           python3 -m py_compile wazuh/provider-ingestion/configure.py wazuh/provider-ingestion/cato/events_feed.py wazuh/provider-ingestion/sophos/upstream/*.py
           bash -n wazuh/azure-release/install.sh
           python3 -m py_compile wazuh/azure-release/assemble_release.py wazuh/azure-release/install_detection_rules.py wazuh/azure-release/verify_wazuh_credentials_tar.py

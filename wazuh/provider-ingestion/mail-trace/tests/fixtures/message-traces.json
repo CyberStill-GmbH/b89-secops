@@ -1,0 +1,107 @@
+{
+  "org_domains": ["empresa.example"],
+  "traces": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "messageId": "<audit-cred@empresa.example>",
+      "receivedDateTime": "2026-12-18T15:00:00Z",
+      "senderAddress": "ana@empresa.example",
+      "recipientAddress": "externo@socio.example",
+      "status": "delivered",
+      "subject": "clave sintetica no debe persistir",
+      "body": "ghp_SYNTHETICVALUE0000000001",
+      "attachmentPath": "C:\\\\Users\\\\ana\\\\secrets.txt"
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "messageId": "<block-cred@empresa.example>",
+      "receivedDateTime": "2026-12-18T15:05:00Z",
+      "senderAddress": "luis@empresa.example",
+      "recipientAddress": "fuera@partner.example",
+      "status": "failed",
+      "subject": "no guardar este asunto",
+      "body": "-----BEGIN PRIVATE KEY-----"
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "messageId": "<short-pass@empresa.example>",
+      "receivedDateTime": "2026-12-18T15:10:00Z",
+      "senderAddress": "nora@empresa.example",
+      "recipientAddress": "web@correo.example",
+      "status": "delivered",
+      "subject": "password: Sintetica1"
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "messageId": "<internal@empresa.example>",
+      "receivedDateTime": "2026-12-18T15:15:00Z",
+      "senderAddress": "ana@empresa.example",
+      "recipientAddress": "luis@empresa.example",
+      "status": "delivered",
+      "subject": "interno"
+    },
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "messageId": "<benign@empresa.example>",
+      "receivedDateTime": "2026-12-18T15:20:00Z",
+      "senderAddress": "ana@empresa.example",
+      "recipientAddress": "externo@socio.example",
+      "status": "delivered",
+      "subject": "informe semanal"
+    }
+  ],
+  "details": {
+    "11111111-1111-4111-8111-111111111111": [
+      {
+        "event": "Receive",
+        "action": "",
+        "description": "Message received",
+        "data": "<root>Message Body ghp_SYNTHETICVALUE0000000001</root>"
+      },
+      {
+        "event": "TransportRule",
+        "action": "Audit",
+        "description": "RabbitDLP - Credenciales en el texto",
+        "data": "<root>IdMatch</root>"
+      },
+      {
+        "event": "Deliver",
+        "action": "",
+        "description": "The message was successfully delivered.",
+        "data": ""
+      }
+    ],
+    "22222222-2222-4222-8222-222222222222": [
+      {
+        "event": "Fail",
+        "action": "Reject",
+        "description": "RabbitDLP - Credenciales en adjuntos blocked the message",
+        "data": "<root>C:\\\\temp\\\\adjunto.txt</root>"
+      }
+    ],
+    "33333333-3333-4333-8333-333333333333": [
+      {
+        "event": "TransportRule",
+        "action": "Audit",
+        "description": "RabbitDLP - Posible contraseña en el texto",
+        "data": ""
+      }
+    ],
+    "44444444-4444-4444-8444-444444444444": [
+      {
+        "event": "TransportRule",
+        "action": "Audit",
+        "description": "RabbitDLP - Credenciales en el texto",
+        "data": ""
+      }
+    ],
+    "55555555-5555-4555-8555-555555555555": [
+      {
+        "event": "Deliver",
+        "action": "",
+        "description": "The message was successfully delivered.",
+        "data": ""
+      }
+    ]
+  }
+}

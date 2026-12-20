@@ -188,6 +188,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_*.py' -v
+          python3 -m unittest discover -s wazuh/provider-ingestion/mail-trace/tests -p 'test_*.py' -v
+          python3 detections/dlp/mail-credential-external/validate-mail-fixtures.py
           bash -n infra/wazuh/endpoint/ferrispector/install-unix-endpoint.sh
           bash -n infra/wazuh/endpoint/ferrispector/build-unix-package.sh
 
