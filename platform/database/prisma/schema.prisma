@@ -891,7 +891,8 @@ model AccessSession {
   scopes            String[]  @default([]) @db.Text
   capabilities      String[]  @default([]) @db.Text
   amr               String[]  @default([]) @db.Text
-    authenticationMethod String?   @map("authentication_method") @db.Text
+  /// Vía de acceso observada (migraciones 20261219100000 y 20261220130000); valores en el CHECK.
+  authenticationMethod String? @map("authentication_method") @db.Text
   createdAt         DateTime  @map("created_at") @db.Timestamptz(3)
   lastSeenAt        DateTime  @map("last_seen_at") @db.Timestamptz(3)
   absoluteExpiresAt DateTime  @map("absolute_expires_at") @db.Timestamptz(3)
@@ -1284,6 +1285,8 @@ model AiAnalystSettings {
   tenantId  String   @id @map("tenant_id") @db.Text
   document  Json     @db.JsonB
   revision  Int      @default(1)
+  /// Revisión de entrega (secuencia `dlp_generation`, trigger `stamp_policy`). Ver docs/32.
+  generation Int     @default(0)
   updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
   updatedBy String   @map("updated_by") @db.Text
 
@@ -1292,7 +1295,6 @@ model AiAnalystSettings {
 
 // Política Ferrispector por tenant y credenciales por endpoint para sincronización autenticada.
 model DlpPolicy {
-  generation Int @default(0)
   tenantId  String   @id @map("tenant_id") @db.Text
   document  Json     @db.JsonB
   revision  Int      @default(1)
@@ -1328,41 +1330,79 @@ model CloudflareIpReview {
   @@map("cloudflare_ip_reviews")
 }
 
+/// Grupo de política RabbitDLP (docs/32). `document` NULL = hereda la política base.
 model DlpGroup {
-  archived Boolean @default(false)
-  metadataRevision Int @default(0) @map("metadata_revision")
-  draft Json? @db.JsonB
-  draftRevision Int @default(0) @map("draft_revision")
-  tenantId String @map("tenant_id")
-  id String
-  name String @db.VarChar(80)
-  document Json? @db.JsonB
-  generation Int @default(0)
-  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz
-  updatedBy String @map("updated_by")
-  endpoints DlpEndpoint[]
-  publications DlpGroupPublication[]
-  @@id([tenantId,id])
+  tenantId         String                @map("tenant_id")
+  id               String
+  name             String                @db.VarChar(80)
+  archived         Boolean               @default(false)
+  metadataRevision Int                   @default(0) @map("metadata_revision")
+  document         Json?                 @db.JsonB
+  generation       Int                   @default(0)
+  draft            Json?                 @db.JsonB
+  draftRevision    Int                   @default(0) @map("draft_revision")
+  updatedAt        DateTime              @default(now()) @map("updated_at") @db.Timestamptz
+  updatedBy        String                @map("updated_by")
+  endpoints        DlpEndpoint[]
+  publications     DlpGroupPublication[]
+
+  @@id([tenantId, id])
   @@map("dlp_groups")
 }
 
+/// Historial inmutable de publicaciones de un grupo (trigger `group_publication`).
 model DlpGroupPublication {
-  tenantId String @map("tenant_id")
-  groupId String @map("group_id")
-  generation Int
-  document Json? @db.JsonB
-  publishedBy String @map("published_by")
+  tenantId    String   @map("tenant_id")
+  groupId     String   @map("group_id")
+  generation  Int
+  document    Json?    @db.JsonB
+  publishedBy String   @map("published_by")
   publishedAt DateTime @map("published_at") @db.Timestamptz
-  group DlpGroup @relation(fields:[tenantId,groupId],references:[tenantId,id],onDelete:NoAction,onUpdate:NoAction)
-  @@id([tenantId,groupId,generation])
+  group       DlpGroup @relation(fields: [tenantId, groupId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([tenantId, groupId, generation])
   @@map("dlp_group_publications")
 }
 
+/// Aviso de ciclo de vida de RabbitDLP (docs/33): hoy «equipo conectado» por Teams. No es una
+/// alerta del SIEM ni usa el outbox del SOC. Uno por equipo y tipo (deduplicado por la clave).
+model DlpLifecycleNotice {
+  tenantId      String    @map("tenant_id")
+  endpointId    String    @map("endpoint_id")
+  kind          String    @db.VarChar(32)
+  state         String    @default("pending") @db.VarChar(16)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @map("next_attempt_at") @db.Timestamptz(3)
+  leaseOwner    String?   @map("lease_owner")
+  leaseUntil    DateTime? @map("lease_until") @db.Timestamptz(3)
+  sentAt        DateTime? @map("sent_at") @db.Timestamptz(3)
+  lastError     String?   @map("last_error") @db.VarChar(64)
+  createdAt     DateTime  @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, endpointId, kind])
+  @@index([nextAttemptAt], map: "dlp_lifecycle_notices_due_idx")
+  @@map("dlp_lifecycle_notices")
+}
+
+/// Clave de instalación de RabbitDLP para varios equipos (docs/33): tope y vencimiento, revocable.
+model DlpProvisioningKey {
+  tenantId       String    @map("tenant_id")
+  id             String
+  tokenHash      String    @unique(map: "dlp_provisioning_keys_token_hash_key") @map("token_hash")
+  target         String    @db.VarChar(16)
+  maxEnrollments Int       @map("max_enrollments")
+  enrollments    Int       @default(0)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdBy      String    @map("created_by")
+  createdAt      DateTime  @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, id])
+  @@index([tenantId, createdAt(sort: Desc)], map: "dlp_provisioning_keys_tenant_created_idx")
+  @@map("dlp_provisioning_keys")
+}
+
 model DlpEndpoint {
-  groupId String? @map("group_id")
-  assignmentRevision Int @default(0) @map("assignment_revision")
-  group DlpGroup? @relation(fields:[tenantId,groupId],references:[tenantId,id],onDelete:NoAction,onUpdate:NoAction)
-  @@index([tenantId,groupId],map:"dlp_group_members")
   id                  String    @id @db.Text
   tenantId            String    @map("tenant_id") @db.Text
   tokenHash           String    @unique @map("token_hash") @db.Text
@@ -1385,13 +1425,40 @@ model DlpEndpoint {
   agentVersion           String?   @map("agent_version") @db.VarChar(48)
   agentPlatform          String?   @map("agent_platform") @db.VarChar(16)
   agentVersionReportedAt DateTime? @map("agent_version_reported_at") @db.Timestamptz(3)
-  // Cifrado al salir informado por el agente. Ver migración 20261217120000.
-  egressProtectionStatus    String?   @map("egress_protection_status") @db.VarChar(16)
-  egressProtectionCode      String?   @map("egress_protection_code") @db.VarChar(48)
-  egressProtectionCheckedAt DateTime? @map("egress_protection_checked_at") @db.Timestamptz(3)
+  // Permiso temporal (bypass) vigente del equipo: controles suspendidos y vencimiento. Ver migración 20261210150000.
+  bypassId             String?   @map("bypass_id") @db.Text
+  bypassControls       String[]  @map("bypass_controls") @db.Text
+  bypassReason         String?   @map("bypass_reason") @db.VarChar(500)
+  bypassGrantedBy      String?   @map("bypass_granted_by") @db.Text
+  bypassGrantedAt      DateTime? @map("bypass_granted_at") @db.Timestamptz(3)
+  bypassExpiresAt      DateTime? @map("bypass_expires_at") @db.Timestamptz(3)
+  bypassEndedAt        DateTime? @map("bypass_ended_at") @db.Timestamptz(3)
+  bypassAcknowledgedAt DateTime? @map("bypass_acknowledged_at") @db.Timestamptz(3)
+  // Instalación de un clic (docs/33): datos del equipo, origen de la autorización y primer contacto.
+  // Ver migración 20261214120000.
+  displayName         String?   @map("display_name") @db.VarChar(64)
+  osFamily            String?   @map("os_family") @db.VarChar(16)
+  osVersion           String?   @map("os_version") @db.VarChar(64)
+  architecture        String?   @db.VarChar(16)
+  chassisType         String?   @map("chassis_type") @db.VarChar(16)
+  enrollmentSource    String    @default("console") @map("enrollment_source") @db.VarChar(16)
+  firstContactAt      DateTime? @map("first_contact_at") @db.Timestamptz(3)
+  // Clave de instalación para varios equipos con la que se inscribió (migración 20261214190000).
+  provisioningKeyId   String?   @map("provisioning_key_id")
+  // Código de desinstalación de un solo uso emitido al revocar (migración 20261215090000).
+  uninstallCodeHash      String?   @map("uninstall_code_hash") @db.Char(64)
+  uninstallCodeExpiresAt DateTime? @map("uninstall_code_expires_at") @db.Timestamptz(3)
+  uninstallCodeUsedAt    DateTime? @map("uninstall_code_used_at") @db.Timestamptz(3)
+  uninstallCodeAttempts  Int       @default(0) @map("uninstall_code_attempts")
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
+  /// Grupo de política (docs/32); NULL = «Sin asignar», recibe la base.
+  groupId             String?   @map("group_id")
+  assignmentRevision  Int       @default(0) @map("assignment_revision")
+  group               DlpGroup? @relation(fields: [tenantId, groupId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction, map: "dlp_endpoints_group_fkey")
+
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")
+  @@index([tenantId, groupId], map: "dlp_group_members")
   @@map("dlp_endpoints")
 }
 

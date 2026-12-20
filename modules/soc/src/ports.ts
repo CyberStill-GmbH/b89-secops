@@ -354,8 +354,6 @@ export interface AlertQuery {
   readonly tenantId: string;
   /** ID exacta de regla; permite operaciones auditadas por detección sin escanear otros alertas. */
   readonly ruleId?: string;
-  /** Cursor de clave compuesta para recorrer los listados limitados sin repetir ni saltar alertas. */
-  readonly after?: { readonly occurredAt: Date; readonly id: string };
   /** `open` = todo lo no cerrado. */
   readonly status?: AlertStatus | 'open';
   readonly priority?: Alert['priority'];
@@ -363,6 +361,18 @@ export interface AlertQuery {
   readonly search?: string;
   /** Referencia opaca de entidad (`ent_…`, D-10b) para agrupar por usuario o IP. */
   readonly entityRef?: string;
+  /**
+   * Recorrido completo del atraso (autonomía L1, docs/soc-learning/35): `oldest` ordena por
+   * `occurredAt`/`id` ascendente. Sin esto el listado devuelve las más recientes, como siempre,
+   * con el tope de filas del adapter.
+   */
+  readonly order?: 'newest' | 'oldest';
+  /**
+   * Cursor de clave compuesta (`occurredAt`, `id`), exclusivo, en la dirección de `order`: con
+   * `newest` sigue con las MÁS ANTIGUAS que esa fila; con `oldest`, con las más recientes. Así se
+   * recorre un listado limitado sin repetir ni saltar alertas en cualquiera de los dos sentidos.
+   */
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
 }
 
 export interface IncidentQuery {

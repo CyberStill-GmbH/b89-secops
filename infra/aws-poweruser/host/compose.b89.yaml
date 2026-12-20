@@ -212,7 +212,8 @@ services:
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     init: true
-    mem_limit: 256m
+    # El backfill de 168h al arrancar supera 256 MiB (OOM en bucle tras cada reinicio).
+    mem_limit: 768m
     cpus: 0.50
     pids_limit: 64
     logging:

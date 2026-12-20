@@ -174,6 +174,26 @@ describe('variables del Analista IA en platform/configuration', () => {
     expectInvalid({ B89_ANALYST_RATE_CARD: '{"version":"x"}' }, 'CONFIG_VALUE_INVALID', 'B89_ANALYST_RATE_CARD');
   });
 
+  it('el piloto autónomo de agentes exige analista y triaje L1 encendidos', () => {
+    expect(KNOWN_B89_VARIABLES.has('B89_AGENT_AUTOPILOT_ENABLED')).toBe(true);
+    expectInvalid({ B89_AGENT_AUTOPILOT_ENABLED: 'si' }, 'CONFIG_VALUE_INVALID', 'B89_AGENT_AUTOPILOT_ENABLED');
+    expectInvalid(
+      { B89_AGENT_AUTOPILOT_ENABLED: 'true', B89_AGENT_TRIAGE_ENABLED: 'true' },
+      'CONFIG_VALUE_INVALID',
+      'B89_ANALYST_ENABLED',
+    );
+    expectInvalid(
+      {
+        B89_AGENT_AUTOPILOT_ENABLED: 'true',
+        B89_ANALYST_ENABLED: 'true',
+        B89_BUNNY_PROVIDER: 'anthropic',
+        B89_BUNNY_API_KEY: 'sk-ant-api03-test-value',
+      },
+      'CONFIG_VALUE_INVALID',
+      'B89_AGENT_TRIAGE_ENABLED',
+    );
+  });
+
   it('activo con anthropic exige la clave de Bunny (no hay secreto propio)', () => {
     expectInvalid(
       { B89_ANALYST_ENABLED: 'true', B89_BUNNY_PROVIDER: 'anthropic' },

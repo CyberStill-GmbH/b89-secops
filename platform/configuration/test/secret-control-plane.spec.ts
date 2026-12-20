@@ -542,7 +542,27 @@ describe('C-24 negative API and persistence security', () => {
 
   it('allows only metadata columns in the C-24 Prisma models and migration', async () => {
     const schema = await readFile(resolve(root, 'platform/database/prisma/schema.prisma'), 'utf8');
-    const migrations = await textTree(resolve(root, 'platform/database/prisma/migrations'));
+    // Excepción exacta: estas migraciones nombran el MÉTODO de acceso de una sesión ('password'
+    // como valor permitido de `authentication_method`), no guardan material secreto.
+    const methodOnly = [
+      '20261219100000_session_authentication_method',
+      '20261220130000_session_authentication_agent',
+    ];
+    const migrationRoot = resolve(root, 'platform/database/prisma/migrations');
+    const migrations = (
+      await Promise.all(
+        (await readdir(migrationRoot, { withFileTypes: true }))
+          .filter((entry) => !methodOnly.includes(entry.name))
+          .map((entry) =>
+            entry.isDirectory() ? textTree(resolve(migrationRoot, entry.name)) : Promise.resolve(''),
+          ),
+      )
+    ).join('\n');
+    for (const name of methodOnly) {
+      const sql = await readFile(resolve(migrationRoot, name, 'migration.sql'), 'utf8');
+      expect(sql).not.toMatch(/secret_value|plaintext|credential_value|private_key|api_key|client_secret|\btoken\b/iu);
+      expect(sql).not.toMatch(/password_hash|password_value/iu);
+    }
     const prohibited =
       /secret_value|plaintext|credential_value|private_key|api_key|client_secret|password|\btoken\b/iu;
     expect(schema).not.toMatch(prohibited);

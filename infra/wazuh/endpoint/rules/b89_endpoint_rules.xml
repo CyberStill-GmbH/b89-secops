@@ -18,8 +18,8 @@
     <group>b89_initial_access,b89_phishing_triage,</group>
   </rule>
   <!--
-    DLP de endpoints (Ferrispector). El agente escribe JSONL con integration=b89_ferrispector; nunca
-    rutas ni contenido. Corre en Windows, macOS y Linux: prefijo «B89 DLP:», no «B89 Windows:».
+    DLP de endpoints (Ferrispector). El agente escribe JSONL con integration=b89_ferrispector. Desde
+    1.4.1 (docs/33) incluye ruta, nombre, línea y un extracto ENMASCARADO; nunca el contenido en claro. Corre en Windows, macOS y Linux: prefijo «B89 DLP:», no «B89 Windows:».
     Hallazgos: 101110 (dato sensible, nivel 5), 101111 (credencial, nivel 8), 101112 (copia exacta de
     un documento protegido, nivel 10). Salud del agente: 101113-101118.
   -->
@@ -48,6 +48,32 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_endpoint,</group>
   </rule>
+  <!--
+    Contención en zonas de salida (docs/33): un archivo con hallazgo llegó a una memoria USB o a una
+    carpeta sincronizada con la nube, o alguien copió (Ctrl+C) una credencial o un archivo protegido.
+    user_action_text ya trae qué hizo la persona, con el nombre y la ruta del archivo.
+    egress_action: quarantined, blocked, alerted, failed o bypassed.
+  -->
+  <rule id="101132" level="12">
+    <if_sid>101110,101111,101112</if_sid>
+    <field name="egress_zone">^usb$|^cloud$|^clipboard$</field>
+    <description>B89 DLP: $(user_name) $(user_action_text) en $(endpoint) [$(yara_rule_id)]; acción: $(egress_action).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+      <id>T1567.002</id>
+      <id>T1115</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_egress,</group>
+  </rule>
+  <!-- Copia exacta encontrada mientras un permiso temporal suspendía la cuarentena del equipo. -->
+  <rule id="101128" level="10">
+    <if_sid>101112</if_sid>
+    <field name="quarantine_status">^bypassed$</field>
+    <description>B89 DLP: apareció una copia exacta de un documento protegido en $(endpoint) durante un permiso temporal; no se puso en cuarentena.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_bypass,</group>
+  </rule>
   <rule id="101113" level="3">
     <decoded_as>json</decoded_as>
     <field name="integration">^b89_ferrispector$</field>
@@ -71,7 +97,7 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
   </rule>
-  <rule id="101116" level="6" frequency="20" timeframe="900">
+  <rule id="101116" level="6" frequency="20" timeframe="900" ignore="3600">
     <if_matched_sid>101115</if_matched_sid>
     <same_field>agent.id</same_field>
     <description>B89 DLP: Ferrispector falla al revisar muchos archivos del mismo equipo; la protección puede estar incompleta.</description>
@@ -131,6 +157,53 @@
     <group>b89_dlp,b89_dlp_health,b89_dlp_usb,</group>
   </rule>
   <!-- Carpeta aprobada no disponible: el agente sigue en línea pero esa carpeta queda sin revisar. -->
+  <!--
+    Permiso temporal (bypass) concedido desde la consola: el agente suspende el control USB, la
+    cuarentena o ambos durante un tiempo acotado y lo informa al empezar y al terminar
+    (vencimiento, retirada o reemplazo). La concesión también queda en la auditoría de B89.
+  -->
+  <rule id="101126" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^bypass_started$</field>
+    <description>B89 DLP: empezó un permiso temporal en $(endpoint); controles suspendidos: $(bypass_controls) durante $(bypass_duration_seconds) s.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_bypass,</group>
+  </rule>
+  <rule id="101127" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^bypass_ended$</field>
+    <description>B89 DLP: terminó el permiso temporal en $(endpoint) ($(bypass_end_reason)); los controles $(bypass_controls) vuelven a aplicarse.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_bypass,</group>
+  </rule>
+  <!-- Autoactualización del agente (2026-12-11): la política ofrece un paquete más nuevo y el agente
+       lo instala solo. Un fallo deja la versión anterior funcionando y se reintenta a las 6 horas. -->
+  <rule id="101129" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^update_started$</field>
+    <description>B89 DLP: $(endpoint) empezó a actualizar RabbitDLP de $(from_version) a $(to_version).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_update,</group>
+  </rule>
+  <rule id="101130" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^update_applied$</field>
+    <description>B89 DLP: $(endpoint) actualizó RabbitDLP de $(from_version) a $(to_version).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_update,</group>
+  </rule>
+  <rule id="101131" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^update_failed$</field>
+    <description>B89 DLP: $(endpoint) no pudo actualizar RabbitDLP a $(to_version) ($(error_code)); sigue con $(from_version).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_update,b89_dlp_health,</group>
+  </rule>
   <rule id="101122" level="5">
     <decoded_as>json</decoded_as>
     <field name="integration">^b89_ferrispector$</field>

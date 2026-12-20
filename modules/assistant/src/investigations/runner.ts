@@ -153,6 +153,11 @@ export interface InvestigationRunnerOptions {
   readonly settings?: AnalystSettingsStore;
   /** Ejecutor de acciones sobre el SOC. Sin él, las acciones planificadas quedan `skipped`. */
   readonly actions?: SocActions;
+  /**
+   * Interruptor del despliegue `B89_ANALYST_MODEL_VERDICT_CLOSE`: habilita cerrar por veredicto
+   * verificado del modelo (P1/P2 con confirmación cruzada). Por defecto, apagado.
+   */
+  readonly modelVerdictClose?: boolean;
   /** Umbrales de la política (por defecto `TRIAGE_CONFIG`). */
   readonly triage?: TriageConfig;
   /** Topes del paquete; `maxInputTokens` lo fija el runner. */
@@ -352,6 +357,7 @@ export class InvestigationRunner {
           context.job.tenantId,
           new Date(clock.now().getTime() - 3_600_000),
         ),
+        modelVerdictClose: this.options.modelVerdictClose === true,
       });
       if (planned.length > 0) {
         // Resultado y plan se guardan juntos: si el worker cae al actuar, el siguiente retoma.
@@ -431,8 +437,15 @@ export class InvestigationRunner {
         };
       }
       case 'close_benign':
-        await port.closeBenign(job, closeBenignNote(job));
-        return { state: 'executed', ref: { kind: 'alert', id: job.subject.id } };
+      {
+        const closed = await port.closeBenign(job, closeBenignNote(job, action.reason));
+        const duplicates = closed && typeof closed === 'object' ? closed.duplicatesClosed : 0;
+        return {
+          state: 'executed',
+          ref: { kind: 'alert', id: job.subject.id },
+          ...(duplicates > 0 ? { detail: { duplicatesClosed: String(duplicates) } } : {}),
+        };
+      }
       case 'acknowledge':
         await port.acknowledge(job);
         return { state: 'executed', ref: { kind: 'alert', id: job.subject.id } };

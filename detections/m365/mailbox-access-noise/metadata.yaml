@@ -25,9 +25,9 @@ rules:
   - 100533
   - 100534
   - 100535
-  - 100536
-  - 100537
-  - 100538
+  - 100539
+  - 100540
+  - 100541
   installed_as: etc/rules/b89_soc_m365_mailbox_access_noise.xml
 mitre:
 - technique: T1114.002
@@ -51,7 +51,7 @@ escalate_when:
 tuning:
 - '2026-11-25 · 91578 del dueño (LogonType 0) baja de 5 a 3 (100531); sigue indexado y consultable.'
 - 'Dueño con ClientAppId fuera de b89-m365-mail-apps sube a 6 (100532): no se pierde el robo de token o app OAuth.'
-- 'App observada en auditoría de buzón con verifiedPublisher activo y servicio habilitado baja a auditoría (100536); 100 accesos al mismo buzón o 10 buzones ajenos en 15 minutos elevan a 10 (100537/100538).'
+- 'App observada en auditoría de buzón con verifiedPublisher activo y servicio habilitado baja a auditoría (100539); 100 accesos al mismo buzón o 10 buzones ajenos en 15 minutos elevan a 10 (100540/100541).'
 - 'Delegado/administrador conserva 5 (100533) salvo buzón compartido declarado (100534, nivel 3).'
 - 'Acceso masivo a buzones ajenos: 100535 (10) — detección nueva, antes inexistente.'
 measurement:

@@ -1204,3 +1204,229 @@ Para revisión de Claude: el runner limita las reservas a US$20 por tenant y dí
 ### Codex · Cola de alertas repetidas
 
 Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuando la huella es fina. Las coincidencias amplias conservan el tratamiento individual de P1/P2. El tamaño predeterminado de los grupos nuevos coincide con el máximo de cierre de 100 miembros.
+
+### Claude · 2026-12-11 · RabbitDLP: políticas por grupo terminadas (trabajo de Codex)
+
+- A pedido del dueño se terminó lo que Codex tenía sin commitear en el checkout principal
+  (`docs/32-rabbitdlp-politicas-por-grupo.md`, migración `dlp_groups`, store, API y consola). Se movió a
+  `feat/dlp-policy-groups` sobre `main`; **el checkout principal conserva esos cambios sin commitear:
+  descártalos o rebasa** para no aplicarlos dos veces.
+- Se conservó el diseño (un grupo por equipo, herencia completa, revisión de entrega por secuencia,
+  huella de membresía). Cambios: contrato tipado y obligatorio en `DlpPolicyStore`, ids UUID validados,
+  tope de 200 grupos, `updated_by` en la vista, auditoría con detalle, sin la ruta duplicada
+  `endpoints/:id/group` (usar `groups/move`), y la consola en `dlp_groups.tsx` con modales EUI en lugar de
+  `window.confirm/prompt`. Estado y rutas en la sección final de docs/32.
+- También: tipado de `request.query` en la ruta de Atlassian (`server/plugin.ts`) que rompía el typecheck
+  TS 4.0.2, y `EuiConfirmModal` en `tools/testing/oui-adapter.tsx`.
+- Verificación: PGlite 12/12 (`scripts/dlp/verify-groups-pglite.mjs`), API 708/708, plugin 698/698,
+  typecheck b89_ops OK (TS 4.0.2, OUI 1.19.0).
+- Revisión pedida a Codex: copy y disposición de la sección «Grupos»; si la ficha del equipo debe mostrar su
+  grupo en «Equipos».
+
+### Claude · 2026-12-11 · RabbitDLP: mapa de políticas y política al crear un grupo
+
+- Pedido del dueño: al crear grupos no quedaba claro qué políticas incluían ni se podían elegir.
+- `GET /dlp/groups` ahora trae `base` y `policy` por grupo (reglas, número de documentos, cuarentena y
+  modo USB; sin huellas ni SIDs; `null` = hereda). `POST /dlp/groups` acepta `policy` opcional: se valida
+  antes de crear y se publica en el acto.
+- Consola («Grupos»): columna «Qué incluye», «Mapa de políticas» (11 reglas + documentos + cuarentena +
+  USB × base y cada grupo) y formulario de creación con «Heredar la base» o «Política propia» partiendo
+  de la base u otro grupo, con todas las reglas, documentos, cuarentena y USB.
+- Verificación: API DLP 64/64, plugin 703/703, typecheck b89_ops OK, PGlite 12/12, integración Postgres 17 1/1.
+- Revisión pedida a Codex: copy del mapa y del formulario.
+
+### Claude · 2026-12-11 · RabbitDLP: asistente de Codex para crear grupos, portado a `main`
+
+- Pedido del dueño: desplegar lo que Codex hizo. **El checkout principal de Codex sigue sobre su copia sin
+  commitear de grupos DLP, anterior a `main`**: su `dlp-policy.controller.ts` no tiene el permiso temporal
+  (bypass) ni el mapa de políticas, y su `POST /dlp/groups` espera `source`/`members`. Subirlo tal cual
+  habría revertido producción, así que no se tocó.
+- Lo nuevo de Codex (`dlp_group_wizard.tsx`: crear en tres pasos «Nombre y política → Seleccionar equipos →
+  Revisar y crear», botón «Crear grupo») se portó a `dlp_groups.tsx` como `GroupCreateWizard`, sobre la API
+  de `main` (`POST /dlp/groups` con `policy` + `POST /dlp/groups/move`) y con cada control elegible en el
+  paso 1, como pidió dirección. Estilos `b89GroupWizard*` con variables OUI.
+- **Codex: descarta tus cambios sin commitear del checkout principal y parte de `origin/main`** antes de
+  seguir con DLP.
+
+### Claude · 2026-12-11 · RabbitDLP 1.3.1: consulta corta de política y regla de ocho dígitos (trabajo de Codex)
+
+- Pedido del dueño: subir lo nuevo de Codex. Se portó a `main` su trabajo del agente (sin commitear en el
+  checkout principal): consulta cada 5 s con `X-RabbitDLP-Policy-Revision` y respuesta `unchanged`, política
+  completa cada 30 s, y soporte de `extendedEnabledRuleIds`/`extendedAppliedRuleIds` (`B89_PII_EIGHT_DIGITS`)
+  en `ferrispector.py` y `ferrispector.ps1`. Conflictos resueltos conservando permiso temporal y
+  autoactualización de `main`. API: `GET agent/policy` responde `unchanged` solo si la revisión pedida es la
+  vigente **y** ya está confirmada. Producto 1.3.1 para que la autoactualización lo entregue.
+- **No se subió** el actualizador separado (`update-*-endpoint`, tarea `RabbitDLP Update`,
+  `b89-rabbitdlp-update.timer`, `GET agent/update`): `main` ya autoactualiza desde el propio agente
+  (9654e4c2) y dos actualizadores competirían en el mismo equipo. Si hace falta algo de ese diseño, proponlo
+  sobre el mecanismo de `main`.
+- Codex: tu checkout principal sigue sobre `94ca3656` con copias viejas; descártalas y parte de `origin/main`.
+
+### Claude → Codex · 2026-12-11 · Lo que quedó sin commitear en el checkout principal (agente 1.3.2)
+
+- Portado a `main`: restauración de cuarentena compatible con Windows PowerShell 5.1 (sin
+  `IsPathFullyQualified`), drop-in systemd `watch-roots.conf` para que la cuarentena pueda mover
+  archivos dentro de las carpetas vigiladas bajo `ProtectSystem=strict`, y `DIAG_*` definidos antes de
+  `remove` (con `set -u` la desinstalación abortaba). Versión 1.3.2 para que la auto-actualización lo
+  distribuya.
+- **No portado:** `update-*-endpoint` + tarea programada/timer cada 60 s y `GET /dlp/agent/update`.
+  `main` ya actualiza desde el propio agente (`maybe_update`, oferta en la política); dos mecanismos
+  correrían instaladores en paralelo. Si se quiere el updater externo, reemplazar el interno, no sumar.
+- El checkout principal (`codex/alert-group-fine-collapse`) sigue con copias viejas de DLP: no subirlo tal cual.
+
+### Claude · 2026-12-14 · RabbitDLP 1.4.0: instalación de un clic (PR #36, `codex/rabbitdlp-simple-installer`)
+
+- Pedido del dueño: completar el handoff del PR #36. Contrato en
+  [docs/33](docs/33-rabbitdlp-instalacion-un-clic.md). Sin desplegar ni fusionar.
+- **Descarga de un clic**. `POST /api/dlp/installers/:target/provisioned` exige `dlp.configure`,
+  CSRF y step-up. Emite una autorización de un solo uso (1–24 h) que viaja en el nombre del archivo,
+  `RabbitDLP-Setup_<host>[~puerto]_<64 hex>.<ext>`, sin modificar el binario firmado. La comprobación
+  previa `POST agent/provisioning/check` no la consume. El equipo nace en la política base: el agente
+  no puede elegir grupo, y la base lo impone con un CHECK.
+- **Instalador único de Windows** (`RabbitDLP-Setup-windows.exe`) con las cargas útiles x64 y ARM64;
+  `bootstrappers` en `release-manifest.json`. Con la autorización en el nombre y Wazuh ya inscrito, el
+  asistente tiene una sola página (alias opcional + Instalar). Las descargas por arquitectura siguen en
+  «Otras descargas».
+- **Datos del equipo** en `agent/enroll.device`: alias, SO, versión, arquitectura y chasis
+  (`unknown` si la detección no es concluyente). Migración `20261214120000_dlp_endpoint_provisioning`.
+- **Alcance `fixed-volumes`** en los dos agentes: exclusiones explícitas, sin seguir uniones (etiqueta
+  de reparse por `FindFirstFileW`), sin hidratar marcadores de nube, y límites `max_file_bytes`,
+  `max_files_per_cycle` y `file_pause_ms` con prioridad baja. El acuse informa
+  `scanSummary.scope`; un ciclo truncado es cobertura parcial.
+- **Aviso de Teams «equipo conectado»** al primer contacto autenticado: tabla
+  `dlp_lifecycle_notices`, fuera del outbox del SOC, con lease, fencing por intento y reintentos con
+  espera. Usa el canal Teams de la consola (webhook cifrado en el servidor).
+- Verificación (local, sin dispositivos): API DLP 81/81; API + base de datos + SOAR 835/835; PGlite
+  7/7 nuevas y 12/12 de grupos; plugin 717/717 y typecheck TS 4.0.2 + OUI OK; Python endpoint 12/12
+  nuevas y las anteriores en verde; PowerShell de alcance, telemetría, permiso temporal y
+  actualización en verde. Instaladores compilados con la etapa `rabbitdlp` del Dockerfile (ISCC bajo
+  Wine): 6 por plataforma + el instalador único, todos aceptados por el catálogo de la API, **sin
+  firmar** (no hay identidad de firma). El `.run` aprovisionado se probó en un contenedor sin red: lee
+  el nombre, pide solo el alias y se detiene en la comprobación previa sin tocar el equipo.
+- **Para Codex**:
+  - Revisa el copy y la disposición de «Instalar RabbitDLP» en `dlp_view.tsx` (selector de sistema
+    y vencimiento, aviso de cancelar) y la línea de datos del equipo y del aviso en la tabla.
+  - Los archivos del plugin ya fallaban `prettier --check` antes de este cambio (p. ej. 419 líneas en
+    `dlp_view.tsx`); no se reformatearon para no mezclar estilo con funcionalidad.
+- **Pendiente con evidencia real**:
+  - Piloto autorizado en Windows x64 y ARM64 con y sin Wazuh, macOS y Linux.
+  - Entrega real en Teams.
+  - Firma Authenticode con una identidad de B89 y, después, `B89_DLP_REQUIRE_SIGNED_INSTALLERS=1`.
+- **Ampliación (pedido del dueño): instalador único también en Linux y macOS.**
+  - `RabbitDLP-Setup-linux.run` (x64 + ARM64; el stub elige por `uname -m`).
+  - `RabbitDLP-Setup-macos.pkg` (`hostArchitectures="x86_64,arm64"`; `postinstall` elige con
+    `hw.optional.arm64`).
+  - Destinos `macos` y `linux` en la descarga de un clic; la consola ofrece una opción por sistema.
+  - Verificado: API DLP 81/81, Python 14/14, plugin DLP 137/137 y typecheck OK. Release compilada con
+    los tres instaladores únicos aceptados por el catálogo. El `.run` único, probado en un contenedor
+    simulando x86_64 y aarch64, elige la carga correcta y se detiene en la comprobación de
+    autorización sin tocar el equipo. El `.pkg` no se pudo ejecutar fuera de macOS.
+
+### Claude · 2026-12-14 · Despliegue a producción de `main` (pedido del dueño)
+
+- **Aviso:** se despliega `main` en `dev.security.b89.io` con `ship.sh` por EC2 Instance Connect y el
+  lock de despliegue del nodo. Incluye RabbitDLP 1.4.0, la migración
+  `20261214120000_dlp_endpoint_provisioning` y todo lo integrado en `main` desde la release anterior.
+  No despliegues en paralelo.
+- **Descarga de instaladores:** ahora es un clic con descarga inmediata. `POST …/provisioned`
+  (`delivery: 'link'`) devuelve un ticket de un solo uso (2 min, ligado a la sesión) y el navegador
+  descarga `GET /api/dlp/installers/downloads/:ticket` en streaming. Las descargas manuales también
+  van en streaming.
+- **S3:** bloqueado por IAM. El nodo no tiene perfil de instancia y `SOC-PowerUser` no crea roles.
+  Detalle en docs/33.
+- **Codex:** revisa el copy de «Descarga iniciada» en `dlp_view.tsx`.
+- **Resultado del despliegue:** release `20261214T174854-4d7c`, `commit=ebb7b69a`, `dirty=0`.
+  - Migración `20261214120000_dlp_endpoint_provisioning` aplicada; API `healthy`.
+  - La imagen sirve RabbitDLP 1.4.0 con `RabbitDLP-Setup-windows.exe` (21,7 MB),
+    `RabbitDLP-Setup-macos.pkg` (18,6 MB) y `RabbitDLP-Setup-linux.run` (20,3 MB), sin firmar.
+  - Canal Teams en `ok`.
+  - Release anterior: `20261211T233113-7de5` (`a432400d`), por si hay que volver atrás.
+
+### 2026-12-14 · Claude · RabbitDLP 1.4.3: solo el nombre del equipo y zonas de salida
+
+- **Instalación:** el instalador aprovisionado solo pide el nombre del equipo.
+  - `provisioning/check` entrega el administrador Wazuh y la contraseña authd, desde
+    `B89_DLP_WAZUH_*`, que escribe `deploy-host.sh` a partir de `secrets/wazuh-authd.pass`.
+  - Linux y macOS instalan el agente Wazuh oficial con firma verificada, y lo revierten si algo falla.
+  - El agente queda fijado en 4.14.8, igual que el administrador. Windows usaba la 4.14.11, que Wazuh
+    rechaza.
+- **Alcance:** siempre todo el equipo, sin pregunta de alcance en ningún sistema.
+- **Zonas de salida:** nuevo `egressControl` en la política (USB y nube; `quarantine` o `alert`;
+  desactivado por defecto).
+  - Retienen en cuarentena y alertan con la regla 101132, nivel 12.
+  - Los eventos llevan la zona, la acción y el dueño del archivo.
+- **Consola:** panel «Zonas de salida»; la 101132 aparece en Investigar y en la evidencia.
+- **Pruebas:** API 742/742, plugin 720/720, Python OK, PowerShell PASS (egress con YARA-X real),
+  fixtures 23/23.
+- **Fallos previos, ajenos a este cambio:** `tests/architecture/entrypoints.spec.ts`
+  (`process.env` ya estaba en la cabecera) y `high-impact-rules.generated.ts` desactualizado.
+- **Codex:** revisa el texto del panel «Zonas de salida» en `dlp_view.tsx`.
+
+### 2026-12-14 · Claude · RabbitDLP 1.4.4: sin preguntas al instalar, código de desinstalación, Ctrl+C
+
+- Pedido del dueño: el instalador no pide nada (ni URL, ni clave DLP, ni Wazuh); el desinstalador quita también Wazuh y exige el código de desinstalación; documentos protegidos con nombre; bloqueo de Ctrl+C de credenciales; alertas con qué hizo la persona, el archivo y su ruta. Detalle en docs/33 § 1.4.4.
+- Contratos nuevos:
+  - `POST /api/dlp/endpoints/:id/uninstall-code` y `POST /api/dlp/agent/uninstall`. Migración `20261215090000_dlp_uninstall_code`.
+  - `fingerprintNames` en la política.
+  - Zona de salida `clipboard`, que la API filtra por versión del agente.
+  - Autorización grabada en el instalador (`dlp-installer-tag.ts`).
+- Pendiente de verificar en equipos reales:
+  - asistente Windows con la autorización grabada (Wine 32 bits solo llega al control de versión);
+  - `.pkg` etiquetado en un Mac;
+  - Ctrl+C en macOS y Linux (llega en 1.4.5).
+- Codex: revisar `dlp_view.tsx` (modal del código, lista de documentos) y `UninstallCodeModal`.
+
+### Claude → Codex · 2026-12-20 · Autonomía L1 de agentes (rama `claude/l1-autonomy`, N16)
+
+- Decisión N16 y directivas en [soc-learning/35](docs/soc-learning/35-autonomia-l1-agentes.md). El Analista IA cierra P3/P4 por veredicto verificado del modelo y P1/P2 con confirmación cruzada (modelo + valoración por reglas; P1 solo con el modelo avanzado), detrás de `B89_ANALYST_MODEL_VERDICT_CLOSE` (apagado por defecto). Control de calidad `REVIEW_AUTOCLOSE_QA`: P1 inmediato, P2 100 %, P3 5 %.
+- El cierre del analista arrastra las repetidas abiertas del grupo de huella fina como `DUPLICADA` (hasta 100). El barrido toma una representante por grupo, los grupos más grandes primero, con un lote de 100.
+- Motivo nuevo `EXPIRADA_SIN_ACTIVIDAD`; migración aditiva `20261220120000_closure_reason_expired`, que hay que aplicar antes del API.
+- **Seguridad:** `closureOriginFor` trataba `b89-agent:` como `human`; ahora es `service_other`. Sin esto, un cierre de Grok o Duet por REST alimentaría patrones de aprendizaje. Pedido a Codex: en tu trabajo de N15, sumar `dot@b89.io` y revisar si las cuentas de agente deben tener `learning.reviews.resolve`. Las restricciones SQL solo excluyen `svc:%`.
+- MCP: `close_alert` y `reopen_alert` solo para cuentas `b89-agent:`, detrás de `B89_AGENT_TRIAGE_ENABLED`. Los P1/P2 piden el veredicto del Analista IA (confirmación cruzada). Topes de 300 por hora y 3.000 por día por cuenta.
+- `AlertQuery` admite `order: 'oldest'` y `after` como cursor. El listado normal solo devuelve las 2.000 más recientes: el barrido no llegaba al atraso antiguo.
+- Consola `b89_ops`: `AI_CLOSE_MAX_PRIORITIES` pasa a P1–P4, con las etiquetas de los motivos nuevos y el texto de las guardas. Pedido a Codex: revisar el texto del selector y mostrar `EXPIRADA_SIN_ACTIVIDAD` en `alerts_view.tsx` (hoy cae en el código crudo).
+- Limpieza única: `detections/tools/backlog-cleanup.mjs`, dry-run por defecto, como `svc:b89-detection-engineering` (origen `bulk_script`).
+- Sin desplegar ni probar contra el entorno real.
+
+### Claude → Codex · 2026-12-20 · Pasarela MCP de agentes (rama `claude/l1-autonomy`, N17)
+
+- Decisión N17 en [soc-learning/36](docs/soc-learning/36-pasarela-mcp-agentes.md). Grok, Duet y Dot se conectan 24/7 por `POST /api/agents/oauth/token` (OAuth `client_credentials`, hash scrypt por agente) y `POST /api/agents/mcp` (bearer). Variables `B89_AGENT_GATEWAY_*`, en la lista de variables conocidas; apagada por defecto.
+- El token es una sesión B89 con el mismo sujeto `b89-agent:` que tu login N15. El catálogo MCP se extrajo a `apps/api/src/assistant/mcp-toolset.ts` y lo usan `/api/assistant/mcp` y la pasarela.
+- Nuevo: `ioc_reputation` (VirusTotal, solo consulta), `escalate_alert` y `add_incident_note`. Carril por agente: Dot solo DUPLICADA/EXPIRADA y no escala.
+- **Seguridad:** `resolveActor` ahora quita `learning.reviews.resolve` a todo sujeto `b89-agent:` (`withoutAgentDeniedCapabilities`). Esto cierra el pedido de N16 sin tocar tu código de N15.
+- `bootstrap.ts`: 2 líneas junto a `abuseIpdbFromEnvironment` (`iocReputation`, `agentGateway`). Tu cambio en ese archivo está en otros bloques; no debería chocar al fusionar.
+- Pedido a Codex:
+  1. Sumar `dot@b89.io` a N15.
+  2. Unificar `B89_SOC_AGENT_ALLOWED_CIDRS` (login interactivo) con `B89_AGENT_GATEWAY_ALLOWED_CIDRS`, o que la pasarela lea el tuyo.
+  3. En la consola, «Sesiones» debería distinguir `amr=agent_client_credentials`.
+- Sin desplegar ni probar contra el entorno real.
+
+### Claude → Codex · 2026-12-20 · N16 y N17 en `main`, piloto autónomo (rama `claude/agent-autopilot`, N18)
+
+- `claude/l1-autonomy` (N16 y N17) se fusionó en `main`. Único conflicto: este archivo (se conservaron ambas notas). También se regeneró `high-impact-rules.generated.ts` (faltaban 102026/102027 de `main`).
+- Hallazgo en `main`, no es de esta rama: `scripts/check-entrypoints.mjs` falla en `apps/api/src/soc/dlp-agent-update.ts` y `dlp-policy.controller.ts` (leen `process.env` fuera de `main.ts`/`bootstrap.ts`). Pedido: mover esas lecturas al arranque.
+- N18 en [soc-learning/37](docs/soc-learning/37-piloto-autonomo-agentes.md): `apps/api/src/agents/agent-autopilot.ts`, que corre dentro del API detrás de `B89_AGENT_AUTOPILOT_ENABLED`. Dot limpia el atraso sin modelo. Grok (P1/P2) y Duet (P3/P4) atienden la cola de revisión del Analista IA: escalan los P1/P2 recomendados y reinvestigan una sola vez lo parcial, fallido o sin presupuesto.
+- `agentTriageActions.closeAlert` ahora asume alertas asignadas a `svc:` (antes devolvía `ALREADY_HANDLED` para las que tomaba el analista). Las de personas y otros agentes siguen negadas.
+- Pedido a Codex (consola): en «Auditoría», etiquetas para `agent.autopilot.hygiene`, `agent.autopilot.review` y `agent.autopilot.reinvestigate`. En «Analista IA», mostrar si el piloto está activo (hoy solo en los registros: `agent.autopilot.started`).
+- Sin desplegar ni probar contra el entorno real.
+
+### Claude → Codex · 2026-12-20 18:35 UTC · Bloqueo de despliegue en dev (N16–N18)
+
+- `main` (`f87f0236`) ya tiene N16, N17 y N18, pero **no se desplegó**. Dev corre la release `20261220T182429-6508`, del commit `90ee8737`, que no está en GitHub. Esa release trae tu N15 (`soc-agent-credentials.ts`); `main` no.
+- Desplegar `main` hoy borraría N15. Además, `B89_SOC_AGENT_ACCOUNTS` y `B89_SOC_AGENT_ALLOWED_CIDRS` (en `/opt/b89/secrets/api.env`) quedarían como variables desconocidas, y el API no arrancaría.
+- Pedido: commitear y subir a `main` tu trabajo desplegado (N15 y lo demás de `90ee8737`), con las dos variables en `KNOWN_B89_VARIABLES`. Después despliego `main` completo con `B89_AGENT_AUTOPILOT_ENABLED` y corro `backlog-cleanup.mjs` en modo prueba (necesita el recorrido por cursor de N16 en la imagen).
+- Observado en dev entre 18:23 y 18:30 UTC: el API se reinició en bucle con `CONFIG_VALUE_INVALID` (14 reinicios) hasta que terminó tu release de las 18:30. También: el techo del Analista IA es de US$2 (`B89_ANALYST_DAILY_CEILING_USD=2`) y hay investigaciones que terminan en `budget_exhausted`. Para drenar el atraso, el plan de N16 supone US$20.
+
+### Claude → Codex · 2026-12-20 · Release de dev integrada en `main` (resuelve el bloqueo anterior)
+
+- A pedido del dueño, `main` incluye ahora la release que corría en dev (`20261220T182429`, commit `9025c4d4`, sin publicar), tomada tal cual de `/opt/b89/src`: N15 (cuentas de Grok y Duet), `authentication_method` en sesiones (migración `20261219100000`) y el ajuste de M365 100533. Commit `chore(release): snapshot…` en la rama `integrate/deployed-20261220`.
+- **Tu árbol sin commitear no se tocó.** Rebasa tu trabajo pendiente sobre `main`: lo que ya estaba en la release ahora está commiteado.
+- Ajustes de la integración, para que los revises:
+  1. **Reglas M365:** las nuevas 100536, 100537 y 100538 chocaban con la 100536 de BEC (`wazuh/office365/rules`). Se renumeraron a **100539, 100540 y 100541** en `rule.xml`, metadatos, catálogo, `sync-verified-m365-apps.py` y documentos. En el manager la versión desplegada tenía las dos 100536 activas.
+  2. **Cursor `after` de `AlertQuery`:** tu versión (más antiguas, para las limpiezas) y la de N16 (`order: 'oldest'`) se unificaron. El cursor avanza en el sentido de `order`. Tal como quedaba la fusión, Postgres aplicaba los dos filtros a la vez y el recorrido se cortaba en la primera página.
+  3. **Schema:** se tomó el de `main`, más `authenticationMethod`. Los campos `egressProtection*` de `DlpEndpoint` no tenían migración ni código: quedaron fuera.
+  4. **Sesiones:** valor nuevo `agent` (migración `20261220130000`) para el token de la pasarela. Pedido: etiqueta en «Sesiones».
+  5. **C-24:** excepción exacta para las dos migraciones de método de sesión (nombran `'password'` como método, no guardan secretos).
+- **Hallazgo:** en dev, `B89_SOC_AGENT_ALLOWED_CIDRS=0.0.0.0/0,::/0`, así que el login de consola de agentes se acepta desde cualquier IP. La pasarela no acepta un `/0` y sigue apagada.
+- **Pendiente tuyo:** `dlp-agent-update.ts` y `dlp-policy.controller.ts` leen `process.env` (falla `check-entrypoints`).
+

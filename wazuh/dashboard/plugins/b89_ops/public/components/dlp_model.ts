@@ -13,11 +13,16 @@ import type {
   DlpEndpoint,
   DlpEnrollmentStatus,
   DlpEnrollmentToken,
+  DlpGroup,
   DlpPolicy,
+  DlpPolicyDocument,
+  DlpPolicyMap,
+  DlpProvisioningTarget,
   DlpUsbControlGroup,
   DlpUsbControlPolicy,
+  DlpEgressControl,
 } from '../api/dlp';
-import { getDlpEnrollmentStatus } from '../api/dlp';
+import { DISABLED_EGRESS_CONTROL, getDlpEnrollmentStatus } from '../api/dlp';
 import type { B89ApiClient } from '../api/client';
 
 // ------------------------------------------------------------------ reglas
@@ -168,17 +173,37 @@ export interface PolicyDiff {
   readonly fingerprintsRemoved: number;
   readonly quarantineChanged: boolean;
   readonly usbControlChanged: boolean;
+  readonly egressControlChanged: boolean;
+  /** Cambió el nombre de un documento que ya estaba (las altas y bajas cuentan aparte). */
+  readonly fingerprintNamesChanged: boolean;
+}
+
+/** Nombres solo de las huellas presentes (los de huellas quitadas no se envían). */
+export function namesFor(
+  hashes: readonly string[],
+  names: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const hash of hashes) if (names[hash]) result[hash] = names[hash]!;
+  return result;
 }
 
 export function policyDiff(
   policy: Pick<
     DlpPolicy,
-    'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'
+    | 'enabledRuleIds'
+    | 'fingerprintsSha256'
+    | 'quarantineExactFingerprints'
+    | 'usbControl'
+    | 'egressControl'
+    | 'fingerprintNames'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
   quarantineExactFingerprints = policy.quarantineExactFingerprints,
   usbControl: DlpUsbControlPolicy = policy.usbControl,
+  egressControl: DlpEgressControl = policy.egressControl ?? DISABLED_EGRESS_CONTROL,
+  fingerprintNames: Readonly<Record<string, string>> = policy.fingerprintNames ?? {},
 ): PolicyDiff {
   const before = new Set(policy.enabledRuleIds);
   const after = new Set(rules);
@@ -193,7 +218,15 @@ export function policyDiff(
     fingerprintsRemoved: [...hashesBefore].filter((hash) => !hashesAfter.has(hash)).length,
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
+    egressControlChanged: !sameEgress(egressControl, policy.egressControl ?? DISABLED_EGRESS_CONTROL),
+    fingerprintNamesChanged: policy.fingerprintsSha256.some(
+      (hash) => fingerprints.includes(hash) && (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
+    ),
   };
+}
+
+function sameEgress(a: DlpEgressControl, b: DlpEgressControl): boolean {
+  return a.enabled === b.enabled && a.action === b.action && [...a.zones].sort().join(',') === [...b.zones].sort().join(',');
 }
 
 export function hasChanges(diff: PolicyDiff): boolean {
@@ -201,7 +234,9 @@ export function hasChanges(diff: PolicyDiff): boolean {
     diff.enabled.length + diff.disabled.length + diff.fingerprintsAdded + diff.fingerprintsRemoved >
       0 ||
     diff.quarantineChanged ||
-    diff.usbControlChanged
+    diff.usbControlChanged ||
+    diff.egressControlChanged ||
+    diff.fingerprintNamesChanged
   );
 }
 
@@ -220,6 +255,8 @@ export function describeDiff(diff: PolicyDiff): string[] {
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
+  if (diff.egressControlChanged) lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
+  if (diff.fingerprintNamesChanged) lines.push('Cambia nombres de documentos');
   return lines;
 }
 
@@ -512,9 +549,144 @@ export function rolloutProgress(
 ): { applied: number; total: number } {
   const active = endpoints.filter((endpoint) => endpointHealth(endpoint) !== 'revoked');
   return {
-    applied: active.filter((endpoint) => (endpoint.currentRevision ?? -1) >= revision).length,
+    // Con grupos (docs/32) cada equipo tiene su propia revisión vigente.
+    applied: active.filter(
+      (endpoint) => (endpoint.currentRevision ?? -1) >= (endpoint.desiredRevision ?? revision),
+    ).length,
     total: active.length,
   };
+}
+
+// ------------------------------------------------------------------ grupos de política
+
+/** Rótulo de los equipos sin grupo: reciben la política base. */
+export const UNASSIGNED_GROUP_LABEL = 'Sin asignar';
+
+export function groupNameOf(
+  groups: readonly { readonly id: string; readonly name: string }[],
+  id: string | null | undefined,
+): string {
+  if (!id) return UNASSIGNED_GROUP_LABEL;
+  return groups.find((group) => group.id === id)?.name ?? 'Grupo archivado';
+}
+
+/** Equipos activos (no revocados) de un grupo; `null` = «Sin asignar». */
+export function groupMembers(
+  endpoints: readonly DlpEndpoint[],
+  groupId: string | null,
+): DlpEndpoint[] {
+  return endpoints.filter(
+    (endpoint) => endpointHealth(endpoint) !== 'revoked' && (endpoint.groupId ?? null) === groupId,
+  );
+}
+
+export interface GroupRollout {
+  readonly total: number;
+  /** Confirmó la revisión que le corresponde. */
+  readonly confirmed: number;
+  /** Conectado, aún sin confirmar. */
+  readonly pending: number;
+  /** Sin conexión: la aplicará al volver. */
+  readonly offline: number;
+  /** Windows informó un conflicto o error del control USB. */
+  readonly failed: number;
+}
+
+/** Estado de aplicación de un grupo, cada equipo en una sola categoría. */
+export function groupRollout(members: readonly DlpEndpoint[]): GroupRollout {
+  const counts = { total: 0, confirmed: 0, pending: 0, offline: 0, failed: 0 };
+  for (const endpoint of members) {
+    const health = endpointHealth(endpoint);
+    if (health === 'revoked') continue;
+    counts.total += 1;
+    const applied =
+      endpoint.currentRevision !== null &&
+      endpoint.desiredRevision !== undefined &&
+      endpoint.currentRevision >= endpoint.desiredRevision;
+    if (endpoint.usbControlStatus === 'error' || endpoint.usbControlStatus === 'conflict') {
+      counts.failed += 1;
+    } else if (applied) {
+      counts.confirmed += 1;
+    } else if (health === 'offline' || health === 'never') {
+      counts.offline += 1;
+    } else {
+      counts.pending += 1;
+    }
+  }
+  return counts;
+}
+
+/** «12 equipos · 8 confirmados · 3 pendientes · 1 con error» (omite los ceros). */
+export function groupRolloutSentence(rollout: GroupRollout): string {
+  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const parts = [plural(rollout.total, 'equipo', 'equipos')];
+  if (rollout.total === 0) return parts[0]!;
+  if (rollout.confirmed) parts.push(plural(rollout.confirmed, 'confirmado', 'confirmados'));
+  if (rollout.pending) parts.push(plural(rollout.pending, 'pendiente', 'pendientes'));
+  if (rollout.offline) parts.push(`${rollout.offline} sin conexión`);
+  if (rollout.failed) parts.push(`${rollout.failed} con error`);
+  return parts.join(' · ');
+}
+
+/** Estado de un equipo dentro de su grupo, en texto (no solo color). */
+export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' | 'Sin conexión' | 'Con error' {
+  const one = groupRollout([endpoint]);
+  if (one.failed) return 'Con error';
+  if (one.confirmed) return 'Confirmada';
+  if (one.offline) return 'Sin conexión';
+  return 'Pendiente';
+}
+
+// ------------------------------------------------------------------ mapa de políticas
+
+/** Lo que incluye un documento de política, en la forma que devuelve la lista de grupos. */
+export function policyMapOf(policy: DlpPolicyDocument): DlpPolicyMap {
+  return {
+    policyVersion: policy.policyVersion,
+    enabledRuleIds: [...policy.enabledRuleIds],
+    fingerprintCount: policy.fingerprintsSha256.length,
+    quarantineExactFingerprints: policy.quarantineExactFingerprints,
+    usbControl: {
+      enabled: policy.usbControl.enabled,
+      engine: policy.usbControl.engine,
+      access: policy.usbControl.access,
+    },
+  };
+}
+
+/**
+ * Política que reciben de verdad los equipos de un grupo: la base si hereda, la propia si no.
+ * `null` si no se pudo leer (grupo propio sin mapa o base aún sin cargar).
+ */
+export function effectivePolicyMap(
+  group: DlpGroup | null,
+  base: DlpPolicyMap | null,
+): DlpPolicyMap | null {
+  if (!group || group.inherited) return base;
+  return group.policy ?? null;
+}
+
+/** Modo USB de un mapa (sin grupos ni licencia: solo lo que se ve). */
+export function usbModeOfMap(map: DlpPolicyMap): UsbMode {
+  return usbModeOf({ ...map.usbControl, supportedPlanConfirmed: false, allowedGroups: [] });
+}
+
+export function documentsLabel(map: DlpPolicyMap): string {
+  if (map.fingerprintCount === 0) return 'Ninguno';
+  return `${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`;
+}
+
+/** «7 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura». */
+export function policyIncludesSentence(map: DlpPolicyMap): string {
+  const rules = DLP_RULES.filter((rule) => map.enabledRuleIds.includes(rule.id)).length;
+  const parts = [`${rules} de ${DLP_RULES.length} reglas`];
+  if (map.fingerprintCount > 0) {
+    parts.push(
+      `${documentsLabel(map)} ${map.quarantineExactFingerprints ? '(cuarentena)' : '(solo alerta)'}`,
+    );
+  }
+  parts.push(`USB: ${USB_MODE_LABEL[usbModeOfMap(map)]}`);
+  return parts.join(' · ');
 }
 
 // ------------------------------------------------------------------ instalación
@@ -651,4 +823,116 @@ export async function checkEnrollment(api: B89ApiClient, id: string): Promise<En
 
 export function minutesLeft(expiresAt: string, now: number): number {
   return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 60_000));
+}
+
+// ------------------------------------------------------------------ instalación de un clic (docs/33)
+
+export interface InstallerChoice {
+  readonly target: DlpProvisioningTarget;
+  readonly label: string;
+  readonly detail: string;
+  /** Tipo de archivo que se descarga. */
+  readonly kind: string;
+}
+
+/** Un instalador por sistema: cada uno lleva x64 y ARM64 e instala la versión nativa del equipo. */
+export const INSTALLER_CHOICES: readonly InstallerChoice[] = [
+  { target: 'windows', label: 'Windows', kind: '.exe', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
+  { target: 'macos', label: 'macOS', kind: '.pkg', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
+  { target: 'linux', label: 'Linux', kind: '.run', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
+];
+
+/**
+ * Sistema del navegador para preseleccionar la descarga. Solo es una sugerencia: quien administra
+ * suele descargar para otro equipo y puede elegir otro sistema. La arquitectura no importa: cada
+ * instalador lleva x64 y ARM64.
+ */
+export function suggestedInstaller(agent: {
+  readonly userAgent?: string;
+  readonly platform?: string;
+  readonly userAgentData?: { readonly platform?: string } | undefined;
+}): DlpProvisioningTarget {
+  const platform = `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
+  if (/mac|iphone|ipad/u.test(platform)) return 'macos';
+  if (/linux|x11|cros/u.test(platform) && !/android/u.test(platform)) return 'linux';
+  return 'windows';
+}
+
+/** Validez de la autorización que se ofrece al descargar (la API admite 1 h – 7 días). */
+export const PROVISIONING_TTL_OPTIONS: readonly { readonly hours: number; readonly label: string }[] = [
+  { hours: 8, label: '8 horas' },
+  { hours: 24, label: '1 día' },
+  { hours: 72, label: '3 días' },
+  { hours: 168, label: '7 días' },
+];
+
+/** Cuántos equipos puede inscribir un mismo instalador (la API admite 1–1000). */
+export const ENROLLMENT_LIMIT_OPTIONS: readonly number[] = [1, 10, 50, 200, 1000];
+
+/** «21,7 MB»; «—» si no se conoce. */
+export function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '—';
+  const megabytes = bytes / 1_000_000;
+  return megabytes >= 1
+    ? `${megabytes.toLocaleString('es-PE', { maximumFractionDigits: 1 })} MB`
+    : `${Math.max(1, Math.round(bytes / 1_000)).toLocaleString('es-PE')} kB`;
+}
+
+/** Estado legible de una clave de instalación. */
+export function provisioningKeyLabel(key: { readonly state: 'active' | 'exhausted' | 'expired' | 'revoked' }): string {
+  switch (key.state) {
+    case 'active':
+      return 'Activo';
+    case 'exhausted':
+      return 'Cupo completo';
+    case 'expired':
+      return 'Vencido';
+    default:
+      return 'Revocado';
+  }
+}
+
+/** Nombre que se muestra: el alias si lo hay; el hostname real siempre queda visible aparte. */
+export function endpointDisplayName(endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>): string {
+  const alias = endpoint.displayName?.trim();
+  return alias ? alias : endpoint.hostname;
+}
+
+const OS_LABEL: Readonly<Record<string, string>> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+const ARCH_LABEL: Readonly<Record<string, string>> = { x64: '64 bits', arm64: 'ARM64', x86: '32 bits' };
+const CHASSIS_LABEL: Readonly<Record<string, string>> = {
+  desktop: 'Escritorio',
+  laptop: 'Portátil',
+  tablet: 'Tableta',
+  server: 'Servidor',
+  virtual: 'Máquina virtual',
+};
+
+/** «Windows 10.0.26100 · ARM64 · Portátil»; `null` si el instalador no declaró nada. */
+export function deviceSummary(endpoint: Pick<DlpEndpoint, 'device'>): string | null {
+  const device = endpoint.device;
+  if (!device || (!device.osFamily && !device.architecture && !device.chassisType)) return null;
+  const os = device.osFamily && OS_LABEL[device.osFamily];
+  const parts = [
+    os ? (device.osVersion ? `${os} ${device.osVersion}` : os) : 'Sistema desconocido',
+    device.architecture && ARCH_LABEL[device.architecture] ? ARCH_LABEL[device.architecture] : 'Arquitectura desconocida',
+    device.chassisType && CHASSIS_LABEL[device.chassisType] ? CHASSIS_LABEL[device.chassisType] : 'Tipo de equipo desconocido',
+  ];
+  return parts.join(' · ');
+}
+
+/** Estado del aviso de Teams «equipo conectado», o `null` si no hubo (equipos anteriores). */
+export function connectionNoticeLabel(
+  endpoint: Pick<DlpEndpoint, 'connectionNotice'>,
+): { readonly tone: 'ok' | 'warn' | 'muted'; readonly text: string } | null {
+  const notice = endpoint.connectionNotice;
+  if (!notice) return null;
+  if (notice.state === 'sent') return { tone: 'ok', text: 'Aviso de conexión enviado a Teams' };
+  if (notice.state === 'failed') {
+    return { tone: 'warn', text: `Aviso de conexión no entregado a Teams (${notice.lastError ?? 'sin detalle'})` };
+  }
+  return {
+    tone: 'muted',
+    text: notice.attempts > 0 ? `Aviso de conexión pendiente (reintento ${notice.attempts})` : 'Aviso de conexión pendiente',
+  };
 }

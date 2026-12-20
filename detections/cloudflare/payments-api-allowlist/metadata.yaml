@@ -30,6 +30,8 @@ rules:
   - 102023
   - 102024
   - 102025
+  - 102026
+  - 102027
 mitre:
 - technique: T1078
   tactic: initial-access

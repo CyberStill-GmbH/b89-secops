@@ -158,3 +158,20 @@ export const EuiModalHeader = container('div');
 export const EuiModalHeaderTitle = container('div');
 export const EuiModalBody = container('div');
 export const EuiModalFooter = container('div');
+
+/** Confirmación: título, contenido y los dos botones con sus rótulos (sin portal ni foco). */
+export function EuiConfirmModal(props: Props) {
+  return React.createElement(
+    'div',
+    { role: 'alertdialog', 'aria-modal': 'true' },
+    React.createElement('h2', null, props['title'] as React.ReactNode),
+    props.children,
+    button({ onClick: props['onCancel'], children: props['cancelButtonText'] as React.ReactNode }),
+    button({
+      onClick: props['onConfirm'],
+      isDisabled: props['confirmButtonDisabled'],
+      isLoading: props['isLoading'],
+      children: props['confirmButtonText'] as React.ReactNode,
+    }),
+  );
+}

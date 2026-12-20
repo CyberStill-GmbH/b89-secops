@@ -15,7 +15,7 @@ import { AlertsView } from './components/alerts_view';
 import { searchWithPriority } from './components/alerts_filters';
 import { AuditView } from './components/audit_view';
 import { CloudflareTrafficView } from './components/cloudflare_traffic_view';
-import { AtlassianView } from './components/atlassian_view';
+import { ProviderActivityView } from './components/atlassian_view';
 import { ConsoleProvider } from './components/console_context';
 import { IncidentsView } from './components/incidents_view';
 import { DlpView } from './components/dlp_view';
@@ -78,8 +78,9 @@ function Console({
       );
     case 'night_containment':
       return <NightContainmentView basePath={basePath} />;
-    case 'atlassian':
-      return <AtlassianView basePath={basePath} />;
+    case 'bitbucket':
+    case 'jira':
+      return <ProviderActivityView source={view} basePath={basePath} />;
     case 'policies':
       return <PoliciesView basePath={basePath} />;
     case 'dlp':

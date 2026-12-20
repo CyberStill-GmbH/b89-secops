@@ -1039,8 +1039,6 @@ export class InMemorySoc implements SocPersistence {
     const items = [...this.alertRows.values()]
       .filter((alert) => alert.tenantId === query.tenantId)
       .filter((alert) => !query.ruleId || alert.ruleId === query.ruleId)
-      .filter((alert) => !query.after || alert.occurredAt.getTime() < query.after.occurredAt.getTime() ||
-        (alert.occurredAt.getTime() === query.after.occurredAt.getTime() && alert.id < query.after.id))
       .filter((alert) =>
         query.status === 'open'
           ? alert.status !== 'closed'
@@ -1056,9 +1054,21 @@ export class InMemorySoc implements SocPersistence {
             .includes(search),
       )
       .sort((left, right) => {
+        if (query.order === 'oldest') {
+          return left.occurredAt.getTime() - right.occurredAt.getTime() || (left.id < right.id ? -1 : 1);
+        }
         return newestFirst({ at: left.occurredAt, id: left.id }, { at: right.occurredAt, id: right.id });
       });
-    return Promise.resolve({ items, total: items.length });
+    const after = query.after;
+    const sign = query.order === 'oldest' ? 1 : -1;
+    const page = after
+      ? items.filter((alert) => {
+          const delta = alert.occurredAt.getTime() - after.occurredAt.getTime();
+          if (delta !== 0) return delta * sign > 0;
+          return alert.id !== after.id && (alert.id > after.id ? 1 : -1) * sign > 0;
+        })
+      : items;
+    return Promise.resolve({ items: page, total: items.length });
   }
 
   public currentClosureEvidence(

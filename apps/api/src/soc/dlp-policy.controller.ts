@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import {
   Body,
   Controller,
@@ -6,6 +6,7 @@ import {
   Header,
   HttpException,
   Inject,
+  Optional,
   Param,
   Post,
   Put,
@@ -13,7 +14,8 @@ import {
   Res,
   StreamableFile,
 } from '@nestjs/common';
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { recordAudit } from '@b89/audit';
@@ -21,23 +23,58 @@ import { API_ERROR_CATALOG, apiError } from '@b89/contracts';
 import type { IncomingRequest, OutgoingReply } from '../http/http-contracts.js';
 import { ApiError } from '../http/api-error.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
-import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
+import {
+  DLP_ARCHITECTURES,
+  DLP_BYPASS_CONTROLS,
+  DLP_CHASSIS_TYPES,
+  DLP_GROUP_MOVE_MAXIMUM,
+  DLP_GROUPS_MAXIMUM,
+  DLP_OS_FAMILIES,
+  type DlpArchitecture,
+  type DlpBypassControl,
+  type DlpBypassRecord,
+  type DlpChassisType,
+  type DlpDeviceFacts,
+  type DlpEndpointRecord,
+  type DlpOsFamily,
+} from '../runtime/dlp-policy-store.js';
 import { correlationIdOf } from '../http/request-context.js';
 import {
+  DISABLED_EGRESS_CONTROL,
   endpointImpact,
   policyDiff,
   recoveryPlan,
+  type DlpEgressControl,
   type DlpPolicyDocument,
 } from './dlp-policy-preview.js';
 import {
+  AGENT_PACKAGE_MEDIA_TYPE,
+  AgentPackageSource,
+  agentUpdateSettings,
+  compareAgentVersions,
+} from './dlp-agent-update.js';
+import {
   DEFAULT_DLP_PACKAGES_DIRECTORY,
+  DLP_PACKAGES_DIRECTORY,
   DLP_INSTALLER_MEDIA_TYPE,
   DLP_PACKAGE_PLATFORMS,
   type DlpPackagePlatform,
   dlpInstallerFileName,
   dlpInstallerKind,
+  fileDigest,
+  readDlpPackageCatalog,
 } from './dlp-packages.controller.js';
+import {
+  DLP_PROVISIONING_TARGETS,
+  controlPlaneOrigin,
+  provisionedInstallerFileName,
+} from './dlp-provisioning.js';
 import { agentVersionView, reportedAgentVersion } from './dlp-agent-version.js';
+import {
+  planTaggedInstaller,
+  taggedInstallerStream,
+  type TaggedInstallerPlan,
+} from './dlp-installer-tag.js';
 import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
@@ -65,6 +102,38 @@ export const DLP_ALWAYS_ON_RULE_IDS = Object.freeze(['B89_DLP_EXACT_FILE_FINGERP
 const DEFAULT_ENABLED_RULE_IDS = DLP_RULE_IDS.slice(0, 6);
 const DEFAULT_POLICY_VERSION = '1.0.0';
 const ENROLLMENT_TTL_MS = 30 * 60_000;
+/**
+ * Autorización de un solo uso que viaja en el nombre del instalador descargado (docs/33). Vence
+ * antes que cualquier credencial: por defecto 8 h, como máximo 24 h, y se consume al inscribir.
+ */
+const PROVISIONING_TTL_DEFAULT_HOURS = 24;
+/** Un instalador sirve para varios equipos durante, como máximo, 7 días. */
+const PROVISIONING_TTL_MAX_HOURS = 7 * 24;
+const PROVISIONING_ENROLLMENTS_DEFAULT = 50;
+const PROVISIONING_ENROLLMENTS_MAX = 1_000;
+const DISPLAY_NAME_MAX = 64;
+/**
+ * Ticket de descarga de un clic: el navegador abre la URL y su gestor de descargas recibe el
+ * instalador en streaming de inmediato, sin cargarlo antes en la memoria de la página. Un solo uso,
+ * ligado a la sesión que lo pidió, y vence en 2 minutos. Vive en el proceso (el nodo corre una
+ * réplica de la API); un ticket desconocido o vencido responde 404.
+ */
+const DOWNLOAD_TICKET_TTL_MS = 2 * 60_000;
+const DOWNLOAD_TICKET_MAXIMUM = 200;
+const DOWNLOAD_TICKET = /^[0-9a-f]{64}$/u;
+
+interface DownloadTicket {
+  readonly sessionId: string;
+  readonly path: string;
+  readonly filename: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly mediaType: string;
+  readonly expiresAt: number;
+  /** Instalador de Windows con la autorización grabada dentro (docs/33). */
+  readonly tag?: TaggedInstallerPlan | undefined;
+}
+const OS_VERSION = /^[A-Za-z0-9 ._()+-]{1,64}$/u;
 /** The agent polls every 30 s; two missed polls plus a long scan still count as online. */
 export const DLP_ONLINE_WINDOW_MS = 2 * 60_000;
 const ENDPOINT_ID = /^[0-9a-f-]{36}$/iu;
@@ -79,6 +148,10 @@ const POLICY_VERSION = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]{1,32})?$/u;
 const INSTALLER_PLATFORMS = new Set<string>(DLP_PACKAGE_PLATFORMS);
 const INSTALLER_DIR = DEFAULT_DLP_PACKAGES_DIRECTORY;
 const USB_ENGINES = ['windows-local', 'defender'] as const;
+/** Permiso temporal: de 1 minuto a 8 horas (la base de datos impone el mismo tope). */
+export const DLP_BYPASS_MAX_MINUTES = 480;
+const BYPASS_REASON_MIN = 5;
+const BYPASS_REASON_MAX = 500;
 const USB_ACCESS_MODES = ['read-only', 'block'] as const;
 type DlpUsbEngine = (typeof USB_ENGINES)[number];
 type DlpUsbAccess = (typeof USB_ACCESS_MODES)[number];
@@ -100,6 +173,31 @@ function expectedRevisionOf(body: unknown, correlationId: string): number {
     throw new ApiError('VALIDATION_FAILED', correlationId, ['expectedRevision']);
   }
   return value;
+}
+
+/** Revisión del borrador de grupo (`draftRevision`), mismo rango que `expectedRevision`. */
+function draftRevisionOf(body: unknown, correlationId: string): number {
+  const value = isRecord(body) ? body['draftRevision'] : undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 2_000_000_000) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['draftRevision']);
+  }
+  return value;
+}
+
+/** Un id de grupo que no es un UUID no puede existir: se trata como recurso inaccesible. */
+function groupIdOf(value: string, correlationId: string): string {
+  if (!UUID.test(value)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+  return value.toLowerCase();
+}
+
+function groupNameOf(body: unknown, correlationId: string): string {
+  const raw = isRecord(body) ? body['name'] : undefined;
+  const name = typeof raw === 'string' ? raw.trim().replace(/\s+/gu, ' ') : '';
+  // Sin caracteres de control: el nombre se muestra en la consola y en la auditoría.
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/u.test(name)) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['name']);
+  }
+  return name;
 }
 
 function documentOf(value: unknown, correlationId: string, updating = false): DlpPolicyDocument {
@@ -148,8 +246,42 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   }
   if (typeof quarantineExactFingerprints !== 'boolean')
     return invalid('quarantineExactFingerprints');
+  // Contención en zonas de salida (docs/33). Ausente = apagada (documentos anteriores).
+  const rawEgress = value['egressControl'];
+  let egressControl: DlpEgressControl = DISABLED_EGRESS_CONTROL;
+  if (rawEgress !== undefined && rawEgress !== null) {
+    if (
+      !isRecord(rawEgress) ||
+      typeof rawEgress['enabled'] !== 'boolean' ||
+      !Array.isArray(rawEgress['zones']) ||
+      rawEgress['zones'].length < 1 ||
+      rawEgress['zones'].length > 3 ||
+      rawEgress['zones'].some((zone) => zone !== 'usb' && zone !== 'cloud' && zone !== 'clipboard') ||
+      new Set(rawEgress['zones']).size !== rawEgress['zones'].length ||
+      (rawEgress['action'] !== 'quarantine' && rawEgress['action'] !== 'alert')
+    ) {
+      return invalid('egressControl');
+    }
+    egressControl = {
+      enabled: rawEgress['enabled'],
+      zones: [...(rawEgress['zones'] as ('usb' | 'cloud' | 'clipboard')[])].sort(),
+      action: rawEgress['action'],
+    };
+  }
   if (quarantineExactFingerprints && fingerprints.size === 0)
     return invalid('quarantineExactFingerprints');
+  // Nombres de los documentos protegidos: solo de huellas presentes; los de huellas quitadas se
+  // descartan para que «Quitar» no exija limpiar dos listas.
+  const rawNames = value['fingerprintNames'];
+  const fingerprintNames: Record<string, string> = {};
+  if (rawNames !== undefined && rawNames !== null) {
+    if (!isRecord(rawNames)) return invalid('fingerprintNames');
+    for (const [hash, name] of Object.entries(rawNames)) {
+      if (typeof name !== 'string') return invalid('fingerprintNames');
+      const clean = name.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 255);
+      if (fingerprints.has(hash) && clean) fingerprintNames[hash] = clean;
+    }
+  }
   if (
     !isRecord(usbControl) ||
     typeof usbControl['enabled'] !== 'boolean' ||
@@ -223,7 +355,9 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     policyVersion,
     enabledRuleIds: [...rules].sort(),
     fingerprintsSha256: [...fingerprints].sort(),
+    ...(Object.keys(fingerprintNames).length > 0 ? { fingerprintNames } : {}),
     quarantineExactFingerprints,
+    egressControl,
     usbControl: {
       enabled: usbControl['enabled'],
       engine: engine as DlpUsbEngine,
@@ -248,7 +382,9 @@ function parsePolicyUpdate(
       policyVersion: body['policyVersion'],
       enabledRuleIds: body['enabledRuleIds'],
       fingerprintsSha256: body['fingerprintsSha256'],
+      fingerprintNames: body['fingerprintNames'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
+      egressControl: body['egressControl'],
       usbControl: body['usbControl'],
     },
     correlationId,
@@ -287,14 +423,77 @@ function policyConflict(correlationId: string, published: ReturnType<typeof curr
   );
 }
 
+/** Resumen auditable de una política publicada (sin huellas ni SIDs). */
+function policyAuditMetadata(
+  policy: DlpPolicyDocument & { readonly revision: number },
+): Record<string, string | number | boolean | null> {
+  return {
+    revision: policy.revision,
+    policyVersion: policy.policyVersion,
+    enabledRuleIds: policy.enabledRuleIds.join(',').slice(0, 1_000),
+    enabledRuleCount: policy.enabledRuleIds.length,
+    fingerprintCount: policy.fingerprintsSha256.length,
+    quarantineExactFingerprints: policy.quarantineExactFingerprints,
+    usbControlEnabled: policy.usbControl.enabled,
+    usbControlEngine: policy.usbControl.engine,
+    usbControlAccess: policy.usbControl.access,
+    usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
+    egressEnabled: policy.egressControl?.enabled ?? false,
+    egressZones: (policy.egressControl?.zones ?? []).join(','),
+    egressAction: policy.egressControl?.action ?? 'quarantine',
+  };
+}
+
+/**
+ * Qué incluye una política, para el mapa de grupos de la consola: reglas, cuántos documentos
+ * protege (sin las huellas), cuarentena y modo USB (sin grupos ni SIDs).
+ */
+function policyMap(policy: DlpPolicyDocument) {
+  return {
+    policyVersion: policy.policyVersion,
+    enabledRuleIds: [...policy.enabledRuleIds],
+    fingerprintCount: policy.fingerprintsSha256.length,
+    quarantineExactFingerprints: policy.quarantineExactFingerprints,
+    egressControl: policy.egressControl ?? DISABLED_EGRESS_CONTROL,
+    usbControl: {
+      enabled: policy.usbControl.enabled,
+      engine: policy.usbControl.engine,
+      access: policy.usbControl.access,
+    },
+  };
+}
+
 function defaultPolicy(): DlpPolicyDocument {
   return {
     policyVersion: DEFAULT_POLICY_VERSION,
     enabledRuleIds: [...DEFAULT_ENABLED_RULE_IDS],
     fingerprintsSha256: [],
     quarantineExactFingerprints: false,
+    egressControl: DISABLED_EGRESS_CONTROL,
     usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
   };
+}
+
+/**
+ * Zonas de salida que entiende cada agente. Los agentes de Linux y macOS hasta 1.4.4 rechazaban la
+ * política completa ante una zona desconocida, y el bloqueo de copiar y pegar existe en Windows
+ * desde 1.4.4: a los demás no se les envía «clipboard».
+ */
+const CLIPBOARD_MIN_VERSION: Readonly<Record<string, string>> = { windows: '1.4.4' };
+
+function egressForAgent(
+  egress: DlpEgressControl | undefined,
+  reported: { readonly agentVersion?: string | undefined; readonly agentPlatform?: string | undefined } | undefined,
+): DlpEgressControl {
+  const control = egress ?? DISABLED_EGRESS_CONTROL;
+  if (!control.zones.includes('clipboard')) return control;
+  const family = reported?.agentPlatform?.split('-')[0] ?? '';
+  const minimum = CLIPBOARD_MIN_VERSION[family];
+  const supported =
+    minimum !== undefined &&
+    reported?.agentVersion !== undefined &&
+    (compareAgentVersions(reported.agentVersion, minimum) ?? -1) >= 0;
+  return supported ? control : { ...control, zones: control.zones.filter((zone) => zone !== 'clipboard') };
 }
 
 function currentPolicy(
@@ -302,7 +501,7 @@ function currentPolicy(
     { readonly revision: number; readonly document: unknown; readonly updatedAt: Date } | undefined,
   correlationId: string,
 ) {
-  const policy = row ? documentOf(row.document, correlationId) : defaultPolicy();
+  const policy = row?.document != null ? documentOf(row.document, correlationId) : defaultPolicy();
   return {
     revision: row?.revision ?? 0,
     ...policy,
@@ -316,6 +515,163 @@ function bearer(request: IncomingRequest): string | undefined {
   if (typeof value !== 'string') return undefined;
   const match = /^Bearer ([A-Za-z0-9_-]{40,64})$/u.exec(value);
   return match?.[1];
+}
+
+/** Vigente: ni terminado a mano ni vencido. */
+function activeBypass(
+  bypass: DlpBypassRecord | null | undefined,
+  now: Date,
+): DlpBypassRecord | null {
+  if (!bypass || bypass.endedAt || bypass.expiresAt.getTime() <= now.getTime()) return null;
+  return bypass;
+}
+
+/**
+ * Vista para la consola. `applied` es el acuse del agente; un agente anterior a esta función nunca
+ * lo envía, así que la consola puede distinguir «pendiente en el equipo» de «aplicado».
+ */
+function bypassView(bypass: DlpBypassRecord | null | undefined, now: Date) {
+  if (!bypass) return null;
+  const state = bypass.endedAt
+    ? 'ended'
+    : bypass.expiresAt.getTime() <= now.getTime()
+      ? 'expired'
+      : 'active';
+  return {
+    id: bypass.id,
+    controls: [...bypass.controls],
+    reason: bypass.reason,
+    grantedBy: bypass.grantedBy,
+    grantedAt: bypass.grantedAt.toISOString(),
+    expiresAt: bypass.expiresAt.toISOString(),
+    endedAt: bypass.endedAt?.toISOString() ?? null,
+    state,
+    applied: bypass.acknowledgedAt !== null,
+    acknowledgedAt: bypass.acknowledgedAt?.toISOString() ?? null,
+    remainingSeconds:
+      state === 'active' ? Math.ceil((bypass.expiresAt.getTime() - now.getTime()) / 1_000) : 0,
+  };
+}
+
+function parseBypassGrant(body: unknown, correlationId: string) {
+  if (!isRecord(body)) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+  const controls = body['controls'];
+  if (
+    !Array.isArray(controls) ||
+    controls.length < 1 ||
+    controls.length > DLP_BYPASS_CONTROLS.length ||
+    controls.some(
+      (c) => typeof c !== 'string' || !(DLP_BYPASS_CONTROLS as readonly string[]).includes(c),
+    ) ||
+    new Set(controls).size !== controls.length
+  ) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['controls']);
+  }
+  const minutes = body['durationMinutes'];
+  if (
+    typeof minutes !== 'number' ||
+    !Number.isInteger(minutes) ||
+    minutes < 1 ||
+    minutes > DLP_BYPASS_MAX_MINUTES
+  ) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['durationMinutes']);
+  }
+  const reason = typeof body['reason'] === 'string' ? body['reason'].trim() : '';
+  if (
+    reason.length < BYPASS_REASON_MIN ||
+    reason.length > BYPASS_REASON_MAX ||
+    /[\u0000-\u001f\u007f]/u.test(reason)
+  ) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['reason']);
+  }
+  const confirmHostname = body['confirmHostname'];
+  if (
+    confirmHostname !== undefined &&
+    (typeof confirmHostname !== 'string' || !MAX_HOSTNAME.test(confirmHostname))
+  ) {
+    throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
+  }
+  // Orden canónico: usb antes que quarantine.
+  const ordered = DLP_BYPASS_CONTROLS.filter((c) =>
+    (controls as string[]).includes(c),
+  ) as DlpBypassControl[];
+  return {
+    controls: ordered,
+    durationMinutes: minutes,
+    reason,
+    confirmHostname: confirmHostname as string | undefined,
+  };
+}
+
+/**
+ * Datos del equipo que declara un instalador ≥ 1.4. Ausentes = instalador anterior (se aceptan).
+ * Presentes pero inválidos = 400: el instalador nuevo nunca los manda mal y no se guarda basura.
+ * El alias es texto libre visible (sin controles); nunca sustituye al hostname real.
+ */
+function deviceFactsOf(value: unknown, correlationId: string): DlpDeviceFacts | undefined {
+  if (value === undefined || value === null) return undefined;
+  const invalid = (field: string): never => {
+    throw new ApiError('VALIDATION_FAILED', correlationId, [`device.${field}`]);
+  };
+  if (!isRecord(value)) return invalid('');
+  const rawName = value['displayName'];
+  let displayName: string | null = null;
+  if (rawName !== undefined && rawName !== null && rawName !== '') {
+    if (typeof rawName !== 'string') return invalid('displayName');
+    const name = rawName.trim().replace(/\s+/gu, ' ');
+    if (
+      name.length < 1 ||
+      name.length > DISPLAY_NAME_MAX ||
+      /[\u0000-\u001f\u007f<>]/u.test(name)
+    ) {
+      return invalid('displayName');
+    }
+    displayName = name;
+  }
+  const osFamily = value['osFamily'] ?? 'unknown';
+  if (typeof osFamily !== 'string' || !(DLP_OS_FAMILIES as readonly string[]).includes(osFamily)) {
+    return invalid('osFamily');
+  }
+  const rawVersion = value['osVersion'];
+  let osVersion: string | null = null;
+  if (rawVersion !== undefined && rawVersion !== null && rawVersion !== '') {
+    if (typeof rawVersion !== 'string' || !OS_VERSION.test(rawVersion.trim())) {
+      return invalid('osVersion');
+    }
+    osVersion = rawVersion.trim();
+  }
+  const architecture = value['architecture'] ?? 'unknown';
+  if (
+    typeof architecture !== 'string' ||
+    !(DLP_ARCHITECTURES as readonly string[]).includes(architecture)
+  ) {
+    return invalid('architecture');
+  }
+  const chassisType = value['chassisType'] ?? 'unknown';
+  if (
+    typeof chassisType !== 'string' ||
+    !(DLP_CHASSIS_TYPES as readonly string[]).includes(chassisType)
+  ) {
+    return invalid('chassisType');
+  }
+  return {
+    displayName,
+    osFamily: osFamily as DlpOsFamily,
+    osVersion,
+    architecture: architecture as DlpArchitecture,
+    chassisType: chassisType as DlpChassisType,
+  };
+}
+
+function connectionNoticeView(endpoint: DlpEndpointRecord) {
+  const notice = endpoint.connectionNotice;
+  if (!notice) return null;
+  return {
+    state: notice.state,
+    attempts: notice.attempts,
+    sentAt: notice.sentAt?.toISOString() ?? null,
+    lastError: notice.lastError,
+  };
 }
 
 function endpointView(endpoint: DlpEndpointRecord, currentRevision: number, now: Date) {
@@ -346,7 +702,18 @@ function endpointView(endpoint: DlpEndpointRecord, currentRevision: number, now:
 
 @Controller('api/dlp')
 export class DlpPolicyController {
-  public constructor(@Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime) {}
+  private readonly packages: AgentPackageSource;
+  /** Directorio de instaladores (el de la imagen; las pruebas lo sustituyen). */
+  private readonly installerDirectory: string;
+  private readonly downloadTickets = new Map<string, DownloadTicket>();
+
+  public constructor(
+    @Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime,
+    @Optional() @Inject(DLP_PACKAGES_DIRECTORY) packagesDirectory?: string,
+  ) {
+    this.installerDirectory = packagesDirectory ?? INSTALLER_DIR;
+    this.packages = new AgentPackageSource(this.installerDirectory, () => this.runtime.now());
+  }
 
   private store(correlationId: string) {
     const store = this.runtime.dlpPolicyStore;
@@ -389,10 +756,49 @@ export class DlpPolicyController {
       tenantId: this.runtime.tenantId,
       tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
       at: this.runtime.now(),
-      ...(reported ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform } : {}),
+      ...(reported
+        ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform }
+        : {}),
     });
     if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
-    return { correlationId, endpoint };
+    if (!endpoint.firstContactAt) await this.firstContact(endpoint, correlationId);
+    return { correlationId, endpoint, reported };
+  }
+
+  /**
+   * Primer contacto autenticado con la credencial propia del equipo: deja constancia y encola el
+   * aviso de Teams «equipo conectado» (docs/33), separado de las alertas del SOC. La base lo
+   * deduplica; un fallo aquí nunca rechaza la petición del agente (el siguiente contacto reintenta
+   * mientras `first_contact_at` siga vacío).
+   */
+  private async firstContact(endpoint: DlpEndpointRecord, correlationId: string) {
+    const store = this.store(correlationId);
+    let first = false;
+    try {
+      first = await store.recordFirstContact({
+        tenantId: endpoint.tenantId,
+        endpointId: endpoint.id,
+        at: this.runtime.now(),
+      });
+    } catch {
+      return;
+    }
+    if (!first) return;
+    this.runtime.kickDlpLifecycleNotices?.();
+    await recordAudit(this.runtime.audit, {
+      id: randomUUID(),
+      tenantId: endpoint.tenantId,
+      occurredAt: this.runtime.now(),
+      actor: { id: 'system:ferrispector-agent', type: 'service' },
+      action: 'dlp.endpoint.first_contact',
+      resource: { type: 'dlp_endpoint', id: endpoint.id },
+      outcome: 'succeeded',
+      correlationId,
+      metadata: {
+        hostname: endpoint.hostname,
+        enrollmentSource: endpoint.enrollmentSource ?? 'console',
+      },
+    }).catch(() => undefined);
   }
 
   private async audit(
@@ -415,6 +821,335 @@ export class DlpPolicyController {
     });
   }
 
+  // ---------------------------------------------------------- grupos de política (docs/32)
+  // Un equipo pertenece como máximo a un grupo; sin grupo recibe la política base. Publicar exige
+  // la revisión, el borrador y la huella de membresía que vio la vista previa (409 si cambiaron).
+
+  @Get('groups')
+  @Header('Cache-Control', 'no-store')
+  public async groups(@Req() request: IncomingRequest) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.read');
+    const store = this.store(correlationId);
+    const [rows, base] = await Promise.all([
+      store.groups(actor.tenantId),
+      store.policy(actor.tenantId),
+    ]);
+    const items = rows.map(({ document, ...group }) => {
+      let policy: ReturnType<typeof policyMap> | null = null;
+      // Un documento ilegible no debe ocultar la lista: el grupo se muestra sin su mapa.
+      try {
+        policy = document == null ? null : policyMap(documentOf(document, correlationId));
+      } catch {
+        policy = null;
+      }
+      return { ...group, policy };
+    });
+    return {
+      correlationId,
+      items,
+      base: policyMap(currentPolicy(base, correlationId)),
+      maximum: DLP_GROUPS_MAXIMUM,
+    };
+  }
+
+  @Post('groups')
+  public async createGroup(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const name = groupNameOf(body, correlationId);
+    // Política inicial opcional: se valida antes de crear para no dejar un grupo a medias.
+    const rawPolicy = isRecord(body) ? body['policy'] : undefined;
+    let document: DlpPolicyDocument | null = null;
+    if (rawPolicy !== undefined && rawPolicy !== null) {
+      if (!isRecord(rawPolicy)) throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
+      document = parsePolicyUpdate({ ...rawPolicy, expectedRevision: 0 }, correlationId).document;
+    }
+    const id = randomUUID();
+    const store = this.store(correlationId);
+    const at = this.runtime.now();
+    const created = await store.createGroup({
+      tenantId: actor.tenantId,
+      id,
+      name,
+      actor: actor.subjectId,
+      at,
+    });
+    // Nombre repetido entre los activos o tope de grupos alcanzado.
+    if (!created) throw new ApiError('STATE_CONFLICT', correlationId, ['name']);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.created',
+      { type: 'dlp_group', id },
+      { name, initialPolicy: document !== null },
+    );
+    if (document === null) return { correlationId, id, name, inherited: true };
+
+    // Grupo recién creado y sin equipos: se publica con su alcance vacío y la revisión vigente.
+    const [row, detail] = await Promise.all([
+      store.groupPolicy(actor.tenantId, id),
+      store.groupDetail(actor.tenantId, id),
+    ]);
+    const published =
+      row !== undefined &&
+      detail !== undefined &&
+      (await store.publishGroup({
+        tenantId: actor.tenantId,
+        id,
+        document,
+        expectedRevision: currentPolicy(row, correlationId).revision,
+        expectedDraftRevision: detail.draftRevision,
+        scope: detail.scope,
+        actor: actor.subjectId,
+        at,
+      }));
+    // El grupo existe (heredando la base); la consola lo muestra así y se puede publicar después.
+    if (!published) throw new ApiError('STATE_CONFLICT', correlationId, ['policy']);
+    const view = await this.groupPolicyView(actor, correlationId, id);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.policy_published',
+      { type: 'dlp_group', id },
+      { ...policyAuditMetadata(view), inherit: false, endpointCount: view.endpointCount },
+    );
+    return { correlationId, id, name, inherited: false };
+  }
+
+  @Put('groups/:id')
+  public async editGroup(
+    @Req() request: IncomingRequest,
+    @Param('id') rawId: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const id = groupIdOf(rawId, correlationId);
+    const name = groupNameOf(body, correlationId);
+    const archive = isRecord(body) && body['archive'] === true;
+    const edited = await this.store(correlationId).editGroup({
+      tenantId: actor.tenantId,
+      id,
+      name,
+      archive,
+      expectedRevision: expectedRevisionOf(body, correlationId),
+    });
+    // Revisión vieja, nombre repetido o (al archivar) equipos o claves que aún lo usan.
+    if (!edited) throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      archive ? 'dlp.group.archived' : 'dlp.group.renamed',
+      { type: 'dlp_group', id },
+      { name },
+    );
+    return { correlationId, id, name, archived: archive };
+  }
+
+  @Post('groups/move')
+  public async moveMembers(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!isRecord(body) || !Array.isArray(body['members'])) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+    }
+    const target = body['groupId'];
+    const groupId =
+      target === null ? null : groupIdOf(typeof target === 'string' ? target : '', correlationId);
+    const rawMembers: unknown[] = body['members'];
+    if (rawMembers.length === 0 || rawMembers.length > DLP_GROUP_MOVE_MAXIMUM) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+    }
+    const members = rawMembers.map((item) => {
+      if (!isRecord(item) || typeof item['id'] !== 'string' || !UUID.test(item['id'])) {
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+      }
+      return { id: item['id'].toLowerCase(), revision: expectedRevisionOf(item, correlationId) };
+    });
+    if (new Set(members.map((member) => member.id)).size !== members.length) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+    }
+    const moved = await this.store(correlationId).moveMembers({
+      tenantId: actor.tenantId,
+      groupId,
+      members,
+    });
+    // Todo o nada: algún equipo cambió de grupo entretanto, fue revocado o el destino no existe.
+    if (!moved) throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.members_moved',
+      { type: 'dlp_group', id: groupId ?? 'unassigned' },
+      { count: members.length, endpointIds: members.map((member) => member.id).join(',') },
+    );
+    return { correlationId, groupId, moved: members.length };
+  }
+
+  @Get('groups/:id/policy')
+  @Header('Cache-Control', 'no-store')
+  public async getGroupPolicy(@Req() request: IncomingRequest, @Param('id') rawId: string) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.read');
+    return this.groupPolicyView(actor, correlationId, groupIdOf(rawId, correlationId));
+  }
+
+  @Post('groups/:id/policy/preview')
+  @Header('Cache-Control', 'no-store')
+  public async previewGroupPolicy(
+    @Req() request: IncomingRequest,
+    @Param('id') rawId: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    const id = groupIdOf(rawId, correlationId);
+    const store = this.store(correlationId);
+    const draft = parsePolicyDraft(body, correlationId);
+    const [row, detail, endpoints] = await Promise.all([
+      store.groupPolicy(actor.tenantId, id),
+      store.groupDetail(actor.tenantId, id),
+      store.endpoints(actor.tenantId),
+    ]);
+    if (!row || !detail) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const published = currentPolicy(row, correlationId);
+    const changes = policyDiff(published, draft.document);
+    return {
+      correlationId,
+      scope: detail.scope,
+      published: { revision: published.revision, policyVersion: published.policyVersion },
+      stale: draft.basedOnRevision !== null && draft.basedOnRevision !== published.revision,
+      ...changes,
+      impact: endpointImpact(
+        endpoints.filter((endpoint) => endpoint.groupId === id),
+        published.revision,
+        this.runtime.now(),
+        DLP_ONLINE_WINDOW_MS,
+      ),
+    };
+  }
+
+  @Put('groups/:id/draft')
+  public async saveGroupDraft(
+    @Req() request: IncomingRequest,
+    @Param('id') rawId: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const id = groupIdOf(rawId, correlationId);
+    const draft = parsePolicyDraft(body, correlationId);
+    const expectedDraftRevision = draftRevisionOf(body, correlationId);
+    const saved = await this.store(correlationId).saveGroupDraft({
+      tenantId: actor.tenantId,
+      id,
+      document: draft.document,
+      expectedDraftRevision,
+    });
+    if (!saved) throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(actor, correlationId, 'dlp.group.draft_saved', { type: 'dlp_group', id }, {});
+    return { correlationId, draftRevision: expectedDraftRevision + 1 };
+  }
+
+  /** Publica la política del grupo, o con `inherit: true` lo devuelve a la base. */
+  @Put('groups/:id/policy')
+  public async publishGroupPolicy(
+    @Req() request: IncomingRequest,
+    @Param('id') rawId: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const id = groupIdOf(rawId, correlationId);
+    if (!isRecord(body) || typeof body['scope'] !== 'string' || body['scope'].length > 64) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['scope']);
+    }
+    const inherit = body['inherit'] === true;
+    const document = inherit ? null : parsePolicyUpdate(body, correlationId).document;
+    const store = this.store(correlationId);
+    const published = await store.publishGroup({
+      tenantId: actor.tenantId,
+      id,
+      document,
+      expectedRevision: expectedRevisionOf(body, correlationId),
+      expectedDraftRevision: draftRevisionOf(body, correlationId),
+      scope: body['scope'],
+      actor: actor.subjectId,
+      at: this.runtime.now(),
+    });
+    if (!published) {
+      const row = await store.groupPolicy(actor.tenantId, id);
+      if (!row) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+      throw policyConflict(correlationId, currentPolicy(row, correlationId));
+    }
+    const view = await this.groupPolicyView(actor, correlationId, id);
+    await this.audit(
+      actor,
+      correlationId,
+      inherit ? 'dlp.group.policy_inherited' : 'dlp.group.policy_published',
+      { type: 'dlp_group', id },
+      { ...policyAuditMetadata(view), inherit, endpointCount: view.endpointCount },
+    );
+    return view;
+  }
+
+  @Get('groups/:id/publications/:generation')
+  @Header('Cache-Control', 'no-store')
+  public async groupPublication(
+    @Req() request: IncomingRequest,
+    @Param('id') rawId: string,
+    @Param('generation') rawGeneration: string,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.read');
+    const id = groupIdOf(rawId, correlationId);
+    const generation = Number(rawGeneration);
+    if (!/^\d{1,10}$/u.test(rawGeneration) || !Number.isSafeInteger(generation)) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    const row = await this.store(correlationId).groupPublication(actor.tenantId, id, generation);
+    if (!row) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    return {
+      correlationId,
+      generation,
+      inherited: row.document === null,
+      ...(row.document === null ? {} : documentOf(row.document, correlationId)),
+    };
+  }
+
+  private async groupPolicyView(
+    actor: { readonly tenantId: string; readonly capabilities: ReadonlySet<string> },
+    correlationId: string,
+    id: string,
+  ) {
+    const store = this.store(correlationId);
+    const [row, detail, history, endpoints] = await Promise.all([
+      store.groupPolicy(actor.tenantId, id),
+      store.groupDetail(actor.tenantId, id),
+      store.groupHistory(actor.tenantId, id),
+      store.endpoints(actor.tenantId),
+    ]);
+    if (!row || !detail) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    // Un borrador guardado antes de un cambio de contrato no debe romper la lectura del grupo.
+    let draft: DlpPolicyDocument | null = null;
+    try {
+      draft = detail.draft === null ? null : documentOf(detail.draft, correlationId, true);
+    } catch {
+      draft = null;
+    }
+    return {
+      correlationId,
+      group: { id, name: detail.name },
+      ...currentPolicy(row, correlationId),
+      inherited: detail.inherited,
+      scope: detail.scope,
+      draft,
+      draftRevision: detail.draftRevision,
+      history: history.map((entry) => ({
+        generation: entry.generation,
+        publishedAt: entry.publishedAt.toISOString(),
+        publishedBy: entry.publishedBy,
+        inherited: entry.inherited,
+      })),
+      canManage: actor.capabilities.has('dlp.configure'),
+      endpointCount: endpoints.filter(
+        (endpoint) => endpoint.groupId === id && endpoint.revokedAt === null,
+      ).length,
+    };
+  }
+
   @Get('policy')
   @Header('Cache-Control', 'no-store')
   public async getPolicy(@Req() request: IncomingRequest) {
@@ -429,7 +1164,9 @@ export class DlpPolicyController {
       correlationId,
       ...policy,
       canManage: actor.capabilities.has('dlp.configure'),
-      endpointCount: endpoints.filter((endpoint) => endpoint.revokedAt === null).length,
+      endpointCount: endpoints.filter(
+        (endpoint) => endpoint.revokedAt === null && endpoint.inheritsBase !== false,
+      ).length,
     };
   }
 
@@ -464,18 +1201,7 @@ export class DlpPolicyController {
       correlationId,
       'dlp.policy.updated',
       { type: 'dlp_policy', id: actor.tenantId },
-      {
-        revision: policy.revision,
-        policyVersion: policy.policyVersion,
-        enabledRuleIds: policy.enabledRuleIds.join(',').slice(0, 1_000),
-        enabledRuleCount: policy.enabledRuleIds.length,
-        fingerprintCount: policy.fingerprintsSha256.length,
-        quarantineExactFingerprints: policy.quarantineExactFingerprints,
-        usbControlEnabled: policy.usbControl.enabled,
-        usbControlEngine: policy.usbControl.engine,
-        usbControlAccess: policy.usbControl.access,
-        usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
-      },
+      policyAuditMetadata(policy),
     );
     return { correlationId, ...policy, propagationIntervalSeconds: 30 };
   }
@@ -514,7 +1240,7 @@ export class DlpPolicyController {
       stale: draft.basedOnRevision !== null && draft.basedOnRevision !== published.revision,
       ...changes,
       impact: endpointImpact(
-        endpoints,
+        endpoints.filter((endpoint) => endpoint.inheritsBase !== false),
         published.revision,
         this.runtime.now(),
         DLP_ONLINE_WINDOW_MS,
@@ -539,8 +1265,12 @@ export class DlpPolicyController {
       policyRevision: policy.revision,
       onlineWindowSeconds: DLP_ONLINE_WINDOW_MS / 1_000,
       items: endpoints.map((endpoint) => {
-        const view = endpointView(endpoint, policy.revision, now);
+        const view = endpointView(endpoint, endpoint.desiredRevision ?? policy.revision, now);
         return {
+          groupId: endpoint.groupId ?? null,
+          assignmentRevision: endpoint.assignmentRevision ?? 0,
+          inheritsBase: endpoint.inheritsBase ?? true,
+          desiredRevision: endpoint.desiredRevision ?? policy.revision,
           id: view.id,
           hostname: view.hostname,
           agentId: view.agentId,
@@ -558,6 +1288,19 @@ export class DlpPolicyController {
           lastScan: lastScanView(endpoint),
           // Versión del agente instalado (null hasta que un agente que la informa contacte).
           agent: agentVersionView(endpoint),
+          // Permiso temporal vigente o el último concedido (null si nunca hubo).
+          bypass: bypassView(endpoint.bypass, now),
+          // Instalación de un clic (docs/33): alias, datos del equipo y aviso de conexión.
+          displayName: endpoint.displayName ?? null,
+          device: {
+            osFamily: endpoint.osFamily ?? null,
+            osVersion: endpoint.osVersion ?? null,
+            architecture: endpoint.architecture ?? null,
+            chassisType: endpoint.chassisType ?? null,
+          },
+          enrollmentSource: endpoint.enrollmentSource ?? 'console',
+          firstContactAt: endpoint.firstContactAt?.toISOString() ?? null,
+          connectionNotice: connectionNoticeView(endpoint),
         };
       }),
     };
@@ -565,8 +1308,21 @@ export class DlpPolicyController {
 
   @Post('enrollment-tokens')
   @Header('Cache-Control', 'no-store')
-  public async createEnrollmentToken(@Req() request: IncomingRequest) {
+  public async createEnrollmentToken(@Req() request: IncomingRequest, @Body() body?: unknown) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    // El grupo lo fija quien emite la clave, nunca el agente (docs/32). Sin grupo: «Sin asignar».
+    const rawGroup = isRecord(body) ? body['groupId'] : undefined;
+    let groupId: string | undefined;
+    if (rawGroup !== undefined && rawGroup !== null) {
+      if (typeof rawGroup !== 'string' || !UUID.test(rawGroup)) {
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['groupId']);
+      }
+      groupId = rawGroup.toLowerCase();
+      const groups = await this.store(correlationId).groups(actor.tenantId);
+      if (!groups.some((group) => group.id === groupId)) {
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['groupId']);
+      }
+    }
     const token = randomBytes(32).toString('base64url');
     const id = randomUUID();
     const now = this.runtime.now();
@@ -575,6 +1331,7 @@ export class DlpPolicyController {
     let created: boolean;
     try {
       created = await store.issueEnrollmentToken({
+        ...(groupId ? { groupId } : {}),
         id,
         tenantId: actor.tenantId,
         tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
@@ -592,9 +1349,7 @@ export class DlpPolicyController {
         correlationId,
         'dlp.endpoint.enrollment_token_created',
         { type: 'dlp_endpoint', id },
-        {
-          expiresAt: expiresAt.toISOString(),
-        },
+        { expiresAt: expiresAt.toISOString(), groupId: groupId ?? null },
       );
     } catch {
       // Do not leave a valid, untracked enrollment secret if durable audit is unavailable.
@@ -618,13 +1373,11 @@ export class DlpPolicyController {
       throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     // Siempre el instalador gráfico (.exe, .pkg o .run), nunca el ZIP del paquete.
     const filename = dlpInstallerFileName(platform as DlpPackagePlatform);
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(join(INSTALLER_DIR, filename));
-    } catch {
-      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
-    }
-    reply.header('X-Content-SHA256', createHash('sha256').update(bytes).digest('hex'));
+    const path = join(this.installerDirectory, filename);
+    // Hash en caché (ruta + tamaño + mtime): el archivo se sirve en streaming, sin leerlo entero.
+    const digest = await fileDigest(path);
+    if (!digest) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    reply.header('X-Content-SHA256', digest.sha256);
     await this.audit(
       actor,
       correlationId,
@@ -632,14 +1385,228 @@ export class DlpPolicyController {
       { type: 'dlp_installer', id: platform },
       {
         filename,
-        bytes: bytes.byteLength,
+        bytes: digest.size,
       },
     );
-    return new StreamableFile(bytes, {
-      type: DLP_INSTALLER_MEDIA_TYPE[dlpInstallerKind(platform as DlpPackagePlatform)],
-      disposition: `attachment; filename="${filename}"`,
-      length: bytes.byteLength,
+    return this.stream(path, {
+      filename,
+      size: digest.size,
+      mediaType: DLP_INSTALLER_MEDIA_TYPE[dlpInstallerKind(platform as DlpPackagePlatform)],
+      correlationId,
     });
+  }
+
+  /** Respuesta en streaming del archivo; comprueba antes que sigue teniendo el tamaño esperado. */
+  private async stream(
+    path: string,
+    file: { filename: string; size: number; mediaType: string; correlationId: string },
+    tag?: TaggedInstallerPlan,
+  ) {
+    try {
+      const info = await stat(path);
+      if (!info.isFile() || info.size !== (tag ? tag.baseSize : file.size)) throw new Error('changed');
+    } catch {
+      throw new ApiError('DEPENDENCY_DEGRADED', file.correlationId);
+    }
+    return new StreamableFile(tag ? taggedInstallerStream(path, tag) : createReadStream(path), {
+      type: file.mediaType,
+      disposition: `attachment; filename="${file.filename}"`,
+      length: file.size,
+    });
+  }
+
+  /**
+   * Descarga de un ticket emitido por `POST installers/:target/provisioned` con
+   * `delivery: 'link'`. La abre el navegador (cookie de sesión, sin CSRF porque no cambia estado
+   * salvo consumir el ticket) y el instalador llega en streaming.
+   */
+  @Get('installers/downloads/:ticket')
+  @Header('Cache-Control', 'private, no-store')
+  public async downloadTicket(
+    @Req() request: IncomingRequest,
+    @Param('ticket') ticket: string,
+    @Res({ passthrough: true }) reply: OutgoingReply,
+  ) {
+    const { session, correlationId } = await this.authorized(request, 'dlp.configure');
+    const now = this.runtime.now().getTime();
+    const issued = DOWNLOAD_TICKET.test(ticket) ? this.downloadTickets.get(ticket) : undefined;
+    // Un solo uso: se retira antes de comprobar el resto, así un intento fallido no lo reabre.
+    if (issued) this.downloadTickets.delete(ticket);
+    if (!issued || issued.expiresAt <= now || issued.sessionId !== session.id) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    reply.header('X-Content-SHA256', issued.sha256);
+    return this.stream(
+      issued.path,
+      { filename: issued.filename, size: issued.size, mediaType: issued.mediaType, correlationId },
+      issued.tag,
+    );
+  }
+
+  private issueDownloadTicket(input: Omit<DownloadTicket, 'expiresAt'>): string {
+    const now = this.runtime.now().getTime();
+    for (const [key, value] of this.downloadTickets) {
+      if (value.expiresAt <= now) this.downloadTickets.delete(key);
+    }
+    while (this.downloadTickets.size >= DOWNLOAD_TICKET_MAXIMUM) {
+      const oldest = this.downloadTickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.downloadTickets.delete(oldest);
+    }
+    const ticket = randomBytes(32).toString('hex');
+    this.downloadTickets.set(ticket, { ...input, expiresAt: now + DOWNLOAD_TICKET_TTL_MS });
+    return ticket;
+  }
+
+  /**
+   * Instalación de un clic (docs/33). Emite una autorización de inscripción de un solo uso y con
+   * vencimiento corto, ligada a esta descarga y auditada, y devuelve el instalador con la
+   * autorización y el servidor en el nombre del archivo (el binario firmado no se modifica). El
+   * equipo que la use nace en la política base; moverlo de grupo sigue siendo tarea de un
+   * administrador. No es una credencial global: deja de servir al inscribir un equipo, al vencer o
+   * al cancelarla (`POST enrollment-tokens/:id/cancel`).
+   */
+  @Post('installers/:target/provisioned')
+  @Header('Cache-Control', 'private, no-store')
+  public async downloadProvisionedInstaller(
+    @Req() request: IncomingRequest,
+    @Param('target') target: string,
+    @Res({ passthrough: true }) reply: OutgoingReply,
+    @Body() body?: unknown,
+  ) {
+    const { actor, session, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!(DLP_PROVISIONING_TARGETS as readonly string[]).includes(target)) {
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    }
+    const rawHours = isRecord(body) ? body['ttlHours'] : undefined;
+    const ttlHours = rawHours ?? PROVISIONING_TTL_DEFAULT_HOURS;
+    if (
+      typeof ttlHours !== 'number' ||
+      !Number.isInteger(ttlHours) ||
+      ttlHours < 1 ||
+      ttlHours > PROVISIONING_TTL_MAX_HOURS
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['ttlHours']);
+    }
+    const rawEnrollments = isRecord(body) ? body['maxEnrollments'] : undefined;
+    const maxEnrollments = rawEnrollments ?? PROVISIONING_ENROLLMENTS_DEFAULT;
+    if (
+      typeof maxEnrollments !== 'number' ||
+      !Number.isInteger(maxEnrollments) ||
+      maxEnrollments < 1 ||
+      maxEnrollments > PROVISIONING_ENROLLMENTS_MAX
+    ) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['maxEnrollments']);
+    }
+    const origin = controlPlaneOrigin(
+      process.env['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
+    );
+    if (!origin) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    // Solo un instalador que figura como aceptado en el catálogo verificado (SHA-256 de la release
+    // y, si el despliegue lo exige, firmado) recibe una autorización.
+    const catalog = await readDlpPackageCatalog(this.installerDirectory).catch(() => null);
+    const artifact = catalog?.provisioning.find((item) => item.target === target);
+    if (!catalog || !artifact?.accepted || !artifact.fileName || !artifact.sha256) {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    if (process.env['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    const delivery = isRecord(body) ? body['delivery'] : undefined;
+    if (delivery !== undefined && delivery !== 'link' && delivery !== 'file') {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['delivery']);
+    }
+    // El catálogo ya verificó el SHA-256 del archivo servido (hash en caché por tamaño y mtime).
+    const installerPath = join(this.installerDirectory, artifact.fileName);
+    const sha256 = artifact.sha256;
+    const size = artifact.size ?? 0;
+
+    // 32 bytes en hexadecimal: el nombre del archivo no admite el alfabeto base64url completo.
+    const token = randomBytes(32).toString('hex');
+    const id = randomUUID();
+    const now = this.runtime.now();
+    const expiresAt = new Date(now.getTime() + ttlHours * 60 * 60_000);
+    const store = this.store(correlationId);
+    let created: boolean;
+    try {
+      // Clave de instalación con cupo: el mismo archivo sirve para `maxEnrollments` equipos.
+      created = await store.issueProvisioningKey({
+        id,
+        tenantId: actor.tenantId,
+        tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+        target,
+        maxEnrollments,
+        expiresAt,
+        createdBy: actor.subjectId,
+        now,
+      });
+    } catch {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    if (!created) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    try {
+      await this.audit(
+        actor,
+        correlationId,
+        'dlp.installer.provisioned_download',
+        { type: 'dlp_provisioning_key', id },
+        {
+          target,
+          expiresAt: expiresAt.toISOString(),
+          ttlHours,
+          maxEnrollments,
+          installerSha256: sha256,
+          signed: artifact.signed,
+          policy: 'base',
+        },
+      );
+    } catch {
+      await store
+        .revokeProvisioningKey({ tenantId: actor.tenantId, id, at: this.runtime.now() })
+        .catch(() => false);
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    const kind = artifact.installer;
+    const filename = provisionedInstallerFileName(origin, token, kind);
+    // Windows y Linux: la autorización también va grabada dentro del archivo; renombrarlo no la pierde.
+    const tag =
+      kind === 'exe' || kind === 'run'
+        ? await planTaggedInstaller(installerPath, filename, kind).catch(() => null)
+        : null;
+    const served = tag ? { sha256: tag.sha256, size: tag.size } : { sha256, size };
+    if (delivery === 'link') {
+      // La consola abre el enlace: el gestor de descargas del navegador empieza al instante.
+      const ticket = this.issueDownloadTicket({
+        sessionId: session.id,
+        path: installerPath,
+        filename,
+        sha256: served.sha256,
+        size: served.size,
+        mediaType: DLP_INSTALLER_MEDIA_TYPE[kind],
+        tag: tag ?? undefined,
+      });
+      reply.header('Cache-Control', 'private, no-store');
+      return {
+        correlationId,
+        provisioningId: id,
+        expiresAt: expiresAt.toISOString(),
+        maxEnrollments,
+        filename,
+        sha256: served.sha256,
+        size: served.size,
+        downloadPath: `/dlp/installers/downloads/${ticket}`,
+        downloadExpiresInSeconds: DOWNLOAD_TICKET_TTL_MS / 1_000,
+      };
+    }
+    // Clientes anteriores: el archivo en la misma respuesta, también en streaming.
+    reply.header('X-Content-SHA256', served.sha256);
+    reply.header('X-RabbitDLP-Provisioning-Id', id);
+    reply.header('X-RabbitDLP-Provisioning-Expires-At', expiresAt.toISOString());
+    return this.stream(
+      installerPath,
+      { filename, size: served.size, mediaType: DLP_INSTALLER_MEDIA_TYPE[kind], correlationId },
+      tag ?? undefined,
+    );
   }
 
   /**
@@ -722,15 +1689,20 @@ export class DlpPolicyController {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
       const row = await this.store(correlationId).enrollment({ tenantId: actor.tenantId, id });
-      if (!row || !row.enrolledAt || row.revokedAt) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+      if (!row || !row.enrolledAt || row.revokedAt)
+        throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
       if (row.hostname !== confirmHostname) {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
     }
+    const now = this.runtime.now();
+    const uninstall = newUninstallCode(now);
     const revoked = await this.store(correlationId).revokeEndpoint({
       tenantId: actor.tenantId,
       id,
-      at: this.runtime.now(),
+      at: now,
+      uninstallCodeHash: uninstall.hash,
+      uninstallCodeExpiresAt: uninstall.expiresAt,
     });
     if (!revoked) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     await this.audit(
@@ -738,9 +1710,224 @@ export class DlpPolicyController {
       correlationId,
       'dlp.endpoint.revoked',
       { type: 'dlp_endpoint', id },
-      { hostnameConfirmed: confirmHostname !== undefined },
+      { hostnameConfirmed: confirmHostname !== undefined, uninstallCodeIssued: true },
     );
-    return { correlationId, id, revoked: true };
+    // El código se muestra una sola vez: solo se guarda su SHA-256.
+    return {
+      correlationId,
+      id,
+      revoked: true,
+      uninstallCode: uninstall.code,
+      uninstallCodeExpiresAt: uninstall.expiresAt.toISOString(),
+    };
+  }
+
+  /** Código de desinstalación nuevo para un equipo ya revocado (el anterior deja de valer). */
+  @Post('endpoints/:id/uninstall-code')
+  public async reissueUninstallCode(@Req() request: IncomingRequest, @Param('id') id: string) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const store = this.store(correlationId);
+    if (!store.issueUninstallCode) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const uninstall = newUninstallCode(this.runtime.now());
+    const issued = await store.issueUninstallCode({
+      tenantId: actor.tenantId,
+      id,
+      codeHash: uninstall.hash,
+      expiresAt: uninstall.expiresAt,
+    });
+    if (!issued) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await this.audit(actor, correlationId, 'dlp.endpoint.uninstall_code_issued', { type: 'dlp_endpoint', id }, {});
+    return {
+      correlationId,
+      id,
+      uninstallCode: uninstall.code,
+      uninstallCodeExpiresAt: uninstall.expiresAt.toISOString(),
+    };
+  }
+
+  /**
+   * Permiso temporal en un equipo: suspende el control USB, la cuarentena o ambos durante
+   * `durationMinutes` (1–480). Exige `dlp.configure` e inicio de sesión reciente, y un motivo que
+   * queda en la auditoría. Conceder otro permiso reemplaza al vigente. El agente lo aplica en su
+   * siguiente sincronización (≤ 30 s) y vuelve a aplicar los controles al vencer, aunque pierda la
+   * conexión. La detección y los eventos al SIEM siguen activos durante el permiso.
+   */
+  @Post('endpoints/:id/bypass')
+  public async grantBypass(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const grant = parseBypassGrant(body, correlationId);
+    const store = this.store(correlationId);
+    const row = await store.enrollment({ tenantId: actor.tenantId, id });
+    if (!row || !row.enrolledAt || row.revokedAt)
+      throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (grant.confirmHostname !== undefined && row.hostname !== grant.confirmHostname) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
+    }
+    const now = this.runtime.now();
+    const replaced = activeBypass(row.bypass, now);
+    const bypass = {
+      id: randomUUID(),
+      controls: grant.controls,
+      reason: grant.reason,
+      grantedBy: actor.subjectId,
+      grantedAt: now,
+      expiresAt: new Date(now.getTime() + grant.durationMinutes * 60_000),
+    };
+    const granted = await store.grantBypass({ tenantId: actor.tenantId, endpointId: id, bypass });
+    if (!granted) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    try {
+      await this.audit(
+        actor,
+        correlationId,
+        'dlp.endpoint.bypass_granted',
+        { type: 'dlp_endpoint', id },
+        {
+          bypassId: bypass.id,
+          hostname: row.hostname,
+          controls: bypass.controls.join(','),
+          durationMinutes: grant.durationMinutes,
+          expiresAt: bypass.expiresAt.toISOString(),
+          reason: bypass.reason,
+          replacedBypassId: replaced?.id ?? null,
+          hostnameConfirmed: grant.confirmHostname !== undefined,
+        },
+      );
+    } catch {
+      // Sin auditoría duradera no queda un permiso vigente sin rastro.
+      await store
+        .endBypass({
+          tenantId: actor.tenantId,
+          endpointId: id,
+          bypassId: bypass.id,
+          at: this.runtime.now(),
+        })
+        .catch(() => false);
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    return {
+      correlationId,
+      endpointId: id,
+      bypass: bypassView({ ...bypass, endedAt: null, acknowledgedAt: null }, now),
+      propagationIntervalSeconds: 30,
+    };
+  }
+
+  /**
+   * Termina antes de tiempo el permiso `bypassId`. No exige inicio de sesión reciente: solo
+   * devuelve los controles, y bloquearlo dejaría el permiso abierto hasta que venza.
+   */
+  @Post('endpoints/:id/bypass/end')
+  public async endBypass(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    if (!ENDPOINT_ID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const bypassId = isRecord(body) ? body['bypassId'] : undefined;
+    if (typeof bypassId !== 'string' || !UUID.test(bypassId)) {
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['bypassId']);
+    }
+    const ended = await this.store(correlationId).endBypass({
+      tenantId: actor.tenantId,
+      endpointId: id,
+      bypassId: bypassId.toLowerCase(),
+      at: this.runtime.now(),
+    });
+    if (!ended) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.endpoint.bypass_ended',
+      { type: 'dlp_endpoint', id },
+      { bypassId: bypassId.toLowerCase() },
+    );
+    return { correlationId, endpointId: id, bypassId: bypassId.toLowerCase(), ended: true };
+  }
+
+  /**
+   * Comprobación previa del instalador: confirma que la autorización de un solo uso sigue vigente
+   * sin consumirla, para fallar antes de tocar el equipo (Wazuh, motor, tarea). No revela nada
+   * más que la vigencia; una autorización desconocida, usada o vencida responde igual (404).
+   */
+  /** Claves de instalación recientes, con su cupo usado (sin el valor de la clave). */
+  @Get('provisioning-keys')
+  @Header('Cache-Control', 'no-store')
+  public async provisioningKeys(@Req() request: IncomingRequest) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure');
+    const now = this.runtime.now();
+    const keys = await this.store(correlationId).provisioningKeys(actor.tenantId, now);
+    return {
+      correlationId,
+      items: keys.map((key) => ({
+        id: key.id,
+        target: key.target,
+        maxEnrollments: key.maxEnrollments,
+        enrollments: key.enrollments,
+        expiresAt: key.expiresAt.toISOString(),
+        revokedAt: key.revokedAt?.toISOString() ?? null,
+        createdBy: key.createdBy,
+        createdAt: key.createdAt.toISOString(),
+        state: key.revokedAt
+          ? 'revoked'
+          : key.expiresAt.getTime() <= now.getTime()
+            ? 'expired'
+            : key.enrollments >= key.maxEnrollments
+              ? 'exhausted'
+              : 'active',
+      })),
+    };
+  }
+
+  /**
+   * Revoca una clave de instalación: ningún equipo nuevo puede usarla. Los equipos ya inscritos
+   * conservan su credencial. Sin inicio de sesión reciente: solo reduce acceso.
+   */
+  @Post('provisioning-keys/:id/revoke')
+  public async revokeProvisioningKey(@Req() request: IncomingRequest, @Param('id') id: string) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    if (!UUID.test(id)) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const revoked = await this.store(correlationId).revokeProvisioningKey({
+      tenantId: actor.tenantId,
+      id: id.toLowerCase(),
+      at: this.runtime.now(),
+    });
+    if (!revoked) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.installer.provisioning_key_revoked',
+      { type: 'dlp_provisioning_key', id: id.toLowerCase() },
+      {},
+    );
+    return { correlationId, id: id.toLowerCase(), revoked: true };
+  }
+
+  @Post('agent/provisioning/check')
+  @Header('Cache-Control', 'no-store')
+  public async checkProvisioning(@Req() request: IncomingRequest) {
+    const correlationId = correlationIdOf(request);
+    const token = bearer(request);
+    if (!token) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const pending = await this.store(correlationId).pendingEnrollment({
+      tenantId: this.runtime.tenantId,
+      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+      at: this.runtime.now(),
+    });
+    if (!pending) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    return {
+      correlationId,
+      valid: true,
+      expiresAt: pending.expiresAt.toISOString(),
+      remaining: pending.remaining,
+      ...(wazuhEnrollment() ? { wazuh: wazuhEnrollment() } : {}),
+    };
   }
 
   @Post('agent/enroll')
@@ -758,15 +1945,33 @@ export class DlpPolicyController {
     ) {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['hostname', 'agentId']);
     }
+    // El agente no elige grupo ni política: aunque mande `groupId` se ignora (docs/32 y 33).
+    const device = deviceFactsOf(body['device'], correlationId);
     const endpointCredential = randomBytes(32).toString('base64url');
-    const endpoint = await this.store(correlationId).enrollEndpoint({
-      tenantId: this.runtime.tenantId,
-      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
-      credentialHash: createHash('sha256').update(endpointCredential, 'utf8').digest('hex'),
-      hostname,
-      agentId,
-      at: this.runtime.now(),
-    });
+    const store = this.store(correlationId);
+    const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
+    const credentialHash = createHash('sha256').update(endpointCredential, 'utf8').digest('hex');
+    // Primero una clave de un solo uso de la consola; si no, una clave de instalación con cupo.
+    const endpoint =
+      (await store.enrollEndpoint({
+        tenantId: this.runtime.tenantId,
+        tokenHash,
+        credentialHash,
+        hostname,
+        agentId,
+        ...(device ? { device } : {}),
+        at: this.runtime.now(),
+      })) ??
+      (await store.enrollWithProvisioningKey({
+        tenantId: this.runtime.tenantId,
+        tokenHash,
+        endpointId: randomUUID(),
+        credentialHash,
+        hostname,
+        agentId,
+        ...(device ? { device } : {}),
+        at: this.runtime.now(),
+      }));
     if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     await recordAudit(this.runtime.audit, {
       id: randomUUID(),
@@ -777,7 +1982,16 @@ export class DlpPolicyController {
       resource: { type: 'dlp_endpoint', id: endpoint.id },
       outcome: 'succeeded',
       correlationId,
-      metadata: { hostname, agentId },
+      metadata: {
+        hostname,
+        agentId,
+        displayName: device?.displayName ?? null,
+        osFamily: device?.osFamily ?? null,
+        architecture: device?.architecture ?? null,
+        chassisType: device?.chassisType ?? null,
+        enrollmentSource: endpoint.enrollmentSource ?? 'console',
+        groupId: endpoint.groupId ?? null,
+      },
     });
     return {
       correlationId,
@@ -787,20 +2001,191 @@ export class DlpPolicyController {
     };
   }
 
+  /**
+   * Retirada tras una instalación fallida (docs/33): el instalador revierte el equipo y pide aquí,
+   * con la credencial recién emitida, que se revoque y se devuelva el cupo de su clave. Solo vale en
+   * las 2 h siguientes a la inscripción: no sirve para dar de baja equipos en servicio.
+   */
+  /**
+   * El desinstalador de RabbitDLP presenta la credencial del equipo (revocado) y el código que la
+   * consola mostró al revocarlo. Sin `authorized: true` no se desinstala. 10 intentos fallidos
+   * bloquean el código; la consola puede emitir otro.
+   */
+  @Post('agent/uninstall')
+  @Header('Cache-Control', 'no-store')
+  public async authorizeUninstall(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const correlationId = correlationIdOf(request);
+    const token = bearer(request);
+    const raw = isRecord(body) ? body['code'] : undefined;
+    if (!token || typeof raw !== 'string' || raw.length > 64) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const store = this.store(correlationId);
+    if (!store.redeemUninstallCode) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const result = await store.redeemUninstallCode({
+      tenantId: this.runtime.tenantId,
+      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+      codeHash: uninstallCodeHash(raw),
+      at: this.runtime.now(),
+      maxAttempts: UNINSTALL_MAX_ATTEMPTS,
+    });
+    if (result.status === 'unknown') throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    if (result.status === 'ok') {
+      await recordAudit(this.runtime.audit, {
+        id: randomUUID(),
+        tenantId: this.runtime.tenantId,
+        occurredAt: this.runtime.now(),
+        actor: { id: 'system:ferrispector-agent', type: 'service' },
+        action: 'dlp.endpoint.uninstall_authorized',
+        resource: { type: 'dlp_endpoint', id: result.endpointId! },
+        outcome: 'succeeded',
+        correlationId,
+        metadata: { hostname: result.hostname ?? null },
+      }).catch(() => undefined);
+    }
+    return { correlationId, authorized: result.status === 'ok', reason: result.status === 'ok' ? null : result.status };
+  }
+
+  @Post('agent/withdraw')
+  public async withdrawAgent(@Req() request: IncomingRequest) {
+    const correlationId = correlationIdOf(request);
+    const token = bearer(request);
+    if (!token) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const store = this.store(correlationId);
+    const endpoint = await store.endpointByToken({
+      tenantId: this.runtime.tenantId,
+      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+      at: this.runtime.now(),
+    });
+    if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const withdrawn = await store.withdrawEndpoint({
+      tenantId: endpoint.tenantId,
+      id: endpoint.id,
+      at: this.runtime.now(),
+    });
+    if (!withdrawn) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    await recordAudit(this.runtime.audit, {
+      id: randomUUID(),
+      tenantId: endpoint.tenantId,
+      occurredAt: this.runtime.now(),
+      actor: { id: 'system:ferrispector-agent', type: 'service' },
+      action: 'dlp.endpoint.install_withdrawn',
+      resource: { type: 'dlp_endpoint', id: endpoint.id },
+      outcome: 'succeeded',
+      correlationId,
+      metadata: { hostname: endpoint.hostname },
+    }).catch(() => undefined);
+    return { correlationId, endpointId: endpoint.id, withdrawn: true };
+  }
+
   @Get('agent/policy')
   @Header('Cache-Control', 'no-store')
   public async getAgentPolicy(@Req() request: IncomingRequest) {
-    const { correlationId } = await this.agent(request);
-    const row = await this.store(correlationId).policy(this.runtime.tenantId);
+    const { correlationId, endpoint, reported } = await this.agent(request);
+    const store = this.store(correlationId);
+    const row = store.effectivePolicy
+      ? await store.effectivePolicy(endpoint.tenantId, endpoint.id)
+      : await store.policy(endpoint.tenantId);
+    // Consulta corta (agentes ≥ 1.3.1, cada 5 s): si ya aplicó la revisión vigente, no se reenvía
+    // el catálogo de huellas. La consulta completa (cada 30 s) trae además el permiso temporal y
+    // la oferta de actualización, así que esos datos nunca quedan atrás más de 30 s.
+    const known = request.headers['x-rabbitdlp-policy-revision'];
+    const revision = row?.revision ?? 0;
+    if (
+      typeof known === 'string' &&
+      known === String(revision) &&
+      endpoint.appliedRevision === revision &&
+      endpoint.policyVersion
+    ) {
+      return { correlationId, revision, unchanged: true };
+    }
     const policy = currentPolicy(row, correlationId);
+    const now = this.runtime.now();
+    // Autoactualización: un catálogo ilegible nunca debe impedir que el agente reciba su política.
+    const update = await this.packages
+      .offer({
+        endpointId: endpoint.id,
+        agentVersion: reported?.agentVersion,
+        platform: reported?.agentPlatform,
+        settings: agentUpdateSettings(),
+      })
+      .catch(() => null);
+    const bypass = activeBypass(endpoint.bypass, now);
     // Agents issued before this rule was introduced reject any unknown ID in enabledRuleIds.
     const enabledRuleIds = policy.enabledRuleIds.filter((id) => id !== DLP_EIGHT_DIGITS_RULE_ID);
     return {
       correlationId,
       ...policy,
+      egressControl: egressForAgent(policy.egressControl, reported),
       enabledRuleIds,
       extendedEnabledRuleIds: policy.enabledRuleIds.filter((id) => id === DLP_EIGHT_DIGITS_RULE_ID),
+      // Permiso temporal de este equipo. El agente usa `remainingSeconds` con su propio reloj
+      // monotónico (no `expiresAt`), así un reloj local desajustado no alarga el permiso.
+      // Un agente anterior ignora el campo y mantiene los controles.
+      bypass: bypass
+        ? {
+            id: bypass.id,
+            controls: [...bypass.controls],
+            expiresAt: bypass.expiresAt.toISOString(),
+            remainingSeconds: Math.max(
+              1,
+              Math.floor((bypass.expiresAt.getTime() - now.getTime()) / 1_000),
+            ),
+          }
+        : null,
+      // Paquete más nuevo para la plataforma que declara el agente; un agente anterior lo ignora.
+      update,
+      serverTime: now.toISOString(),
     };
+  }
+
+  /**
+   * Paquete ZIP versionado de la plataforma que declara el agente, para su autoactualización.
+   * Solo con la credencial del propio equipo; el agente verifica `X-Content-SHA256` y el SHA-256
+   * que recibió en la política antes de instalarlo.
+   */
+  @Get('agent/package')
+  @Header('Cache-Control', 'no-store')
+  public async downloadAgentPackage(
+    @Req() request: IncomingRequest,
+    @Res({ passthrough: true }) reply: OutgoingReply,
+  ) {
+    const { correlationId, endpoint, reported } = await this.agent(request);
+    if (!reported?.agentPlatform) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const available = await this.packages.forPlatform(reported.agentPlatform);
+    if (!available) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(available.path);
+    } catch {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    // El archivo cambió entre la verificación del catálogo y la lectura: no se sirve.
+    if (sha256 !== available.item.packageSha256) {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    reply.header('X-Content-SHA256', sha256);
+    await recordAudit(this.runtime.audit, {
+      id: randomUUID(),
+      tenantId: this.runtime.tenantId,
+      occurredAt: this.runtime.now(),
+      actor: { id: 'system:ferrispector-agent', type: 'service' },
+      action: 'dlp.endpoint.update_downloaded',
+      resource: { type: 'dlp_endpoint', id: endpoint.id },
+      outcome: 'succeeded',
+      correlationId,
+      metadata: {
+        hostname: endpoint.hostname,
+        fromVersion: reported.agentVersion,
+        toVersion: available.item.productVersion,
+        platform: reported.agentPlatform,
+        sha256,
+      },
+    });
+    return new StreamableFile(bytes, {
+      type: AGENT_PACKAGE_MEDIA_TYPE,
+      disposition: `attachment; filename="${available.item.versionedFileName}"`,
+      length: bytes.byteLength,
+    });
   }
 
   /**
@@ -876,8 +2261,11 @@ export class DlpPolicyController {
         : scanSummaryOf(rawScan, this.runtime.now());
     const scanSummaryResult =
       rawScan === undefined || rawScan === null ? 'absent' : scanSummary ? 'accepted' : 'rejected';
+    const store = this.store(correlationId);
     const policy = currentPolicy(
-      await this.store(correlationId).policy(this.runtime.tenantId),
+      store.effectivePolicy
+        ? await store.effectivePolicy(endpoint.tenantId, endpoint.id)
+        : await store.policy(endpoint.tenantId),
       correlationId,
     );
     if (body['revision'] !== policy.revision || body['policyVersion'] !== policy.policyVersion) {
@@ -885,7 +2273,11 @@ export class DlpPolicyController {
     }
     if (policy.enabledRuleIds.includes(DLP_EIGHT_DIGITS_RULE_ID)) {
       const applied = body['extendedAppliedRuleIds'];
-      if (!Array.isArray(applied) || applied.length !== 1 || applied[0] !== DLP_EIGHT_DIGITS_RULE_ID) {
+      if (
+        !Array.isArray(applied) ||
+        applied.length !== 1 ||
+        applied[0] !== DLP_EIGHT_DIGITS_RULE_ID
+      ) {
         return {
           correlationId,
           appliedRevision: endpoint.appliedRevision,
@@ -894,6 +2286,15 @@ export class DlpPolicyController {
         };
       }
     }
+    // Acuse opcional del permiso temporal (agentes anteriores no lo envían).
+    const rawBypass = isRecord(body['bypass']) ? body['bypass'] : undefined;
+    const bypassId =
+      rawBypass &&
+      rawBypass['status'] === 'active' &&
+      typeof rawBypass['id'] === 'string' &&
+      UUID.test(rawBypass['id'])
+        ? rawBypass['id'].toLowerCase()
+        : undefined;
     const saved = await this.store(correlationId).acknowledgePolicy({
       endpointId: endpoint.id,
       tenantId: this.runtime.tenantId,
@@ -902,6 +2303,7 @@ export class DlpPolicyController {
       usbControlStatus: usb['status'] as (typeof allowedUsbStatuses)[number],
       usbControlCode: usb['code'] as string | null,
       ...(scanSummary ? { scanSummary } : {}),
+      ...(bypassId ? { bypassId } : {}),
       at: this.runtime.now(),
     });
     if (!saved) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
@@ -913,4 +2315,47 @@ export class DlpPolicyController {
       scanSummary: scanSummaryResult,
     };
   }
+}
+
+/**
+ * Instalación de un clic (docs/33): el instalador aprovisionado recibe con su clave vigente el
+ * administrador Wazuh y la contraseña de registro (authd) que el despliegue deja en el entorno del
+ * API; quien instala no escribe nada salvo el nombre del equipo. Sin contraseña no se ofrece nada y
+ * el instalador la pide como antes.
+ */
+const WAZUH_MANAGER = /^[A-Za-z0-9.-]{1,253}$/u;
+const WAZUH_GROUP = /^[A-Za-z0-9._,-]{1,128}$/u;
+/**
+ * `B89_DLP_WAZUH_MANAGER` admite varias direcciones separadas por comas (`agents.<host>,<EIP>`):
+ * `manager` es la primera (instaladores anteriores) y `managers` todas, para que el agente Wazuh
+ * tenga a dónde conmutar si un nombre no resuelve o una ruta no responde.
+ */
+export function wazuhEnrollment(): { manager: string; managers: string[]; group: string; registrationPassword: string } | null {
+  const managers = [...new Set((process.env['B89_DLP_WAZUH_MANAGER'] ?? '').split(',').map((entry) => entry.trim()).filter((entry) => WAZUH_MANAGER.test(entry)))].slice(0, 4);
+  const registrationPassword = process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
+  const group = process.env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
+  const manager = managers[0];
+  if (!manager || !WAZUH_GROUP.test(group)) return null;
+  if (registrationPassword.length < 8 || registrationPassword.length > 256 || /[\s'"]/u.test(registrationPassword)) return null;
+  return { manager, managers, group, registrationPassword };
+}
+
+/**
+ * Código de desinstalación (docs/33): 12 caracteres sin ambiguos (sin 0/O, 1/I/L) en tres grupos,
+ * `K7QM-4XTR-9PHC`. Vale 30 días y un solo uso; se guarda solo su SHA-256.
+ */
+const UNINSTALL_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const UNINSTALL_MAX_ATTEMPTS = 10;
+const UNINSTALL_TTL_MS = 30 * 24 * 60 * 60_000;
+export function normalizeUninstallCode(value: string): string {
+  return value.toUpperCase().replace(/[\s-]/gu, '');
+}
+export function uninstallCodeHash(value: string): string {
+  return createHash('sha256').update(`rabbitdlp-uninstall:${normalizeUninstallCode(value)}`, 'utf8').digest('hex');
+}
+function newUninstallCode(now: Date): { code: string; hash: string; expiresAt: Date } {
+  let plain = '';
+  for (let index = 0; index < 12; index += 1) plain += UNINSTALL_ALPHABET[randomInt(UNINSTALL_ALPHABET.length)];
+  const code = `${plain.slice(0, 4)}-${plain.slice(4, 8)}-${plain.slice(8, 12)}`;
+  return { code, hash: uninstallCodeHash(code), expiresAt: new Date(now.getTime() + UNINSTALL_TTL_MS) };
 }

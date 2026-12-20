@@ -17,7 +17,7 @@ La repetición del mismo patrón explica el volumen, pero los datos disponibles 
 
 `detections/tools/sync-verified-m365-apps.py` corre cada 15 minutos en el host. Busca ClientAppId presentes en eventos de auditoría de buzón de los últimos 30 días, consulta el service principal de cada ID en Microsoft Graph y solo escribe en `etc/lists/b89-m365-verified-mail-apps` las apps con `accountEnabled=true` y `verifiedPublisher.verifiedPublisherId` y `displayName` válidos. No admite apps que no hayan aparecido en auditoría real. La lista se recalcula en cada pasada; si una app deja de estar activa durante 30 días o deja de cumplir la verificación, se retira.
 
-La regla 100536 deja esos accesos delegados en nivel 3, indexados y consultables. La regla 100537 eleva a nivel 10 100 accesos al mismo buzón en 15 minutos, y 100538 conserva la alerta de 10 buzones distintos en 15 minutos. La allowlist no suprime el evento ni desactiva estas correlaciones. 100532 usa la misma lista dinámica para la lectura del dueño.
+La regla 100539 deja esos accesos delegados en nivel 3, indexados y consultables. La regla 100540 eleva a nivel 10 100 accesos al mismo buzón en 15 minutos, y 100541 conserva la alerta de 10 buzones distintos en 15 minutos. La allowlist no suprime el evento ni desactiva estas correlaciones. 100532 usa la misma lista dinámica para la lectura del dueño.
 
 La identidad de aplicación del API necesita permiso de aplicación `Application.Read.All` con admin consent para consultar `servicePrincipals`. El sincronizador falla cerrado y conserva la lista cargada si Graph, el índice o el reload de Wazuh fallan. En Wazuh 4.14.8 actualiza la lista CDB y solicita la recarga de ruleset por la API local solo cuando cambia el contenido.
 
@@ -34,7 +34,7 @@ La verificación del publisher acredita la identidad del publicador; por sí sol
 
 ## Criterio de salida
 
-El alta automática queda operativa cuando el cliente `8b23cf6c-b012-405f-a419-7273f788a285` del tenant `22ff391c-075c-40a7-bf4b-0a8cd3f4fc6a` obtiene `Application.Read.All` como permiso de aplicación con admin consent, el timer está activo y `wazuh-analysisd` carga 100536–100538. La ejecución actual confirmó que el token nuevo todavía no incluye ese rol. Hasta corregirlo, la CDB no se actualiza y los eventos siguen con la severidad existente; el dato de volumen por sí solo no autoriza un cierre automático.
+El alta automática queda operativa cuando el cliente `8b23cf6c-b012-405f-a419-7273f788a285` del tenant `22ff391c-075c-40a7-bf4b-0a8cd3f4fc6a` obtiene `Application.Read.All` como permiso de aplicación con admin consent, el timer está activo y `wazuh-analysisd` carga 100539–100541. La ejecución actual confirmó que el token nuevo todavía no incluye ese rol. Hasta corregirlo, la CDB no se actualiza y los eventos siguen con la severidad existente; el dato de volumen por sí solo no autoriza un cierre automático.
 
 ## Limpieza auditada a solicitud del responsable SOC
 
@@ -48,4 +48,4 @@ bash /opt/b89/src/detections/tools/cleanup-m365-100533-fp.sh
 bash /opt/b89/src/detections/tools/cleanup-m365-100533-fp.sh --apply
 ```
 
-La nota de auditoría deja claro que es una clasificación masiva ordenada por el responsable y que no representa revisión individual de cada evento. El cierre de 100533 no elimina el evento de Wazuh ni cambia la regla. No usar este script para 100535/100536–100538.
+La nota de auditoría deja claro que es una clasificación masiva ordenada por el responsable y que no representa revisión individual de cada evento. El cierre de 100533 no elimina el evento de Wazuh ni cambia la regla. No usar este script para 100535/100539–100541.

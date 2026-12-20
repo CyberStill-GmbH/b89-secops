@@ -1,0 +1,47 @@
+# B89 SOC · metadatos de detección (estándar: docs/detection-engineering/01-ciclo-de-vida.md#metadatos)
+# Referencia: las reglas viven en su ruta canónica y no se mueven.
+id: B89-DET-DLP-005
+title: DLP de endpoints · permiso temporal (bypass) del administrador
+source: dlp
+use_case: dlp-temporary-bypass
+status: experimental
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-10'
+updated: '2026-12-10'
+hypothesis: >-
+  Un permiso temporal suspende el control USB o la cuarentena en un equipo. El SOC debe ver cuándo
+  empieza y termina en el propio equipo, y qué documentos protegidos aparecieron sin cuarentena
+  mientras estaba vigente, para correlacionarlo con la concesión auditada en B89.
+data_sources:
+- Ferrispector (bypass_started, bypass_ended y match con quarantine_status=bypassed) vía agente Wazuh
+- Auditoría de B89 (dlp.endpoint.bypass_granted y dlp.endpoint.bypass_ended)
+rules:
+  file: infra/wazuh/endpoint/rules/b89_endpoint_rules.xml
+  ids:
+  - 101126
+  - 101127
+  - 101128
+mitre: []
+severity:
+  levels: '3, 6, 10'
+  priority_hint: P3
+  rationale: >-
+    El permiso es una acción autorizada y auditada; lo relevante es su uso. Una copia exacta de un
+    documento protegido durante el permiso mantiene el nivel 10 de 101112.
+false_positives:
+- Permisos concedidos para copias de respaldo o traspasos aprobados por TI.
+escalate_when:
+- Un bypass_started sin concesión correspondiente en la auditoría de B89.
+- Varias copias exactas de documentos protegidos (101128) durante el mismo permiso.
+- Permisos repetidos en el mismo equipo sin motivo documentado.
+tuning: []
+tests:
+  runner: validator
+  script: infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
+  fixtures: infra/wazuh/endpoint/tests/dlp-cases.jsonl
+  expected: infra/wazuh/endpoint/tests/dlp-expected-rules.txt
+runbook: docs/detection-engineering/runbooks/dlp-endpoint.md
+notes: 'La concesión y la retirada desde la consola quedan en la auditoría append-only de B89; el agente informa inicio y fin locales.'

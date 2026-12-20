@@ -2,7 +2,7 @@
 set -eu
 
 ACTION="${1:-}"
-[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install --watch-root RUTA [--watch-root RUTA...] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove" >&2; exit 2; }
+[ "$ACTION" = install ] || [ "$ACTION" = upgrade ] || [ "$ACTION" = remove ] || { echo "Uso: sudo $0 install (--scope fixed-volumes | --watch-root RUTA [--watch-root RUTA...]) [--exclude-path RUTA...] [--display-name ALIAS] [--control-plane-url HTTPS_URL [--enrollment-token-file ARCHIVO]] | upgrade | remove [--uninstall-code-file ARCHIVO]" >&2; exit 2; }
 shift
 case "$(uname -s)" in Darwin) OS=macos ;; Linux) OS=linux ;; *) echo "Solo se admiten macOS y Linux." >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo "Arquitectura no admitida: $(uname -m)." >&2; exit 1 ;; esac
@@ -13,6 +13,8 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 DEST=/opt/b89/ferrispector
 DATA=/var/lib/b89/ferrispector
 CONFIG="$DATA/config.json"
+DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
+DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
 MARK_BEGIN='<!-- B89:FERRISPECTOR:BEGIN -->'
 MARK_END='<!-- B89:FERRISPECTOR:END -->'
 
@@ -26,6 +28,95 @@ restart_wazuh() {
   else
     systemctl restart wazuh-agent
   fi
+}
+
+# Agente Wazuh de un clic (docs/33): con un instalador aprovisionado, la consola entrega el
+# administrador y la contraseña de registro y aquí se instala el agente oficial (firma GPG o de
+# Apple verificada) con la misma versión que el administrador. Si algo falla después, se desinstala.
+WAZUH_AGENT_VERSION=4.14.8
+WAZUH_INSTALLED_NOW=false
+
+fetch_url() { # URL DESTINO
+  "$PYTHON" -I -c 'import shutil, sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=120) as response, open(sys.argv[2], "wb") as handle:
+    shutil.copyfileobj(response, handle)' "$1" "$2"
+}
+
+install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
+  manager="$(sed -n 1p "$1")"; group="$(sed -n 2p "$1")"; password="$(sed -n 3p "$1")"
+  agent_name="$(hostname -s 2>/dev/null || hostname)"
+  agent_name="$(printf '%s' "$agent_name" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-128)"
+  work="$(mktemp -d)"
+  echo "Instalando el agente Wazuh $WAZUH_AGENT_VERSION para $manager."
+  if [ "$OS" = macos ]; then
+    if [ "$ARCH" = arm64 ]; then pkg_arch=arm64; else pkg_arch=intel64; fi
+    pkg="$work/wazuh-agent.pkg"
+    fetch_url "https://packages.wazuh.com/4.x/macos/wazuh-agent-$WAZUH_AGENT_VERSION-1.$pkg_arch.pkg" "$pkg"
+    pkgutil --check-signature "$pkg" | grep -q 'Wazuh' || { rm -rf "$work"; echo "La firma del paquete de Wazuh no es válida." >&2; return 1; }
+    ( umask 077; printf 'WAZUH_MANAGER=%s\nWAZUH_AGENT_GROUP=%s\nWAZUH_AGENT_NAME=%s\nWAZUH_REGISTRATION_PASSWORD=%s\n' \
+        "$manager" "$group" "$agent_name" "$password" > /tmp/wazuh_envs )
+    installer -pkg "$pkg" -target / || { rm -f /tmp/wazuh_envs; rm -rf "$work"; return 1; }
+    rm -f /tmp/wazuh_envs
+    WAZUH_INSTALLED_NOW=true
+    printf '%s' "$password" > /Library/Ossec/etc/authd.pass; chmod 0640 /Library/Ossec/etc/authd.pass
+    /Library/Ossec/bin/wazuh-control restart >/dev/null 2>&1 || /Library/Ossec/bin/wazuh-control start
+  else
+    key="$work/wazuh.key"
+    fetch_url https://packages.wazuh.com/key/GPG-KEY-WAZUH "$key"
+    if command -v apt-get >/dev/null 2>&1; then
+      command -v gpg >/dev/null 2>&1 || { rm -rf "$work"; echo "Falta gpg para verificar el paquete de Wazuh (instala gnupg)." >&2; return 1; }
+      mkdir -p /usr/share/keyrings; chmod 0755 /usr/share/keyrings
+      gpg --batch --yes --dearmor -o /usr/share/keyrings/wazuh.gpg "$key"; chmod 0644 /usr/share/keyrings/wazuh.gpg
+      echo 'deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main' > /etc/apt/sources.list.d/wazuh.list
+      apt-get update -o Dir::Etc::sourcelist=sources.list.d/wazuh.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
+      WAZUH_MANAGER="$manager" WAZUH_AGENT_GROUP="$group" WAZUH_AGENT_NAME="$agent_name" WAZUH_REGISTRATION_PASSWORD="$password" \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "wazuh-agent=$WAZUH_AGENT_VERSION-1" || { rm -rf "$work"; return 1; }
+    elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+      rpm --import "$key"
+      printf '[wazuh]\ngpgcheck=1\ngpgkey=https://packages.wazuh.com/key/GPG-KEY-WAZUH\nenabled=1\nname=EL-$releasever - Wazuh\nbaseurl=https://packages.wazuh.com/4.x/yum/\nprotect=1\n' > /etc/yum.repos.d/wazuh.repo
+      if command -v dnf >/dev/null 2>&1; then manager_cmd=dnf; else manager_cmd=yum; fi
+      WAZUH_MANAGER="$manager" WAZUH_AGENT_GROUP="$group" WAZUH_AGENT_NAME="$agent_name" WAZUH_REGISTRATION_PASSWORD="$password" \
+        "$manager_cmd" -y install "wazuh-agent-$WAZUH_AGENT_VERSION-1" || { rm -rf "$work"; return 1; }
+    elif command -v zypper >/dev/null 2>&1; then
+      rpm --import "$key"
+      printf '[wazuh]\ngpgcheck=1\ngpgkey=https://packages.wazuh.com/key/GPG-KEY-WAZUH\nenabled=1\nname=Wazuh\nbaseurl=https://packages.wazuh.com/4.x/yum/\n' > /etc/zypp/repos.d/wazuh.repo
+      WAZUH_MANAGER="$manager" WAZUH_AGENT_GROUP="$group" WAZUH_AGENT_NAME="$agent_name" WAZUH_REGISTRATION_PASSWORD="$password" \
+        zypper --non-interactive install "wazuh-agent=$WAZUH_AGENT_VERSION-1" || { rm -rf "$work"; return 1; }
+    else
+      rm -rf "$work"; echo "No se reconoce el gestor de paquetes de esta distribución para instalar Wazuh." >&2; return 1
+    fi
+    WAZUH_INSTALLED_NOW=true
+    printf '%s' "$password" > /var/ossec/etc/authd.pass
+    chown root:wazuh /var/ossec/etc/authd.pass 2>/dev/null || true; chmod 0640 /var/ossec/etc/authd.pass
+    systemctl daemon-reload; systemctl enable wazuh-agent >/dev/null 2>&1 || true; systemctl restart wazuh-agent
+  fi
+  password=''
+  rm -rf "$work"
+  # Espera al registro (client.keys con contenido) hasta 60 s.
+  if [ "$OS" = macos ]; then keys=/Library/Ossec/etc/client.keys; else keys=/var/ossec/etc/client.keys; fi
+  waited=0
+  while [ ! -s "$keys" ] && [ "$waited" -lt 60 ]; do sleep 2; waited=$((waited + 2)); done
+  # El registro de Wazuh nunca deshace RabbitDLP: el agente queda con authd.pass y servicio activo y
+  # termina de registrarse solo en cuanto el administrador responda.
+  [ -s "$keys" ] || echo "Aviso: Wazuh aún no registra el agente; se completará solo cuando $manager responda por TCP 1514/1515." >&2
+  return 0
+}
+
+remove_wazuh_installed_now() {
+  [ "$WAZUH_INSTALLED_NOW" = true ] || return 0
+  [ "$ACTION" = remove ] || echo "Deshaciendo: se desinstala el agente Wazuh instalado en este intento." >&2
+  if [ "$OS" = macos ]; then
+    /Library/Ossec/bin/wazuh-control stop >/dev/null 2>&1 || true
+    launchctl bootout system/com.wazuh.agent >/dev/null 2>&1 || true
+    rm -rf /Library/Ossec /Library/LaunchDaemons/com.wazuh.agent.plist /Library/StartupItems/WAZUH
+    pkgutil --forget com.wazuh.pkg.wazuh-agent >/dev/null 2>&1 || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y wazuh-agent >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1; then dnf -y remove wazuh-agent >/dev/null 2>&1 || true
+  elif command -v yum >/dev/null 2>&1; then yum -y remove wazuh-agent >/dev/null 2>&1 || true
+  elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive remove wazuh-agent >/dev/null 2>&1 || true
+  fi
+  WAZUH_INSTALLED_NOW=false
 }
 
 remove_localfile() {
@@ -42,18 +133,44 @@ PY
 }
 
 if [ "$ACTION" = remove ]; then
+  # Código de desinstalación (docs/33): sin el código de un solo uso que la consola emite al revocar
+  # el equipo, RabbitDLP no se quita. --uninstall-code-file ARCHIVO o se pregunta en la terminal.
+  CODE_FILE=""
+  if [ "${1:-}" = --uninstall-code-file ] && [ -n "${2:-}" ]; then CODE_FILE="$2"; fi
+  if [ -f "$CONFIG" ] && [ -f "$DEST/ferrispector.py" ]; then
+    if [ -z "$CODE_FILE" ] && [ -t 0 ]; then
+      printf 'Código de desinstalación (lo muestra la consola B89 al revocar este equipo): ' >&2
+      IFS= read -r typed_code || typed_code=''
+      CODE_FILE="$(mktemp)"; printf '%s\n' "$typed_code" > "$CODE_FILE"; typed_code=''
+    fi
+    set -- --config "$CONFIG"
+    [ -z "$CODE_FILE" ] || set -- "$@" --code-file "$CODE_FILE"
+    if ! "$PYTHON" -I "$DEST/ferrispector.py" authorize-uninstall "$@"; then
+      [ -z "$CODE_FILE" ] || rm -f "$CODE_FILE"
+      echo "RabbitDLP no se desinstaló; el equipo sigue protegido." >&2
+      exit 1
+    fi
+  fi
   if [ "$OS" = macos ]; then
     launchctl bootout system/io.b89.ferrispector >/dev/null 2>&1 || true
     rm -f /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
     systemctl disable --now b89-ferrispector.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/b89-ferrispector.service.d/watch-roots.conf
+    rmdir /etc/systemd/system/b89-ferrispector.service.d 2>/dev/null || true
     rm -f /etc/systemd/system/b89-ferrispector.service
     systemctl daemon-reload
   fi
   rm -f "$DIAG_DESKTOP"
   rm -rf "$DIAG_APP"
-  remove_localfile
-  restart_wazuh
+  # El agente Wazuh se desinstala con RabbitDLP (docs/33); RABBITDLP_KEEP_WAZUH=1 lo conserva.
+  if [ "${RABBITDLP_KEEP_WAZUH:-0}" = 1 ]; then
+    remove_localfile
+    restart_wazuh
+  else
+    WAZUH_INSTALLED_NOW=true remove_wazuh_installed_now
+    [ "$OS" = macos ] || rm -rf /var/ossec
+  fi
   quarantine_root="$DATA/quarantine"
   has_quarantine=false
   if [ -d "$quarantine_root" ] && [ -n "$(find "$quarantine_root" -type f -print -quit)" ]; then has_quarantine=true; fi
@@ -88,7 +205,7 @@ PY
     echo 'RabbitDLP local fue eliminado.'
   fi
   rm -rf -- "$DEST"
-  echo 'Revoca su credencial en DLP de endpoints; Wazuh y las carpetas vigiladas permanecen.'
+  if [ "${RABBITDLP_KEEP_WAZUH:-0}" = 1 ]; then echo 'Se conservó el agente Wazuh.'; else echo 'También se quitó el agente Wazuh.'; fi
   exit 0
 fi
 
@@ -99,7 +216,10 @@ fi
 # Contrato compartido con los constructores (esquema b89.rabbitdlp.package-manifest/1):
 # plataforma, arquitectura y hashes del motor, reglas y huellas, antes de tocar el equipo.
 "$PYTHON" -I "$SCRIPT_DIR/package_contract.py" check "$SCRIPT_DIR" "$OS" "$ARCH"
-[ -f "$(wazuh_config)" ] || { echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1; }
+# Sin agente Wazuh solo continúa una instalación aprovisionada: la consola entrega sus datos.
+if [ ! -f "$(wazuh_config)" ] && [ "$ACTION" != install ]; then
+  echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1
+fi
 command -v "$PYTHON" >/dev/null
 [ -f "$SCRIPT_DIR/ferrispector.py" ] || { echo "Falta ferrispector.py." >&2; exit 1; }
 
@@ -120,8 +240,6 @@ install_release_files() {
 
 # Acceso gráfico al diagnóstico: entrada de menú en Linux y una app en /Applications en macOS.
 # La ventana corre como la persona y pide permisos de administrador solo para leer el estado.
-DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
-DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
 install_diagnostic_launcher() {
   if [ "$OS" = macos ]; then
     command -v osacompile >/dev/null 2>&1 || return 0
@@ -155,6 +273,31 @@ start_service() {
   if [ "$OS" = macos ]; then
     launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
+    # The sandbox is read-only except for agent state, explicitly enrolled watch roots and, in the
+    # fixed-volumes scope, the egress zones (homes with cloud folders and removable media).
+    dropin=/etc/systemd/system/b89-ferrispector.service.d
+    install -d -m 0755 "$dropin"
+    "$PYTHON" -I - "$CONFIG" "$dropin/watch-roots.conf" <<'PY'
+import json, os, pathlib, sys
+config = json.loads(pathlib.Path(sys.argv[1]).read_text())
+roots = [] if config.get("scope_mode") == "fixed-volumes" else config.get("watch_roots") or []
+lines = ["[Service]"]
+if config.get("scope_mode") == "fixed-volumes":
+    # Contención en zonas de salida (docs/33): retener en cuarentena lo que llega a un USB o a una
+    # carpeta sincronizada con la nube exige poder mover esos archivos.
+    lines.append('ReadWritePaths="-/home" "-/media" "-/run/media" "-/mnt"')
+for root in roots:
+    if not os.path.isabs(root) or any(ord(char) < 32 for char in root):
+        raise SystemExit("Ruta vigilada no válida para systemd.")
+    escaped = root.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    lines.append('ReadWritePaths="-' + escaped + '"')
+if any(os.path.commonpath([root, tmp]) in (root, tmp) for root in roots for tmp in ("/tmp", "/var/tmp")):
+    lines.append("PrivateTmp=no")
+path = pathlib.Path(sys.argv[2])
+temporary = path.with_suffix(".tmp")
+temporary.write_text("\n".join(lines) + "\n")
+os.replace(temporary, path)
+PY
     systemctl daemon-reload
     systemctl enable --now b89-ferrispector.service
   fi
@@ -178,32 +321,82 @@ if [ "$ACTION" = upgrade ]; then
 fi
 
 WATCH_ROOTS=""
+EXCLUDES=""
+SCOPE=""
+DISPLAY_NAME=""
 CONTROL_URL=""
 TOKEN_FILE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --watch-root) [ "$#" -ge 2 ] || exit 2; WATCH_ROOTS="${WATCH_ROOTS}
 $2"; shift 2 ;;
+    --exclude-path) [ "$#" -ge 2 ] || exit 2; EXCLUDES="${EXCLUDES}
+$2"; shift 2 ;;
+    --scope) [ "$#" -ge 2 ] || exit 2; SCOPE="$2"; shift 2 ;;
+    --display-name) [ "$#" -ge 2 ] || exit 2; DISPLAY_NAME="$2"; shift 2 ;;
     --control-plane-url) [ "$#" -ge 2 ] || exit 2; CONTROL_URL="$2"; shift 2 ;;
     --enrollment-token-file) [ "$#" -ge 2 ] || exit 2; TOKEN_FILE="$2"; shift 2 ;;
     *) echo "Opción no reconocida: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$WATCH_ROOTS" ] || { echo "Indica al menos una carpeta aprobada con --watch-root." >&2; exit 2; }
+# RabbitDLP inspecciona todo el equipo salvo que un administrador indique carpetas explícitas.
+if [ -z "$SCOPE" ]; then
+  if [ -n "$WATCH_ROOTS" ]; then SCOPE=folders; else SCOPE=fixed-volumes; fi
+fi
+case "$SCOPE" in
+  folders) [ -n "$WATCH_ROOTS" ] || { echo "Indica al menos una carpeta aprobada con --watch-root o usa --scope fixed-volumes." >&2; exit 2; } ;;
+  fixed-volumes) [ -z "$WATCH_ROOTS" ] || { echo "--watch-root no se combina con --scope fixed-volumes." >&2; exit 2; } ;;
+  *) echo "Alcance no admitido: $SCOPE" >&2; exit 2 ;;
+esac
 [ ! -e "$CONFIG" ] || { echo "Ferrispector ya tiene configuración. Usa 'remove' antes de reinstalar." >&2; exit 1; }
 
 [ -z "$TOKEN_FILE" ] || [ -n "$CONTROL_URL" ] || { echo "--enrollment-token-file requiere --control-plane-url." >&2; exit 2; }
+# La autorización se comprueba (sin consumirla) antes de tocar el equipo: una autorización usada,
+# vencida o cancelada no deja archivos ni servicios a medias.
+WAZUH_FILE=""
+if [ -n "$TOKEN_FILE" ]; then
+  WAZUH_FILE="$(mktemp)"
+  if ! "$PYTHON" -I "$SCRIPT_DIR/ferrispector.py" check-provisioning --url "$CONTROL_URL" --token-file "$TOKEN_FILE" --wazuh-out "$WAZUH_FILE"; then
+    rm -f "$WAZUH_FILE"; exit 1
+  fi
+fi
+if [ ! -f "$(wazuh_config)" ]; then
+  if [ -z "$WAZUH_FILE" ] || [ ! -s "$WAZUH_FILE" ]; then
+    rm -f "$WAZUH_FILE"
+    echo "Instala y conecta primero el agente Wazuh; no se modificó el equipo." >&2; exit 1
+  fi
+  if ! install_wazuh_agent "$WAZUH_FILE"; then
+    rm -f "$WAZUH_FILE"
+    remove_wazuh_installed_now
+    echo "RabbitDLP no se instaló; el equipo quedó como estaba." >&2
+    exit 1
+  fi
+fi
+rm -f "$WAZUH_FILE"
+DATA_CREATED=false
+[ -d "$DATA" ] || DATA_CREATED=true
 install -d -o root -g wheel -m 0700 "$DATA" 2>/dev/null || install -d -o root -g root -m 0700 "$DATA"
 install_release_files
 install -m 0644 /dev/null "$DATA/events.jsonl"
-set --
+set -- --scope "$SCOPE"
 OLD_IFS="$IFS"; IFS='
 '
 for root in $WATCH_ROOTS; do [ -n "$root" ] && set -- "$@" --watch-root "$root"; done
+for path in $EXCLUDES; do [ -n "$path" ] && set -- "$@" --exclude-path "$path"; done
 IFS="$OLD_IFS"
+[ -n "$DISPLAY_NAME" ] && set -- "$@" --display-name "$DISPLAY_NAME"
 [ -n "$CONTROL_URL" ] && set -- "$@" --control-plane-url "$CONTROL_URL"
 [ -n "$TOKEN_FILE" ] && set -- "$@" --enrollment-token-file "$TOKEN_FILE"
-"$PYTHON" "$DEST/ferrispector.py" init --config "$CONFIG" --release "$DEST" --data "$DATA" "$@"
+if ! "$PYTHON" "$DEST/ferrispector.py" init --config "$CONFIG" --release "$DEST" --data "$DATA" "$@"; then
+  # Reversión: sin inscripción no queda configuración, motor ni datos nuevos en el equipo.
+  rm -f "$CONFIG"
+  if [ "$DATA_CREATED" = true ]; then rm -rf -- "$DATA"; fi
+  rm -rf -- "$DEST"
+  rm -f "$DIAG_DESKTOP"; rm -rf "$DIAG_APP"
+  remove_wazuh_installed_now
+  echo "RabbitDLP no se instaló; el equipo quedó como estaba." >&2
+  exit 1
+fi
 chmod 0600 "$CONFIG" "$DATA/fingerprints.sha256" "$DATA/events.jsonl"
 
 CFG="$(wazuh_config)"
@@ -261,4 +454,8 @@ UNIT
 fi
 start_service
 restart_wazuh
-echo "RabbitDLP está instalado y vigila únicamente las carpetas aprobadas. El servicio opera como administrador para poder leerlas."
+if [ "$SCOPE" = fixed-volumes ]; then
+  echo "RabbitDLP está instalado en modo detección y revisa los volúmenes locales fijos, sin sistema, programas ni cachés. El servicio opera como administrador para poder leerlos."
+else
+  echo "RabbitDLP está instalado y vigila únicamente las carpetas aprobadas. El servicio opera como administrador para poder leerlas."
+fi

@@ -1,0 +1,9 @@
+<group name="b89,tuning,">
+  <rule id="110006" level="3">
+    <if_sid>91578</if_sid>
+    <field name="office365.Operation" type="pcre2">^MailItemsAccessed$</field>
+    <list field="office365.UserId" lookup="match_key">etc/lists/b89-m365-cuentas-aprobadas</list>
+    <description>B89: MailItemsAccessed de cuenta aprobada (baja a nivel 3, fuera de la cola).</description>
+    <group>m365,routine,</group>
+  </rule>
+</group>

@@ -343,7 +343,8 @@ export function AlertsView({
   const [query, setQuery] = useState((initialQuery ?? '').trim().slice(0, 120));
   const [items, setItems] = useState<readonly Alert[]>([]);
   const [groupAlert, setGroupAlert] = useState<Pick<Alert, 'id' | 'group'> | null>(null);
-  const [groupDetails, setGroupDetails] = useState<{ group: AlertGroupView; alertIds: readonly string[] } | null>(null);
+  const [groupDetails, setGroupDetails] = useState<AlertGroupDetails | null>(null);
+  const groupPanelRef = useRef<HTMLElement | null>(null);
   const [groupLoading, setGroupLoading] = useState(false);
   const [groupError, setGroupError] = useState<unknown>(null);
   const [groupRefresh, setGroupRefresh] = useState(0);
@@ -379,14 +380,22 @@ export function AlertsView({
     setGroupLoading(true);
     setGroupError(null);
     setGroupDetails(null);
-    void api.get<{ group: AlertGroupView | null; alertIds: readonly string[] }>(
+    void api.get<{
+      group: AlertGroupView | null;
+      alertIds: readonly string[];
+      alerts?: readonly AlertGroupMember[];
+    }>(
       `/alerts/${encodeURIComponent(groupAlert.id)}/group`,
     ).then((result) => {
       if (cancelled) return;
       if (!result.group) {
         setGroupError(new Error('El grupo ya no está disponible. Actualiza la cola e inténtalo de nuevo.'));
       } else {
-        setGroupDetails({ group: result.group, alertIds: result.alertIds });
+        setGroupDetails({
+          group: result.group,
+          alertIds: result.alertIds,
+          alerts: result.alerts ?? [],
+        });
       }
     }).catch((error: unknown) => {
       if (!cancelled) setGroupError(error);
@@ -419,10 +428,17 @@ export function AlertsView({
 
   const queueRows = useMemo(() => collapseVisibleGroups(items), [items]);
 
-  const openRow = (alert: AlertQueueRow) => {
-    if (alert.group?.collapsible && alert.group.alertCount > 1) setGroupAlert(alert);
-    else onSelect(alert.id);
-  };
+  // Pulsar una alerta siempre abre su detalle (y desde ahí «Investigar»), también si está agrupada:
+  // el grupo se abre solo con «Ver grupo».
+  const openRow = (alert: AlertQueueRow) => onSelect(alert.id);
+
+  // El panel del grupo está sobre la tabla: se lleva a la vista para que el clic tenga respuesta.
+  useEffect(() => {
+    if (!groupAlert) return;
+    const panel = groupPanelRef.current;
+    panel?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    panel?.focus?.({ preventScroll: true });
+  }, [groupAlert]);
 
   const columns: Array<EuiBasicTableColumn<AlertQueueRow>> = [
     {
@@ -518,7 +534,13 @@ export function AlertsView({
             </p>
           )}
           {groupAlert && (
-            <section id="b89AlertGroupPanel" className="b89AlertGroupPanel" aria-labelledby="b89AlertGroupTitle">
+            <section
+              id="b89AlertGroupPanel"
+              ref={groupPanelRef}
+              tabIndex={-1}
+              className="b89AlertGroupPanel"
+              aria-labelledby="b89AlertGroupTitle"
+            >
               <div className="b89AlertGroupPanel__header">
                 <h2 id="b89AlertGroupTitle">Grupo de alertas</h2>
                 <EuiButtonEmpty size="xs" onClick={() => setGroupAlert(null)}>Cerrar detalle</EuiButtonEmpty>
@@ -540,12 +562,13 @@ export function AlertsView({
                       ? ' Las alertas P1/P2 se conservan como filas independientes.'
                       : ''}
                   </p>
-                  <details>
-                    <summary>Ver alertas del grupo ({groupDetails.alertIds.length})</summary>
-                    <ul>{groupDetails.alertIds.map((id) => (
-                      <li key={id}><button type="button" className="b89LinkButton" onClick={() => onSelect(id)}>{id}</button></li>
-                    ))}</ul>
-                  </details>
+                  <AlertGroupMembers
+                    details={groupDetails}
+                    basePath={basePath}
+                    viewerId={session.subjectId}
+                    selectedId={selectedId}
+                    onOpen={onSelect}
+                  />
                   {groupDetails.group.alertCount > groupDetails.alertIds.length && (
                     <p className="b89Muted">
                       El detalle devuelve {groupDetails.alertIds.length} de {groupDetails.group.alertCount} miembros como máximo.
@@ -611,6 +634,89 @@ export function AlertsView({
         />
       )}
     </B89Page>
+  );
+}
+
+/** Miembro de un grupo tal como lo resume `GET /alerts/:id/group` (APIs anteriores: solo ids). */
+export interface AlertGroupMember {
+  readonly id: string;
+  readonly title: string;
+  readonly priority: Priority;
+  readonly status: AlertStatus;
+  readonly assigneeId: string | null;
+  readonly occurredAt: string;
+}
+
+interface AlertGroupDetails {
+  readonly group: AlertGroupView;
+  readonly alertIds: readonly string[];
+  readonly alerts: readonly AlertGroupMember[];
+}
+
+/**
+ * Alertas del grupo, legibles y abribles: prioridad, título, estado, responsable y hora, con
+ * «Ver detalle» (abre la alerta aquí) e «Investigar» (abre la investigación).
+ */
+export function AlertGroupMembers({
+  details,
+  basePath,
+  viewerId,
+  selectedId,
+  onOpen,
+}: {
+  readonly details: Pick<AlertGroupDetails, 'alertIds' | 'alerts'>;
+  readonly basePath: string;
+  readonly viewerId: string;
+  readonly selectedId: string | null;
+  readonly onOpen: (id: string) => void;
+}) {
+  const known = new Map(details.alerts.map((alert) => [alert.id, alert]));
+  return (
+    <div className="b89AlertGroupMembers">
+      <h3>Alertas del grupo ({details.alertIds.length})</h3>
+      <ul>
+        {details.alertIds.map((id) => {
+          const alert = known.get(id);
+          return (
+            <li key={id} className={id === selectedId ? 'b89AlertGroupMembers__selected' : undefined}>
+              {alert ? (
+                <>
+                  <PriorityMark priority={alert.priority} />
+                  <span className="b89AlertGroupMembers__main">
+                    <button
+                      type="button"
+                      className="b89LinkButton"
+                      onClick={() => onOpen(id)}
+                      data-b89-no-translate=""
+                    >
+                      {cleanAlertTitle(alert.title)}
+                    </button>
+                    <span className="b89CellMeta">
+                      {ALERT_STATUS_LABEL[alert.status]} · <Person id={alert.assigneeId} viewerId={viewerId} />{' '}
+                      · <Timestamp iso={alert.occurredAt} focusable={false} />
+                    </span>
+                  </span>
+                </>
+              ) : (
+                <span className="b89AlertGroupMembers__main">
+                  <button type="button" className="b89LinkButton" onClick={() => onOpen(id)}>
+                    Alerta {id.slice(0, 8)}
+                  </button>
+                </span>
+              )}
+              <span className="b89AlertGroupMembers__actions">
+                <EuiButtonEmpty size="xs" onClick={() => onOpen(id)}>
+                  Ver detalle
+                </EuiButtonEmpty>
+                <EuiButtonEmpty size="xs" iconType="inspect" href={alertInvestigationHref(basePath, id)}>
+                  Investigar
+                </EuiButtonEmpty>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

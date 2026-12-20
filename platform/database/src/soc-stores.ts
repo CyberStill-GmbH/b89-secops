@@ -1308,7 +1308,6 @@ export const SOC_QUERY_LIMITS = Object.freeze({
 export interface AlertListFilter {
   readonly tenantId: string;
   readonly ruleId?: string;
-  readonly after?: { readonly occurredAt: Date; readonly id: string };
   /** `open` = todo lo no cerrado; un estado concreto filtra por igualdad. */
   readonly status?: string;
   readonly priority?: string;
@@ -1316,6 +1315,9 @@ export interface AlertListFilter {
   readonly search?: string;
   /** Referencia opaca `ent_…` (D-10b) para ver todas las alertas de una entidad. */
   readonly entityRef?: string;
+  /** `oldest`: ascendente por (occurredAt, id). `after` es el cursor exclusivo en ese sentido. */
+  readonly order?: 'newest' | 'oldest';
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
 }
 
 export interface IncidentListFilter {
@@ -1339,10 +1341,11 @@ function alertWhere(filter: AlertListFilter): Prisma.SocAlertWhereInput {
     });
   }
   if (filter.after) {
+    const op = filter.order === 'oldest' ? 'gt' : 'lt';
     and.push({
       OR: [
-        { occurredAt: { lt: filter.after.occurredAt } },
-        { occurredAt: filter.after.occurredAt, id: { lt: filter.after.id } },
+        { occurredAt: { [op]: filter.after.occurredAt } },
+        { occurredAt: filter.after.occurredAt, id: { [op]: filter.after.id } },
       ],
     });
   }
@@ -1836,10 +1839,13 @@ export class PrismaSocQueries {
     filter: AlertListFilter,
   ): Promise<{ readonly rows: readonly AlertRow[]; readonly total: number }> {
     const where = alertWhere(filter);
+    const oldest = filter.order === 'oldest';
     const [rows, total] = await Promise.all([
       this.client.socAlert.findMany({
         where,
-        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        orderBy: oldest
+          ? [{ occurredAt: 'asc' }, { id: 'asc' }]
+          : [{ occurredAt: 'desc' }, { id: 'desc' }],
         take: SOC_QUERY_LIMITS.maximumListRows,
       }),
       this.client.socAlert.count({ where }),

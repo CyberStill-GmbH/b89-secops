@@ -90,7 +90,7 @@ function Restore-RabbitDlpQuarantineFile {
   }
   $record = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json -ErrorAction Stop
   if ($record.id -ne $QuarantineId -or $record.state -notin @('pending-delete', 'quarantined') -or
-      $record.sha256 -notmatch '^[0-9a-f]{64}$' -or -not [IO.Path]::IsPathFullyQualified([string]$record.original_path)) {
+      $record.sha256 -notmatch '^[0-9a-f]{64}$' -or [string]$record.original_path -notmatch '^[A-Za-z]:\\') {
     throw 'El registro de cuarentena no es válido.'
   }
   if ((Get-FileHash -LiteralPath $objectPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $record.sha256) {

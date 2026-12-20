@@ -9,6 +9,28 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
  "playbooks": "# 04 · Playbooks de B89 Respond\n\nParte de [17 · Ingeniería de detección](../17-ingenieria-de-deteccion.md). Archivos:\n[`b89-respond/playbooks/`](../../b89-respond/playbooks/) (exportables de Shuffle 2.3.0, el motor heredado que\ncorre hoy en AWS con la marca B89 Respond). Contrato verificado por `node --test b89-respond/playbooks/playbooks.test.mjs`.\n\n> **Requieren aprobación de B89.** Ninguno está importado en la instancia. Los de contención llevan la compuerta\n> `b89_contencion_habilitada = false`: encenderla es una decisión que se registra en\n> [10](../10-decisiones.md) (A13, N5) junto con los permisos de proveedor que exige. El destino de diseño sigue\n> siendo Step Functions ([13](../13-b89-respond.md)); estos flujos documentan la lógica para portarla.\n\n| Archivo | Catálogo | Riesgo | Aprobación | Efectos |\n| --- | --- | --- | --- | --- |\n| `b89-triage-enriquecimiento.json` | `b89.triage-enrichment` | Bajo | No (solo lectura) | Nota en el incidente B89 y aviso por correo |\n| `b89-contencion-identidad-aprobada.json` | `b89.identity-containment` | Alto | Líder SOC + step-up, SoD | Revocar sesiones y deshabilitar la cuenta de Entra |\n| `b89-contencion-endpoint-aprobada.json` | `b89.endpoint-containment` | Medio | Líder SOC, SoD | `firewall-drop` 600 s en el agente (Wazuh Active Response) |\n\n## Triage y enriquecimiento\n\nDisparo: webhook del adaptador `infra/wazuh/shuffle` (alertas nivel ≥ 12, payload v1 **sin** usuario, IP ni\n`full_log`). Pasos: `validar_y_deduplicar` (contrato v1, `executionKey = alert.id`, clasifica la fuente y elige\nel runbook) → `buscar_alerta_b89` (prioridad P1–P4 y razones, API B89 de solo lectura) y\n`contexto_agente_wazuh` (estado, SO y grupo) → `resumen_triage` (texto en español) → `nota_en_incidente_b89`\n(solo si la alerta ya está en un incidente) y `aviso_correo_b89`.\n\n**Correo:** usa el mismo contrato que el servicio de correo B89 (`wazuh/alert-mail`): Graph `sendMail` desde el\nbuzón del SOC, asunto `B89 SOC · <SEVERIDAD> · <título>`, contenido mínimo y enlace a la consola. Hoy la app no\ntiene `Mail.Send`; hasta concederlo (acotado al buzón con Application Access Policy), el paso falla cerrado y la\nnota en B89 se conserva. Que B89 Respond tenga esa credencial es una excepción a «Respond no guarda credenciales\nde proveedor» y debe aprobarse; la alternativa es encolar la intención de aviso en el outbox de B89 (contrato\npendiente en [14](../14-b89-respond-conexion-b89.md)).\n\n## Contención con aprobación\n\nDisparo: solicitud de B89 Core (`incidentRef`, `executionKey`, `requestedBy`, `targetRef`, `actionId`; nunca\ncontraseñas ni tokens). Flujo: `validar_solicitud` → `contexto_para_aprobar` → **User Input**\n`aprobacion_lider_soc` → `verificar_compuerta` (aprobador ≠ solicitante **y** `b89_contencion_habilitada = true`)\n→ acción → `resultado_en_incidente_b89` (ejecutada, rechazada o bloqueada; sin reintento ciego, ADR-028).\n\n| Playbook | Prerrequisitos antes de habilitar |\n| --- | --- |\n| Identidad (Entra) | Permisos Graph `User.RevokeSessions.All` y `User.EnableDisableAccount.All` en una app dedicada; step-up para aprobar (docs/07, gate 2); prueba sobre una cuenta sintética |\n| Endpoint (Wazuh AR) | Usuario de la API de Wazuh con solo `active-response:command` (docs/07, gate 3); `firewall-drop` solo existe en agentes Linux; allowlist de IPs administrativas (`B89_AR_WHITELIST`) |\n\nLas autenticaciones se referencian por nombre (`b89-api-lectura`, `b89-graph-contencion`,\n`wazuh-api-active-response`, …) y se crean en el almacén cifrado de B89 Respond; el JSON no contiene secretos\n(lo comprueba el test).",
  "runbooks": [
   {
+   "id": "100533-m365-delegated-access",
+   "title": "Ajuste operativo de la regla Wazuh 100533",
+   "path": "docs/detection-engineering/runbooks/100533-m365-delegated-access.md",
+   "sections": [
+    "Evidencia observada",
+    "Alta automática de apps verificadas",
+    "Procedimiento de tuning",
+    "Criterio de salida",
+    "Limpieza auditada a solicitud del responsable SOC"
+   ],
+   "ruleIds": [
+    "100532",
+    "100533",
+    "100535",
+    "100539",
+    "100540",
+    "100541"
+   ],
+   "useCases": [],
+   "markdown": "# Ajuste operativo de la regla Wazuh 100533\n\n**Estado:** sincronización automática implementada; identificación inicial pendiente de corregir credencial/permiso Graph y desplegar reglas.\n**Última medición:** ventana móvil de siete días, consulta read-only al índice Wazuh desde AWS CLI/EIC, 2026-12-20 UTC.\n\n## Evidencia observada\n\n- 78.271 eventos de la regla 100533 en siete días. Todos los eventos agregados tenían `LogonType=2` (delegado).\n- Un actor produjo 76.026 eventos; un buzón concentró 73.808 de esos eventos. Los buckets recientes de 30 minutos fluctuaron aproximadamente entre 400 y 600 eventos.\n- Los tres eventos más recientes revisados fueron `AttachmentAccess`, `ResultStatus=Succeeded`, `ExternalAccess=false`, con propiedad `AttachmentAccessType=Bind`.\n- La aplicación observada fue `ed2cb067-130c-4bd3-ad09-f1cfd294757a`. No aparece en `detections/lists/b89-m365-mail-apps` y no se encontró atribución pública verificable.\n- La comprobación `--check-only` obtuvo un token nuevo, pero el claim `roles` no contiene `Application.Read.All` y Graph rechazó `servicePrincipals` con `403 Authorization_RequestDenied`; no se consultó la identidad de la app ni se modificó la lista. El cliente configurado es `8b23cf6c-b012-405f-a419-7273f788a285` en el tenant `22ff391c-075c-40a7-bf4b-0a8cd3f4fc6a`.\n\nLa repetición del mismo patrón explica el volumen, pero los datos disponibles no prueban que sean falsos positivos. La aplicación no catalogada realiza accesos exitosos a adjuntos mediante una sesión delegada. Por eso no se incorporó manualmente esa aplicación a la allowlist ni se cerraron alertas históricas.\n\n## Alta automática de apps verificadas\n\n`detections/tools/sync-verified-m365-apps.py` corre cada 15 minutos en el host. Busca ClientAppId presentes en eventos de auditoría de buzón de los últimos 30 días, consulta el service principal de cada ID en Microsoft Graph y solo escribe en `etc/lists/b89-m365-verified-mail-apps` las apps con `accountEnabled=true` y `verifiedPublisher.verifiedPublisherId` y `displayName` válidos. No admite apps que no hayan aparecido en auditoría real. La lista se recalcula en cada pasada; si una app deja de estar activa durante 30 días o deja de cumplir la verificación, se retira.\n\nLa regla 100539 deja esos accesos delegados en nivel 3, indexados y consultables. La regla 100540 eleva a nivel 10 100 accesos al mismo buzón en 15 minutos, y 100541 conserva la alerta de 10 buzones distintos en 15 minutos. La allowlist no suprime el evento ni desactiva estas correlaciones. 100532 usa la misma lista dinámica para la lectura del dueño.\n\nLa identidad de aplicación del API necesita permiso de aplicación `Application.Read.All` con admin consent para consultar `servicePrincipals`. El sincronizador falla cerrado y conserva la lista cargada si Graph, el índice o el reload de Wazuh fallan. En Wazuh 4.14.8 actualiza la lista CDB y solicita la recarga de ruleset por la API local solo cuando cambia el contenido.\n\nLa verificación del publisher acredita la identidad del publicador; por sí sola no certifica la seguridad del producto ni la aprobación del SOC. Microsoft documenta `verifiedPublisher` en el recurso `servicePrincipal` y `Application.Read.All` como permiso mínimo de lectura de esa API: [servicePrincipal](https://learn.microsoft.com/graph/api/resources/serviceprincipal), [Get servicePrincipal](https://learn.microsoft.com/graph/api/serviceprincipal-get?view=graph-rest-1.0).\n\n## Procedimiento de tuning\n\n1. **Identificar la aplicación.** Con las credenciales Entra correctas para el tenant de producción y `Application.Read.All`, consultar el service principal por `appId=ed2cb067-130c-4bd3-ad09-f1cfd294757a`. Registrar nombre, publisher, tipo, consentimiento, permisos y fecha de consentimiento. Si Graph no devuelve la aplicación o falta permiso de lectura, escalarlo al administrador Entra; no inferir que es una aplicación Microsoft.\n2. **Validar la relación de acceso.** Confirmar que el actor tiene delegación documentada sobre el buzón y que ambos pertenecen al mismo flujo operativo aprobado. Revisar `ClientIPAddress`, geolocalización, `ExternalAccess`, operación y resultado en una muestra de eventos; no cerrar en bloque si hay IP o consentimiento inesperados.\n3. **Validar la decisión de confianza.** La lista automática se basa en `verifiedPublisher` y evidencia de acceso al buzón. El publisher verificado prueba identidad del publicador, no aprobación de negocio. Revisar la delegación y permisos del app; si no se autoriza su uso, quitarlo de la lista y bloquear/retirar su consentimiento con el administrador Entra. No bajar 100533 globalmente ni agregar solo por nombre de aplicación.\n4. **Validar antes de desplegar.** Agregar fixtures positivos y negativos para la condición permitida, app distinta, actor distinto, acceso externo y acceso masivo. Ejecutar `detections/tools/test-in-container.sh`, `wazuh-analysisd -t` y medir siete días antes/después. La reducción debe limitarse al patrón aprobado; 100535 y las condiciones no permitidas deben seguir alertando.\n5. **Desplegar y observar.** Desplegar el paquete versionado de detecciones con respaldo y rollback del procedimiento habitual. Verificar manager, agente 001, muestras reales y volumen P3/P2 durante 24–48 horas. Guardar SHA, revisión, comando, ventana, conteos y resultado.\n6. **Tratar el backlog.** No cerrar las alertas actuales hasta confirmar una muestra aleatoria revisada por un analista. Si todas son falsas positivas, ejecutar primero `close-false-positives.mjs` en modo de planificación y después cerrar por lotes con motivo y evidencia auditables.\n\n## Criterio de salida\n\nEl alta automática queda operativa cuando el cliente `8b23cf6c-b012-405f-a419-7273f788a285` del tenant `22ff391c-075c-40a7-bf4b-0a8cd3f4fc6a` obtiene `Application.Read.All` como permiso de aplicación con admin consent, el timer está activo y `wazuh-analysisd` carga 100539–100541. La ejecución actual confirmó que el token nuevo todavía no incluye ese rol. Hasta corregirlo, la CDB no se actualiza y los eventos siguen con la severidad existente; el dato de volumen por sí solo no autoriza un cierre automático.\n\n## Limpieza auditada a solicitud del responsable SOC\n\nEl ejecutable `detections/tools/cleanup-m365-100533-fp.sh` llama al dominio SOC para asignar, clasificar como falso positivo y cerrar alertas abiertas de 100533, con un grupo de decisión y evidencia del runbook. La consulta es por `ruleId` y usa cursor estable; procesa todas las páginas hasta agotar el límite, no solo las primeras 2.000.\n\n```bash\n# Plan completo, sin cambios\nbash /opt/b89/src/detections/tools/cleanup-m365-100533-fp.sh\n\n# Aplicar la clasificación solicitada por el responsable SOC\nbash /opt/b89/src/detections/tools/cleanup-m365-100533-fp.sh --apply\n```\n\nLa nota de auditoría deja claro que es una clasificación masiva ordenada por el responsable y que no representa revisión individual de cada evento. El cierre de 100533 no elimina el evento de Wazuh ni cambia la regla. No usar este script para 100535/100539–100541."
+  },
+  {
    "id": "cloudtrail-y-auditoria",
    "title": "Manipulación de CloudTrail y de la auditoría",
    "path": "docs/detection-engineering/runbooks/cloudtrail-y-auditoria.md",
@@ -949,7 +971,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "102022",
     "102023",
     "102024",
-    "102025"
+    "102025",
+    "102026",
+    "102027"
    ],
    "mitre": [
     "T1078",
@@ -1034,6 +1058,27 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ]
   },
   {
+   "id": "B89-DET-DLP-005",
+   "title": "DLP de endpoints · permiso temporal (bypass) del administrador",
+   "source": "dlp",
+   "useCase": "dlp-temporary-bypass",
+   "status": "experimental",
+   "ruleIds": [
+    "101126",
+    "101127",
+    "101128"
+   ],
+   "mitre": [],
+   "priorityHint": "P3",
+   "falsePositives": [
+    "Permisos concedidos para copias de respaldo o traspasos aprobados por TI."
+   ],
+   "dataSources": [
+    "Ferrispector (bypass_started, bypass_ended y match con quarantine_status=bypassed) vía agente Wazuh",
+    "Auditoría de B89 (dlp.endpoint.bypass_granted y dlp.endpoint.bypass_ended)"
+   ]
+  },
+  {
    "id": "B89-DET-DLP-001",
    "title": "DLP de endpoints · credenciales, datos personales y documentos protegidos en archivos",
    "source": "dlp",
@@ -1101,6 +1146,27 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "dataSources": [
     "Ferrispector (eventos scan_summary y storage_health, solo contadores) vía agente Wazuh"
+   ]
+  },
+  {
+   "id": "B89-DET-DLP-006",
+   "title": "DLP de endpoints · autoactualización del agente RabbitDLP",
+   "source": "dlp",
+   "useCase": "dlp-agent-update",
+   "status": "experimental",
+   "ruleIds": [
+    "101129",
+    "101130",
+    "101131"
+   ],
+   "mitre": [],
+   "priorityHint": "P4",
+   "falsePositives": [
+    "Fallos de descarga por red inestable o portátiles que se apagan durante la actualización."
+   ],
+   "dataSources": [
+    "Ferrispector (update_started, update_applied y update_failed) vía agente Wazuh",
+    "Auditoría de B89 (dlp.endpoint.update_downloaded)"
    ]
   },
   {
@@ -1667,7 +1733,10 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "100532",
     "100533",
     "100534",
-    "100535"
+    "100535",
+    "100539",
+    "100540",
+    "100541"
    ],
    "mitre": [
     "T1114.002"
@@ -2552,6 +2621,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "detections/m365/mailbox-access-noise/rule.xml",
    "useCases": [
     "B89-DET-M365-006"
+   ],
+   "runbooks": [
+    "100533-m365-delegated-access"
    ]
   },
   "100533": {
@@ -2565,6 +2637,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "detections/m365/mailbox-access-noise/rule.xml",
    "useCases": [
     "B89-DET-M365-006"
+   ],
+   "runbooks": [
+    "100533-m365-delegated-access"
    ]
   },
   "100534": {
@@ -2591,6 +2666,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "detections/m365/mailbox-access-noise/rule.xml",
    "useCases": [
     "B89-DET-M365-006"
+   ],
+   "runbooks": [
+    "100533-m365-delegated-access"
    ]
   },
   "100536": {
@@ -2610,6 +2688,58 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "runbooks": [
     "credenciales"
+   ]
+  },
+  "100539": {
+   "id": "100539",
+   "level": 3,
+   "description": "B89 M365: acceso delegado al buzón mediante aplicación con publisher verificado ($(office365.ClientAppId)); auditado.",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
+   "useCases": [
+    "B89-DET-M365-006"
+   ],
+   "runbooks": [
+    "100533-m365-delegated-access"
+   ]
+  },
+  "100540": {
+   "id": "100540",
+   "level": 10,
+   "description": "B89 M365: aplicación con publisher verificado generó 100 o más accesos delegados a adjuntos de un buzón en 15 minutos.",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [
+    "b89_attack"
+   ],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
+   "useCases": [
+    "B89-DET-M365-006"
+   ],
+   "runbooks": [
+    "100533-m365-delegated-access"
+   ]
+  },
+  "100541": {
+   "id": "100541",
+   "level": 10,
+   "description": "B89 M365: aplicación con publisher verificado accedió a 10 o más buzones ajenos distintos en 15 minutos.",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [
+    "b89_attack"
+   ],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
+   "useCases": [
+    "B89-DET-M365-006"
+   ],
+   "runbooks": [
+    "100533-m365-delegated-access"
    ]
   },
   "101100": {
@@ -2903,6 +3033,108 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "useCases": [
     "B89-DET-DLP-004"
    ]
+  },
+  "101126": {
+   "id": "101126",
+   "level": 6,
+   "description": "B89 DLP: empezó un permiso temporal en $(endpoint); controles suspendidos: $(bypass_controls) durante $(bypass_duration_seconds) s.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_bypass"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ]
+  },
+  "101127": {
+   "id": "101127",
+   "level": 3,
+   "description": "B89 DLP: terminó el permiso temporal en $(endpoint) ($(bypass_end_reason)); los controles $(bypass_controls) vuelven a aplicarse.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_bypass"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ]
+  },
+  "101128": {
+   "id": "101128",
+   "level": 10,
+   "description": "B89 DLP: apareció una copia exacta de un documento protegido en $(endpoint) durante un permiso temporal; no se puso en cuarentena.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_bypass"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ]
+  },
+  "101129": {
+   "id": "101129",
+   "level": 3,
+   "description": "B89 DLP: $(endpoint) empezó a actualizar RabbitDLP de $(from_version) a $(to_version).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_update"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-006"
+   ]
+  },
+  "101130": {
+   "id": "101130",
+   "level": 3,
+   "description": "B89 DLP: $(endpoint) actualizó RabbitDLP de $(from_version) a $(to_version).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_update"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-006"
+   ]
+  },
+  "101131": {
+   "id": "101131",
+   "level": 6,
+   "description": "B89 DLP: $(endpoint) no pudo actualizar RabbitDLP a $(to_version) ($(error_code)); sigue con $(from_version).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_update",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-006"
+   ]
+  },
+  "101132": {
+   "id": "101132",
+   "level": 12,
+   "description": "B89 DLP: $(user_name) $(user_action_text) en $(endpoint) [$(yara_rule_id)]; acción: $(egress_action).",
+   "mitre": [
+    "T1052.001",
+    "T1567.002",
+    "T1115"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_egress"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
   },
   "101200": {
    "id": "101200",
@@ -8128,6 +8360,34 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_http",
     "b89_allowlist",
     "b89_attack"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-004"
+   ]
+  },
+  "102026": {
+   "id": "102026",
+   "level": 0,
+   "description": "B89 Cloudflare: petición del backend propio B89 $(cloudflare.http.client_ip); nunca alerta.",
+   "mitre": [],
+   "groups": [
+    "b89_http",
+    "b89_trusted_principal"
+   ],
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
+   "useCases": [
+    "B89-DET-CF-004"
+   ]
+  },
+  "102027": {
+   "id": "102027",
+   "level": 0,
+   "description": "B89 Cloudflare: evento del WAF sobre el backend propio B89 $(cloudflare.firewall.client_ip); nunca alerta.",
+   "mitre": [],
+   "groups": [
+    "b89_waf",
+    "b89_trusted_principal"
    ],
    "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
    "useCases": [

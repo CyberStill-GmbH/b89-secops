@@ -1,0 +1,182 @@
+<group name="b89,tuning,">
+  <rule id="110003" level="0">
+    <if_sid>102024</if_sid>
+    <field name="cloudflare.http.verified_bot_category" type="pcre2">(?i)^Search Engine Crawler$</field>
+    <description>B89: bot SEO verificado por Cloudflare en API de pagos (silenciado; bloquear en Cloudflare).</description>
+    <group>cloudflare,verified_bot,</group>
+  </rule>
+  <rule id="110005" level="0">
+    <if_sid>91537</if_sid>
+    <field name="office365.Operation" type="pcre2">^(?:FileAccessed|FileAccessedExtended|FilePreviewed|PageViewed)$</field>
+    <description>B89: lectura rutinaria de archivos en SharePoint (silenciado; descargas/borrados/compartidos se conservan).</description>
+    <group>m365,routine,</group>
+  </rule>
+  <rule id="110010" level="10">
+    <if_sid>102012</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:allow|log|skip|bypass|none|unknown)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^(2|5)\d\d$</field>
+    <field name="cloudflare.http.path" type="pcre2">(?i)(\.env|\.git|/admin|wp-admin|phpmyadmin|/checkouts/|/payouts?/|/login)</field>
+    <description>B89: OWASP en ruta sensible con respuesta de borde 2xx/5xx sin bloqueo HTTP registrado.</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>cloudflare,escalated,</group>
+  </rule>
+  <rule id="110047" level="7">
+    <if_sid>102014</if_sid>
+    <field name="cloudflare.firewall.action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^[25][0-9]{2}$</field>
+    <description>B89: revisar 102014, respuesta de borde 2xx/5xx.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110043" level="7">
+    <if_sid>102014</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">.+</field>
+    <field name="cloudflare.firewall.action" type="pcre2">.+</field>
+    <description>B89: revisar 102014, dos fuentes de acción.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110042" level="7">
+    <if_sid>102014</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^[25][0-9]{2}$</field>
+    <description>B89: revisar 102014, respuesta de borde 2xx/5xx.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110046" level="8">
+    <if_sid>102012</if_sid>
+    <field name="cloudflare.firewall.action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^[25][0-9]{2}$</field>
+    <description>B89: revisar 102012, respuesta de borde 2xx/5xx.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110041" level="8">
+    <if_sid>102012</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">.+</field>
+    <field name="cloudflare.firewall.action" type="pcre2">.+</field>
+    <description>B89: revisar 102012, dos fuentes de acción.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110040" level="8">
+    <if_sid>102012</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^[25][0-9]{2}$</field>
+    <description>B89: revisar 102012, respuesta de borde 2xx/5xx.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110011" level="3">
+    <if_sid>102012</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <description>B89: 102012 con bloqueo o desafío de Cloudflare (HTTP).</description>
+    <group>cloudflare,blocked,b89_blocked_owasp,</group>
+  </rule>
+  <rule id="110012" level="3">
+    <if_sid>102012</if_sid>
+    <field name="cloudflare.firewall.action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <description>B89: 102012 con bloqueo o desafío de Cloudflare (firewall).</description>
+    <group>cloudflare,blocked,b89_blocked_owasp,</group>
+  </rule>
+  <rule id="110013" level="4" frequency="10" timeframe="600">
+    <if_sid>110011</if_sid>
+    <if_matched_sid>110011</if_matched_sid>
+    <field name="cloudflare.http.client_ip" type="pcre2">^[0-9A-Fa-f:.]+$</field>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <description>B89: campaña OWASP con bloqueos o desafíos por Cloudflare desde una misma IP (10+ en 10 min). Agregado informativo.</description>
+    <group>cloudflare,aggregate,</group>
+  </rule>
+  <rule id="110014" level="4" frequency="10" timeframe="600">
+    <if_sid>110012</if_sid>
+    <if_matched_sid>110012</if_matched_sid>
+    <field name="cloudflare.firewall.client_ip" type="pcre2">^[0-9A-Fa-f:.]+$</field>
+    <same_field>cloudflare.firewall.client_ip</same_field>
+    <description>B89: campaña OWASP con bloqueos o desafíos por Cloudflare desde una misma IP (10+ en 10 min). Agregado informativo (firewall).</description>
+    <group>cloudflare,aggregate,</group>
+  </rule>
+  <rule id="110021" level="3">
+    <if_sid>102014</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <description>B89: 102014 con bloqueo o desafío de Cloudflare (HTTP).</description>
+    <group>cloudflare,blocked,b89_blocked_enum,</group>
+  </rule>
+  <rule id="110022" level="3">
+    <if_sid>102014</if_sid>
+    <field name="cloudflare.firewall.action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <description>B89: 102014 con bloqueo o desafío de Cloudflare (firewall).</description>
+    <group>cloudflare,blocked,b89_blocked_enum,</group>
+  </rule>
+  <rule id="110023" level="4" frequency="20" timeframe="600">
+    <if_sid>110021</if_sid>
+    <if_matched_sid>110021</if_matched_sid>
+    <field name="cloudflare.http.client_ip" type="pcre2">^[0-9A-Fa-f:.]+$</field>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <description>B89: enumeración/fuerza bruta con 4xx con bloqueos o desafíos por Cloudflare desde una misma IP (20+ en 10 min). Agregado informativo.</description>
+    <group>cloudflare,aggregate,</group>
+  </rule>
+  <rule id="110024" level="4" frequency="20" timeframe="600">
+    <if_sid>110022</if_sid>
+    <if_matched_sid>110022</if_matched_sid>
+    <field name="cloudflare.firewall.client_ip" type="pcre2">^[0-9A-Fa-f:.]+$</field>
+    <same_field>cloudflare.firewall.client_ip</same_field>
+    <description>B89: enumeración/fuerza bruta con 4xx con bloqueos o desafíos por Cloudflare desde una misma IP (20+ en 10 min). Agregado informativo (firewall).</description>
+    <group>cloudflare,aggregate,</group>
+  </rule>
+  <rule id="110030" level="12">
+    <if_sid>101516</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:allow|log|skip|bypass|none|unknown)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^2\d\d$</field>
+    <description>B89: Posible exposición de ruta sensible con respuesta de borde 2xx sin bloqueo HTTP registrado.</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>cloudflare,escalated,</group>
+  </rule>
+  <rule id="110048" level="6">
+    <if_sid>101516</if_sid>
+    <field name="cloudflare.firewall.action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^[25][0-9]{2}$</field>
+    <description>B89: revisar 101516, respuesta de borde 2xx/5xx.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110045" level="6">
+    <if_sid>101516</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">.+</field>
+    <field name="cloudflare.firewall.action" type="pcre2">.+</field>
+    <description>B89: revisar 101516, dos fuentes de acción.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110044" level="6">
+    <if_sid>101516</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <field name="cloudflare.http.status" type="pcre2">^[25][0-9]{2}$</field>
+    <description>B89: revisar 101516, respuesta de borde 2xx/5xx.</description>
+    <group>cloudflare,review,</group>
+  </rule>
+  <rule id="110031" level="3">
+    <if_sid>101516</if_sid>
+    <field name="cloudflare.http.security_action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <description>B89: 101516 con bloqueo o desafío de Cloudflare (HTTP).</description>
+    <group>cloudflare,blocked,b89_blocked_probe,</group>
+  </rule>
+  <rule id="110032" level="3">
+    <if_sid>101516</if_sid>
+    <field name="cloudflare.firewall.action" type="pcre2">(?i)^(?:block|challenge|js_challenge|managed_challenge|jschallenge)$</field>
+    <description>B89: 101516 con bloqueo o desafío de Cloudflare (firewall).</description>
+    <group>cloudflare,blocked,b89_blocked_probe,</group>
+  </rule>
+  <rule id="110033" level="4" frequency="20" timeframe="600">
+    <if_sid>110031</if_sid>
+    <if_matched_sid>110031</if_matched_sid>
+    <field name="cloudflare.http.client_ip" type="pcre2">^[0-9A-Fa-f:.]+$</field>
+    <same_field>cloudflare.http.client_ip</same_field>
+    <description>B89: sondeo de ruta sensible (/.env) con bloqueos o desafíos por Cloudflare desde una misma IP (20+ en 10 min). Agregado informativo.</description>
+    <group>cloudflare,aggregate,</group>
+  </rule>
+  <rule id="110034" level="4" frequency="20" timeframe="600">
+    <if_sid>110032</if_sid>
+    <if_matched_sid>110032</if_matched_sid>
+    <field name="cloudflare.firewall.client_ip" type="pcre2">^[0-9A-Fa-f:.]+$</field>
+    <same_field>cloudflare.firewall.client_ip</same_field>
+    <description>B89: sondeo de ruta sensible (/.env) con bloqueos o desafíos por Cloudflare desde una misma IP (20+ en 10 min). Agregado informativo (firewall).</description>
+    <group>cloudflare,aggregate,</group>
+  </rule>
+</group>

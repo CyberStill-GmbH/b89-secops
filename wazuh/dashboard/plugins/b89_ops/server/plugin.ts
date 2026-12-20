@@ -41,6 +41,8 @@ import {
   parseDlpFindings,
 } from '../common/dlp_findings';
 import { readDlpFindings } from './dlp_findings';
+import { DLP_INVESTIGATE_ROUTE, normalizeDlpInvestigateFilters } from '../common/dlp_investigate';
+import { readDlpInvestigation } from './dlp_investigate';
 import {
   NIGHT_ACTIVITY_ROUTE,
   emptyNightActivity,
@@ -350,6 +352,30 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
       },
     );
 
+    // «DLP · Investigar» (docs/33): hallazgos con filtros acotados, evidencia enmascarada y rankings.
+    router.get(
+      {
+        path: DLP_INVESTIGATE_ROUTE,
+        validate: {
+          query: schema.object({
+            window: schema.maybe(schema.string({ maxLength: 8 })),
+            host: schema.maybe(schema.string({ maxLength: 128 })),
+            detector: schema.maybe(schema.string({ maxLength: 64 })),
+            file: schema.maybe(schema.string({ maxLength: 200 })),
+            extension: schema.maybe(schema.string({ maxLength: 17 })),
+            sha256: schema.maybe(schema.string({ maxLength: 64 })),
+            directory: schema.maybe(schema.string({ maxLength: 512 })),
+            page: schema.maybe(schema.string({ maxLength: 3 })),
+          }),
+        },
+      },
+      async (context, request, response) => {
+        const filters = normalizeDlpInvestigateFilters(request.query as Record<string, unknown>);
+        const investigation = await readDlpInvestigation(currentUser(context), filters);
+        return response.ok({ body: investigation, headers: json });
+      },
+    );
+
     // «Contención nocturna»: actividad de ataque en Cloudflare (7 días por hora, Lima) con la
     // identidad de quien mira. Sin permiso responde «forbidden» y la pantalla lo explica.
     router.get({ path: NIGHT_ACTIVITY_ROUTE, validate: false }, async (context, _request, response) => {
@@ -367,15 +393,23 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
       return response.ok({ body: { ...activity, logpush }, headers: json });
     });
 
-    // «Bitbucket y Jira»: postura y auditoría de Atlassian (30 días) con la identidad de quien
-    // mira. Sin parámetros del navegador: la consulta es fija y acotada.
+    // Bitbucket y Jira: postura y auditoría de Atlassian (30 días) con la identidad de quien
+    // mira. El único parámetro es la fuente (validado); la consulta es fija y acotada.
     router.get(
-      { path: ATLASSIAN_ACTIVITY_ROUTE, validate: false },
-      async (context, _request, response) => {
+      {
+        path: ATLASSIAN_ACTIVITY_ROUTE,
+        validate: {
+          query: schema.object({
+            source: schema.maybe(schema.oneOf([schema.literal('bitbucket'), schema.literal('jira')])),
+          }),
+        },
+      },
+      async (context, request, response) => {
+        const { source } = request.query as { source?: 'bitbucket' | 'jira' };
         try {
           const result = await currentUser(context).search({
             index: 'wazuh-alerts-*',
-            body: atlassianActivityQuery(),
+            body: atlassianActivityQuery(source),
           });
           return response.ok({ body: parseAtlassianActivity(result.body), headers: json });
         } catch (error) {

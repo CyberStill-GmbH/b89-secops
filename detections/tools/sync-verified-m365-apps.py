@@ -114,7 +114,7 @@ def observed_app_ids() -> list[str]:
         "track_total_hits": False,
         "query": {"bool": {"filter": [
             {"range": {"timestamp": {"gte": "now-30d"}}},
-            {"terms": {"rule.id": ["91578", "100531", "100532", "100533", "100534", "100535", "100536", "100537", "100538"]}},
+            {"terms": {"rule.id": ["91578", "100531", "100532", "100533", "100534", "100535", "100539", "100540", "100541"]}},
         ]}},
         "aggs": {"apps": {"terms": {"field": "data.office365.ClientAppId", "size": MAX_OBSERVED_APPS}}},
     }, separators=(",", ":"))

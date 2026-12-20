@@ -41,7 +41,11 @@ export const SESSION_REVOCATION_REASONS = [
 ] as const;
 export type SessionRevocationReason = (typeof SESSION_REVOCATION_REASONS)[number];
 
-export const SESSION_AUTHENTICATION_METHODS = ['entra', 'password', 'local'] as const;
+/**
+ * `agent`: token de máquina de la pasarela MCP de agentes (N17, OAuth `client_credentials`). Se
+ * distingue en «Sesiones» de un login interactivo con contraseña.
+ */
+export const SESSION_AUTHENTICATION_METHODS = ['entra', 'password', 'local', 'agent'] as const;
 export type SessionAuthenticationMethod = (typeof SESSION_AUTHENTICATION_METHODS)[number];
 
 export interface Session {

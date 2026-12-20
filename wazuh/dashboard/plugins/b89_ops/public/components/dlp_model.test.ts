@@ -6,6 +6,10 @@ import { B89ApiError } from '../api/client';
 import type { B89ApiClient } from '../api/client';
 import type { DlpEndpoint } from '../api/dlp';
 import {
+  connectionNoticeLabel,
+  deviceSummary,
+  endpointDisplayName,
+  suggestedInstaller,
   agentVersionLabel,
   compareAgentVersions,
   newestAgentVersion,
@@ -116,6 +120,8 @@ describe('cambios sin guardar', () => {
       fingerprintsRemoved: 1,
       quarantineChanged: false,
       usbControlChanged: false,
+      egressControlChanged: false,
+      fingerprintNamesChanged: false,
     });
     expect(describeDiff(diff)).toEqual([
       'Activa: Números de DNI',
@@ -292,5 +298,44 @@ describe('versión del agente', () => {
     expect(agentVersionLabel(fleet[1]!, newest).outdated).toBe(false);
     expect(agentVersionLabel(fleet[2]!, newest)).toEqual({ text: 'Versión no informada', outdated: false });
     expect(newestAgentVersion([running('C', null)])).toBeNull();
+  });
+});
+
+describe('instalación de un clic (docs/33)', () => {
+  it('propone el instalador del sistema del navegador; Windows recibe el instalador único', () => {
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toBe('windows');
+    expect(suggestedInstaller({ userAgentData: { platform: 'Windows' } })).toBe('windows');
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)' })).toBe('macos');
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('linux');
+    expect(suggestedInstaller({ userAgent: 'Mozilla/5.0 (X11; Linux aarch64)' })).toBe('linux');
+    expect(suggestedInstaller({})).toBe('windows');
+  });
+
+  it('muestra el alias sin ocultar el hostname y resume los datos del equipo', () => {
+    expect(endpointDisplayName({ hostname: 'PC-ANA', displayName: 'Laptop de Ana' })).toBe('Laptop de Ana');
+    expect(endpointDisplayName({ hostname: 'PC-ANA', displayName: '  ' })).toBe('PC-ANA');
+    expect(endpointDisplayName({ hostname: 'PC-ANA' })).toBe('PC-ANA');
+    expect(
+      deviceSummary({ device: { osFamily: 'windows', osVersion: '10.0.26100', architecture: 'arm64', chassisType: 'laptop' } }),
+    ).toBe('Windows 10.0.26100 · ARM64 · Portátil');
+    expect(deviceSummary({ device: { osFamily: 'linux', osVersion: null, architecture: 'unknown', chassisType: 'unknown' } })).toBe(
+      'Linux · Arquitectura desconocida · Tipo de equipo desconocido',
+    );
+    expect(deviceSummary({ device: null })).toBeNull();
+    expect(deviceSummary({})).toBeNull();
+  });
+
+  it('describe el aviso de conexión sin confundirlo con una alerta', () => {
+    expect(connectionNoticeLabel({})).toBeNull();
+    expect(connectionNoticeLabel({ connectionNotice: { state: 'sent', attempts: 1, sentAt: 'x', lastError: null } })).toEqual({
+      tone: 'ok',
+      text: 'Aviso de conexión enviado a Teams',
+    });
+    expect(
+      connectionNoticeLabel({ connectionNotice: { state: 'pending', attempts: 2, sentAt: null, lastError: 'HTTP_429' } })?.text,
+    ).toBe('Aviso de conexión pendiente (reintento 2)');
+    expect(
+      connectionNoticeLabel({ connectionNotice: { state: 'failed', attempts: 12, sentAt: null, lastError: 'HTTP_400' } }),
+    ).toMatchObject({ tone: 'warn' });
   });
 });

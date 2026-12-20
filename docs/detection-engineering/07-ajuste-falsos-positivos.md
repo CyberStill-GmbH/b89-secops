@@ -40,7 +40,7 @@ signifiquen "accionable hoy"** sin perder verdaderos positivos ni auditoría.
 
 | Lista | Uso | Contenido inicial |
 | --- | --- | --- |
-| `b89-admin-ips` | SSH desde fuera de la lista se eleva | Prefijo del operador `38.250.148.` |
+| `b89-admin-ips` | SSH desde fuera de la lista se eleva | Prefijo del operador `38.250.148.` y `10.89.0.27` (EC2 Instance Connect Endpoint por el que entra el operador; el sshd ve esa IP privada) |
 | `b89-admin-accounts` | Sesiones PAM redundantes | `ubuntu`, `root` |
 | `b89-service-accounts` | Automatización DNS de Cloudflare | `b89service@b89.io` |
 | `b89-authorized-scanners` | Escáneres autorizados en el WAF | Entrada sintética RFC 5737 de prueba |
@@ -137,7 +137,7 @@ backlog. Se implementó una sincronización automática cada 15 minutos que inco
 apps observadas en auditoría con `verifiedPublisher` activo; requiere `Application.Read.All` con admin consent.
 La comprobación efectiva obtuvo token pero Graph devolvió `403 Authorization_RequestDenied` al leer
 `servicePrincipals`, así que todavía no hay sincronización activa ni altas automáticas.
-100536 deja esos eventos en nivel 3; 100537/100538 mantienen alertas por volumen al mismo buzón o varios
+100539 deja esos eventos en nivel 3; 100540/100541 mantienen alertas por volumen al mismo buzón o varios
 buzones. El alta automática se mantiene fail-closed. El procedimiento está en
 [`runbooks/100533-m365-delegated-access.md`](runbooks/100533-m365-delegated-access.md).
 

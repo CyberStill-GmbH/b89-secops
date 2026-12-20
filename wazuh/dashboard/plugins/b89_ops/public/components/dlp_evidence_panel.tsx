@@ -12,6 +12,8 @@ import React from 'react';
 import { EuiButton, EuiCallOut, EuiFlexGroup, EuiFlexItem, EuiSpacer, EuiText, EuiTitle } from '@elastic/eui';
 
 import {
+  DLP_EGRESS_ACTION_LABEL,
+  DLP_EGRESS_ZONE_LABEL,
   DLP_FIRST_STEPS,
   dlpBunnyQuestion,
   DlpEvidence,
@@ -74,14 +76,54 @@ export function DlpEvidencePanel({
         <dd>{evidence.endpoint ? <Mono>{evidence.endpoint}</Mono> : 'No informado'}</dd>
         <dt>Archivo</dt>
         <dd>
+          {evidence.fileName && (
+            <>
+              <strong data-b89-no-translate="">{evidence.fileName}</strong>
+              <br />
+            </>
+          )}
+          {evidence.filePath && (
+            <>
+              <Mono>{evidence.filePath}</Mono>
+              <br />
+            </>
+          )}
           {[evidence.extension ? `Extensión ${evidence.extension}` : 'Extensión desconocida', size]
             .filter(Boolean)
             .join(' · ')}
-          <br />
-          <span className="b89Muted">
-            RabbitDLP no envía el nombre, la ruta ni el contenido del archivo.
-          </span>
+          {!evidence.filePath && (
+            <>
+              <br />
+              <span className="b89Muted">Agente anterior a RabbitDLP 1.4.1: no informa la ruta del archivo.</span>
+            </>
+          )}
         </dd>
+        {evidence.egressZone && (
+          <>
+            <dt>Salida del equipo</dt>
+            <dd>
+              <strong>{DLP_EGRESS_ZONE_LABEL[evidence.egressZone] ?? evidence.egressZone}</strong>
+              {' · '}
+              {evidence.egressAction ? DLP_EGRESS_ACTION_LABEL[evidence.egressAction] ?? evidence.egressAction : 'Acción no informada'}
+              {evidence.fileOwner && (
+                <>
+                  <br />
+                  Dueño del archivo: <Mono>{evidence.fileOwner}</Mono>
+                </>
+              )}
+            </dd>
+          </>
+        )}
+        {evidence.matchExcerpt && (
+          <>
+            <dt>Coincidencia{evidence.matchLine !== null ? ` (línea ${evidence.matchLine})` : ''}</dt>
+            <dd>
+              <code className="b89DlpExcerpt" data-b89-no-translate="">{evidence.matchExcerpt}</code>
+              <br />
+              <span className="b89Muted">El dato sensible se muestra enmascarado.</span>
+            </dd>
+          </>
+        )}
         {evidence.observedAt && (
           <>
             <dt>Visto en el equipo</dt>

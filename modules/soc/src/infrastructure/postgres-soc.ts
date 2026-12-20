@@ -792,11 +792,12 @@ export class PostgresSocPersistence implements SocPersistence {
     const result = await this.queries.listAlerts({
       tenantId: query.tenantId,
       ...(query.ruleId ? { ruleId: query.ruleId } : {}),
-      ...(query.after ? { after: query.after } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.search ? { search: query.search } : {}),
       ...(query.entityRef ? { entityRef: query.entityRef } : {}),
+      ...(query.order ? { order: query.order } : {}),
+      ...(query.after ? { after: query.after } : {}),
     });
     return { items: result.rows.map(toAlert), total: result.total };
   }

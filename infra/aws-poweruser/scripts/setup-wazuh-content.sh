@@ -59,6 +59,16 @@ docker exec -u 0 "$M" bash -euo pipefail -c '
     sed -i "0,/<\/ruleset>/s##  <list>etc/lists/b89-break-glass</list>\n  </ruleset>#" $O/etc/ossec.conf
   install -o root -g wazuh -m 0640 $S/authd.pass $O/etc/authd.pass
   sed -i "/<auth>/,/<\/auth>/s#<use_password>no</use_password>#<use_password>yes</use_password>#" $O/etc/ossec.conf
+  # Reinstalar un equipo (mismo nombre) reemplaza siempre su registro anterior: sin esto authd
+  # responde «Duplicate agent name» durante 1 h. Wazuh no trae el bloque <force> (usa valores por
+  # defecto): se inserta. wazuh-authd -t no valida este bloque; tras reiniciar se comprueba que
+  # authd siga en marcha y, si no, se restaura la configuración anterior.
+  cp -a $O/etc/ossec.conf /tmp/b89-ossec-before-force.conf
+  if [ -z "$(sed -n "/<auth>/,/<\/auth>/{/<force>/p}" $O/etc/ossec.conf)" ]; then
+    sed -i "0,/<\/auth>/s##  <force>\n      <enabled>yes</enabled>\n      <key_mismatch>yes</key_mismatch>\n      <disconnected_time enabled=\"no\">1h</disconnected_time>\n      <after_registration_time>0</after_registration_time>\n    </force>\n  </auth>#" $O/etc/ossec.conf
+  else
+    sed -i "/<auth>/,/<\/auth>/{s#<disconnected_time enabled=\"yes\">#<disconnected_time enabled=\"no\">#;s#<after_registration_time>[^<]*</after_registration_time>#<after_registration_time>0</after_registration_time>#}" $O/etc/ossec.conf
+  fi
   install -o root -g wazuh -m 0750 $S/integrations/* $O/integrations/
   for d in $S/groups/*/; do
     g=$(basename "$d")
@@ -74,6 +84,13 @@ docker exec -u 0 "$M" bash -euo pipefail -c '
   fi
   rm -rf $S
   $O/bin/wazuh-control restart >/dev/null
+  sleep 5
+  if [ -z "$($O/bin/wazuh-control status | grep "wazuh-authd is running" || true)" ]; then
+    cp -a /tmp/b89-ossec-before-force.conf $O/etc/ossec.conf
+    $O/bin/wazuh-control restart >/dev/null
+    echo "authd no arrancó con el reemplazo de agentes: se restauró la configuración anterior" >&2
+  fi
+  rm -f /tmp/b89-ossec-before-force.conf
 '
 log "reglas: $(docker exec "$M" sh -c 'ls /var/ossec/etc/rules/b89_*.xml' | xargs -n1 basename | tr '\n' ' ')"
 log "grupos: $(docker exec "$M" /var/ossec/bin/agent_groups -l 2>/dev/null | grep -o -E '(windows|linux)[a-z-]*' | tr '\n' ' ')"

@@ -82,7 +82,7 @@ export function buildQuery(query: Query = {}): string {
  * `DLP_INSTALLER_MEDIA_TYPE` de la API (`apps/api/src/soc/dlp-packages.controller.ts`).
  */
 const DOWNLOAD_FILENAME =
-  /filename="(RabbitDLP-Setup-(?:windows|macos|linux)-(?:x64|arm64)\.(?:exe|pkg|run))"/iu;
+  /filename="(RabbitDLP-Setup-(?:windows|macos|linux)-(?:x64|arm64)\.(?:exe|pkg|run)|RabbitDLP-Setup-windows\.exe|RabbitDLP-Setup-macos\.pkg|RabbitDLP-Setup-linux\.run|RabbitDLP-Setup_[a-z0-9.-]{1,253}(?:~\d{1,5})?_[0-9a-f]{64}\.(?:exe|pkg|run))"/iu;
 const DOWNLOAD_MEDIA_TYPES: Readonly<Record<string, string>> = {
   exe: 'application/vnd.microsoft.portable-executable',
   pkg: 'application/octet-stream',
@@ -187,14 +187,42 @@ export class B89ApiClient {
 
   /** Descarga protegida de un archivo binario servido por la API B89. */
   public async download(path: string): Promise<{ readonly blob: Blob; readonly filename: string; readonly sha256: string }> {
-    await this.session();
+    const { blob, filename, sha256 } = await this.binary('GET', path);
+    return { blob, filename, sha256 };
+  }
+
+  /**
+   * Descarga de un clic de RabbitDLP (docs/33): `POST` con CSRF porque emite una autorización de
+   * un solo uso. Devuelve además su id (para cancelarla) y su vencimiento.
+   */
+  public async downloadProvisioned(
+    path: string,
+    body: unknown,
+  ): Promise<{
+    readonly blob: Blob;
+    readonly filename: string;
+    readonly sha256: string;
+    readonly provisioningId: string | null;
+    readonly expiresAt: string | null;
+  }> {
+    return this.binary('POST', path, body);
+  }
+
+  private async binary(method: 'GET' | 'POST', path: string, body?: unknown) {
+    const session = await this.session();
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.options.apiPrefix}${path}`, {
-        method: 'GET',
-        headers: { accept: `${[...new Set(Object.values(DOWNLOAD_MEDIA_TYPES))].join(', ')}, application/json` },
+        method,
+        headers: {
+          accept: `${[...new Set(Object.values(DOWNLOAD_MEDIA_TYPES))].join(', ')}, application/json`,
+          ...(method === 'POST'
+            ? { 'content-type': 'application/json', 'x-csrf-token': session.csrfToken }
+            : {}),
+        },
         credentials: 'same-origin',
         cache: 'no-store',
+        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
       });
     } catch {
       throw new B89ApiError('DEPENDENCY_DEGRADED', 0, null);
@@ -222,7 +250,15 @@ export class B89ApiClient {
     if (!filename || !expectedType || !/^[0-9a-f]{64}$/iu.test(sha256) || !contentType.includes(expectedType)) {
       throw new B89ApiError('DEPENDENCY_DEGRADED', response.status, null);
     }
-    return { blob: await response.blob(), filename, sha256: sha256.toLowerCase() };
+    const provisioningId = response.headers.get('x-rabbitdlp-provisioning-id');
+    const expiresAt = response.headers.get('x-rabbitdlp-provisioning-expires-at');
+    return {
+      blob: await response.blob(),
+      filename,
+      sha256: sha256.toLowerCase(),
+      provisioningId: provisioningId && /^[0-9a-f-]{36}$/iu.test(provisioningId) ? provisioningId : null,
+      expiresAt: expiresAt && !Number.isNaN(Date.parse(expiresAt)) ? expiresAt : null,
+    };
   }
 
   /** Prefijo público de la API B89 (mismo origen), para sondas opcionales sin redirección. */

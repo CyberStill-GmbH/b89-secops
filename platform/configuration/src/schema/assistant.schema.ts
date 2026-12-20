@@ -36,6 +36,13 @@ export const ANALYST_VARIABLES = [
   'B89_ANALYST_RATE_CARD',
   'B89_ANALYST_CONCURRENCY',
   'B89_ANALYST_BACKLOG_SWEEP',
+  'B89_ANALYST_MODEL_VERDICT_CLOSE',
+  'B89_AGENT_TRIAGE_ENABLED',
+  'B89_AGENT_GATEWAY_ENABLED',
+  'B89_AGENT_GATEWAY_CLIENTS',
+  'B89_AGENT_GATEWAY_ALLOWED_CIDRS',
+  'B89_AGENT_GATEWAY_DISABLED',
+  'B89_AGENT_AUTOPILOT_ENABLED',
 ] as const;
 
 /** Tarifa por nivel en micro-USD por millón de tokens (cuentas disjuntas). */
@@ -182,9 +189,25 @@ export function validateAssistantEnvironment(
     throw configurationError('CONFIG_REQUIRED_VALUE_MISSING', 'B89_BUNNY_API_KEY', profile?.name);
   }
   // Analista IA: apagado por defecto; reutiliza proveedor y credenciales de Bunny.
-  for (const name of ['B89_ANALYST_ENABLED', 'B89_ANALYST_BACKLOG_SWEEP']) {
+  for (const name of ['B89_ANALYST_ENABLED', 'B89_ANALYST_BACKLOG_SWEEP', 'B89_ANALYST_MODEL_VERDICT_CLOSE', 'B89_AGENT_TRIAGE_ENABLED', 'B89_AGENT_GATEWAY_ENABLED', 'B89_AGENT_AUTOPILOT_ENABLED']) {
     const raw = value(name);
     if (raw !== undefined && !FLAGS.includes(raw)) fail(name);
+  }
+  // El contenido de la pasarela (hashes y CIDR) lo valida loadAgentGatewayConfig al componer el
+  // módulo; aquí solo se exige que, encendida, traiga ambas piezas.
+  if (value('B89_AGENT_GATEWAY_ENABLED') === 'true') {
+    if (value('B89_AGENT_GATEWAY_CLIENTS') === undefined) fail('B89_AGENT_GATEWAY_CLIENTS');
+    // Sin rango propio vale el de las cuentas de agente (N15): una sola red de agentes.
+    if (value('B89_AGENT_GATEWAY_ALLOWED_CIDRS') === undefined && value('B89_SOC_AGENT_ALLOWED_CIDRS') === undefined) {
+      fail('B89_AGENT_GATEWAY_ALLOWED_CIDRS');
+    }
+  }
+  // Piloto autónomo de agentes (N18): sin analista ni triaje L1 no tendría con qué trabajar; se
+  // exige explícito para que un encendido incompleto falle al arrancar y no quede mudo.
+  if (value('B89_AGENT_AUTOPILOT_ENABLED') === 'true') {
+    for (const name of ['B89_ANALYST_ENABLED', 'B89_AGENT_TRIAGE_ENABLED']) {
+      if (value(name) !== 'true') fail(name);
+    }
   }
   for (const name of ['B89_ANALYST_ECONOMY_MODEL', 'B89_ANALYST_ADVANCED_MODEL']) {
     const raw = value(name);

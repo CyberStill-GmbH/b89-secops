@@ -49,6 +49,9 @@ import type { InjectingServer } from './assistant/internal-client.js';
 import { ApiLifecycle, type ApiEvent } from './lifecycle.js';
 import { resolveApiSecretEnvironment } from './runtime/secret-environment.js';
 import { abuseIpdbFromEnvironment } from './runtime/abuseipdb.js';
+import { virusTotalIocFromEnvironment } from './runtime/virustotal-ioc.js';
+import { AgentAutopilot, loadAgentAutopilotConfig } from './agents/agent-autopilot.js';
+import { loadAgentGatewayConfig } from './agents/agent-gateway-config.js';
 import { createCloudflareTrafficSearch } from './runtime/cloudflare-traffic.js';
 import {
   CloudflareBlocksProvider,
@@ -761,6 +764,11 @@ export async function buildApi(
   // declarado para esta condición.
   // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; sin clave queda apagada.
   const ipReputation = abuseIpdbFromEnvironment(environment);
+  // VirusTotal para hash, dominio y URL (ioc_reputation); misma clave que el respaldo de IP.
+  const iocReputation = virusTotalIocFromEnvironment(environment);
+  // Pasarela MCP de agentes (N17): fail-closed, una configuración inválida detiene el arranque.
+  const agentGateway = loadAgentGatewayConfig(environment);
+  const agentAutopilotConfig = loadAgentAutopilotConfig(environment);
   // Tráfico de Cloudflare para Bunny/MCP: mismo gateway y token que la ingesta de Wazuh.
   const cloudflareTraffic =
     ingestionConfig.source !== 'wazuh'
@@ -839,6 +847,8 @@ export async function buildApi(
       ? { wazuhPushSecret: ingestionConfig.pushSecret.reveal() }
       : {}),
     ...(ipReputation ? { ipReputation } : {}),
+    ...(iocReputation ? { iocReputation } : {}),
+    agentGateway,
     ...(cloudflareTraffic ? { cloudflareTraffic } : {}),
     ...(environment['B89_CORRELATOR_SERVICE_TOKEN']
       ? { correlatorServiceToken: environment['B89_CORRELATOR_SERVICE_TOKEN'] }
@@ -1044,6 +1054,14 @@ export async function buildApi(
     ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
   });
   runtime.analyst = analyst.host;
+  // Piloto autónomo de Grok, Duet y Dot (docs/soc-learning/37, N18). Apagado por defecto.
+  const agentAutopilot = agentAutopilotConfig.enabled
+    ? new AgentAutopilot(
+        runtime,
+        agentAutopilotConfig,
+        onAnalystEvent ? { log: onAnalystEvent } : {},
+      )
+    : undefined;
   const ingestion =
     eventProvider && ingestionConfig.source === 'wazuh'
       ? createWazuhIngestion({
@@ -1157,6 +1175,8 @@ export async function buildApi(
       await activation?.stop();
       await directorySync?.stop();
       // El analista se drena antes que el despacho: sus acciones pueden encolar avisos.
+      // Los agentes se detienen antes que el analista: encolan investigaciones y abren incidentes.
+      await agentAutopilot?.stop();
       await analyst.host?.stop();
       await runtime.stopDispatcher();
       await application.close();
@@ -1223,6 +1243,7 @@ export async function buildApi(
           runtime.startDispatcher();
           cloudflareNightDispatcher?.start();
           analyst.host?.start();
+          agentAutopilot?.start();
           ingestion?.start();
           anomalyIngestion?.start();
           directorySync?.start();

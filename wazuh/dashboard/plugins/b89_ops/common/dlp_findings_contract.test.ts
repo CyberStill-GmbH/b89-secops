@@ -154,7 +154,7 @@ describe('contrato de hallazgos DLP, revisión 2', () => {
       partial: false,
       queriedAt: '2026-11-23T12:00:00.000Z',
       range: { from: '2026-11-16T12:00:00.000Z', to: '2026-11-23T12:00:00.000Z' },
-      discover: { findings: 'rule.id:(101110 or 101111 or 101112)' },
+      discover: { findings: 'rule.id:(101110 or 101111 or 101112 or 101132)' },
     });
     expect(findings.discover.findings).toBe(DLP_FINDINGS_KQL);
     expect(findings.discover.health).toContain('101114 or 101116');

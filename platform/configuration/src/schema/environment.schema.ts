@@ -181,6 +181,14 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_ANALYST_RATE_CARD',
   'B89_ANALYST_CONCURRENCY',
   'B89_ANALYST_BACKLOG_SWEEP',
+  'B89_ANALYST_MODEL_VERDICT_CLOSE',
+  'B89_AGENT_TRIAGE_ENABLED',
+  // Pasarela MCP de agentes SOC (N17): OAuth client_credentials por agente; apagada por defecto.
+  'B89_AGENT_GATEWAY_ENABLED',
+  'B89_AGENT_GATEWAY_CLIENTS',
+  'B89_AGENT_GATEWAY_ALLOWED_CIDRS',
+  'B89_AGENT_GATEWAY_DISABLED',
+  'B89_AGENT_AUTOPILOT_ENABLED',
   // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; secreto. Sin ella, apagada.
   'B89_ABUSEIPDB_API_KEY',
   'B89_VIRUSTOTAL_API_KEY',
@@ -192,6 +200,13 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_NOTIFY_MAX_PER_HOUR',
   'B89_NOTIFY_DIGEST_MINUTES',
   'B89_NOTIFY_TIME_ZONE',
+  // RabbitDLP (docs/33): origen del aprovisionamiento, firma obligatoria y datos de Wazuh que el
+  // instalador aprovisionado recibe con su autorización.
+  'B89_DLP_CONTROL_PLANE_URL',
+  'B89_DLP_REQUIRE_SIGNED_INSTALLERS',
+  'B89_DLP_WAZUH_MANAGER',
+  'B89_DLP_WAZUH_AGENT_GROUP',
+  'B89_DLP_WAZUH_REGISTRATION_PASSWORD',
 ]);
 
 export function rejectUnknownB89Variables(

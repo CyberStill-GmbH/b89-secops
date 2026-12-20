@@ -15,6 +15,7 @@ import type { Priority, Reason, SignalClass } from '@b89/detection';
 import {
   CLOSURE_REASON_VERDICTS,
   closureOriginFor,
+  UNTRIAGED_CLOSURE_REASONS,
   validateClosure,
   type ClosureInput,
   type ClosureOrigin,
@@ -251,18 +252,19 @@ export function applyAlertCommand(alert: Alert, command: AlertCommand): AlertTra
       if (!validation.ok) return fail(validation.code, validation.detail);
       const { reason } = validation.closure;
       let verdict = alert.verdict;
-      // Sin triaje solo se cierra una duplicada: cualquier otro motivo necesita veredicto
-      // explícito, porque un cierre sin etiqueta no se puede medir ni aprender.
+      // Sin triaje solo se cierra una duplicada o una caducada: cualquier otro motivo necesita
+      // veredicto explícito, porque un cierre sin etiqueta no se puede medir ni aprender. La
+      // caducada conserva el veredicto vacío: nadie la clasificó y no se finge que sí.
       if (verdict === null) {
-        if (reason !== 'DUPLICADA') {
+        if (!UNTRIAGED_CLOSURE_REASONS.includes(reason)) {
           return fail(
             'CLOSURE_REQUIRES_TRIAGE',
-            'Clasifica la alerta antes de cerrarla; sin triaje solo se cierra una duplicada.',
+            'Clasifica la alerta antes de cerrarla; sin triaje solo se cierra una duplicada o caducada.',
           );
         }
-        verdict = 'duplicate';
+        if (reason === 'DUPLICADA') verdict = 'duplicate';
       }
-      if (!CLOSURE_REASON_VERDICTS[reason].includes(verdict)) {
+      if (verdict !== null && !CLOSURE_REASON_VERDICTS[reason].includes(verdict)) {
         return fail(
           'CLOSURE_VERDICT_MISMATCH',
           `El motivo ${reason} no corresponde al veredicto ${verdict}.`,

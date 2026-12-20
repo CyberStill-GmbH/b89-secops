@@ -64,10 +64,15 @@ export function SourceBadge({
   );
 }
 
-/** Imagen propia de B89 para servicios que no son de terceros (Respond, Bunny). */
+/**
+ * Imagen servida junto a los íconos de la consola: servicios propios de B89 (Respond, Bunny) y
+ * proveedores cuyo ícono ya usa su pantalla (Bitbucket, Jira) en vez del monograma.
+ */
 const OWN_MARKS: Partial<Record<string, string>> = {
   respond: 'b89-respond.svg',
   bunny: 'b89-bunny.webp',
+  bitbucket: 'bitbucket.svg',
+  jira: 'jira.svg',
 };
 
 /** Marca de una integración: logotipo del proveedor, imagen B89 propia o monograma. */

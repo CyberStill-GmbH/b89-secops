@@ -69,6 +69,16 @@ export interface AnalystConfig {
   readonly concurrency: number;
   /** Barrido periódico de alertas abiertas sin investigación (P1 primero). */
   readonly backlogSweep: boolean;
+  /**
+   * Interruptor de la autonomía L1 (`B89_ANALYST_MODEL_VERDICT_CLOSE`): cerrar por veredicto
+   * verificado del modelo, con confirmación cruzada en P1/P2. Apagado por defecto.
+   */
+  readonly modelVerdictClose?: boolean;
+  /**
+   * Interruptor de la autonomía L1 de los agentes SOC por MCP (`B89_AGENT_TRIAGE_ENABLED`):
+   * herramientas `close_alert` y `reopen_alert` para cuentas `b89-agent:`. Apagado por defecto.
+   */
+  readonly agentTriage?: boolean;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -108,6 +118,8 @@ export function loadAnalystConfig(environment: Environment): AnalystConfig {
   const concurrency = /^[1-4]$/u.test(concurrencyRaw) ? Number(concurrencyRaw) : Number.NaN;
   if (!Number.isInteger(concurrency)) throw new AssistantConfigError('B89_ANALYST_CONCURRENCY');
   const backlogSweep = flag(environment, 'B89_ANALYST_BACKLOG_SWEEP', true);
+  const modelVerdictClose = flag(environment, 'B89_ANALYST_MODEL_VERDICT_CLOSE', false);
+  const agentTriage = flag(environment, 'B89_AGENT_TRIAGE_ENABLED', false);
   const models = {
     economy: modelId(environment, 'B89_ANALYST_ECONOMY_MODEL', DEFAULT_ANALYST_ECONOMY_MODEL, provider),
     advanced: modelId(environment, 'B89_ANALYST_ADVANCED_MODEL', DEFAULT_ANALYST_ADVANCED_MODEL, provider),
@@ -141,5 +153,7 @@ export function loadAnalystConfig(environment: Environment): AnalystConfig {
     rateCard,
     concurrency,
     backlogSweep,
+    modelVerdictClose,
+    agentTriage,
   };
 }
