@@ -33,3 +33,20 @@
 {"integration":"b89_ferrispector","event_type":"match","endpoint":"PC-PRUEBA-01","yara_rule_id":"B89_SECRET_CREDENTIAL_ASSIGNMENT","file_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","file_extension":".py","file_size_bytes":64}
 {"integration":"b89_ferrispector","event_type":"match","endpoint":"PC-PRUEBA-01","yara_rule_id":"B89_PII_PERU_RUC_CONTEXTUAL","file_sha256":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","file_extension":".txt","file_size_bytes":48}
 {"integration":"b89_ferrispector","event_type":"match","endpoint":"PC-PRUEBA-01","yara_rule_id":"B89_CRED_GITHUB_TOKEN","file_sha256":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","file_extension":".env","file_size_bytes":120,"observed_at":"2026-12-08T10:00:00.0000000Z"}
+{"integration":"b89_ferrispector","event_type":"file_protection","endpoint":"PC-FIN-01","protect_status":"encrypted","protect_channel":"removable","action_code":"ENCRYPTED","yara_rule_id":"B89_CRED_GITHUB_TOKEN","matched_rule_ids":"B89_CRED_GITHUB_TOKEN","file_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","protected_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","file_extension":".xlsx","file_size_bytes":120}
+{"integration":"b89_ferrispector","event_type":"file_protection","endpoint":"PC-FIN-01","protect_status":"failed","protect_channel":"removable","action_code":"OUTPUT_WRITE_FAILED","yara_rule_id":"B89_CRED_GITHUB_TOKEN","matched_rule_ids":"B89_CRED_GITHUB_TOKEN","file_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","protected_sha256":"","file_extension":".xlsx","file_size_bytes":120}
+{"integration":"b89_ferrispector","event_type":"protection_unavailable","endpoint":"PC-FIN-01","error_code":"PROTECT_TOOL_MISSING"}
+{"integration":"b89_ferrispector","event_type":"egress_unreadable","endpoint":"PC-FIN-01","protect_channel":"removable","action_code":"DOCUMENT_ENCRYPTED","file_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","file_extension":".zip","file_size_bytes":120}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"heartbeat_error","error_code":"DLP_HEARTBEAT_UNAVAILABLE"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"usb_storage_connected","device_model":"USB de prueba","device_serial":"SERIE-0","device_bus":"USB","usb_policy":"off"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"usb_storage_connected","device_model":"USB de prueba","device_serial":"SERIE-1","device_bus":"USB","usb_policy":"off"}
+{"integration":"b89_ferrispector","endpoint":"PC-PRUEBA-01","event_type":"usb_storage_connected","device_model":"USB de prueba","device_serial":"SERIE-2","device_bus":"USB","usb_policy":"off"}

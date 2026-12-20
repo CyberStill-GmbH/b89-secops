@@ -29,6 +29,8 @@
  *   que recibe análisis con modelo y aviso inmediato. La salud del agente no cambia.
  * - 1.4.0 (2026-12-08): operaciones críticas de remittance (reglas 102071–102074) son P1 y no se silencian
  *   por ventanas de mantenimiento o reglas benignas: cada llamada exige atención humana.
+ * - 1.5.0 (2026-12-17): un archivo sensible que sale del equipo (reglas 101133 cifrado y 101134 sin
+ *   cifrar) es siempre P1 y no se silencia por ventanas de mantenimiento o reglas benignas.
  */
 
 import type { SecurityEvent } from '@b89/contracts';
@@ -36,7 +38,7 @@ import type { SecurityEvent } from '@b89/contracts';
 import type { CorrelationSignal } from './correlation.js';
 
 export const PRIORITIZATION_RULESET_ID = 'b89.detection.prioritization' as const;
-export const PRIORITIZATION_RULESET_VERSION = '1.4.0' as const;
+export const PRIORITIZATION_RULESET_VERSION = '1.5.0' as const;
 
 export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type Priority = (typeof PRIORITIES)[number];
@@ -163,6 +165,11 @@ export function isPromotable(
 }
 
 const REPEAT_THRESHOLD = 5;
+/** Un archivo sensible llegó a un punto de salida (RabbitDLP, `detections/dlp/ferrispector-protection`). */
+const DLP_EGRESS_DETAIL: ReadonlyMap<string, string> = new Map([
+  ['101133', 'Un archivo con datos sensibles salía del equipo y RabbitDLP lo cifró (regla 101133).'],
+  ['101134', 'Un archivo con datos sensibles salió del equipo sin cifrar (regla 101134).'],
+]);
 const PER_CALL_HIGH_IMPACT_RULE_IDS = new Set(['102071', '102072', '102073', '102074']);
 /** Alertas distintas sobre la misma entidad que justifican subir la atención. */
 const CORRELATION_THRESHOLD = 3;
@@ -305,11 +312,18 @@ export function prioritize(
     });
   }
 
+  const dlpEgress = ruleId === undefined ? undefined : DLP_EGRESS_DETAIL.get(ruleId);
+  if (dlpEgress) {
+    // El score se limita a 100: con este ajuste siempre alcanza P1.
+    reasons.push({ code: 'DATA_EXPOSURE', delta: 100, detail: dlpEgress });
+  }
+
   let suppressed = false;
   // Ni una regla benigna ni una ventana de mantenimiento silencian una cuenta break-glass
   // ni una cadena de compromiso: son justamente lo que un atacante haría coincidir. Las
-  // operaciones de remittance también son no suprimibles por requisito de una alerta por llamada.
-  const suppressible = !breakGlass && !correlation?.chain && !perCallHighImpact;
+  // operaciones de remittance también son no suprimibles por requisito de una alerta por llamada,
+  // y la salida de un archivo sensible por decisión del dueño.
+  const suppressible = !breakGlass && !correlation?.chain && !perCallHighImpact && !dlpEgress;
   if (suppressible && ruleId && context.knownBenignRuleIds?.has(ruleId)) {
     suppressed = true;
     reasons.push({

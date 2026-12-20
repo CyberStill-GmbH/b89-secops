@@ -23,6 +23,10 @@ En **DLP de endpoints → Conectar un equipo**: (1) crea la clave (un solo uso, 
 
 ## Instaladores con asistente
 
+Desde RabbitDLP 1.3.0, los equipos inscritos comprueban aproximadamente cada minuto si la API publicó una versión estable superior para su sistema y arquitectura. Windows usa la tarea `RabbitDLP Update`, Linux usa `b89-rabbitdlp-update.timer` y macOS usa `io.b89.rabbitdlp.update`. La comprobación funciona con la consola cerrada. Un equipo desconectado vuelve a intentarlo al recuperar la conexión.
+
+Para publicar una actualización, incrementa la versión del producto y despliega la API con el catálogo y los paquetes de esa release. El equipo descarga el ZIP desde el origen HTTPS de su inscripción, contrasta su SHA-256 con el catálogo y ejecuta la actualización conservando la inscripción y las carpetas vigiladas. El catálogo se autentica mediante HTTPS. La versión instalada aparece en **DLP → Equipos** cuando el agente vuelve a comunicarse. Para incorporar equipos con versiones anteriores a 1.3.0, distribuye una vez el paquete con el actualizador mediante la herramienta corporativa de gestión de equipos.
+
 La consola descarga siempre un instalador gráfico, nunca un ZIP ni un comando:
 
 | Sistema | Archivo | Asistente |
@@ -67,7 +71,7 @@ En Windows, se permiten como raíz aprobada las carpetas de Microsoft Cloud File
 .\build-rabbitdlp-installer.ps1 -Architecture x64
 ```
 
-El resultado es `dist/rabbitdlp/RabbitDLP-Setup-Windows-x64-1.1.1.exe` y un `.sha256` externo. La arquitectura `arm64` también está disponible. Verifica y distribuye el hash por un canal aprobado separado del instalador.
+El resultado es `dist/rabbitdlp/RabbitDLP-Setup-Windows-x64-1.3.0.exe` y un `.sha256` externo. La arquitectura `arm64` también está disponible. Verifica y distribuye el hash por un canal aprobado separado del instalador.
 
 RabbitDLP queda bajo `C:\Program Files\B89\RabbitDLP`; los datos y la credencial protegida del agente conservan la ruta compatible `C:\ProgramData\B89\Ferrispector`. La tarea programada se ejecuta como `SYSTEM` para leer únicamente las carpetas escogidas. Al desinstalar, se detiene la tarea, se quita la sección marcada de `ossec.conf`, se revierte solo la política USB local que RabbitDLP pueda verificar como propia y se eliminan la configuración, la credencial y los eventos locales. Si hay elementos en cuarentena, se preservan y se deja una herramienta de restauración en `C:\ProgramData\B89\RabbitDLP\restore-quarantined-file.ps1`; el agente Wazuh y las carpetas vigiladas permanecen. El endpoint remoto debe revocarse desde DLP de endpoints.
 
@@ -107,6 +111,12 @@ La instalación guarda programa y reglas bajo `/opt/b89/ferrispector`, y configu
 
 La lectura se realiza por sondeo, cada 30 segundos. Por eso un cambio de archivo puede tardar hasta 30 segundos en detectarse; no es una notificación instantánea del sistema operativo. En el primer arranque se concilian los archivos de las rutas seleccionadas.
 
+
+## Cifrado al salir en un USB (Linux, desde 1.5.0)
+
+Se activa desde la consola, igual que en Windows. El servicio usa `fanotify` para revisar cada archivo que termina de escribirse en una unidad extraíble (`/media`, `/run/media` o cualquier disco del bus USB). Si es sensible, lo reemplaza por su versión cifrada `.rabbit`, con el mismo dueño y permisos. No toca lo que la unidad ya traía. Las carpetas de salida de la política solo se aplican en Windows. macOS todavía no cifra: informa `MACOS_UNSUPPORTED`.
+
+Para incluir el módulo al construir un paquete suelto, pasa el binario como tercer argumento: `build-unix-package.sh x64 salida.zip protect/target/release/rabbitdlp-protect`.
 
 ## Rotación, migración y CLI interna
 

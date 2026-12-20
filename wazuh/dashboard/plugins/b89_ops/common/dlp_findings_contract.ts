@@ -37,6 +37,7 @@ export const DLP_AGENT_FAILURE_CAUSES = {
   '101118': 'heartbeat_failures',
   '101121': 'usb_policy_not_applied',
   '101122': 'watch_root_unavailable',
+  '101135': 'egress_protection_unavailable',
 } as const;
 export type DlpFailureCause = (typeof DLP_AGENT_FAILURE_CAUSES)[keyof typeof DLP_AGENT_FAILURE_CAUSES];
 export const DLP_AGENT_FAILURE_RULES = Object.keys(DLP_AGENT_FAILURE_CAUSES);

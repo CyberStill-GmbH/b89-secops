@@ -64,13 +64,13 @@ minúsculas, máx. 2048 caracteres. La calcula `logpush.py` para Logpush y Graph
 
 | OWASP | Señal (nivel 2) | Escala a |
 | --- | --- | --- |
-| A03 inyección SQL | 102001: `union select`, `' or 1=1`, `sleep(n)`, `information_schema`… | 102009 (500, nivel 10) · 102010 (2xx/3xx, nivel 5) |
-| A03 XSS | 102002: `<script`, `onerror=`, `javascript:`, `document.cookie`… | ídem |
+| A05:2025 inyección SQL | 102001: `union select`, `' or 1=1`, `sleep(n)`, `information_schema`… | 102009 (500, nivel 10) · 102010 (2xx/3xx, nivel 5) |
+| A05:2025 XSS | 102002: `<script`, `onerror=`, `javascript:`, `document.cookie`… | ídem |
 | A01 recorrido de rutas / LFI | 102003: `../`, `/etc/passwd`, `php://`, `/proc/self/` | ídem |
-| A03 inyección de comandos | 102004: `;cat`, `$(id)`, `&& whoami`, `/bin/sh` | ídem |
-| A10 SSRF | 102005: `169.254.169.254`, `metadata.google.internal`, `gopher://`, `file:///` | ídem |
-| A06/A03 Log4Shell, plantillas | 102006: `${jndi:`, `{{7*7}}`, `__class__` | ídem |
-| A05 herramientas de escaneo | 102007: User-Agent sqlmap, nuclei, nikto… | campañas |
+| A05:2025 inyección de comandos | 102004: `;cat`, `$(id)`, `&& whoami`, `/bin/sh` | ídem |
+| A01:2025 SSRF | 102005: `169.254.169.254`, `metadata.google.internal`, `gopher://`, `file:///` | ídem |
+| A05:2025 JNDI/Log4Shell y patrones de plantillas | 102006: `${jndi:`, `{{7*7}}`, `__class__` | Intento observado; no confirma componente vulnerable o explotación |
+| Reconocimiento web, sin categoría OWASP inferida | 102007: User-Agent sqlmap, nuclei, nikto… | campañas |
 | A07 autenticación | 102015: `POST` de login con 401/403 | 102016/102017 (fuerza bruta, 10) · 102018/102019 (relleno distribuido, 12) |
 
 Agregaciones: campaña por IP 102011 (Logpush 5/10 min) y 102012 (GraphQL 2/30 min), nivel 8; escaneo de rutas

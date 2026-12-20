@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate synthetic Ferrispector JSONL events against the DLP rule fields (101110-101132).
+"""Evaluate synthetic Ferrispector JSONL events against the DLP rule fields (101110-101136).
 
 Frequency rules (101114, 101116, 101118, 101120) need wazuh-logtest; this harness checks the base and child
 field matches and the most specific rule each event should reach.
@@ -44,7 +44,11 @@ def classify(event: dict) -> str:
         if matches("101111", event):
             return "101111"
         return "101110"
-    for rule_id in ("101113", "101115", "101117", "101119", "101121", "101122", "101126", "101127", "101129", "101130", "101131"):
+    # Cifrado al salir del equipo (101133-101136): 101134 es el hijo «salió sin cifrar» de 101133.
+    if matches("101133", event):
+        return "101134" if matches("101134", event) else "101133"
+    for rule_id in ("101113", "101115", "101117", "101119", "101121", "101122", "101126", "101127", "101129", "101130", "101131",
+                    "101135", "101136"):
         if matches(rule_id, event):
             return rule_id
     return "-"

@@ -1,0 +1,54 @@
+# B89 SOC · detección como código para logs de borde de remittance.
+id: B89-DET-AWS-EDGE-001
+title: Escaneos y patrones de ataque en ALB y conexiones VPC rechazadas
+source: aws
+use_case: remittance-edge-logs
+status: pending-provider-evidence
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-19'
+updated: '2026-12-19'
+hypothesis: Los registros de acceso del ALB permiten detectar sondeos de rutas, patrones web e intentos de acceso. Los VPC Flow Logs REJECT permiten identificar un escaneo de puertos cuando una IP alcanza múltiples puertos destino dentro de una ventana.
+data_sources:
+- ALB access logs del bucket b89-remittance-prod-alb-logs-513051816730
+- VPC Flow Logs con acción REJECT del bucket b89-remittance-prod-vpc-flow-logs-513051816730
+- Eventos JSON de B89 normalizados localmente por wazuh/provider-ingestion/aws/remittance_edge.py
+rules:
+  file: detections/aws/remittance-edge-logs/rule.xml
+  ids: [102180, 102181, 102182, 102183, 102184, 102185, 102186, 102187, 102188, 102189, 102190, 102191, 102192, 102193, 102194, 102195, 102196, 102197]
+  installed_as: etc/rules/b89_soc_aws_remittance_edge_logs.xml
+mitre:
+- technique: T1190
+  tactic: initial-access
+- technique: T1595.002
+  tactic: reconnaissance
+- technique: T1046
+  tactic: discovery
+- technique: T1110.001
+  tactic: credential-access
+severity:
+  levels: 2-3 señal por petición · 5 la solicitud con patrón llegó al target · 8 bloqueo confirmado por AWS WAF o campaña de escaneo · 10 respuesta HTTP 500 del target o fuerza bruta
+  priority_hint: P2/P3 según contexto y corroboración; los bloqueos y escaneos aislados requieren triage
+  rationale: La acción WAF y el target status distinguen un rechazo de borde de una respuesta de aplicación. La coincidencia de una firma en URL identifica un intento, no explotación. El umbral de puertos es una señal de reconocimiento, no confirma actividad maliciosa.
+false_positives:
+- Pentest o escáner autorizado; su IP debe estar en b89-authorized-scanners y se conserva como señal de nivel bajo.
+- Clientes legítimos que llaman repetidamente a rutas no existentes o tienen errores de autenticación.
+- Conexiones internas rechazadas por cambios planificados de SG, NACL o despliegues.
+tuning:
+- Las firmas analizan URL/ruta y User-Agent. El ALB no registra el cuerpo HTTP, así que esta fuente no detecta inyecciones enviadas solo en POST body.
+- El volumen de ALB/VPC solo genera campaña con cinco rutas sensibles distintas o diez puertos destino distintos dentro de las ventanas definidas.
+- Omitir SKIPDATA de los conteos de actividad y elevar un aviso separado de degradación de cobertura.
+- No desplegar ni elevar el estado hasta validar el permiso cross-account, la forma real de los objetos, la ruta de spool y el canario completo hacia Wazuh.
+tests:
+  runner: logtest
+  fixtures: detections/aws/remittance-edge-logs/fixtures.jsonl
+  expected: detections/aws/remittance-edge-logs/expected.txt
+runbook: docs/detection-engineering/runbooks/remittance-edge-logs.md
+lists:
+- detections/lists/b89-authorized-scanners
+depends_on:
+- Permiso de lectura aprobado para los buckets de la cuenta 513051816730.
+- Un transporte durable, idempotente y monitorizado de objetos S3 al spool local.
+- Validación de parsing con registros redactados de ambos buckets y canario hacia el Indexer.

@@ -105,7 +105,7 @@ function Remove-WazuhRabbitDlpLocalfile {
   return $true
 }
 
-foreach ($taskName in @('RabbitDLP', 'RabbitDLP Portapapeles', 'B89 Ferrispector')) {
+foreach ($taskName in @('RabbitDLP Update', 'RabbitDLP', 'RabbitDLP Portapapeles', 'B89 Ferrispector')) {
   $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
   if (-not $task) { continue }
   Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue

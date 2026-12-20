@@ -3,6 +3,8 @@ set -eu
 VERSION=1.24.0
 ARCH="${1:-}"
 OUT="${2:-}"
+# Opcional y solo en Linux: módulo de cifrado ya compilado (protect/).
+PROTECT="${3:-}"
 case "$ARCH" in arm64|x64) ;; *) echo "Uso: $0 arm64|x64 salida.zip" >&2; exit 2 ;; esac
 [ -n "$OUT" ] || { echo "Indica el archivo ZIP de salida." >&2; exit 2; }
 for tool in curl tar python3 zip; do command -v "$tool" >/dev/null 2>&1 || { echo "Se requiere $tool." >&2; exit 1; }; done
@@ -50,13 +52,15 @@ install -m 0644 "$ROOT/ferrispector.py" "$STAGE/ferrispector.py"
 install -m 0755 "$ROOT/install-unix-endpoint.sh" "$STAGE/install-unix-endpoint.sh"
 install -m 0644 "$ROOT/package_contract.py" "$STAGE/package_contract.py"
 install -m 0755 "$ROOT/diagnose-unix-endpoint.py" "$STAGE/diagnose-unix-endpoint.py"
+install -m 0644 "$ROOT/update-unix-endpoint.py" "$STAGE/update-unix-endpoint.py"
+[ -z "$PROTECT" ] || install -m 0755 "$PROTECT" "$STAGE/bin/rabbitdlp-protect"
 ENGINE_SHA="$(sha_file "$STAGE/bin/yr")"
 RULES_SHA="$(sha_file "$STAGE/policy/dlp-rules.yarc")"
 POLICY_SHA="$(sha_file "$ROOT/policy/starter-credentials.yar")"
 CATALOG_SHA="$(sha_file "$STAGE/policy/fingerprints.sha256")"
 # Mismo esquema que build-release-packages.py (package_contract.py).
 python3 - "$ROOT" "$STAGE/manifest.json" "$PACKAGE_OS" "$ARCH" "$URL" "$EXPECTED" "$ENGINE_SHA" "$RULES_SHA" "$POLICY_SHA" "$CATALOG_SHA" <<'PY'
-import json, sys
+import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import package_contract as contract
 path, os_name, arch, url, archive_sha, engine_sha, rules_sha, policy_sha, catalog_sha = sys.argv[2:]
@@ -64,6 +68,9 @@ manifest = contract.package_manifest(
     os_name=os_name, architecture=arch, policy_name="approved-dlp-rules", policy_version="1.0.0",
     policy_source_sha256=policy_sha, fingerprint_catalog_sha256=catalog_sha, source_url=url,
     source_archive_sha256=archive_sha, engine_binary_sha256=engine_sha, rules_sha256=rules_sha)
+protect = pathlib.Path(path).parent / "bin/rabbitdlp-protect"
+if protect.is_file():
+    manifest["protectBinarySha256"] = contract.sha256_bytes(protect.read_bytes())
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(manifest, stream, indent=2)
     stream.write("\n")

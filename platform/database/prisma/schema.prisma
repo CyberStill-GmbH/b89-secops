@@ -1448,6 +1448,10 @@ model DlpEndpoint {
   // Código de desinstalación de un solo uso emitido al revocar (migración 20261215090000).
   uninstallCodeHash      String?   @map("uninstall_code_hash") @db.Char(64)
   uninstallCodeExpiresAt DateTime? @map("uninstall_code_expires_at") @db.Timestamptz(3)
+  // Cifrado al salir informado por el agente. Ver migración 20261217120000.
+  egressProtectionStatus    String?   @map("egress_protection_status") @db.VarChar(16)
+  egressProtectionCode      String?   @map("egress_protection_code") @db.VarChar(48)
+  egressProtectionCheckedAt DateTime? @map("egress_protection_checked_at") @db.Timestamptz(3)
   uninstallCodeUsedAt    DateTime? @map("uninstall_code_used_at") @db.Timestamptz(3)
   uninstallCodeAttempts  Int       @default(0) @map("uninstall_code_attempts")
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)

@@ -28,12 +28,19 @@ const ACCOUNTS = [
   { username: 'lider@b89.io', role: 'b89.soc.lead', password: 'contraseña-lider-soc-larga' },
   { username: 'auditor@b89.io', role: 'b89.auditor', password: 'contraseña-auditor-larga' },
 ] as const;
+const SOC_AGENT_ACCOUNTS = [
+  { username: 'grok@b89.io', password: 'password-synthetic-grok-01' },
+  { username: 'duet@b89.io', password: 'password-synthetic-duet-02' },
+] as const;
 
 const hashes = new Map<string, string>();
 
 beforeAll(async () => {
   hashes.set(ADMIN, await hashDemoAdminPassword(ADMIN_PASSWORD, { logN: 15 }));
   for (const account of ACCOUNTS) {
+    hashes.set(account.username, await hashDemoAdminPassword(account.password, { logN: 15 }));
+  }
+  for (const account of SOC_AGENT_ACCOUNTS) {
     hashes.set(account.username, await hashDemoAdminPassword(account.password, { logN: 15 }));
   }
 });
@@ -225,6 +232,29 @@ describe('acceso con cuentas demo por rol', () => {
     },
   );
 
+  it('admin sees the password origin for persistent SOC agent sessions', async () => {
+    const adminIp = officeIp();
+    const agentIp = officeIp();
+    const admin = cookiePairOf(await submit(built, ADMIN, ADMIN_PASSWORD, adminIp));
+    await submit(built, ACCOUNTS[0].username, ACCOUNTS[0].password, agentIp);
+
+    const response = await server(built).inject({
+      method: 'GET',
+      url: '/api/admin/sessions',
+      headers: { cookie: admin },
+      remoteAddress: adminIp,
+    });
+    const items = JSON.parse(response.body).items as {
+      email: string;
+      authenticationMethod: string;
+    }[];
+
+    expect(response.statusCode).toBe(200);
+    expect(items.find((item) => item.email === ACCOUNTS[0].username)?.authenticationMethod).toBe(
+      'password',
+    );
+  });
+
   it('la sesión única es por cuenta: el login de un agente no expulsa al administrador', async () => {
     const adminIp = officeIp();
     const admin = cookiePairOf(await submit(built, ADMIN, ADMIN_PASSWORD, adminIp));
@@ -310,5 +340,91 @@ describe('acceso con cuentas demo por rol', () => {
       expect(everything).not.toContain(account.password);
       expect(everything).not.toContain(hashes.get(account.username)!);
     }
+  });
+});
+
+describe('cuentas persistentes de agentes SOC', () => {
+  let built: Built;
+
+  beforeAll(async () => {
+    built = await harness(
+      demoEnvironment({
+        B89_SOC_AGENT_ACCOUNTS: JSON.stringify(
+          SOC_AGENT_ACCOUNTS.map((account) => ({
+            username: account.username,
+            passwordHash: hashes.get(account.username),
+          })),
+        ),
+        B89_SOC_AGENT_ALLOWED_CIDRS: '10.20.0.0/16',
+      }),
+    );
+  });
+
+  afterAll(async () => {
+    await built.stop();
+  });
+
+  it.each(SOC_AGENT_ACCOUNTS)('$username obtiene solo el rol analista', async (account) => {
+    const ip = officeIp();
+    const response = await submit(built, account.username, account.password, ip);
+    expect(response.statusCode).toBe(303);
+    const pair = cookiePairOf(response);
+    const current = await session(built, pair, ip);
+    expect(JSON.parse(current.body)).toMatchObject({
+      email: account.username,
+      roles: ['b89.soc.analyst'],
+      amr: ['pwd'],
+    });
+    expect(built.runtime.pendingFlowCount).toEqual({ nonces: 0, returnTo: 0 });
+  });
+
+  it('rechaza el origen fuera de los CIDR autorizados', async () => {
+    const response = await submit(
+      built,
+      SOC_AGENT_ACCOUNTS[0].username,
+      SOC_AGENT_ACCOUNTS[0].password,
+      '192.0.2.44',
+    );
+    expect(response.statusCode).toBe(303);
+    expect(authErrorOf(response)).toBe('AUTH_FAILED');
+  });
+
+  it('solo permite usar una sesión de agente desde un CIDR autorizado', async () => {
+    const allowedIp = officeIp();
+    const login = await submit(
+      built,
+      SOC_AGENT_ACCOUNTS[0].username,
+      SOC_AGENT_ACCOUNTS[0].password,
+      allowedIp,
+    );
+    const pair = cookiePairOf(login);
+    const outside = await session(built, pair, '192.0.2.45');
+
+    expect(login.statusCode).toBe(303);
+    // Fuera del CIDR la sesión no se acepta: 403 NETWORK_NOT_ALLOWED (la sesión sigue viva dentro del rango).
+    expect(outside.statusCode).toBe(403);
+  });
+
+  it('el administrador ve las sesiones de agentes y su método contraseña', async () => {
+    const adminIp = officeIp();
+    const agentIp = officeIp();
+    const admin = cookiePairOf(await submit(built, ADMIN, ADMIN_PASSWORD, adminIp));
+    await submit(built, SOC_AGENT_ACCOUNTS[1].username, SOC_AGENT_ACCOUNTS[1].password, agentIp);
+
+    const response = await server(built).inject({
+      method: 'GET',
+      url: '/api/admin/sessions',
+      headers: { cookie: admin },
+      remoteAddress: adminIp,
+    });
+    const items = JSON.parse(response.body).items as {
+      email: string;
+      authenticationMethod: string;
+    }[];
+
+    expect(response.statusCode).toBe(200);
+    expect(items.find((item) => item.email === SOC_AGENT_ACCOUNTS[1].username)).toMatchObject({
+      authenticationMethod: 'password',
+    });
   });
 });

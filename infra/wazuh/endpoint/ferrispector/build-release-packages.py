@@ -74,6 +74,7 @@ WINDOWS_SCRIPTS = (
     "rabbitdlp-device-control.ps1",
     "rabbitdlp-quarantine.ps1",
     "rabbitdlp-clipboard-guard.ps1",
+    "rabbitdlp-protect.ps1",
     "restore-quarantined-file.ps1",
     "rabbitdlp-package-contract.ps1",
     "remove-windows-endpoint.ps1",
@@ -82,7 +83,10 @@ WINDOWS_SCRIPTS = (
 OPTIONAL_WINDOWS_SCRIPTS = ("diagnose-windows-endpoint.ps1",)
 UNIX_FILES = ("README.md", "policy/README.md", "ferrispector.py", "install-unix-endpoint.sh", "package_contract.py",
               "diagnose-unix-endpoint.py")
-EXECUTABLE_ENTRIES = {"bin/yr", "install-unix-endpoint.sh", "diagnose-unix-endpoint.py"}
+# Optional encryption module (protect/), built outside this script. RABBITDLP_PROTECT_DIR holds
+# <platform>/rabbitdlp-protect[.exe] for Windows and Linux; without it the packages detect but
+# cannot encrypt. macOS has no build yet.
+EXECUTABLE_ENTRIES = {"bin/yr", "bin/rabbitdlp-protect", "install-unix-endpoint.sh", "diagnose-unix-endpoint.py"}
 
 
 def sha256(data: bytes) -> str:
@@ -130,6 +134,14 @@ def windows_scripts() -> tuple[str, ...]:
     return WINDOWS_SCRIPTS + tuple(name for name in OPTIONAL_WINDOWS_SCRIPTS if (ROOT / name).is_file())
 
 
+def protect_binary(platform: str) -> pathlib.Path | None:
+    directory = os.environ.get("RABBITDLP_PROTECT_DIR", "").strip()
+    if not directory or platform.startswith("macos-"):
+        return None
+    name = "rabbitdlp-protect.exe" if platform.startswith("windows-") else "rabbitdlp-protect"
+    return pathlib.Path(directory) / platform / name
+
+
 def package_files(kind: str, binary: pathlib.Path, compiled_policy: pathlib.Path,
                   sources: Mapping[str, pathlib.Path] | None = None) -> dict[str, pathlib.Path]:
     """Archive path -> source file. ``sources`` replaces repository files (e.g. signed scripts)."""
@@ -156,6 +168,9 @@ def build_package(platform: str, expected: str, kind: str,
     """Write one deterministic ZIP (fixed timestamps and modes) and return its manifest."""
     os_name, architecture = contract.split_platform(platform)
     files = package_files(kind, binary, compiled_policy, sources)
+    protect = protect_binary(platform)
+    if protect:
+        files["bin/" + protect.name] = protect
     manifest = contract.package_manifest(
         os_name=os_name,
         architecture=architecture,
@@ -169,6 +184,8 @@ def build_package(platform: str, expected: str, kind: str,
         rules_sha256=sha256(compiled_policy.read_bytes()),
         product_version=product_version,
     )
+    if protect:
+        manifest["protectBinarySha256"] = sha256(protect.read_bytes())
     entries: list[tuple[str, bytes]] = []
     for archive_name, path in sorted(files.items()):
         if not path.is_file():

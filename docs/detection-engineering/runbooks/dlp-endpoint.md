@@ -1,6 +1,6 @@
 # Runbook · DLP de endpoints (RabbitDLP)
 
-Reglas 101110–101122 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de
+Reglas 101110–101136 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de
 contenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia
 SHA-256 exacta de la lista aprobada. En Windows también puede dejar el almacenamiento USB en solo lectura o
 bloquearlo con la directiva local de Windows, sin Active Directory ni licencias de Defender. El control USB
@@ -36,6 +36,58 @@ auditoría después de crearla, la API anula la clave para que no quede un secre
 5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.
 6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.
 7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.
+
+## Cifrado al salir del equipo (101133–101136)
+
+Con el cifrado activo, RabbitDLP cifra el archivo sensible que llega a un punto de salida: USB en Windows y
+Linux, y además carpetas de nube en Windows. macOS todavía no cifra.
+La copia `claves.xlsx` pasa a ser `claves.xlsx.rabbit` (formato age, X25519 + ChaCha20-Poly1305), ilegible
+sin la clave privada de la empresa. El original de trabajo en el equipo no se toca en modo `egress`.
+
+| Modo | Qué cifra |
+|---|---|
+| `off` | Nada. Valor por defecto. |
+| `egress` | Memorias y discos USB, y las carpetas de salida indicadas. |
+| `all` (solo desde el instalador) | Además, las carpetas vigiladas. Lo adjuntado a un correo o un chat ya va cifrado, pero el usuario tampoco puede abrir su archivo. |
+
+- **101133 (P1):** quedó cifrado. Habla con el usuario; si llevaba una credencial, rótala igual.
+- **101134 (P1):** salió **sin cifrar**. Recupera el USB o borra la copia ahora. `FILE_BUSY` significa que seguía
+  abierto: el agente reintenta 8 horas y envía 101133 si lo logra.
+- **101135:** el cifrado está activado pero no funciona en ese equipo (módulo ausente, clave inválida, o `RECIPIENT_PIN_MISMATCH`: la consola envió una clave pública distinta de la que el equipo recordaba). Si nadie cambió la clave, investiga el acceso a la consola.
+- **101136:** salió un archivo que no se puede revisar: ZIP, Office o PDF con contraseña, RAR o 7z. No se cifra ni se
+  toca. Pregunta qué contiene; si no hay motivo de trabajo, recupera la copia y abre un incidente.
+
+**Crear la clave, una sola vez y fuera de los equipos:** `rabbitdlp-protect.exe keygen --out clave.txt` muestra la
+clave pública `age1...`. Guarda `clave.txt` en la bóveda con una segunda copia: **si se pierde, los archivos
+cifrados no se recuperan.** Quien la tenga puede abrir todos los archivos.
+
+**Activar desde la consola:** en **DLP de endpoints → Política → Cifrado al salir del equipo**, activa el
+interruptor, pega la clave pública y guarda. Sirve para la política base o para un grupo: empieza por un grupo
+piloto. El USB se cubre siempre; las carpetas son opcionales y admiten `*`, por ejemplo `C:\Users\*\OneDrive`.
+No pongas el OneDrive de la empresa si sincroniza Escritorio y Documentos: se cifraría el trabajo diario.
+Un equipo figura pendiente hasta que confirma que cifra. La columna **Cifrado** de la lista de equipos dice cuál cifra,
+cuál no y por qué; uno con un agente anterior necesita la versión nueva.
+
+Cada equipo recuerda la primera clave pública que recibe. Para cambiarla, reinstala con `-ProtectRecipient`.
+La consola no puede apagar el cifrado que se activó con el instalador. Sin red, el equipo usa la última política.
+
+**Activar con el instalador:** agrega `-ProtectMode egress -ProtectRecipient age1... -EgressRoot <carpeta>` al instalador.
+Las actualizaciones conservan estos valores.
+
+**Abrir un archivo:** `rabbitdlp-protect.exe open --identity clave.txt --in claves.xlsx.rabbit --out claves.xlsx`.
+La apertura no queda registrada en B89.
+
+Límites: no intercepta correo, navegador, mensajería, impresión, portapapeles ni Bluetooth. Solo cifra lo que las
+reglas activas detectan. Lee Word, Excel, PowerPoint, PDF con texto y ZIP, también un ZIP dentro de otro (hasta tres
+niveles). Un PDF escaneado o una imagen no se leen y no avisan. La regla de contraseñas cortas (apagada por defecto) alerta pero no
+cifra, porque puede acertar por error. Para el navegador hay un
+[bloqueo de sitios](../../../infra/windows/egress-channels/README.md) aparte. La copia es legible unos segundos
+hasta que se cifra, y una nube puede conservar esa versión en su historial. Solo actúa sobre archivos creados,
+cambiados o movidos con el agente en marcha. El archivo original se sobrescribe en USB, aunque una memoria flash
+puede conservar bloques antiguos. Mientras el agente vigila un USB, «Expulsar» puede decir que está en uso.
+
+**Licencias:** RabbitDLP no depende de Microsoft 365. Funciona igual con Business Standard, Business Premium, E3 y E5.
+Para el correo hay reglas de Exchange aparte, válidas en los cuatro planes: [reglas de correo](../../../infra/m365/exchange-dlp/README.md).
 
 ## Configurar y resolver el control USB
 

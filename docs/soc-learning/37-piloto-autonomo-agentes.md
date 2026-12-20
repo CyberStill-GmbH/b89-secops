@@ -71,7 +71,7 @@ cierra hasta 250. El cursor sigue en la próxima pasada y vuelve al principio al
 - alertas con incidente;
 - alertas asignadas a una persona o a otro agente;
 - alertas triadas como verdadero positivo;
-- reglas protegidas: 102071–102074 (remesas por llamada) y 101126/101127 (salida de archivo sensible).
+- reglas protegidas: 102071–102074 (remesas por llamada) y 101133/101134 (salida de archivo sensible).
 
 Una alerta que tenía el Analista IA (`svc:`) sí la asume: el agente se la asigna antes de cerrar.
 

@@ -9,7 +9,7 @@ param(
   [string] $Architecture = 'universal',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $AppVersion = '1.4.4',
+  [string] $AppVersion = '1.5.0',
 
   [string] $SignToolCommand,
 

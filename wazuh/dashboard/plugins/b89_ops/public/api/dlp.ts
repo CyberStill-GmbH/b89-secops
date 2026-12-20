@@ -19,6 +19,8 @@ export interface DlpPolicy {
   readonly egressControl?: DlpEgressControl;
   /** SHA-256 → nombre del documento protegido. APIs anteriores no lo envían. */
   readonly fingerprintNames?: Readonly<Record<string, string>>;
+  /** Cifrado al salir. Servidores anteriores no lo envían: equivale a apagado. */
+  readonly egressProtection?: DlpEgressProtection;
   readonly updatedAt: string | null;
 }
 
@@ -36,6 +38,14 @@ export interface DlpEgressControl {
 }
 
 export const DISABLED_EGRESS_CONTROL: DlpEgressControl = { enabled: false, zones: ['cloud', 'usb'], action: 'quarantine' };
+
+/** Cifrado de archivos sensibles al salir por USB o por `egressRoots`. Solo Windows. */
+export interface DlpEgressProtection {
+  readonly mode: 'off' | 'egress';
+  /** Clave pública `age1…`; la privada la guarda la empresa, fuera de B89. */
+  readonly recipient: string | null;
+  readonly egressRoots: readonly string[];
+}
 
 export interface DlpUsbControlGroup {
   readonly id: string;
@@ -94,6 +104,12 @@ export interface DlpEndpoint {
   readonly usbControlStatus?: DlpUsbControlStatus;
   readonly usbControlCode?: string | null;
   readonly usbControlCheckedAt?: string | null;
+  /** Cifrado al salir según el agente; null u omitido si nunca lo informó. */
+  readonly egressProtection?: {
+    readonly status: string;
+    readonly code: string | null;
+    readonly checkedAt: string | null;
+  } | null;
   readonly revokedAt?: string | null;
   /** null u omitido: el agente aún no informó su versión (agentes anteriores a 1.2.0). */
   readonly agent?: DlpAgentVersion | null;
@@ -239,8 +255,11 @@ export interface DlpEnrollmentStatus {
   } | null;
 }
 
-export async function getDlpPolicy(api: B89ApiClient): Promise<DlpPolicy> {
-  return api.get<DlpPolicy>('/dlp/policy');
+/** Sin `groupId`: la política base. Con él: la vigente del grupo (`GET /dlp/groups/:id/policy`). */
+export async function getDlpPolicy(api: B89ApiClient, groupId?: string): Promise<DlpPolicy> {
+  return api.get<DlpPolicy>(
+    groupId ? `/dlp/groups/${encodeURIComponent(groupId)}/policy` : '/dlp/policy',
+  );
 }
 
 export async function saveDlpPolicy(
@@ -254,6 +273,8 @@ export async function saveDlpPolicy(
     readonly usbControl: DlpUsbControlPolicy;
     readonly egressControl?: DlpEgressControl;
     readonly fingerprintNames?: Readonly<Record<string, string>>;
+    /** Sin él la API conserva el cifrado publicado (consolas anteriores no lo envían). */
+    readonly egressProtection?: DlpEgressProtection;
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
@@ -432,6 +453,7 @@ export type DlpPolicyDocument = Pick<
   | 'usbControl'
   | 'egressControl'
   | 'fingerprintNames'
+  | 'egressProtection'
 >;
 
 export interface DlpGroupPublication {

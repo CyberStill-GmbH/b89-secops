@@ -1,0 +1,199 @@
+<!--
+  B89 SOC · monitoreo de solicitudes del ALB y flujos rechazados de VPC para remittance.
+  Los campos llegan normalizados por wazuh/provider-ingestion/aws/remittance_edge.py.
+  El normalizador evalúa el destino URL localmente y solo persiste categorías, ruta y contexto
+  necesario. No persiste query strings ni cuerpos HTTP.
+  Los IDs 102180–102199 están reservados para este caso. La regla está pendiente de conexión
+  al spool desde S3 y validación con eventos autorizados del entorno.
+-->
+<group name="b89_provider,aws,b89_aws_remittance_edge,">
+  <rule id="102180" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="b89.vendor">^aws$</field>
+    <field name="b89.source" type="pcre2">^remittance-(?:alb|vpc)-s3$</field>
+    <description>B89 AWS: evento normalizado de ALB o VPC Flow Logs.</description>
+    <options>no_log</options>
+    <group>b89_aws_remittance_edge,</group>
+  </rule>
+
+  <!-- Una señal por solicitud. La prioridad operativa depende de la respuesta observada. -->
+  <rule id="102181" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)sql_injection(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: solicitud con patrón de inyección SQL desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,owasp_a05_injection,</group>
+  </rule>
+
+  <rule id="102182" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)xss(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: solicitud con patrón de cross-site scripting desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,owasp_a05_injection,</group>
+  </rule>
+
+  <rule id="102183" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)path_traversal(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: solicitud con patrón de recorrido de rutas o inclusión de archivos desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,owasp_a01_access_control,</group>
+  </rule>
+
+  <rule id="102184" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)(?:command_injection|template_injection)(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: solicitud con posible inyección de comandos o plantilla desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,owasp_a05_injection,</group>
+  </rule>
+
+  <rule id="102196" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)ssrf(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: solicitud con posible patrón SSRF desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,owasp_a01_access_control,</group>
+  </rule>
+
+  <rule id="102185" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)scanner_user_agent(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: herramienta de escaneo identificada por User-Agent desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1595.002</id></mitre>
+    <group>b89_web_probe,</group>
+  </rule>
+
+  <rule id="102186" level="3">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)sensitive_path(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: sondeo de ruta sensible desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path), respuesta ELB $(aws.alb.elb_status_code).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1595.002</id></mitre>
+    <group>b89_web_probe,</group>
+  </rule>
+
+  <rule id="102187" level="8">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.edge_action">^waf_block$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">(?:^|,)(?:sql_injection|xss|path_traversal|command_injection|ssrf|template_injection)(?:,|$)</field>
+    <list field="aws.alb.client_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: el WAF del ALB bloqueó una solicitud con patrón de ataque web desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path). Revisar la firma observada.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_edge_block,b89_owasp_signal,</group>
+  </rule>
+
+  <rule id="102188" level="5">
+    <if_sid>102181,102182,102183,102184,102196</if_sid>
+    <field name="aws.alb.target_status_code" type="pcre2">^[23]\d\d$</field>
+    <description>B89 AWS: el target respondió $(aws.alb.target_status_code) a una solicitud con patrón de ataque desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path). La respuesta no confirma explotación.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,</group>
+  </rule>
+
+  <rule id="102189" level="10">
+    <if_sid>102181,102182,102183,102184,102196</if_sid>
+    <field name="aws.alb.target_status_code">^500$</field>
+    <description>B89 AWS: el target respondió HTTP 500 a una solicitud con patrón de ataque desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path). Revisar logs de aplicación para confirmar impacto.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1190</id></mitre>
+    <group>b89_web_attack,b89_owasp_signal,</group>
+  </rule>
+
+  <rule id="102190" level="8" frequency="5" timeframe="600">
+    <if_matched_sid>102186</if_matched_sid>
+    <same_field>aws.alb.client_ip</same_field>
+    <different_field>aws.alb.path</different_field>
+    <description>B89 AWS: $(aws.alb.client_ip) sondeó cinco rutas sensibles distintas de $(aws.alb.host) en 10 min.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1595.002</id></mitre>
+    <group>b89_web_probe,b89_attack,</group>
+  </rule>
+
+  <rule id="102191" level="2">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.method">^POST$</field>
+    <field name="aws.alb.path" type="pcre2">(?i)(?:^|/)(?:login|signin|sign-in|auth|token)(?:/|$)</field>
+    <field name="aws.alb.target_status_code" type="pcre2">^40[13]$</field>
+    <description>B89 AWS: intento de acceso rechazado en $(aws.alb.host)$(aws.alb.path) desde $(aws.alb.client_ip).</description>
+    <options>no_full_log</options>
+    <group>b89_auth_attempt,b89_owasp_a07,</group>
+  </rule>
+
+  <rule id="102192" level="10" frequency="10" timeframe="300">
+    <if_matched_sid>102191</if_matched_sid>
+    <same_field>aws.alb.client_ip</same_field>
+    <same_field>aws.alb.host</same_field>
+    <description>B89 AWS: diez intentos de acceso rechazados desde $(aws.alb.client_ip) contra $(aws.alb.host) en cinco minutos.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1110.001</id></mitre>
+    <group>b89_brute_force,b89_attack,owasp_a07_authentication,</group>
+  </rule>
+
+  <rule id="102197" level="1">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-vpc-s3$</field>
+    <field name="b89.event_type">^flow_reject$</field>
+    <field name="aws.flow.action">^REJECT$</field>
+    <field name="aws.flow.log_status">^OK$</field>
+    <list field="aws.flow.source_ip" lookup="not_address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: flujo rechazado apto para correlaci?n por puerto.</description>
+    <options>no_log</options>
+  </rule>
+
+  <rule id="102193" level="8" frequency="10" timeframe="600">
+    <if_matched_sid>102197</if_matched_sid>
+    <same_field>aws.flow.source_ip</same_field>
+    <different_field>aws.flow.destination_port</different_field>
+    <description>B89 AWS: diez puertos destino distintos rechazaron conexiones de $(aws.flow.source_ip) en diez minutos; posible sondeo de red.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1046</id><id>T1595.002</id></mitre>
+    <group>b89_network_scan,b89_attack,</group>
+  </rule>
+
+  <rule id="102194" level="8">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-vpc-s3$</field>
+    <field name="b89.event_type">^flow_status$</field>
+    <field name="aws.flow.log_status">^SKIPDATA$</field>
+    <description>B89 AWS: VPC Flow Logs informó SKIPDATA; la cobertura de conexiones rechazadas quedó incompleta para $(aws.scope).</description>
+    <options>no_full_log</options>
+    <group>b89_source_degraded,b89_aws_remittance_edge,</group>
+  </rule>
+
+  <!-- Escáneres autorizados se conservan en el índice con nivel bajo y quedan fuera de campañas. -->
+  <rule id="102195" level="2">
+    <if_sid>102180</if_sid>
+    <field name="b89.source">^remittance-alb-s3$</field>
+    <field name="aws.alb.attack_categories" type="pcre2">.+</field>
+    <list field="aws.alb.client_ip" lookup="address_match_key">etc/lists/b89-authorized-scanners</list>
+    <description>B89 AWS: prueba de escaneo autorizado desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).</description>
+    <options>no_full_log</options>
+    <group>b89_trusted_principal,b89_web_probe,</group>
+  </rule>
+</group>

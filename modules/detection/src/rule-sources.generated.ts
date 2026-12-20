@@ -31,5 +31,6 @@ export const RULE_SOURCE_RANGES: readonly RuleSourceRange[] = Object.freeze([
   { from: 102050, to: 102069, source: 'jira' },
   { from: 102100, to: 102149, source: 'platform' },
   { from: 102150, to: 102179, source: 'vulnerability' },
+  { from: 102180, to: 102199, source: 'aws' },
   { from: 102070, to: 102079, source: 'remittance' },
 ]);

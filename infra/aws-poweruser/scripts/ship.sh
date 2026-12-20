@@ -120,6 +120,38 @@ if [[ -f $REPO/.env ]]; then
   [[ -n $entra_client_secret ]] || { echo 'falta CLIENT_SECRET en .env' >&2; exit 1; }
 fi
 
+# Persistent agent passwords are stored by the administrator in Secrets Manager. Hash them on
+# this operator workstation and send only the hashes to the host through SSH stdin.
+soc_agent_secret_id="${B89_SOC_AGENT_ACCOUNTS_SECRET_ID:-}"
+soc_agent_region="${B89_SOC_AGENT_ACCOUNTS_REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}"
+soc_agent_aws_profile="${B89_SOC_AGENT_ACCOUNTS_AWS_PROFILE:-}"
+soc_agent_allowed_cidrs="${B89_SOC_AGENT_ALLOWED_CIDRS:-}"
+soc_agent_accounts=''
+if [[ -n $soc_agent_secret_id ]]; then
+  : "${soc_agent_region:?B89_SOC_AGENT_ACCOUNTS_REGION or AWS_REGION is required}"
+  : "${soc_agent_aws_profile:?B89_SOC_AGENT_ACCOUNTS_AWS_PROFILE is required (for example: b89-sso)}"
+  [[ -n $soc_agent_allowed_cidrs ]] || {
+    echo 'B89_SOC_AGENT_ALLOWED_CIDRS debe incluir los rangos aprobados para las cuentas agente' >&2; exit 64;
+  }
+  [[ $soc_agent_region =~ ^[a-z0-9]+(-[a-z0-9]+)+-[0-9]+$ ]] || {
+    echo 'B89_SOC_AGENT_ACCOUNTS_REGION inválida' >&2; exit 64;
+  }
+  [[ $soc_agent_aws_profile =~ ^[A-Za-z0-9_.@-]{1,128}$ ]] || {
+    echo 'B89_SOC_AGENT_ACCOUNTS_AWS_PROFILE inválido' >&2; exit 64;
+  }
+  command -v aws >/dev/null || { echo 'aws CLI es obligatorio para leer Secrets Manager' >&2; exit 69; }
+  command -v node >/dev/null || { echo 'Node.js es obligatorio para preparar hashes de cuentas agente' >&2; exit 69; }
+  soc_agent_accounts="$(aws secretsmanager get-secret-value \
+    --secret-id "$soc_agent_secret_id" \
+    --profile "$soc_agent_aws_profile" \
+    --region "$soc_agent_region" \
+    --query SecretString \
+    --output text | node "$REPO/scripts/dev/hash-soc-agent-accounts.mjs")" || {
+      echo 'No se pudieron preparar las cuentas agente desde Secrets Manager' >&2; exit 1;
+    }
+  [[ -n $soc_agent_accounts ]] || { echo 'Secrets Manager no devolvió cuentas agente' >&2; exit 1; }
+fi
+
 tar -C "$REPO" -czf - \
   --exclude='./.git' --exclude='./.env' --exclude='./.env.*' --exclude='*/.env' \
   --exclude='./.tmp-*' --exclude='*/.tmp-*' \
@@ -134,11 +166,24 @@ tar -C "$REPO" -czf - \
 # same nonblocking lock as direct deploy-host.sh, atomically switches /opt/b89/src and runs the
 # deployment before releasing it. If another deployment is active, activation fails without
 # replacing or deleting that deployment's code.
-if [[ -n $entra_client_secret ]]; then
-  # El secreto se transmite por stdin únicamente; ni .env ni el valor aparecen en argumentos/logs.
-  printf 'B89_ENTRA_CLIENT_SECRET=%s\n' "$entra_client_secret" | ssh_remote \
-    "sudo flock -n /run/lock/b89-wazuh-deploy.lock env B89_DEPLOY_LOCK_HELD=1 bash '$REMOTE_HELPER' '$RELEASE_ID' '$SOC_HOSTNAME' '$SKIP_API_BUILD' 1"
-  unset entra_client_secret
+entra_secret_present=0
+soc_agent_accounts_present=0
+[[ -z $entra_client_secret ]] || entra_secret_present=1
+[[ -z $soc_agent_accounts ]] || soc_agent_accounts_present=1
+if [[ $entra_secret_present == 1 || $soc_agent_accounts_present == 1 ]]; then
+  # Solo el secreto Entra viaja en claro por stdin y queda en services.env. Para los agentes,
+  # el stdin ya contiene hashes scrypt, nunca las contraseñas leídas desde Secrets Manager.
+  {
+    if [[ $entra_secret_present == 1 ]]; then
+      printf 'B89_ENTRA_CLIENT_SECRET=%s\n' "$entra_client_secret"
+    fi
+    if [[ $soc_agent_accounts_present == 1 ]]; then
+      printf '%s\n' "$soc_agent_accounts"
+      printf '%s\n' "$soc_agent_allowed_cidrs"
+    fi
+  } | ssh_remote \
+    "sudo flock -n /run/lock/b89-wazuh-deploy.lock env B89_DEPLOY_LOCK_HELD=1 bash '$REMOTE_HELPER' '$RELEASE_ID' '$SOC_HOSTNAME' '$SKIP_API_BUILD' '$entra_secret_present' '$soc_agent_accounts_present'"
+  unset entra_client_secret soc_agent_accounts
 else
-  ssh_remote "sudo flock -n /run/lock/b89-wazuh-deploy.lock env B89_DEPLOY_LOCK_HELD=1 bash '$REMOTE_HELPER' '$RELEASE_ID' '$SOC_HOSTNAME' '$SKIP_API_BUILD' 0"
+  ssh_remote "sudo flock -n /run/lock/b89-wazuh-deploy.lock env B89_DEPLOY_LOCK_HELD=1 bash '$REMOTE_HELPER' '$RELEASE_ID' '$SOC_HOSTNAME' '$SKIP_API_BUILD' 0 0"
 fi

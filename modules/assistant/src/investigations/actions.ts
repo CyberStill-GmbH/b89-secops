@@ -56,7 +56,6 @@ export const ACTION_REASON_CODES = [
   'REVIEW_AUTOCLOSE_QA',
 ] as const;
 export type ActionReasonCode = (typeof ACTION_REASON_CODES)[number];
-
 export type ReviewUrgency = 'immediate' | 'digest';
 
 export interface PlannedAction {
@@ -131,15 +130,15 @@ export const ACTION_HARD_GUARDS = Object.freeze({
   }),
   /**
    * Reglas que un agente nunca cierra, por decisión del dueño: una alerta por llamada de remittance
-   * (102071–102074) y archivo sensible que sale del equipo (101126, 101127).
+   * (102071–102074) y archivo sensible que sale del equipo (101133, 101134).
    */
   neverAutoCloseRuleIds: Object.freeze([
     '102071',
     '102072',
     '102073',
     '102074',
-    '101126',
-    '101127',
+    '101133',
+    '101134',
   ]) as readonly string[],
   /**
    * Control de calidad de cierres automáticos: porcentaje de cierres que se envían a revisión
@@ -529,8 +528,7 @@ export interface SocActions {
   ): Promise<{ readonly reportId?: string }>;
 }
 
-/**
- * Nota del cierre benigno. Solo texto generado por B89 (nunca del modelo ni de la alerta): la
+ /* Nota del cierre benigno. Solo texto generado por B89 (nunca del modelo ni de la alerta): la
  * conclusión por reglas y sus señales, que se arman con conteos y referencias.
  */
 export function closeBenignNote(job: InvestigationJob, reason?: ActionReasonCode): string {

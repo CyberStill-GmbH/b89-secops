@@ -114,6 +114,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "sections": [
     "Instalar un equipo",
     "Triage de 10 minutos",
+    "Cifrado al salir del equipo (101133–101136)",
     "Configurar y resolver el control USB",
     "101119–101122 · USB y carpetas vigiladas",
     "Equipo «Sin conexión»",
@@ -135,10 +136,24 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101119",
     "101120",
     "101121",
-    "101122"
+    "101122",
+    "101123",
+    "101124",
+    "101125",
+    "101126",
+    "101127",
+    "101128",
+    "101129",
+    "101130",
+    "101131",
+    "101132",
+    "101133",
+    "101134",
+    "101135",
+    "101136"
    ],
    "useCases": [],
-   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101122 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede dejar el almacenamiento USB en solo lectura o\nbloquearlo con la directiva local de Windows, sin Active Directory ni licencias de Defender. El control USB\nestá apagado por defecto y no bloquea el inicio de sesión. macOS y Linux solo reportan; no aplican la\npolítica USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Memorias y discos USB** el SOC elige uno de tres modos para todos los equipos Windows:\n\n| Modo | Efecto en el equipo |\n|---|---|\n| Sin restricción | El USB funciona; cada conexión se registra (101119). |\n| Solo lectura | Se pueden abrir archivos desde el USB, no copiar hacia él. Recomendado. |\n| Bloquear | Sin lectura ni escritura en discos extraíbles, teléfonos (MTP/WPD) y CD/DVD. |\n\nRabbitDLP escribe la directiva local «Acceso a almacenamiento extraíble»\n(`HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\RemovableStorageDevices`, motor `windows-local`). Aplica a\ntodas las cuentas del equipo, administradores incluidos, y no necesita AD, SIDs ni Defender for Endpoint.\nUn USB ya conectado toma la regla al reconectarlo. Si otra GPO, Intune u otra herramienta ya escribió esa\ndirectiva, el agente no la sobrescribe e informa `conflict` (`LOCAL_POLICY_CONFLICT`); un fallo de escritura\nes `error` (`LOCAL_APPLY_FAILED`) y genera 101121. `active` (`LOCAL_POLICY_ACTIVE`) significa que la\ndirectiva quedó escrita tal como se pidió.\n\nEl modo anterior por SID (Device Control de Microsoft Defender, motor `defender`) sigue aceptándose para\npolíticas que ya lo usaban, pero requiere AD/Entra y licencia MDE P1/P2. Sin AD, cambia a un modo local.\n\n## 101119–101122 · USB y carpetas vigiladas\n\n1. 101119 (nivel 3): llegada de un USB con modelo, serie, bus, tamaño y política vigente. Contexto; no se\n   envían nombres de archivo. Un dispositivo bloqueado puede no llegar a montarse y no generar el evento.\n2. 101120 (nivel 7, T1052.001): tres o más series distintas en una hora en el mismo agente. Pregunta si fue\n   soporte o una entrega autorizada y busca hallazgos DLP o cambios FIM en la misma ventana.\n3. 101121 (nivel 6): la política USB pedida no quedó aplicada. Ejecuta el diagnóstico en el equipo y decide\n   qué política debe mandar.\n4. 101122 (nivel 5): una carpeta vigilada no existe o no se pudo vigilar. El agente reintenta cada minuto y\n   repite el aviso como máximo una vez por hora.\n\n## Equipo «Sin conexión»\n\nCausas encontradas en campo, de la más frecuente a la menos:\n\n1. **Portátil con batería**: las versiones anteriores registraban la tarea programada con los valores de\n   Windows (no arranca ni sigue con batería) y solo al iniciar. La versión actual permite batería, reinicia\n   la tarea si se detiene y la revisa cada 5 minutos.\n2. **Agente de una versión anterior**: el instalador de 32 bits dejaba el agente en `Program Files (x86)`\n   y una versión no arrancaba en .NET Framework. La versión actual instala en `Program Files\\B89\\RabbitDLP`\n   y limpia las rutas antiguas.\n3. **Servidor inaccesible o credencial rechazada**: DNS, proxy, TLS o un equipo revocado.\n\nQué hacer: abre el **diagnóstico de RabbitDLP** en el equipo. Es una ventana que marca cada comprobación\ncomo correcta, aviso o problema y explica cómo resolverla; pide permisos de administrador al abrirse.\n\n| Sistema | Cómo abrirlo | Informe |\n| --- | --- | --- |\n| Windows | **Inicio → Diagnosticar RabbitDLP** (o `diagnose-windows-endpoint.ps1 -Gui`; sin `-Gui`, texto) | `%PUBLIC%\\Documents\\RabbitDLP-diagnostico.txt` |\n| macOS | **Aplicaciones → Diagnóstico de RabbitDLP** | `/var/tmp/RabbitDLP-diagnostico.txt` |\n| Linux | Menú de aplicaciones → **Diagnóstico de RabbitDLP** (zenity o kdialog); sin escritorio, `sudo python3 /opt/b89/ferrispector/diagnose-unix-endpoint.py` | `/var/tmp/RabbitDLP-diagnostico.txt` |\n\nRevisa el servicio o la tarea, si el agente corre, la configuración (sin mostrar la credencial), carpetas\nvigiladas, motor y reglas, versión, una **prueba de arranque** (la misma validación que hace el agente antes de\nvigilar), el latido (404 = equipo desconocido, 401/403 = credencial rechazada), los últimos eventos, Wazuh y el\núltimo error de instalación. **Reparar** vuelve a registrar la tarea (Windows) o reinicia el servicio\n(macOS/Linux). **Copiar** o **Guardar informe** produce un texto para el SOC sin la credencial ni rutas de\narchivos analizados. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de la consola es la\nmisma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay que revocar el equipo y\nconectarlo con una clave nueva.\n\nDesde la versión 1.2.0 el instalador de Windows ejecuta esa prueba de arranque antes de iniciar la tarea: si\nfalla, el error muestra la causa real en lugar de «task result 0».\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos,\n   101113–101118 detectan errores de sincronización, escaneo y latido, 101119–101121 cubren el USB y\n   101122 las carpetas vigiladas no disponibles.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos. Desde la priorización\n   1.3.0, cada hallazgo (101110–101112) suma el motivo «exposición de datos» y siempre abre alerta:\n   dato sensible como P3; credencial o copia exacta como P2, con aviso inmediato y análisis con modelo\n   del Analista IA. En Bunny o por MCP, `find_alerts` con `provider=dlp` las lista.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos (solo la cuarentena opcional de huellas exactas).\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
+   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101136 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede dejar el almacenamiento USB en solo lectura o\nbloquearlo con la directiva local de Windows, sin Active Directory ni licencias de Defender. El control USB\nestá apagado por defecto y no bloquea el inicio de sesión. macOS y Linux solo reportan; no aplican la\npolítica USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Cifrado al salir del equipo (101133–101136)\n\nCon el cifrado activo, RabbitDLP cifra el archivo sensible que llega a un punto de salida: USB en Windows y\nLinux, y además carpetas de nube en Windows. macOS todavía no cifra.\nLa copia `claves.xlsx` pasa a ser `claves.xlsx.rabbit` (formato age, X25519 + ChaCha20-Poly1305), ilegible\nsin la clave privada de la empresa. El original de trabajo en el equipo no se toca en modo `egress`.\n\n| Modo | Qué cifra |\n|---|---|\n| `off` | Nada. Valor por defecto. |\n| `egress` | Memorias y discos USB, y las carpetas de salida indicadas. |\n| `all` (solo desde el instalador) | Además, las carpetas vigiladas. Lo adjuntado a un correo o un chat ya va cifrado, pero el usuario tampoco puede abrir su archivo. |\n\n- **101133 (P1):** quedó cifrado. Habla con el usuario; si llevaba una credencial, rótala igual.\n- **101134 (P1):** salió **sin cifrar**. Recupera el USB o borra la copia ahora. `FILE_BUSY` significa que seguía\n  abierto: el agente reintenta 8 horas y envía 101133 si lo logra.\n- **101135:** el cifrado está activado pero no funciona en ese equipo (módulo ausente, clave inválida, o `RECIPIENT_PIN_MISMATCH`: la consola envió una clave pública distinta de la que el equipo recordaba). Si nadie cambió la clave, investiga el acceso a la consola.\n- **101136:** salió un archivo que no se puede revisar: ZIP, Office o PDF con contraseña, RAR o 7z. No se cifra ni se\n  toca. Pregunta qué contiene; si no hay motivo de trabajo, recupera la copia y abre un incidente.\n\n**Crear la clave, una sola vez y fuera de los equipos:** `rabbitdlp-protect.exe keygen --out clave.txt` muestra la\nclave pública `age1...`. Guarda `clave.txt` en la bóveda con una segunda copia: **si se pierde, los archivos\ncifrados no se recuperan.** Quien la tenga puede abrir todos los archivos.\n\n**Activar desde la consola:** en **DLP de endpoints → Política → Cifrado al salir del equipo**, activa el\ninterruptor, pega la clave pública y guarda. Sirve para la política base o para un grupo: empieza por un grupo\npiloto. El USB se cubre siempre; las carpetas son opcionales y admiten `*`, por ejemplo `C:\\Users\\*\\OneDrive`.\nNo pongas el OneDrive de la empresa si sincroniza Escritorio y Documentos: se cifraría el trabajo diario.\nUn equipo figura pendiente hasta que confirma que cifra. La columna **Cifrado** de la lista de equipos dice cuál cifra,\ncuál no y por qué; uno con un agente anterior necesita la versión nueva.\n\nCada equipo recuerda la primera clave pública que recibe. Para cambiarla, reinstala con `-ProtectRecipient`.\nLa consola no puede apagar el cifrado que se activó con el instalador. Sin red, el equipo usa la última política.\n\n**Activar con el instalador:** agrega `-ProtectMode egress -ProtectRecipient age1... -EgressRoot <carpeta>` al instalador.\nLas actualizaciones conservan estos valores.\n\n**Abrir un archivo:** `rabbitdlp-protect.exe open --identity clave.txt --in claves.xlsx.rabbit --out claves.xlsx`.\nLa apertura no queda registrada en B89.\n\nLímites: no intercepta correo, navegador, mensajería, impresión, portapapeles ni Bluetooth. Solo cifra lo que las\nreglas activas detectan. Lee Word, Excel, PowerPoint, PDF con texto y ZIP, también un ZIP dentro de otro (hasta tres\nniveles). Un PDF escaneado o una imagen no se leen y no avisan. La regla de contraseñas cortas (apagada por defecto) alerta pero no\ncifra, porque puede acertar por error. Para el navegador hay un\n[bloqueo de sitios](../../../infra/windows/egress-channels/README.md) aparte. La copia es legible unos segundos\nhasta que se cifra, y una nube puede conservar esa versión en su historial. Solo actúa sobre archivos creados,\ncambiados o movidos con el agente en marcha. El archivo original se sobrescribe en USB, aunque una memoria flash\npuede conservar bloques antiguos. Mientras el agente vigila un USB, «Expulsar» puede decir que está en uso.\n\n**Licencias:** RabbitDLP no depende de Microsoft 365. Funciona igual con Business Standard, Business Premium, E3 y E5.\nPara el correo hay reglas de Exchange aparte, válidas en los cuatro planes: [reglas de correo](../../../infra/m365/exchange-dlp/README.md).\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Memorias y discos USB** el SOC elige uno de tres modos para todos los equipos Windows:\n\n| Modo | Efecto en el equipo |\n|---|---|\n| Sin restricción | El USB funciona; cada conexión se registra (101119). |\n| Solo lectura | Se pueden abrir archivos desde el USB, no copiar hacia él. Recomendado. |\n| Bloquear | Sin lectura ni escritura en discos extraíbles, teléfonos (MTP/WPD) y CD/DVD. |\n\nRabbitDLP escribe la directiva local «Acceso a almacenamiento extraíble»\n(`HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\RemovableStorageDevices`, motor `windows-local`). Aplica a\ntodas las cuentas del equipo, administradores incluidos, y no necesita AD, SIDs ni Defender for Endpoint.\nUn USB ya conectado toma la regla al reconectarlo. Si otra GPO, Intune u otra herramienta ya escribió esa\ndirectiva, el agente no la sobrescribe e informa `conflict` (`LOCAL_POLICY_CONFLICT`); un fallo de escritura\nes `error` (`LOCAL_APPLY_FAILED`) y genera 101121. `active` (`LOCAL_POLICY_ACTIVE`) significa que la\ndirectiva quedó escrita tal como se pidió.\n\nEl modo anterior por SID (Device Control de Microsoft Defender, motor `defender`) sigue aceptándose para\npolíticas que ya lo usaban, pero requiere AD/Entra y licencia MDE P1/P2. Sin AD, cambia a un modo local.\n\n## 101119–101122 · USB y carpetas vigiladas\n\n1. 101119 (nivel 3): llegada de un USB con modelo, serie, bus, tamaño y política vigente. Contexto; no se\n   envían nombres de archivo. Un dispositivo bloqueado puede no llegar a montarse y no generar el evento.\n2. 101120 (nivel 7, T1052.001): tres o más series distintas en una hora en el mismo agente. Pregunta si fue\n   soporte o una entrega autorizada y busca hallazgos DLP o cambios FIM en la misma ventana.\n3. 101121 (nivel 6): la política USB pedida no quedó aplicada. Ejecuta el diagnóstico en el equipo y decide\n   qué política debe mandar.\n4. 101122 (nivel 5): una carpeta vigilada no existe o no se pudo vigilar. El agente reintenta cada minuto y\n   repite el aviso como máximo una vez por hora.\n\n## Equipo «Sin conexión»\n\nCausas encontradas en campo, de la más frecuente a la menos:\n\n1. **Portátil con batería**: las versiones anteriores registraban la tarea programada con los valores de\n   Windows (no arranca ni sigue con batería) y solo al iniciar. La versión actual permite batería, reinicia\n   la tarea si se detiene y la revisa cada 5 minutos.\n2. **Agente de una versión anterior**: el instalador de 32 bits dejaba el agente en `Program Files (x86)`\n   y una versión no arrancaba en .NET Framework. La versión actual instala en `Program Files\\B89\\RabbitDLP`\n   y limpia las rutas antiguas.\n3. **Servidor inaccesible o credencial rechazada**: DNS, proxy, TLS o un equipo revocado.\n\nQué hacer: abre el **diagnóstico de RabbitDLP** en el equipo. Es una ventana que marca cada comprobación\ncomo correcta, aviso o problema y explica cómo resolverla; pide permisos de administrador al abrirse.\n\n| Sistema | Cómo abrirlo | Informe |\n| --- | --- | --- |\n| Windows | **Inicio → Diagnosticar RabbitDLP** (o `diagnose-windows-endpoint.ps1 -Gui`; sin `-Gui`, texto) | `%PUBLIC%\\Documents\\RabbitDLP-diagnostico.txt` |\n| macOS | **Aplicaciones → Diagnóstico de RabbitDLP** | `/var/tmp/RabbitDLP-diagnostico.txt` |\n| Linux | Menú de aplicaciones → **Diagnóstico de RabbitDLP** (zenity o kdialog); sin escritorio, `sudo python3 /opt/b89/ferrispector/diagnose-unix-endpoint.py` | `/var/tmp/RabbitDLP-diagnostico.txt` |\n\nRevisa el servicio o la tarea, si el agente corre, la configuración (sin mostrar la credencial), carpetas\nvigiladas, motor y reglas, versión, una **prueba de arranque** (la misma validación que hace el agente antes de\nvigilar), el latido (404 = equipo desconocido, 401/403 = credencial rechazada), los últimos eventos, Wazuh y el\núltimo error de instalación. **Reparar** vuelve a registrar la tarea (Windows) o reinicia el servicio\n(macOS/Linux). **Copiar** o **Guardar informe** produce un texto para el SOC sin la credencial ni rutas de\narchivos analizados. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de la consola es la\nmisma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay que revocar el equipo y\nconectarlo con una clave nueva.\n\nDesde la versión 1.2.0 el instalador de Windows ejecuta esa prueba de arranque antes de iniciar la tarea: si\nfalla, el error muestra la causa real en lugar de «task result 0».\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos,\n   101113–101118 detectan errores de sincronización, escaneo y latido, 101119–101121 cubren el USB y\n   101122 las carpetas vigiladas no disponibles.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos. Desde la priorización\n   1.3.0, cada hallazgo (101110–101112) suma el motivo «exposición de datos» y siempre abre alerta:\n   dato sensible como P3; credencial o copia exacta como P2, con aviso inmediato y análisis con modelo\n   del Analista IA. En Bunny o por MCP, `find_alerts` con `provider=dlp` las lista.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos (solo la cuarentena opcional de huellas exactas).\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
   },
   {
    "id": "escalada-de-privilegios",
@@ -406,6 +421,44 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "B89-DET-REM-001"
    ],
    "markdown": "# Runbook · endpoints críticos de remittance-api\n\n**Estado:** preparado; no ejecutar alertas en producción hasta cerrar todos los gates.  \n**Detección:** [B89-DET-REM-001](../../../detections/remittance/rare-high-impact-api-endpoints/metadata.yaml) · IDs Wazuh 102070–102074.  \n**Especificación:** [30 · Alertas por llamadas a endpoints críticos](../../30-alertas-endpoints-criticos-remittance.md).\n\n## 1. Propósito\n\nUn aviso inmediato representa una invocación a un endpoint de remesas seleccionado, no una confirmación de fraude.\nCada evento debe llegar a una persona sin agruparse con otras llamadas. Operar el cambio legítimo mediante el\nprocedimiento habitual y conservar el acuse/la razón de negocio en B89.\n\nEn B89, las alertas Wazuh 102071–102074 se fuerzan a P1, no son suprimibles por mantenimiento/regla benigna y\ngeneran una tarjeta, un intento y un acuse separado por cada destinatario resuelto (analistas y líderes). La\nbandeja presenta filas distintas y solo permite acusar recibo a la persona asignada. Si el padrón no está\ndisponible o no devuelve destinatarios, el intento queda fallido y visible, el outbox conserva la llamada y la\nvuelve a intentar. Hace cinco intentos rápidos y luego aparca el outbox 30 minutos entre intentos, manteniendo\n`PAGING_ROUTING_RETRY_EXHAUSTED` visible sin crecer la evidencia a cada pasada. Cada reintento vuelve a resolver\nel padrón activo; una página pendiente de alguien que dejó de ser elegible queda fallida y auditada, y no se\nreenvía a una identidad revocada. Al recuperar el enrutamiento, se cierra el registro temporal sin destinatario.\nEsto implementa\nel fan-out individual dentro de B89, pero no equivale a un proveedor on-call: Teams usa un Workflow/canal\ncompartido y Graph puede enviar un correo individual; Web Push no se usa en este flujo porque no tiene acuse\nindividual durable. No hay rotación, escalamiento ni\nconfirmación externa de lectura. El productor remittance-api y el Workflow siguen sin estar conectados ni\nvalidados en este entorno. La tarjeta estándar no transporta IP/identidades por diseño; revisar privacidad y\ndefinir el detalle completo detrás del acceso B89 antes de habilitar.\n\nLa regla cubre `merchants.create`, `merchants.confirm`, las dos rutas de billetera, la línea de crédito, los\nproveedores de pago y MTC, las altas/bajas en las listas blancas y el alta de pagadores bloqueados. El método y\nla ruta completa por clave están en la especificación. La ruta de eliminación de pagador bloqueado falta en la\nrevisión fuente y debe agregarse al inventario antes de activar.\n\n## 2. Gate de frecuencia: baseline de 30 días\n\nEjecutar en la cuenta AWS de remittance con acceso de solo lectura al bucket/prefijo real de ALB o al log group\nCloudWatch real. Consultar el intervalo móvil `[hora_de_consulta - 30 días, hora_de_consulta)` en UTC. En Athena,\ncrear primero la tabla con la plantilla oficial de ALB y su ubicación real; si existe una partición de fecha,\nañadir también su predicado para limitar el escaneo. No pegar datos de producción en este repositorio.\n\nEsta consulta asume la tabla oficial llamada `alb_access_logs`. Produce conteos diarios por ruta canónica y por\nlos dos códigos de respuesta: `elb_status_code` (lo que vio el cliente) y `target_status_code` (lo que devolvió\nel target). Los valores de ruta son los relativos a `merchants`/`backoffice`.\n\n```sql\nWITH raw AS (\n  SELECT\n    from_iso8601_timestamp(time) AS event_time_utc,\n    request_verb AS method,\n    try_cast(elb_status_code AS integer) AS elb_status_code,\n    try_cast(target_status_code AS integer) AS target_status_code,\n    regexp_extract(request_url, '^https?://[^/]+([^? ]*)', 1) AS request_path\n  FROM alb_access_logs\n  WHERE from_iso8601_timestamp(time) >= current_timestamp - INTERVAL '30' DAY\n    AND from_iso8601_timestamp(time) < current_timestamp\n), classified AS (\n  SELECT\n    date(event_time_utc AT TIME ZONE 'UTC') AS day_utc,\n    method,\n    elb_status_code,\n    target_status_code,\n    CASE\n      WHEN method = 'POST' AND request_path = '/merchants/v1' THEN 'merchants.create'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/confirmation' THEN 'merchants.confirm'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/remittance/wallets' THEN 'merchants.wallet.create'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/remittance/wallets/confirm' THEN 'merchants.wallet.confirm'\n      WHEN method = 'PATCH' AND regexp_like(request_path, '^/merchants/v1/balances/[^/]+/credit-line$') THEN 'merchants.credit_line.update'\n      WHEN method = 'POST' AND request_path = '/merchants/v1/remittance/create/provider' THEN 'merchants.payout_provider.create'\n      WHEN method = 'POST' AND request_path = '/backoffice/v2/remittance/create/provider' THEN 'backoffice.payout_provider.create'\n      WHEN method = 'POST' AND request_path = '/backoffice/v2/remittance/mtc/providers' THEN 'backoffice.mtc_provider.create'\n      WHEN method = 'PATCH' AND regexp_like(request_path, '^/backoffice/v2/remittance/mtc/providers/[^/]+$') THEN 'backoffice.mtc_provider.update'\n      WHEN method = 'POST' AND regexp_like(request_path, '^/backoffice/v2/whitelist/merchants/[^/]+$') THEN 'backoffice.merchant_whitelist.add'\n      WHEN method = 'DELETE' AND request_path = '/backoffice/v2/whitelist/merchants' THEN 'backoffice.merchant_whitelist.remove'\n      WHEN method = 'POST' AND regexp_like(request_path, '^/backoffice/v2/whitelist/payers/[^/]+$') THEN 'backoffice.payer_whitelist.add'\n      WHEN method = 'DELETE' AND request_path = '/backoffice/v2/whitelist/payers' THEN 'backoffice.payer_whitelist.remove'\n      WHEN method = 'POST' AND request_path = '/backoffice/v2/blocked-payers' THEN 'backoffice.blocked_payer.add'\n      ELSE NULL\n    END AS endpoint_key\n  FROM raw\n)\nSELECT\n  day_utc,\n  endpoint_key,\n  elb_status_code,\n  target_status_code,\n  count(*) AS calls\nFROM classified\nWHERE endpoint_key IS NOT NULL\nGROUP BY day_utc, endpoint_key, elb_status_code, target_status_code\nORDER BY day_utc, endpoint_key, elb_status_code, target_status_code;\n```\n\nNo asumir que una fila ausente significa cero llamadas: confirmar que el ALB y los logs estuvieron habilitados\ndurante los 30 días, revisar objetos/intervalos faltantes y comparar con logs de aplicación. AWS advierte que\nALB access logs tienen entrega *best effort*. Las respuestas WAF/ALB pueden aparecer con target status vacío;\nno confundir el status del target con el status del cliente.\n\nRegistrar para cada clave:\n\n- fecha inicio/fin UTC, cuenta/región, ALB/host y tabla/log group consultados;\n- objetos/horas con datos y periodos no cubiertos;\n- total de llamadas por método/ruta y conteo por `elb_status_code` / `target_status_code`;\n- fuentes de diferencias (reintentos, duplicados, rutas sin plantilla, rechazos del borde);\n- confirmación escrita del owner de producto de que la frecuencia observada es extraordinaria y la expectativa\n  legítima de onboarding/configuración.\n\nNo existe un umbral cuantitativo acordado para llamar “rara” a una ruta. El SOC no debe elegir uno a partir del\nconteo. Si una ruta no resulta rara, actualizar alcance o requerir validación del owner antes de conservarla.\n\n## 3. Confirmar el evento y el aviso\n\nAntes de instalar la regla, el owner de remittance debe entregar eventos sintéticos con datos ficticios para cada\n`endpoint_key`, éxito, 4xx, 401/403 y 5xx. Verificar que:\n\n1. El evento tiene `b89.vendor=remittance`, `b89.environment=production`, clave, método, ruta plantilla, status,\n   timestamp UTC/Lima, IP, user agent, identidad y request ID.\n2. No contiene cuerpos, API keys, tokens, cookies ni query strings. La clave identificadora (`api_key_id`) nunca\n   es la clave secreta.\n3. Una única solicitud produce una única alerta (regla 102071 para otras rutas; 102072 para 4xx no-401/403 de\n   create/confirmation; 102073 para 401/403 y 102074 para otros estados de esos dos endpoints). Las ramas son\n   disjuntas. La reentrega del mismo evento no duplica alertas; dos llamadas distintas\n   nunca se colapsan ni quedan bajo ventanas silenciosas o límites por hora.\n4. La notificación individual llega al canal/página de seguridad correcto con los campos del evento y el ID permite encontrar el\n   request en logs de Moleculer y auditoría de backoffice.\n5. Una detención del transporte o una entrega fallida eleva una alarma separada de salud/backlog y no pierde el\n   evento sin registro durable.\n\nEl ALB registra campos útiles para el baseline (método, URL, IP cliente, status de ALB/target, user agent y\ntrace ID), pero no la identidad de negocio. Además, esos logs son *best effort* y no equivalen a un aviso por\nllamada. La identidad debe venir del evento de aplicación; respuestas bloqueadas antes del handler requieren\ningesta del registro de ALB/WAF y pueden quedar con caller desconocido.\n\n## 4. Triage por alerta\n\n1. Leer `service`, método, ruta, status, caller, merchant, `api_key_id`, IP, UA, timestamp UTC/Lima y request ID.\n   Correlacionar el request ID en logs de Moleculer y en el registro de auditoría de backoffice.\n2. Para `merchants.create`/`merchants.confirm` con 401/403, comparar origen, frecuencia e identidad entre\n   eventos cercanos. Tratarlo como intento de adivinación de key hasta que el owner confirme otra causa; no\n   buscar ni pedir el valor de la clave.\n3. Para cambios exitosos, verificar ticket/aprobación de onboarding o cambio de configuración, actor esperado y\n   objeto afectado. Escalar si falta aprobación, el actor no coincide o cambia proveedor, línea de crédito o\n   lista de cumplimiento sin autorización.\n4. Registrar acuse, clasificación, motivo de benignidad o incidente y evidencia. No suprimir automáticamente\n   operaciones legítimas: el alertado por llamada es el control solicitado.\n5. Si falta un ID, timestamp, status o request ID, marcar la fuente como degradada y avisar al owner de\n   integración. Si el evento no llega al canal inmediato, pausar el despliegue/activación y revisar la cola/DLQ,\n   reintentos e idempotencia.\n\n## 5. Activación y rollback\n\n- Mantener `pending-provider-evidence` hasta confirmar los 30 días y la ruta de notificación.\n- Pasar a `testing` solo tras validar parser/regla con eventos sintéticos y una muestra autorizada de producción\n  redactada; completar revisión de una persona distinta del autor.\n- Desplegar por el flujo normal de detecciones con revisión del bundle exacto y rollback preparado. No ejecutar\n  `ship.sh` ni `deploy-host.sh` para este cambio.\n- Cambiar a `production` únicamente tras canario de extremo a extremo confirmado por el SOC y por el owner de\n  remittance.\n- Para rollback, retirar la regla/transportador del flujo de eventos con el procedimiento de detecciones,\n  conservar evidencia histórica y documentar la causa. No retirar ni borrar los logs del ALB."
+  },
+  {
+   "id": "remittance-edge-logs",
+   "title": "solicitudes del ALB y conexiones VPC rechazadas",
+   "path": "docs/detection-engineering/runbooks/remittance-edge-logs.md",
+   "sections": [
+    "Alcance de la señal",
+    "Estado de integración y bloqueo actual",
+    "Parseo normalizado",
+    "Triage en 10 minutos",
+    "Umbrales y límites",
+    "Gate de activación",
+    "Referencias oficiales"
+   ],
+   "ruleIds": [
+    "102180",
+    "102181",
+    "102182",
+    "102183",
+    "102184",
+    "102185",
+    "102186",
+    "102187",
+    "102188",
+    "102189",
+    "102190",
+    "102191",
+    "102192",
+    "102193",
+    "102194",
+    "102195",
+    "102196",
+    "102197"
+   ],
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "markdown": "# Runbook · solicitudes del ALB y conexiones VPC rechazadas\n\n**Estado:** preparado, sin fuente conectada al correlador. La persona responsable informó que ambos logs se almacenan en S3 con retención de 400 días. B89 aún no tiene permiso cross-account ni transporte desde esos buckets.  \n**Detección:** [B89-DET-AWS-EDGE-001](../../../detections/aws/remittance-edge-logs/metadata.yaml) · reglas 102180–102196.  \n**Normalizador:** [`remittance_edge.py`](../../../wazuh/provider-ingestion/aws/remittance_edge.py).\n\n## Alcance de la señal\n\nLa detección usa dos conjuntos de datos.\n\n| Fuente | Campos que aporta | Uso en B89 |\n| --- | --- | --- |\n| ALB access logs | IP cliente, hora, host y ruta, método, status del ALB y target, User-Agent, acción de borde | Sondeos de rutas sensibles, patrones de SQLi, XSS, recorrido de rutas, comandos, SSRF y plantillas, herramienta de escaneo por User-Agent, rechazos de login y respuesta HTTP 500 del target |\n| VPC Flow Logs filtrados a REJECT | IP de origen/destino, puerto destino, protocolo, interfaz, inicio y fin de flujo, estado de entrega | Detectar diez puertos destino distintos rechazados desde una misma IP en diez minutos y señalar `SKIPDATA` |\n\nLa normalización de la URL ocurre en el host. El evento que llega a Wazuh conserva la ruta, las categorías detectadas y el contexto de respuesta. No conserva query string ni cuerpo HTTP. No se inspeccionan cuerpos de POST, identidad de negocio, cabeceras fuera del User-Agent ni contenido que no aparezca en el access log.\n\nLas reglas se alinean con las señales web existentes para Cloudflare. Una coincidencia identifica un intento probable, no explotación. Un bloqueo de AWS WAF se identifica solo cuando `actions_executed` contiene `waf` y no hay target registrado. Una respuesta `403` por sí sola no demuestra bloqueo de WAF. La regla de impacto exige que el **target** haya devuelto `500`. Un `502` del ALB y un target sin status no cuentan como error de aplicación.\n\nEl mapeo a OWASP Top 10:2025 es limitado a patrones de solicitud: A05 Injection para SQLi, XSS, comandos y plantillas; A01 Broken Access Control solo como señal de intento para recorrido de rutas y SSRF. Ninguno confirma que la aplicación sea vulnerable o que la carga se haya ejecutado. Las rutas sensibles y User-Agent de escáner son señales de reconocimiento sin categoría OWASP; un HTTP 500 solo es un status de respuesta. No se infieren A03 Software Supply Chain Failures desde rutas, firmas o respuestas: requiere evidencia de dependencias, builds o procedencia. Tampoco se infiere A10 Mishandling of Exceptional Conditions desde un HTTP 500: requiere evidencia de error interno o manejo incorrecto de excepciones. Los logs ALB/VPC no aportan evidencia suficiente para clasificar A02, A04, A06, A07, A08 o A09 como vulnerabilidades; la señal de intentos de autenticación se conserva como actividad operativa. Ver [OWASP Top 10:2025](https://top10.owasp.org/2025/), [A01 Broken Access Control](https://top10.owasp.org/2025/A01_2025-Broken_Access_Control/), [A05 Injection](https://top10.owasp.org/2025/A05_2025-Injection/), [A03 Software Supply Chain Failures](https://top10.owasp.org/2025/A03_2025-Software_Supply_Chain_Failures/) y [A10 Mishandling of Exceptional Conditions](https://top10.owasp.org/2025/A10_2025-Mishandling_of_Exceptional_Conditions/).\n\n## Estado de integración y bloqueo actual\n\nLas carpetas S3 comunicadas son `s3://b89-remittance-prod-alb-logs-513051816730/` y `s3://b89-remittance-prod-vpc-flow-logs-513051816730/`. El perfil SSO `b89-sso` opera en la cuenta `061098277310`, permission set `SOC-PowerUser`. Una consulta read-only de ubicación del bucket fue denegada para ambos nombres. El nodo B89 documentado en `infra/aws-poweruser` corre en EC2 sin instance role. No hay permisos de lectura ni trust cross-account confirmados.\n\nEl archivo [infra/aws-poweruser/README.md](../../../infra/aws-poweruser/README.md) confirma que el stack actual no equipa el host con rol runtime. El normalizador acepta objetos de texto ALB y Flow Logs staged localmente, pero todavía no hay un proceso que lea S3, cargue esos eventos al nodo ni monitorice su cola. Los buckets, la retención y la existencia de datos no se verificaron directamente.\n\nAntes de activar, el owner de remittance/AWS debe conceder un camino read-only revisado para los dos prefijos o entregar una réplica aprobada en la cuenta de B89. El transporte tiene que deduplicar por contenido y source scope, conservar objetos hasta el acuse durable, reintentar fallos y emitir salud de backlog, retraso y `SKIPDATA`. El host no debe recibir credenciales de larga duración. Revisar el plan de IAM/política del bucket y el destino exacto antes de desplegar cualquier cambio.\n\n## Parseo normalizado\n\nEl normalizador [`remittance_edge.py`](../../../wazuh/provider-ingestion/aws/remittance_edge.py) recibe un objeto completo por invocación. Admite archivo de texto plano o `.gz`, ALB access log actual/antiguo compatible por posiciones, y Flow Logs en texto con formato por defecto. Para Flow Logs usa las primeras catorce columnas v2 y conserva solo `action=REJECT`; `NODATA` no genera evento y `SKIPDATA` crea una señal de cobertura. El parser no admite Parquet ni layouts de Flow Logs custom, que deben revisarse antes de usar.\n\nEjemplo local una vez que un componente autorizado haya copiado un objeto íntegro al spool:\n\n```sh\npython3 /opt/b89/src/wazuh/provider-ingestion/aws/remittance_edge.py \\\n  --input /opt/b89/collectors/spool/alb/object.log.gz \\\n  --output /var/ossec/logs/b89-remittance-edge.jsonl \\\n  --state /opt/b89/collectors/state/remittance-alb.json \\\n  --source alb \\\n  --scope 513051816730:us-east-1:alb:object-key-sha256\n```\n\nEl comando procesa solo el objeto local indicado. El scope debe identificar de forma estable el objeto S3, por ejemplo con el SHA-256 de su key, para deduplicar la redelivery del mismo objeto sin colapsar objetos distintos con contenido igual. La integración completa todavía requiere que el gestor del spool invoque el parser con `--source alb` o `--source flow`, y que Wazuh `localfile` lea el JSONL como `json`. No configurar un downloader de S3 hasta tener un principal, bucket policy, prefijos y región confirmados.\n\n## Triage en 10 minutos\n\n1. Busca el evento por `rule.id`, IP de origen, host y ventana. Para VPC, confirma `aws.flow.action=REJECT`, `log_status=OK`, puerto destino y dirección del flujo. Los Flow Logs representan flujos agregados, no una fila por paquete.\n2. Para 102181–102184 y 102196, verifica la categoría y la ruta. El query string se procesó para clasificar, pero no está en B89. Busca el mismo request en logs de aplicación usando la hora, IP, host y trace ID si la fuente de origen lo expone.\n3. Para 102187, confirma `aws.alb.edge_action=waf_block`, el status del ALB y ausencia de target status. Un 403 del target no equivale a bloqueo de borde.\n4. Para 102189, revisa el status producido por el target y la excepción de aplicación. HTTP 500 con una URL que coincide es evidencia de error observable, no una prueba de ejecución de la carga.\n5. Para 102190 y 102193, compara las rutas o puertos distintos y verifica si el origen es un escáner autorizado. La allowlist mantiene esas observaciones a nivel bajo y fuera de la agregación.\n6. Para 102194, marca cobertura degradada. `SKIPDATA` indica que faltan registros en el intervalo, así que las cantidades de rechazos no están completas.\n\nNo bloquear direcciones IP ni cambiar WAF, SG o NACL desde estas detecciones. La contención requiere la aprobación humana y el flujo gobernado de B89 Respond.\n\n## Umbrales y límites\n\n| Regla | Condición | Uso |\n| --- | --- | --- |\n| 102181–102186 | Firma por solicitud, señal nivel 3 | Investigación en búsquedas y correlación |\n| 102187 | AWS WAF rechazó una solicitud que coincide con patrón conocido, nivel 8 | Actividad contenida que puede agruparse por fuente/ruta |\n| 102188 | Target respondió 2xx/3xx a una petición con patrón, nivel 5 | Confirmar recorrido hasta la aplicación; no asumir explotación |\n| 102189 | Target respondió 500 a petición con patrón, nivel 10 | Revisar error de aplicación y evidencia independiente |\n| 102190 | Cinco rutas sensibles distintas desde la misma IP en diez minutos, nivel 8 | Campaña de reconocimiento web |\n| 102191–102192 | Rechazos 401/403 en `POST` a login/auth; diez desde la misma IP/host en cinco minutos, nivel 10 | Fuerza bruta observable en status del target |\n| 102193 | Diez puertos destino distintos rechazados desde una IP en diez minutos, nivel 8 | Posible sondeo de puertos |\n| 102194 | `SKIPDATA`, nivel 8 | Pérdida explícita de cobertura VPC |\n\nLos umbrales son valores iniciales y necesitan revisión con un baseline real y el owner del servicio. El acceso ALB y VPC es de entrega *best effort*. La ausencia de un evento o de un objeto no demuestra cero solicitudes ni cero conexiones.\n\n## Gate de activación\n\n1. Confirmar permiso read-only para ambos buckets y registrar cuenta, región, prefijo, formato, compresión y status de retención.\n2. Revisar un objeto de cada fuente en un entorno autorizado. Confirmar variante actual del ALB, formato predeterminado o custom de VPC, campos de scope, valores de acción y distribución de `SKIPDATA`.\n3. Ejecutar fixtures del normalizador y `wazuh-logtest` con las reglas candidatas. Verificar positive, negative, allowlist, reentrega de objetos, bloqueo WAF, target 500 y Flow scan de diez puertos.\n4. Conectar el spool durable y alarmas de salud. Confirmar que un evento sintético llega una sola vez a `wazuh-alerts-*` y puede consultarse en Discover.\n5. Pasar el estado de `pending-provider-evidence` a `testing` tras revisión del Líder SOC. Publicar solo después del canario autorizado y rollback del bundle.\n\n## Referencias oficiales\n\n- [Formato y entrega de ALB access logs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html)\n- [Formato, campos, agregación y límites de VPC Flow Logs](https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html)\n- [Cobertura OWASP 2025 en Cloudflare y límites de logs HTTP](../cloudflare-owasp-coverage.md)"
   },
   {
    "id": "vulnerabilidad-expuesta",
@@ -784,6 +837,50 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ]
   },
   {
+   "id": "B89-DET-AWS-EDGE-001",
+   "title": "Escaneos y patrones de ataque en ALB y conexiones VPC rechazadas",
+   "source": "aws",
+   "useCase": "remittance-edge-logs",
+   "status": "pending-provider-evidence",
+   "ruleIds": [
+    "102180",
+    "102181",
+    "102182",
+    "102183",
+    "102184",
+    "102185",
+    "102186",
+    "102187",
+    "102188",
+    "102189",
+    "102190",
+    "102191",
+    "102192",
+    "102193",
+    "102194",
+    "102195",
+    "102196",
+    "102197"
+   ],
+   "mitre": [
+    "T1190",
+    "T1595.002",
+    "T1046",
+    "T1110.001"
+   ],
+   "priorityHint": "P2/P3 según contexto y corroboración; los bloqueos y escaneos aislados requieren triage",
+   "falsePositives": [
+    "Pentest o escáner autorizado; su IP debe estar en b89-authorized-scanners y se conserva como señal de nivel bajo.",
+    "Clientes legítimos que llaman repetidamente a rutas no existentes o tienen errores de autenticación.",
+    "Conexiones internas rechazadas por cambios planificados de SG, NACL o despliegues."
+   ],
+   "dataSources": [
+    "ALB access logs del bucket b89-remittance-prod-alb-logs-513051816730",
+    "VPC Flow Logs con acción REJECT del bucket b89-remittance-prod-vpc-flow-logs-513051816730",
+    "Eventos JSON de B89 normalizados localmente por wazuh/provider-ingestion/aws/remittance_edge.py"
+   ]
+  },
+  {
    "id": "B89-TUNE-AWS-001",
    "title": "Cambios del propio SOC en el pipeline de monitoreo AWS",
    "source": "aws",
@@ -1125,6 +1222,31 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "dataSources": [
     "Ferrispector (latidos de control plane, policy_sync_error, scan_error y watch_root_unavailable) vía agente Wazuh"
+   ]
+  },
+  {
+   "id": "B89-DET-DLP-005",
+   "title": "DLP de endpoints · archivo sensible que sale del equipo (cifrado o sin cifrar)",
+   "source": "dlp",
+   "useCase": "dlp-egress-protection",
+   "status": "experimental",
+   "ruleIds": [
+    "101133",
+    "101134",
+    "101135",
+    "101136"
+   ],
+   "mitre": [
+    "T1052.001"
+   ],
+   "priorityHint": "P1",
+   "falsePositives": [
+    "Respaldo o entrega de trabajo legítima en un USB o carpeta no aprobada.",
+    "101136 también salta con un respaldo legítimo protegido con contraseña.",
+    "Archivos de ejemplo con claves falsas copiados por un desarrollador."
+   ],
+   "dataSources": [
+    "Ferrispector (file_protection, protection_unavailable y egress_unreadable) vía agente Wazuh; Windows y Linux con el cifrado activo"
    ]
   },
   {
@@ -2657,22 +2779,43 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "100536": {
    "id": "100536",
-   "level": 7,
-   "description": "B89 M365: $(office365.UserId) creó o modificó una regla de bandeja que solo mueve correo a una carpeta.",
+   "level": 3,
+   "description": "B89 M365: acceso delegado al buzón mediante aplicación con publisher verificado ($(office365.ClientAppId)); auditado.",
    "mitre": [
-    "T1564.008"
+    "T1114.002"
    ],
-   "groups": [
-    "exchange",
-    "b89_defense_evasion"
-   ],
-   "file": "wazuh/office365/rules/b89_office365_rules.xml",
+   "groups": [],
+   "file": "detections/m365/mailbox-access-noise/rule.xml",
    "useCases": [
     "B89-DET-M365-002"
    ],
    "runbooks": [
     "credenciales"
    ]
+  },
+  "100537": {
+   "id": "100537",
+   "level": 10,
+   "description": "B89 M365: aplicación con publisher verificado generó 100 o más accesos delegados a adjuntos de un buzón en 15 minutos.",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [
+    "b89_attack"
+   ],
+   "file": "detections/m365/mailbox-access-noise/rule.xml"
+  },
+  "100538": {
+   "id": "100538",
+   "level": 10,
+   "description": "B89 M365: aplicación con publisher verificado accedió a 10 o más buzones ajenos distintos en 15 minutos.",
+   "mitre": [
+    "T1114.002"
+   ],
+   "groups": [
+    "b89_attack"
+   ],
+   "file": "detections/m365/mailbox-access-noise/rule.xml"
   },
   "100539": {
    "id": "100539",
@@ -3025,6 +3168,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-004"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101124": {
@@ -3040,6 +3186,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-004"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101125": {
@@ -3055,6 +3204,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-004"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101126": {
@@ -3069,6 +3221,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101127": {
@@ -3083,6 +3238,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101128": {
@@ -3098,6 +3256,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101129": {
@@ -3112,6 +3273,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-006"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101130": {
@@ -3126,6 +3290,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-006"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101131": {
@@ -3141,6 +3308,9 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
    "useCases": [
     "B89-DET-DLP-006"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
    ]
   },
   "101132": {
@@ -3157,7 +3327,87 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_endpoint",
     "b89_dlp_egress"
    ],
-   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101133": {
+   "id": "101133",
+   "level": 12,
+   "description": "B89 DLP: RabbitDLP cifró un archivo sensible que salía del equipo $(endpoint) por $(protect_channel) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101134": {
+   "id": "101134",
+   "level": 14,
+   "description": "B89 DLP: un archivo sensible salió SIN CIFRAR del equipo $(endpoint) por $(protect_channel) ($(action_code), regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101135": {
+   "id": "101135",
+   "level": 8,
+   "description": "B89 DLP: el cifrado al salir está activado pero no funciona en $(endpoint) ($(error_code)); los archivos sensibles pueden salir legibles.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_health"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
+  },
+  "101136": {
+   "id": "101136",
+   "level": 8,
+   "description": "B89 DLP: salió del equipo $(endpoint) por $(protect_channel) un archivo que no se puede revisar ($(action_code)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml",
+   "useCases": [
+    "B89-DET-DLP-005"
+   ],
+   "runbooks": [
+    "dlp-endpoint"
+   ]
   },
   "101200": {
    "id": "101200",
@@ -7996,13 +8246,13 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102001": {
    "id": "102001",
    "level": 2,
-   "description": "B89 Cloudflare: intento de inyección SQL (OWASP A03) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
+   "description": "B89 Cloudflare: intento de inyección SQL (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
    "mitre": [
     "T1190"
    ],
    "groups": [
     "b89_cf_http_attack",
-    "owasp_a03_injection"
+    "owasp_a05_injection"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
@@ -8012,13 +8262,13 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102002": {
    "id": "102002",
    "level": 2,
-   "description": "B89 Cloudflare: intento de cross-site scripting (OWASP A03) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
+   "description": "B89 Cloudflare: intento de cross-site scripting (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
    "mitre": [
     "T1190"
    ],
    "groups": [
     "b89_cf_http_attack",
-    "owasp_a03_injection"
+    "owasp_a05_injection"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
@@ -8044,13 +8294,13 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102004": {
    "id": "102004",
    "level": 2,
-   "description": "B89 Cloudflare: intento de inyección de comandos (OWASP A03) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
+   "description": "B89 Cloudflare: intento de inyección de comandos (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
    "mitre": [
     "T1190"
    ],
    "groups": [
     "b89_cf_http_attack",
-    "owasp_a03_injection"
+    "owasp_a05_injection"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
@@ -8060,13 +8310,13 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102005": {
    "id": "102005",
    "level": 2,
-   "description": "B89 Cloudflare: intento de falsificación de peticiones del servidor, SSRF (OWASP A10) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
+   "description": "B89 Cloudflare: intento de falsificación de peticiones del servidor, SSRF (OWASP A01:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
    "mitre": [
     "T1190"
    ],
    "groups": [
     "b89_cf_http_attack",
-    "owasp_a10_ssrf"
+    "owasp_a01_access_control"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
@@ -8076,13 +8326,13 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102006": {
    "id": "102006",
    "level": 2,
-   "description": "B89 Cloudflare: intento de Log4Shell o inyección de plantillas (OWASP A03/A06) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).",
+   "description": "B89 Cloudflare: intento de Log4Shell/JNDI o inyección de plantillas (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)). La señal no confirma que exista un componente vulnerable.",
    "mitre": [
     "T1190"
    ],
    "groups": [
     "b89_cf_http_attack",
-    "owasp_a06_vulnerable_components"
+    "owasp_a05_injection"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
@@ -8098,8 +8348,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    ],
    "groups": [
     "b89_cf_http_attack",
-    "b89_web_probe",
-    "owasp_a05_misconfiguration"
+    "b89_web_probe"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
@@ -8122,7 +8371,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102009": {
    "id": "102009",
    "level": 10,
-   "description": "B89 Cloudflare: la aplicación falló (error $(cloudflare.http.status)) ante un ataque web desde $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.host)$(cloudflare.http.path). Posible vulnerabilidad explotable; revisar el origen.",
+   "description": "B89 Cloudflare: la aplicación respondió HTTP 500 a una solicitud con patrón web desde $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.host)$(cloudflare.http.path). El status no confirma explotación ni manejo incorrecto de excepciones (A10:2025); revisar los logs de aplicación.",
    "mitre": [
     "T1190"
    ],
@@ -9286,6 +9535,340 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_deprioritized"
    ],
    "file": "wazuh/platform-monitoring/rules/b89_watch_vulnprio_rules.xml"
+  },
+  "102180": {
+   "id": "102180",
+   "level": 0,
+   "description": "B89 AWS: evento normalizado de ALB o VPC Flow Logs.",
+   "mitre": [],
+   "groups": [
+    "b89_aws_remittance_edge"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102181": {
+   "id": "102181",
+   "level": 3,
+   "description": "B89 AWS: solicitud con patrón de inyección SQL desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal",
+    "owasp_a05_injection"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102182": {
+   "id": "102182",
+   "level": 3,
+   "description": "B89 AWS: solicitud con patrón de cross-site scripting desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal",
+    "owasp_a05_injection"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102183": {
+   "id": "102183",
+   "level": 3,
+   "description": "B89 AWS: solicitud con patrón de recorrido de rutas o inclusión de archivos desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal",
+    "owasp_a01_access_control"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102184": {
+   "id": "102184",
+   "level": 3,
+   "description": "B89 AWS: solicitud con posible inyección de comandos o plantilla desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal",
+    "owasp_a05_injection"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102185": {
+   "id": "102185",
+   "level": 3,
+   "description": "B89 AWS: herramienta de escaneo identificada por User-Agent desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [
+    "T1595.002"
+   ],
+   "groups": [
+    "b89_web_probe"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102186": {
+   "id": "102186",
+   "level": 3,
+   "description": "B89 AWS: sondeo de ruta sensible desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path), respuesta ELB $(aws.alb.elb_status_code).",
+   "mitre": [
+    "T1595.002"
+   ],
+   "groups": [
+    "b89_web_probe"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102187": {
+   "id": "102187",
+   "level": 8,
+   "description": "B89 AWS: el WAF del ALB bloqueó una solicitud con patrón de ataque web desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path). Revisar la firma observada.",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_edge_block",
+    "b89_owasp_signal"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102188": {
+   "id": "102188",
+   "level": 5,
+   "description": "B89 AWS: el target respondió $(aws.alb.target_status_code) a una solicitud con patrón de ataque desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path). La respuesta no confirma explotación.",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102189": {
+   "id": "102189",
+   "level": 10,
+   "description": "B89 AWS: el target respondió HTTP 500 a una solicitud con patrón de ataque desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path). Revisar logs de aplicación para confirmar impacto.",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102190": {
+   "id": "102190",
+   "level": 8,
+   "description": "B89 AWS: $(aws.alb.client_ip) sondeó cinco rutas sensibles distintas de $(aws.alb.host) en 10 min.",
+   "mitre": [
+    "T1595.002"
+   ],
+   "groups": [
+    "b89_web_probe",
+    "b89_attack"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102191": {
+   "id": "102191",
+   "level": 2,
+   "description": "B89 AWS: intento de acceso rechazado en $(aws.alb.host)$(aws.alb.path) desde $(aws.alb.client_ip).",
+   "mitre": [],
+   "groups": [
+    "b89_auth_attempt",
+    "b89_owasp_a07"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102192": {
+   "id": "102192",
+   "level": 10,
+   "description": "B89 AWS: diez intentos de acceso rechazados desde $(aws.alb.client_ip) contra $(aws.alb.host) en cinco minutos.",
+   "mitre": [
+    "T1110.001"
+   ],
+   "groups": [
+    "b89_brute_force",
+    "b89_attack",
+    "owasp_a07_authentication"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102193": {
+   "id": "102193",
+   "level": 8,
+   "description": "B89 AWS: diez puertos destino distintos rechazaron conexiones de $(aws.flow.source_ip) en diez minutos; posible sondeo de red.",
+   "mitre": [
+    "T1046",
+    "T1595.002"
+   ],
+   "groups": [
+    "b89_network_scan",
+    "b89_attack"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102194": {
+   "id": "102194",
+   "level": 8,
+   "description": "B89 AWS: VPC Flow Logs informó SKIPDATA; la cobertura de conexiones rechazadas quedó incompleta para $(aws.scope).",
+   "mitre": [],
+   "groups": [
+    "b89_source_degraded",
+    "b89_aws_remittance_edge"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102195": {
+   "id": "102195",
+   "level": 2,
+   "description": "B89 AWS: prueba de escaneo autorizado desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [],
+   "groups": [
+    "b89_trusted_principal",
+    "b89_web_probe"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102196": {
+   "id": "102196",
+   "level": 3,
+   "description": "B89 AWS: solicitud con posible patrón SSRF desde $(aws.alb.client_ip) a $(aws.alb.host)$(aws.alb.path).",
+   "mitre": [
+    "T1190"
+   ],
+   "groups": [
+    "b89_web_attack",
+    "b89_owasp_signal",
+    "owasp_a01_access_control"
+   ],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
+  },
+  "102197": {
+   "id": "102197",
+   "level": 1,
+   "description": "B89 AWS: flujo rechazado apto para correlaci?n por puerto.",
+   "mitre": [],
+   "groups": [],
+   "file": "detections/aws/remittance-edge-logs/rule.xml",
+   "useCases": [
+    "B89-DET-AWS-EDGE-001"
+   ],
+   "runbooks": [
+    "remittance-edge-logs"
+   ]
   },
   "19003": {
    "id": "19003",

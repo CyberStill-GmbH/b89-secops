@@ -261,6 +261,7 @@ export interface AdminSession {
   readonly state: SessionState;
   readonly roles: readonly string[];
   readonly amr: readonly string[];
+  readonly authenticationMethod: 'entra' | 'password' | 'local' | 'unknown';
   readonly clientIp: string | null;
   readonly createdAt: string;
   readonly lastSeenAt: string;

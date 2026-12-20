@@ -25,7 +25,7 @@ Punto de partida (2026-12-19, [34](34-estado-operativo-2026-12-19.md)): 246.729 
 |---|---|---|
 | 1 | Cierre por veredicto verificado del modelo | Sí. P4 con confianza media o alta; P3 con confianza alta |
 | 2 | Cierre de P1 y P2 como falso positivo | Sí, solo con **confirmación cruzada**: dos evaluadores independientes concluyen falso positivo y no hay ninguna señal de riesgo. P1 exige además el modelo avanzado |
-| 3 | Reglas que ningún agente cierra | Remittance por llamada (102071–102074) y salida de archivo sensible (101126, 101127) |
+| 3 | Reglas que ningún agente cierra | Remittance por llamada (102071–102074) y salida de archivo sensible (101133, 101134) |
 | 4 | Caducidad | P3/P4 con más de 30 días abiertas y sin repeticiones en 7 días → `EXPIRADA_SIN_ACTIVIDAD` |
 | 5 | Control de calidad de cierres automáticos | P1: 100 %, aviso inmediato. P2: 100 %, en el resumen. P3: muestra estable del 5 %, en el resumen. P4: 0 % |
 | 6 | Topes por cuenta de agente | 300 cambios por hora y 3.000 por día; al superarlos, se detiene |

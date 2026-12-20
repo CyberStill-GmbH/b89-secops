@@ -9,7 +9,7 @@
 //   2. EXPIRADA_SIN_ACTIVIDAD: P3/P4 con más de --expire-days (30) días y sin repeticiones en 7 días.
 //
 // Nunca toca: P1, alertas con incidente, asignadas a una persona, triadas como verdadero positivo, ni las reglas
-// protegidas (remittance por llamada 102071–102074, salida de archivo sensible 101126/101127).
+// protegidas (remittance por llamada 102071–102074, salida de archivo sensible 101133/101134).
 //
 // Corre dentro de la imagen de la API como principal de servicio `svc:b89-detection-engineering`: origen
 // `bulk_script`, que el motor de aprendizaje excluye. Cada alerta pasa por los comandos del dominio, con su

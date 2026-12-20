@@ -50,6 +50,7 @@ import type {
   DlpUninstallCode,
   DlpUsbControlPolicy,
   DlpEgressControl,
+  DlpEgressProtection,
   DlpEgressZone,
 } from '../api/dlp';
 import {
@@ -90,6 +91,10 @@ import {
   checkEnrollment,
   describeDiff,
   DLP_RULES,
+  egressProtectionError,
+  egressStatusLabel,
+  NO_EGRESS_PROTECTION,
+  normalizeEgressProtection,
   endpointHealth,
   hasChanges,
   HEALTH_ACTION,
@@ -380,6 +385,7 @@ function EndpointRow({
   endpoint,
   policyRevision,
   usbMode,
+  encrypts,
   canConfigure,
   now,
   newestVersion,
@@ -392,6 +398,7 @@ function EndpointRow({
   policyRevision: number | null;
   newestVersion: string | null;
   usbMode: UsbMode;
+  encrypts: boolean;
   canConfigure: boolean;
   now: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
@@ -406,6 +413,8 @@ function EndpointRow({
   const lagging =
     health === 'updating' && policyRevision !== null && endpoint.currentRevision !== null;
   const usb = usbStatusLabel(endpoint.usbControlStatus, endpoint.usbControlCode, usbMode);
+  const encryption =
+    health === 'revoked' ? null : egressStatusLabel(endpoint.egressProtection, encrypts);
   const version = agentVersionLabel(endpoint, newestVersion);
   return (
     <tr data-health={health}>
@@ -456,6 +465,15 @@ function EndpointRow({
         <td data-label="USB">
           {usb ? (
             <span className={`b89Dlp__count b89Dlp__count--${usb.tone}`}>{usb.text}</span>
+          ) : null}
+        </td>
+      )}
+      {encrypts && (
+        <td data-label="Cifrado">
+          {encryption ? (
+            <span className={`b89Dlp__count b89Dlp__count--${encryption.tone}`}>
+              {encryption.text}
+            </span>
           ) : null}
         </td>
       )}
@@ -514,6 +532,7 @@ export function EndpointList({
   endpoints,
   policyRevision,
   usbMode = 'off',
+  encrypts = false,
   canConfigure,
   now = Date.now(),
   onRevoke,
@@ -525,6 +544,8 @@ export function EndpointList({
   endpoints: readonly DlpEndpoint[];
   policyRevision: number | null;
   usbMode?: UsbMode;
+  /** La política pide cifrado al salir: muestra la columna «Cifrado» por equipo. */
+  encrypts?: boolean;
   canConfigure: boolean;
   now?: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
@@ -563,6 +584,7 @@ export function EndpointList({
             <th scope="col">Equipo</th>
             <th scope="col">Estado</th>
             {usbMode !== 'off' && <th scope="col">USB</th>}
+            {encrypts && <th scope="col">Cifrado</th>}
             <th scope="col">Último contacto</th>
             <th scope="col">
               <span className="b89VisuallyHidden">Acciones</span>
@@ -577,6 +599,7 @@ export function EndpointList({
               policyRevision={policyRevision}
               newestVersion={newestVersion}
               usbMode={usbMode}
+              encrypts={encrypts}
               canConfigure={canConfigure}
               now={now}
               onRevoke={onRevoke}
@@ -1195,6 +1218,114 @@ export function EgressControlPanel({
 }
 
 /**
+ * Cifrado al salir del equipo. Solo maneja la clave pública: quien tenga acceso a la consola no
+ * puede abrir los archivos cifrados.
+ */
+export function EgressProtectionPanel({
+  policy,
+  usbMode,
+  canConfigure,
+  validationError,
+  onChange,
+}: {
+  policy: DlpEgressProtection;
+  usbMode: UsbMode;
+  canConfigure: boolean;
+  validationError: string | null;
+  onChange: (policy: DlpEgressProtection) => void;
+}) {
+  const on = policy.mode === 'egress';
+  return (
+    <section className="b89Panel" aria-labelledby="b89-dlp-encryption">
+      <div className="b89Panel__header">
+        <div>
+          <h2 id="b89-dlp-encryption">Cifrado al salir del equipo</h2>
+          <p className="b89Dlp__sub">
+            Si alguien copia un archivo sensible a un USB, la copia queda ilegible y se crea una
+            alerta P1. Funciona en Windows y Linux; macOS todavía no cifra. No necesita licencias de Microsoft.
+          </p>
+        </div>
+        <span className="b89Panel__meta">{on ? 'Activo' : 'Apagado'}</span>
+      </div>
+      {validationError && (
+        <EuiCallOut color="danger" size="s" title="Revisa el cifrado">
+          <p>{validationError}</p>
+        </EuiCallOut>
+      )}
+      <EuiSwitch
+        label="Cifrar los archivos sensibles que salgan del equipo"
+        checked={on}
+        disabled={!canConfigure}
+        onChange={(event) => onChange({ ...policy, mode: event.target.checked ? 'egress' : 'off' })}
+      />
+      {on && (usbMode === 'read-only' || usbMode === 'block') && (
+        <p className="b89Dlp__hint">
+          El control de USB ya impide copiar archivos a un USB. El cifrado actuará solo en las
+          carpetas de abajo.
+        </p>
+      )}
+      <p>
+        <label htmlFor="b89-dlp-recipient">Clave pública de la empresa</label>
+        <EuiFieldText
+          id="b89-dlp-recipient"
+          fullWidth
+          placeholder="age1…"
+          spellCheck={false}
+          autoComplete="off"
+          value={policy.recipient ?? ''}
+          disabled={!canConfigure}
+          onChange={(event) => onChange({ ...policy, recipient: event.target.value || null })}
+        />
+      </p>
+      <details className="b89Dlp__details">
+        <summary>Cómo crear la clave</summary>
+        <p>
+          En un equipo de confianza con RabbitDLP, abre PowerShell como administrador y ejecuta{' '}
+          <Mono>
+            {
+              '& (Get-ChildItem "$env:ProgramFiles\\B89\\RabbitDLP" -Recurse -Filter rabbitdlp-protect.exe | Select-Object -First 1).FullName keygen --out "$env:USERPROFILE\\clave-rabbit.txt"'
+            }
+          </Mono>
+          . Pega aquí la clave pública que muestra. Guarda <Mono>clave-rabbit.txt</Mono> en la bóveda
+          de la empresa, con una copia, y bórrala del equipo: sin ella nadie puede abrir los
+          archivos cifrados.
+        </p>
+      </details>
+      <p>
+        <label htmlFor="b89-dlp-egress-roots">Carpetas que también salen del equipo (una por línea)</label>
+        <EuiTextArea
+          id="b89-dlp-egress-roots"
+          fullWidth
+          rows={3}
+          spellCheck={false}
+          placeholder={'C:\\Users\\*\\OneDrive\nC:\\Users\\*\\Dropbox'}
+          value={policy.egressRoots.join('\n')}
+          disabled={!canConfigure}
+          onChange={(event) =>
+            onChange({
+              ...policy,
+              egressRoots: event.target.value ? event.target.value.split('\n') : [],
+            })
+          }
+        />
+      </p>
+      <ul className="b89Dlp__notes">
+        <li>
+          Opcional y solo en Windows. Úsalo para nubes personales. No pongas el OneDrive de la empresa si ahí se
+          sincronizan Escritorio y Documentos: se cifraría el trabajo diario.
+        </li>
+        <li>Los archivos que ya estaban en el USB o en la carpeta no se tocan.</li>
+        <li>
+          Cada equipo recuerda la primera clave pública que recibe y rechaza otra enviada desde
+          aquí. Para cambiarla hay que reinstalar el agente con la clave nueva.
+        </li>
+        <li>No cubre lo que se sube desde el navegador, WhatsApp o Telegram.</li>
+      </ul>
+    </section>
+  );
+}
+
+/**
  * Control de USB sin Active Directory: la directiva local «Acceso a almacenamiento extraíble» de
  * Windows aplica a todas las cuentas del equipo. El modo por SID de Defender solo se muestra si la
  * política ya lo usaba, para poder salir de él.
@@ -1386,8 +1517,9 @@ const HEALTH_RULE_LABEL: Readonly<Record<string, string>> = {
   '101120': 'conectó varios USB distintos en una hora',
   '101121': 'no aplicó la política USB',
   '101122': 'tiene una carpeta vigilada no disponible',
+  '101135': 'no puede cifrar los archivos que salen',
 };
-const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; source: 'finding' | 'health' | 'diagnostic' }> = [
+const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; source: 'finding' | 'health' | 'diagnostic' | 'egress' }> = [
   { id: '101110', label: 'Dato sensible o personal', level: 5, source: 'finding' },
   { id: '101111', label: 'Credencial reconocible', level: 8, source: 'finding' },
   { id: '101112', label: 'Documento protegido por huella', level: 10, source: 'finding' },
@@ -1401,7 +1533,16 @@ const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; sourc
   { id: '101120', label: 'Varios USB distintos en una hora', level: 7, source: 'health' },
   { id: '101121', label: 'Política USB no aplicada', level: 6, source: 'health' },
   { id: '101122', label: 'Carpeta vigilada no disponible', level: 5, source: 'health' },
+  { id: '101133', label: 'Archivo sensible cifrado al salir', level: 12, source: 'egress' },
+  { id: '101134', label: 'Archivo sensible salió sin cifrar', level: 14, source: 'egress' },
+  { id: '101135', label: 'El equipo no puede cifrar', level: 8, source: 'health' },
+  { id: '101136', label: 'Salió un archivo imposible de revisar', level: 8, source: 'egress' },
 ];
+const EGRESS_LABEL: Readonly<Record<string, string>> = {
+  '101133': 'Cifrado',
+  '101134': 'Salió sin cifrar',
+  '101136': 'No se pudo revisar',
+};
 const FIM_CHANGE_LABEL: Readonly<Record<string, string>> = {
   '550': 'Modificado',
   '553': 'Eliminado',
@@ -1438,6 +1579,9 @@ export function FindingsPanel({
   const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
   const findingRuleCounts = new Map((findings?.byFindingRule ?? []).map((item) => [item.ruleId, item.count]));
   const healthRuleCounts = new Map((findings?.byAlertRule ?? []).map((item) => [item.ruleId, item.count]));
+  const egressRuleCounts = new Map((findings?.egress.byRule ?? []).map((item) => [item.ruleId, item.count]));
+  const egressTotal = [...egressRuleCounts.values()].reduce((sum, count) => sum + count, 0);
+  const egressPlaintext = egressRuleCounts.get('101134') ?? 0;
   const diagnosticRuleCounts = new Map((findings?.byDiagnosticRule ?? []).map((item) => [item.ruleId, item.count]));
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-findings">
@@ -1491,6 +1635,14 @@ export function FindingsPanel({
               <strong className="b89Tabular">{findings.affectedHosts}</strong>
               <small>con hallazgos DLP</small>
             </div>
+            <div className={`b89Dlp__metric${egressPlaintext ? ' b89Dlp__metric--warning' : ''}`}>
+              <span>Salidas del equipo</span>
+              <strong className="b89Tabular">{egressTotal}</strong>
+              <small>
+                {egressRuleCounts.get('101133') ?? 0} cifradas · {egressPlaintext} sin cifrar ·{' '}
+                {egressRuleCounts.get('101136') ?? 0} sin poder revisar
+              </small>
+            </div>
             <div className={`b89Dlp__metric${findings.agentIssues.length ? ' b89Dlp__metric--warning' : ''}`}>
               <span>Alertas de salud</span>
               <strong className="b89Tabular">{findings.byAlertRule.reduce((sum, item) => sum + item.count, 0)}</strong>
@@ -1526,7 +1678,8 @@ export function FindingsPanel({
             </div>
             <p className="b89Muted">
               Cada hallazgo abre una alerta: dato sensible como P3, credencial o copia exacta de un
-              documento protegido como P2. El Analista IA y Bunny las investigan desde la cola.
+              documento protegido como P2. Un archivo sensible que sale del equipo, cifrado o no, es
+              P1. El Analista IA y Bunny las investigan desde la cola.
             </p>
             <ul className="b89Dlp__ruleMonitorGrid">
               {SOC_RULES.map((rule) => {
@@ -1534,7 +1687,9 @@ export function FindingsPanel({
                   ? findingRuleCounts.get(rule.id) ?? 0
                   : rule.source === 'health'
                     ? healthRuleCounts.get(rule.id) ?? 0
-                    : diagnosticRuleCounts.get(rule.id) ?? 0;
+                    : rule.source === 'egress'
+                      ? egressRuleCounts.get(rule.id) ?? 0
+                      : diagnosticRuleCounts.get(rule.id) ?? 0;
                 return (
                   <li key={rule.id}>
                     <a href={discoverHref(basePath, range, `rule.id:${rule.id}`)}>
@@ -1614,6 +1769,54 @@ export function FindingsPanel({
                 </ul>
               </div>
             </div>
+          )}
+          {findings.egress.latest.length > 0 && (
+            <section aria-labelledby="b89-dlp-egress">
+              <h3 id="b89-dlp-egress">Últimos archivos que salieron</h3>
+              <div className="b89TableScroll">
+                <table className="b89Dlp__table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Cuándo</th>
+                      <th scope="col">Equipo</th>
+                      <th scope="col">Resultado</th>
+                      <th scope="col">Archivo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {findings.egress.latest.map((event) => (
+                      <tr key={event.id || `${event.at}-${event.host}-${event.ruleId}`}>
+                        <td>
+                          <Timestamp iso={event.at} focusable={false} />
+                        </td>
+                        <th scope="row" data-b89-no-translate="">
+                          {event.host}
+                        </th>
+                        <td>
+                          {EGRESS_LABEL[event.ruleId] ?? 'Otro resultado'}
+                          {event.ruleId !== '101133' && event.code && (
+                            <small>
+                              Código: <Mono>{event.code}</Mono>
+                            </small>
+                          )}
+                        </td>
+                        <td>
+                          {event.extension ?? 'sin extensión'}
+                          {event.channel && (event.channel === 'removable' ? ' a un USB' : ' a una carpeta de salida')}
+                          {event.detector && <small>{detectorLabel(event.detector)}</small>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <a
+                className="b89InlineLink"
+                href={discoverHref(basePath, range, 'rule.id:(101133 or 101134 or 101136)')}
+              >
+                Ver todas las salidas en el SIEM
+              </a>
+            </section>
           )}
           {findings.latest.length > 0 && (
             <details className="b89Guide__details b89Dlp__more">
@@ -1837,6 +2040,9 @@ function DlpWorkspace({
   });
   const [usbControlError, setUsbControlError] = useState<string | null>(null);
   const [egressControl, setEgressControl] = useState<DlpEgressControl>(DISABLED_EGRESS_CONTROL);
+  const [egressProtection, setEgressProtection] =
+    useState<DlpEgressProtection>(NO_EGRESS_PROTECTION);
+  const [egressError, setEgressError] = useState<string | null>(null);
   const [fingerprintNames, setFingerprintNames] = useState<Record<string, string>>({});
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1872,6 +2078,8 @@ function DlpWorkspace({
     setQuarantineExactFingerprints(data.quarantineExactFingerprints);
     setUsbControl(data.usbControl);
     setEgressControl(data.egressControl ?? DISABLED_EGRESS_CONTROL);
+    setEgressProtection(data.egressProtection ?? NO_EGRESS_PROTECTION);
+    setEgressError(null);
     setFingerprintNames({ ...(data.fingerprintNames ?? {}) });
     setFingerprintError(null);
     setConflict(false);
@@ -1884,6 +2092,8 @@ function DlpWorkspace({
     setQuarantineExactFingerprints(document.quarantineExactFingerprints);
     setUsbControl(document.usbControl);
     setEgressControl(document.egressControl ?? DISABLED_EGRESS_CONTROL);
+    setEgressProtection(document.egressProtection ?? NO_EGRESS_PROTECTION);
+    setEgressError(null);
     setFingerprintNames({ ...(document.fingerprintNames ?? {}) });
   };
 
@@ -2006,7 +2216,16 @@ function DlpWorkspace({
   const diff = useMemo(
     () =>
       policy
-        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames)
+        ? policyDiff(
+            policy,
+            rules,
+            parsed.values,
+            quarantineExactFingerprints,
+            usbControl,
+            egressControl,
+            fingerprintNames,
+            egressProtection,
+          )
         : {
             enabled: [],
             disabled: [],
@@ -2016,8 +2235,18 @@ function DlpWorkspace({
             usbControlChanged: false,
             egressControlChanged: false,
             fingerprintNamesChanged: false,
+            egressProtectionChanged: false,
           },
-    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressControl, fingerprintNames],
+    [
+      policy,
+      rules,
+      parsed.values,
+      quarantineExactFingerprints,
+      usbControl,
+      egressControl,
+      fingerprintNames,
+      egressProtection,
+    ],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
   // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
@@ -2090,6 +2319,9 @@ function DlpWorkspace({
       }
     }
     setUsbControlError(null);
+    const encryptionProblem = egressProtectionError(egressProtection);
+    setEgressError(encryptionProblem);
+    if (encryptionProblem) return false;
     return true;
   };
 
@@ -2103,6 +2335,7 @@ function DlpWorkspace({
       usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
       egressControl,
       fingerprintNames: namesFor(parsed.values, fingerprintNames),
+      egressProtection: normalizeEgressProtection(egressProtection),
     };
 
   /** Alcance confirmado en la vista previa del grupo: publicar exige el mismo. */
@@ -2148,6 +2381,7 @@ function DlpWorkspace({
       parsed.values,
       quarantineExactFingerprints,
       usbControl,
+      normalizeEgressProtection(egressProtection),
     );
     if (reductions.length > 0) {
       setReductionConfirm(reductions);
@@ -2568,6 +2802,7 @@ function DlpWorkspace({
             endpoints={endpoints}
             policyRevision={policy?.revision ?? null}
             usbMode={policy ? usbModeOf(policy.usbControl) : 'off'}
+            encrypts={policy?.egressProtection?.mode === 'egress'}
             canConfigure={canConfigure}
             now={now}
             onRevoke={setRevokeTarget}
@@ -2634,6 +2869,16 @@ function DlpWorkspace({
                 policy={egressControl}
                 canConfigure={canConfigure}
                 onChange={setEgressControl}
+              />
+              <EgressProtectionPanel
+                policy={egressProtection}
+                usbMode={usbModeOf(usbControl)}
+                canConfigure={canConfigure}
+                validationError={egressError}
+                onChange={(next) => {
+                  setEgressProtection(next);
+                  setEgressError(null);
+                }}
               />
               {canConfigure && (
                 <SaveBar

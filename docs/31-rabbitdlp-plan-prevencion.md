@@ -26,6 +26,13 @@ Fuentes del repositorio: [agente y empaquetado](../infra/wazuh/endpoint/ferrispe
   mientras la nueva regla esté activa. La extracción de celdas XLSX sigue en el alcance pendiente.
 - El núcleo local de huella de texto incluye pruebas de PDF textual y DOCX. Su uso desde el catálogo y los
   agentes queda pendiente. [Contrato del extractor](../infra/wazuh/endpoint/ferrispector/document_fingerprint/README.md)
+- El agente de Windows y el de Linux pueden cifrar un archivo sensible al llegar a un USB (en Windows, también a una
+  carpeta de salida) y generar una alerta P1 (101133, o 101134 si no pudo). Está apagado por defecto y se activa por política desde la consola o
+  con el instalador. Extrae texto de Office, ZIP y PDF. Falta probarlo con un USB físico.
+  [Huecos y estado](33-rabbitdlp-huecos.md)
+  [Runbook](detection-engineering/runbooks/dlp-endpoint.md)
+- Hay reglas de correo de Exchange Online para Business Standard, Business Premium, E3 y E5. Sin desplegar.
+  [Reglas de correo](../infra/m365/exchange-dlp/README.md)
 - La vista por grupos, la prevención y la excepción administrativa requieren las integraciones definidas
   abajo. El instalador gráfico existente está disponible como código. Validar el EXE requiere un compilador
   Inno Setup autorizado y un equipo Windows de pruebas.

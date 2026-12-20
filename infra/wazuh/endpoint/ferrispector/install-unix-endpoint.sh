@@ -152,9 +152,14 @@ if [ "$ACTION" = remove ]; then
     fi
   fi
   if [ "$OS" = macos ]; then
+    launchctl bootout system/io.b89.rabbitdlp.update >/dev/null 2>&1 || true
+    rm -f /Library/LaunchDaemons/io.b89.rabbitdlp.update.plist
     launchctl bootout system/io.b89.ferrispector >/dev/null 2>&1 || true
     rm -f /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
+    systemctl disable --now b89-rabbitdlp-update.timer >/dev/null 2>&1 || true
+    systemctl stop b89-rabbitdlp-update.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/b89-rabbitdlp-update.timer /etc/systemd/system/b89-rabbitdlp-update.service
     systemctl disable --now b89-ferrispector.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/b89-ferrispector.service.d/watch-roots.conf
     rmdir /etc/systemd/system/b89-ferrispector.service.d 2>/dev/null || true
@@ -227,6 +232,12 @@ install_release_files() {
   install -d -o root -g wheel -m 0755 "$DEST" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST"
   install -d -o root -g wheel -m 0755 "$DEST/bin" "$DEST/policy" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST/bin" "$DEST/policy"
   install -m 0755 "$SCRIPT_DIR/bin/yr" "$DEST/bin/yr"
+  # Módulo de cifrado: solo en los paquetes de Linux.
+  if [ -f "$SCRIPT_DIR/bin/rabbitdlp-protect" ]; then
+    install -m 0755 "$SCRIPT_DIR/bin/rabbitdlp-protect" "$DEST/bin/rabbitdlp-protect"
+  else
+    rm -f "$DEST/bin/rabbitdlp-protect"
+  fi
   install -m 0644 "$SCRIPT_DIR/policy/dlp-rules.yarc" "$DEST/policy/dlp-rules.yarc"
   install -m 0644 "$SCRIPT_DIR/policy/fingerprints.sha256" "$DEST/policy/fingerprints.sha256"
   install -m 0644 "$SCRIPT_DIR/THIRD-PARTY-NOTICES.txt" "$DEST/THIRD-PARTY-NOTICES.txt"
@@ -273,19 +284,20 @@ start_service() {
   if [ "$OS" = macos ]; then
     launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
-    # The sandbox is read-only except for agent state, explicitly enrolled watch roots and, in the
-    # fixed-volumes scope, the egress zones (homes with cloud folders and removable media).
+    # The sandbox is read-only except for agent state, explicitly enrolled watch roots, removable
+    # media (encryption on exit replaces a sensitive copy with its encrypted version; egress control
+    # moves it to quarantine) and, in the fixed-volumes scope, the homes with cloud folders.
     dropin=/etc/systemd/system/b89-ferrispector.service.d
     install -d -m 0755 "$dropin"
     "$PYTHON" -I - "$CONFIG" "$dropin/watch-roots.conf" <<'PY'
 import json, os, pathlib, sys
 config = json.loads(pathlib.Path(sys.argv[1]).read_text())
 roots = [] if config.get("scope_mode") == "fixed-volumes" else config.get("watch_roots") or []
-lines = ["[Service]"]
+lines = ["[Service]", 'ReadWritePaths="-/media" "-/run/media" "-/mnt"']
 if config.get("scope_mode") == "fixed-volumes":
-    # Contención en zonas de salida (docs/33): retener en cuarentena lo que llega a un USB o a una
-    # carpeta sincronizada con la nube exige poder mover esos archivos.
-    lines.append('ReadWritePaths="-/home" "-/media" "-/run/media" "-/mnt"')
+    # Contención en zonas de salida (docs/33): retener en cuarentena lo que llega a una carpeta
+    # sincronizada con la nube exige poder mover esos archivos.
+    lines.append('ReadWritePaths="-/home"')
 for root in roots:
     if not os.path.isabs(root) or any(ord(char) < 32 for char in root):
         raise SystemExit("Ruta vigilada no válida para systemd.")

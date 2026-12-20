@@ -36,19 +36,19 @@
   <rule id="102001" level="2">
     <if_sid>101515, 101518, 101520, 101516, 101530, 102000</if_sid>
     <field name="cloudflare.http.request_target" type="pcre2">(?:\bunion\b[\s/*+()]+(?:all[\s/*+]+)?select\b|\bselect\b.{1,80}\bfrom\b.{1,80}\b(?:information_schema|pg_catalog|sysobjects|mysql\.user|dual)\b|'\s*(?:or|and)\s+'?\d+'?\s*=\s*'?\d+|'\s*(?:or|and)\s+'[^']*'\s*=\s*'|\b(?:sleep|pg_sleep|benchmark)\s*\(\s*\d|\bwaitfor\s+delay\b|\bxp_cmdshell\b|;\s*(?:drop|truncate|alter)\s+table\b|'\s*\)?\s*(?:--|#)\s*$|\border\s+by\s+\d+\s*(?:--|#)|\bextractvalue\s*\(|\bupdatexml\s*\()</field>
-    <description>B89 Cloudflare: intento de inyección SQL (OWASP A03) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
+    <description>B89 Cloudflare: intento de inyección SQL (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id></mitre>
-    <group>b89_cf_http_attack,owasp_a03_injection,</group>
+    <group>b89_cf_http_attack,owasp_a05_injection,</group>
   </rule>
 
   <rule id="102002" level="2">
     <if_sid>101515, 101518, 101520, 101516, 101530, 102000</if_sid>
     <field name="cloudflare.http.request_target" type="pcre2">(?:\x3c\s*/?\s*script\b|\x3c\s*(?:img|svg|iframe|body|details|video|audio|object|embed|math)\b[^\x3e]*\bon[a-z]+\s*=|\x3c\s*svg\b|javascript\s*:|\bon(?:error|load|mouseover|focus|toggle|animationstart)\s*=|document\.(?:cookie|domain|location)|\b(?:alert|prompt|confirm)\s*\(|\bstring\.fromcharcode\s*\()</field>
-    <description>B89 Cloudflare: intento de cross-site scripting (OWASP A03) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
+    <description>B89 Cloudflare: intento de cross-site scripting (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id></mitre>
-    <group>b89_cf_http_attack,owasp_a03_injection,</group>
+    <group>b89_cf_http_attack,owasp_a05_injection,</group>
   </rule>
 
   <rule id="102003" level="2">
@@ -63,28 +63,28 @@
   <rule id="102004" level="2">
     <if_sid>101515, 101518, 101520, 101516, 101530, 102000</if_sid>
     <field name="cloudflare.http.request_target" type="pcre2">(?:[;|`]\s*(?:cat|id|whoami|uname|wget|curl|nc|ncat|bash|sh|ping|nslookup|powershell|python|perl)\b(?!\s*=)|\$\(\s*(?:cat|id|whoami|wget|curl|sleep|uname)\b|\x26\x26\s*(?:id|whoami|cat|wget|curl|uname)\b|\bcmd(?:\.exe)?\s+/c\b|/bin/(?:ba)?sh\b)</field>
-    <description>B89 Cloudflare: intento de inyección de comandos (OWASP A03) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
+    <description>B89 Cloudflare: intento de inyección de comandos (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id></mitre>
-    <group>b89_cf_http_attack,owasp_a03_injection,</group>
+    <group>b89_cf_http_attack,owasp_a05_injection,</group>
   </rule>
 
   <rule id="102005" level="2">
     <if_sid>101515, 101518, 101520, 101516, 101530, 102000</if_sid>
     <field name="cloudflare.http.request_target" type="pcre2">(?:169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200|/latest/meta-data/|/computemetadata/v1|=\s*(?:gopher|dict|ldap|tftp)://|=\s*file:///)</field>
-    <description>B89 Cloudflare: intento de falsificación de peticiones del servidor, SSRF (OWASP A10) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
+    <description>B89 Cloudflare: intento de falsificación de peticiones del servidor, SSRF (OWASP A01:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id></mitre>
-    <group>b89_cf_http_attack,owasp_a10_ssrf,</group>
+    <group>b89_cf_http_attack,owasp_a01_access_control,</group>
   </rule>
 
   <rule id="102006" level="2">
     <if_sid>101515, 101518, 101520, 101516, 101530, 102000</if_sid>
     <field name="cloudflare.http.request_target" type="pcre2">(?:\$\{\s*(?:jndi\s*:|::-|(?:lower|upper|env|sys)\s*:)|\{\{\s*\d+\s*\*\s*\d+\s*\}\}|\$\{\s*\d+\s*\*\s*\d+\s*\}|#\{\s*\d+\s*\*\s*\d+\s*\}|__class__|__globals__|__builtins__|__subclasses__)</field>
-    <description>B89 Cloudflare: intento de Log4Shell o inyección de plantillas (OWASP A03/A06) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)).</description>
+    <description>B89 Cloudflare: intento de Log4Shell/JNDI o inyección de plantillas (OWASP A05:2025) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path) ($(cloudflare.http.status)). La señal no confirma que exista un componente vulnerable.</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id></mitre>
-    <group>b89_cf_http_attack,owasp_a06_vulnerable_components,</group>
+    <group>b89_cf_http_attack,owasp_a05_injection,</group>
   </rule>
 
   <rule id="102007" level="2">
@@ -93,7 +93,7 @@
     <description>B89 Cloudflare: herramienta de ataque o escaneo ($(cloudflare.http.user_agent)) desde $(cloudflare.http.client_ip) en $(cloudflare.http.host)$(cloudflare.http.path).</description>
     <options>no_full_log</options>
     <mitre><id>T1595.002</id></mitre>
-    <group>b89_cf_http_attack,b89_web_probe,owasp_a05_misconfiguration,</group>
+    <group>b89_cf_http_attack,b89_web_probe,</group>
   </rule>
 
   <!-- ===== Resultado de la petición (hijas de las señales de inyección) ===== -->
@@ -108,7 +108,7 @@
   <rule id="102009" level="10">
     <if_sid>102001, 102002, 102003, 102004, 102005, 102006</if_sid>
     <field name="cloudflare.http.status">^500$</field>
-    <description>B89 Cloudflare: la aplicación falló (error $(cloudflare.http.status)) ante un ataque web desde $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.host)$(cloudflare.http.path). Posible vulnerabilidad explotable; revisar el origen.</description>
+    <description>B89 Cloudflare: la aplicación respondió HTTP 500 a una solicitud con patrón web desde $(cloudflare.http.client_ip): $(cloudflare.http.method) $(cloudflare.http.host)$(cloudflare.http.path). El status no confirma explotación ni manejo incorrecto de excepciones (A10:2025); revisar los logs de aplicación.</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id></mitre>
     <group>b89_cf_http_attack,b89_attack,b89_owasp_signal,</group>
