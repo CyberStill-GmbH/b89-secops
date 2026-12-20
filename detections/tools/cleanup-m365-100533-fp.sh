@@ -4,9 +4,7 @@
 set -Eeuo pipefail
 ROOT=/opt/b89
 SRC="$ROOT/src"
-API_CONFIG="$ROOT/config/api.env"
-API_SECRETS="$ROOT/secrets/api.env"
-IMAGE="${B89_API_IMAGE:-b89/api:local}"
+API_CONTAINER="${B89_API_CONTAINER:-b89-api-1}"
 
 apply=0
 limit=500000
@@ -25,20 +23,27 @@ while (($#)); do
   shift
 done
 
-[[ -r "$API_CONFIG" && -r "$API_SECRETS" ]] || {
-  echo '[b89-m365-cleanup] falta config/API secrets' >&2; exit 66;
-}
-docker image inspect "$IMAGE" >/dev/null 2>&1 || {
-  echo "[b89-m365-cleanup] imagen API no encontrada: $IMAGE" >&2; exit 69;
-}
 [[ -f "$SRC/detections/tools/cleanup-m365-100533-fp.mjs" && -f "$SRC/detections/tools/close-false-positives.mjs" ]] || {
   echo '[b89-m365-cleanup] scripts ausentes en la release activa' >&2; exit 66;
+}
+docker inspect "$API_CONTAINER" >/dev/null 2>&1 || {
+  echo "[b89-m365-cleanup] contenedor API no encontrado: $API_CONTAINER" >&2; exit 69;
+}
+docker inspect --format '{{.State.Health.Status}}' "$API_CONTAINER" | grep -qx healthy || {
+  echo '[b89-m365-cleanup] API no está healthy; no se modifican alertas' >&2; exit 69;
 }
 
 args=("--limit" "$limit")
 ((apply == 0)) || args+=(--apply)
-docker run --rm --network b89_default \
-  --env-file "$API_CONFIG" --env-file "$API_SECRETS" \
-  -v "$SRC/detections/tools/cleanup-m365-100533-fp.mjs:/app/dist/cleanup-m365-100533-fp.mjs:ro" \
-  -v "$SRC/detections/tools/close-false-positives.mjs:/app/dist/close-false-positives.mjs:ro" \
-  "$IMAGE" /app/dist/cleanup-m365-100533-fp.mjs "${args[@]}"
+cleanup_script="/tmp/b89-m365-cleanup-$$.mjs"
+cleanup_support="/tmp/b89-m365-close-$$.mjs"
+cleanup_container_files() {
+  docker exec "$API_CONTAINER" node -e \
+    'const fs=require("node:fs"); for (const p of process.argv.slice(1)) fs.rmSync(p,{force:true})' \
+    "$cleanup_script" "$cleanup_support" >/dev/null 2>&1 || true
+}
+trap cleanup_container_files EXIT
+docker cp "$SRC/detections/tools/cleanup-m365-100533-fp.mjs" "$API_CONTAINER:$cleanup_script"
+docker cp "$SRC/detections/tools/close-false-positives.mjs" "$API_CONTAINER:$cleanup_support"
+docker exec -e "B89_CLOSE_FP_MODULE=$cleanup_support" \
+  "$API_CONTAINER" node "$cleanup_script" "${args[@]}"

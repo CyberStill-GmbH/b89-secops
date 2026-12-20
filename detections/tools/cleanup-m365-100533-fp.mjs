@@ -16,7 +16,8 @@ const rule = '100533';
 const reason =
   'Cierre masivo clasificado como falso positivo por el responsable SOC: ruido de acceso delegado durante la falta de enriquecimiento del ClientAppId; no equivale a revisión individual.';
 const evidence = 'docs/detection-engineering/runbooks/100533-m365-delegated-access.md';
-const implementation = fileURLToPath(new URL('./close-false-positives.mjs', import.meta.url));
+const implementation = process.env.B89_CLOSE_FP_MODULE ??
+  fileURLToPath(new URL('./close-false-positives.mjs', import.meta.url));
 process.argv = [
   process.argv[0], implementation,
   '--rule', rule,
