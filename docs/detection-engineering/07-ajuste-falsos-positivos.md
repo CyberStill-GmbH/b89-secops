@@ -126,6 +126,21 @@ python3 -m pytest wazuh/provider-ingestion/tests -q
 Con el top de `ClientAppId` de `measure-antes.jsonl`, completar `detections/lists/b89-m365-mail-apps` (solo
 apps revisadas) y `b89-m365-shared-mailboxes` con los buzones compartidos reales.
 
+### 100533 — acceso delegado a buzones (medición del 2026-12-20 UTC)
+
+La consulta de siete días encontró 78.271 eventos 100533, todos con `LogonType=2`; los intervalos recientes
+registraron aproximadamente 400–600 eventos por 30 minutos. La muestra fue `AttachmentAccess/Bind`, exitosa,
+con `ExternalAccess=false` y el App ID `ed2cb067-130c-4bd3-ad09-f1cfd294757a`, ausente de la allowlist.
+El directorio Entra no pudo resolver el App ID: la petición de token Graph devolvió HTTP 404. El volumen
+justifica el tunning, pero no demuestra falsedad; no se redujo 100533, no se permitió la app y no se cerró
+backlog. Se implementó una sincronización automática cada 15 minutos que incorpora a la CDB dinámica las
+apps observadas en auditoría con `verifiedPublisher` activo; requiere `Application.Read.All` con admin consent.
+La comprobación efectiva obtuvo token pero Graph devolvió `403 Authorization_RequestDenied` al leer
+`servicePrincipals`, así que todavía no hay sincronización activa ni altas automáticas.
+100536 deja esos eventos en nivel 3; 100537/100538 mantienen alertas por volumen al mismo buzón o varios
+buzones. El alta automática se mantiene fail-closed. El procedimiento está en
+[`runbooks/100533-m365-delegated-access.md`](runbooks/100533-m365-delegated-access.md).
+
 **Backlog existente (cierre auditado, lo ejecuta el dueño):** las reglas nuevas no cambian alertas ya
 abiertas. `close-false-positives.mjs` cierra con motivo `FP_REGLA_MAL_AFINADA`, actor de servicio y cadena
 hash; lista hasta 2000 alertas por corrida (tope del adaptador), así que se repite hasta que `matching`

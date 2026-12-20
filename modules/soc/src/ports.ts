@@ -352,6 +352,10 @@ export interface SocUnitOfWork {
 
 export interface AlertQuery {
   readonly tenantId: string;
+  /** ID exacta de regla; permite operaciones auditadas por detección sin escanear otros alertas. */
+  readonly ruleId?: string;
+  /** Cursor de clave compuesta para recorrer los listados limitados sin repetir ni saltar alertas. */
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
   /** `open` = todo lo no cerrado. */
   readonly status?: AlertStatus | 'open';
   readonly priority?: Alert['priority'];

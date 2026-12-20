@@ -1,0 +1,18 @@
+[Unit]
+Description=Sincroniza aplicaciones verificadas observadas en auditoría de buzón B89
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/flock -n /run/lock/b89-wazuh-deploy.lock /usr/bin/python3 /opt/b89/src/detections/tools/sync-verified-m365-apps.py
+TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadOnlyPaths=/opt/b89/config/api.env /opt/b89/secrets/api.env /opt/b89/secrets/compose.env
+
+[Install]
+WantedBy=multi-user.target

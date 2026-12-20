@@ -1,0 +1,12 @@
+[Unit]
+Description=Revisa periódicamente aplicaciones verificadas con acceso de buzón
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=2min
+Persistent=true
+Unit=b89-m365-verified-apps.service
+
+[Install]
+WantedBy=timers.target

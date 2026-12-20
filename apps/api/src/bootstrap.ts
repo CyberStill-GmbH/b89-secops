@@ -18,6 +18,7 @@ import {
   loadAlertMailSender,
   loadNotificationPolicy,
   loadDemoAdminLoginConfig,
+  loadSocAgentAccounts,
   loadVapidPrivateKey,
   loadSocPersistenceConfig,
   type DetectionContextConfig,
@@ -63,6 +64,7 @@ import {
 import { parseAllowlist } from './soc/allowlist.controller.js';
 import { createOpenSearchAnomalyIngestion } from './runtime/opensearch-anomaly-ingestion.js';
 import { DemoAdminLogin } from './access/demo-admin-credentials.js';
+import { SocAgentAccountLogin } from './access/soc-agent-credentials.js';
 import { entityRefFactory } from './runtime/entity-refs.js';
 import { deriveCsrfKey } from './http/csrf.js';
 import type { ProcessInfo } from './soc/operations-health.js';
@@ -483,6 +485,10 @@ export async function buildApi(
         })),
       })
     : undefined;
+  const socAgentAccountsConfig = loadSocAgentAccounts(environment);
+  const socAgentAccountLogin = socAgentAccountsConfig.enabled
+    ? new SocAgentAccountLogin(socAgentAccountsConfig.accounts)
+    : undefined;
   const detection = loadDetectionContextConfig(environment);
   const persistenceConfig = loadSocPersistenceConfig(environment);
   const entityRefKey = loadEntityRefKey(environment);
@@ -782,6 +788,12 @@ export async function buildApi(
     ...(demoMfaExceptionUntil ? { demoMfaExceptionUntil } : {}),
     ...mfaRelaxedFrom(environment),
     ...(demoAdminLogin ? { demoAdminLogin } : {}),
+    ...(socAgentAccountLogin && socAgentAccountsConfig.enabled
+      ? {
+          socAgentAccountLogin,
+          socAgentAllowedCidrs: socAgentAccountsConfig.allowedCidrs,
+        }
+      : {}),
     profile: config.profile,
     detectionContext: detectionContextFrom(detection),
     closureReasonRequired: loadSocClosurePolicy(environment).reasonRequired,

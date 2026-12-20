@@ -114,6 +114,12 @@ export interface RateLimitState {
   readonly windowStartedAt: Date;
 }
 
+export interface RateConnectionAgent {
+  readonly key: string;
+  readonly connection: number;
+  readonly windowsClosingAt: Date;
+}
+
 export type RateLimitDecision =
   | { readonly allowed: true; readonly state: RateLimitState; readonly remaining: number }
   | { readonly allowed: false; readonly state: RateLimitState; readonly retryAfterMs: number };

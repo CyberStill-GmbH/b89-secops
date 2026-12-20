@@ -72,6 +72,44 @@ evita que una persona o un agente expulse a otro. Detalle de la excepción en
 - En el SIEM, cada rol B89 se mapea a un rol del indexer (ver [Mapeo de roles](#mapeo-de-roles)).
 - En B89 Respond: admin → admin, líder y analista → usuario, auditor → solo lectura ([14 §8.1](14-b89-respond-conexion-b89.md#81-sso-desde-b89-soc-decisión-b11)).
 
+## Cuentas persistentes para agentes SOC
+
+Por decisión N15, se admiten exactamente dos identidades persistentes adicionales: `grok@b89.io` y
+`duet@b89.io`. Cada una recibe únicamente `b89.soc.analyst`; no se agregan al tenant, a grupos ni a
+membresías de Entra, y no heredan roles de las cuentas demo. Esta excepción es separada de N13/N14:
+no tiene vencimiento automático de 30 días.
+
+Las cuentas solo quedan habilitadas cuando el runtime recibe ambos valores: `B89_SOC_AGENT_ACCOUNTS`
+con los hashes scrypt de las dos cuentas y `B89_SOC_AGENT_ALLOWED_CIDRS` con rangos autorizados por el dueño. Si
+falta cualquiera de ellos, el login de agentes permanece deshabilitado o el arranque falla cerrado.
+Para estas dos cuentas se autorizó acceso desde cualquier red mediante `0.0.0.0/0,::/0`; el login sigue usando hashes scrypt, limitación de intentos y revocación de sesión. El mismo control de rangos se aplica al iniciar sesión y en cada
+petición autenticada; una IP nula, cadena proxy no confiable o IP fuera de la lista no autoriza el
+acceso.
+
+El administrador genera dos contraseñas independientes y aleatorias, y las carga en AWS Secrets
+Manager como `SecretString` JSON con esta forma (los valores son marcadores, no credenciales):
+
+```json
+{"accounts":[{"username":"grok@b89.io","password":"<contraseña aleatoria>"},{"username":"duet@b89.io","password":"<contraseña aleatoria>"}]}
+```
+
+El operador con acceso de lectura al secreto despliega indicando
+`B89_SOC_AGENT_ACCOUNTS_SECRET_ID`, `B89_SOC_AGENT_ACCOUNTS_AWS_PROFILE`,
+`B89_SOC_AGENT_ACCOUNTS_REGION` y `B89_SOC_AGENT_ALLOWED_CIDRS`. Para la sesión SSO autorizada del
+operador, el perfil se especifica explícitamente, por ejemplo `B89_SOC_AGENT_ACCOUNTS_AWS_PROFILE=b89-sso`;
+el flujo no depende del perfil `default`. `ship.sh` lee el `SecretString` desde Secrets Manager en la
+estación, calcula hashes scrypt y solo transmite los hashes y los CIDR por stdin SSH. El host guarda
+los valores en `/opt/b89/secrets/api.env` (root, modo `0600`); las contraseñas originales no llegan al
+host, argumentos de proceso, logs ni repositorio. El operador necesita `secretsmanager:GetSecretValue`
+limitado al secreto aprobado y, si este usa una CMK propia, permiso de descifrado correspondiente.
+Para rotar, el administrador cambia los dos valores en Secrets Manager y vuelve a desplegar con los
+mismos parámetros aprobados.
+
+El panel de sesiones del administrador muestra identidad, dirección y método de autenticación por
+sesión: Microsoft Entra (`entra`), usuario y contraseña (`password`), emisor local (`local`) o sin
+dato histórico (`unknown`). Las sesiones antiguas pueden no tener método registrado; las nuevas
+sesiones Entra y password lo guardan en el contrato de persistencia.
+
 ## Modelo
 
 - **Entra ID decide quién es la persona y si puede entrar** (grupo SOC, app roles y MFA).

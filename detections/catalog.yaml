@@ -218,6 +218,10 @@ lists:
     source: detections/lists/b89-m365-mail-apps
     used_by: [100532]
     purpose: "ClientAppId de clientes de correo reconocidos (Outlook, OWA, Teams…): la lectura del dueño con ellos queda en 3"
+  - name: b89-m365-verified-mail-apps
+    path: etc/lists/b89-m365-verified-mail-apps
+    used_by: [100532, 100536]
+    purpose: 'Observed mailbox ClientAppId with active verified publisher; synced from Graph'
   - name: b89-m365-shared-mailboxes
     path: etc/lists/b89-m365-shared-mailboxes
     source: detections/lists/b89-m365-shared-mailboxes

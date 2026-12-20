@@ -55,52 +55,65 @@ const closure = {
   evidenceRefs: [{ kind: /^https?:\/\//u.test(evidence) ? 'url' : 'ticket', ref: evidence }],
 };
 
-const { items, total } = await runtime.soc.listAlerts({
-  tenantId,
-  status: 'open',
-  ...(search ? { search } : {}),
-});
-const targets = items.filter((alert) => alert.ruleId === rule).slice(0, limit);
-console.log(
-  JSON.stringify({
-    event: 'close-fp.plan',
-    rule,
-    open: total,
-    matching: targets.length,
-    apply,
-    correlationId,
-  }),
-);
-
 let closed = 0;
+let examined = 0;
+let initialMatching = 0;
 const failures = {};
-for (const original of targets) {
-  let alert = original;
-  const run = async (command) => {
-    const result = await executeAlertCommand(runtime.socDependencies(), {
-      actor,
-      alertId: alert.id,
-      correlationId,
-      decisionGroupId,
-      command: { ...command, expectedRevision: alert.revision },
-    });
-    if (!result.ok) throw new Error(`${command.name}:${result.code}`);
-    alert = result.value;
-  };
-  if (!apply) continue;
-  try {
-    if (alert.status === 'new' || alert.assigneeId !== actor.subjectId) {
-      await run({ name: 'assign', assigneeId: actor.subjectId });
-    }
-    if (alert.status === 'acknowledged')
-      await run({ name: 'triage', verdict: 'false_positive', note: reason });
-    await run({ name: 'close', note: reason, closure });
-    closed += 1;
-  } catch (error) {
-    const code = error instanceof Error ? error.message : 'UNKNOWN';
-    failures[code] = (failures[code] ?? 0) + 1;
+let firstPage = true;
+let after;
+while (examined < limit) {
+  const page = await runtime.soc.listAlerts({
+    tenantId,
+    status: 'open',
+    ruleId: rule,
+    ...(after ? { after } : {}),
+    ...(search ? { search } : {}),
+  });
+  if (firstPage) {
+    initialMatching = page.total;
+    console.log(JSON.stringify({
+      event: 'close-fp.plan', rule, matching: page.total,
+      firstBatch: page.items.length, apply, correlationId,
+    }));
+    firstPage = false;
   }
+  if (!page.items.length) break;
+  for (const original of page.items) {
+    if (examined >= limit) break;
+    examined += 1;
+    if (!apply) continue;
+    let alert = original;
+    const run = async (command) => {
+      const result = await executeAlertCommand(runtime.socDependencies(), {
+        actor,
+        alertId: alert.id,
+        correlationId,
+        decisionGroupId,
+        command: { ...command, expectedRevision: alert.revision },
+      });
+      if (!result.ok) throw new Error(`${command.name}:${result.code}`);
+      alert = result.value;
+    };
+    try {
+      if (alert.status === 'new' || alert.assigneeId !== actor.subjectId) {
+        await run({ name: 'assign', assigneeId: actor.subjectId });
+      }
+      if (alert.status === 'acknowledged')
+        await run({ name: 'triage', verdict: 'false_positive', note: reason });
+      await run({ name: 'close', note: reason, closure });
+      closed += 1;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'UNKNOWN';
+      failures[code] = (failures[code] ?? 0) + 1;
+    }
+  }
+  const last = page.items.at(-1);
+  if (!last) break;
+  after = { occurredAt: last.occurredAt, id: last.id };
 }
-console.log(JSON.stringify({ event: 'close-fp.done', rule, closed, failures }));
+console.log(JSON.stringify({
+  event: 'close-fp.done', rule, initialMatching, examined, closed,
+  remainingEstimate: Math.max(0, initialMatching - closed), failures,
+}));
 await api.stop();
 process.exit(Object.keys(failures).length > 0 ? 1 : 0);

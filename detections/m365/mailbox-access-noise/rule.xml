@@ -25,6 +25,7 @@
   <rule id="100532" level="6">
     <if_sid>100531</if_sid>
     <list field="office365.ClientAppId" lookup="not_match_key">etc/lists/b89-m365-mail-apps</list>
+    <list field="office365.ClientAppId" lookup="not_match_key">etc/lists/b89-m365-verified-mail-apps</list>
     <description>B89 M365: una aplicación no reconocida ($(office365.ClientAppId)) leyó el buzón de $(office365.UserId) con la sesión del dueño.</description>
     <options>no_full_log</options>
     <mitre><id>T1114.002</id></mitre>
@@ -53,6 +54,38 @@
     <same_field>office365.UserId</same_field>
     <different_field>office365.MailboxOwnerUPN</different_field>
     <description>B89 M365: $(office365.UserId) accedió a 10 o más buzones ajenos distintos en 15 minutos (posible recolección de correo).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1114.002</id></mitre>
+    <group>b89_attack,</group>
+  </rule>
+
+  <!-- Una aplicación con publisher verificado y observada en eventos reales de buzón queda en auditoría.
+       La CDB la actualiza el job de detections/tools/sync-verified-m365-apps.py tras validar Graph. -->
+  <rule id="100536" level="3">
+    <if_sid>100533</if_sid>
+    <list field="office365.ClientAppId" lookup="match_key">etc/lists/b89-m365-verified-mail-apps</list>
+    <description>B89 M365: acceso delegado al buzón mediante aplicación con publisher verificado ($(office365.ClientAppId)); auditado.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1114.002</id></mitre>
+  </rule>
+
+  <!-- El publisher verificado no exime una extracción sostenida de un mismo buzón. -->
+  <rule id="100537" level="10" frequency="100" timeframe="900" ignore="1800">
+    <if_matched_sid>100536</if_matched_sid>
+    <same_field>office365.UserId</same_field>
+    <same_field>office365.MailboxOwnerUPN</same_field>
+    <description>B89 M365: aplicación con publisher verificado generó 100 o más accesos delegados a adjuntos de un buzón en 15 minutos.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1114.002</id></mitre>
+    <group>b89_attack,</group>
+  </rule>
+
+  <!-- La allowlist de publisher no evita extracción de varios buzones. -->
+  <rule id="100538" level="10" frequency="10" timeframe="900" ignore="1800">
+    <if_matched_sid>100536</if_matched_sid>
+    <same_field>office365.UserId</same_field>
+    <different_field>office365.MailboxOwnerUPN</different_field>
+    <description>B89 M365: aplicación con publisher verificado accedió a 10 o más buzones ajenos distintos en 15 minutos.</description>
     <options>no_full_log</options>
     <mitre><id>T1114.002</id></mitre>
     <group>b89_attack,</group>

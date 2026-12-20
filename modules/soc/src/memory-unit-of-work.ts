@@ -1038,6 +1038,9 @@ export class InMemorySoc implements SocPersistence {
     const search = query.search?.trim();
     const items = [...this.alertRows.values()]
       .filter((alert) => alert.tenantId === query.tenantId)
+      .filter((alert) => !query.ruleId || alert.ruleId === query.ruleId)
+      .filter((alert) => !query.after || alert.occurredAt.getTime() < query.after.occurredAt.getTime() ||
+        (alert.occurredAt.getTime() === query.after.occurredAt.getTime() && alert.id < query.after.id))
       .filter((alert) =>
         query.status === 'open'
           ? alert.status !== 'closed'
@@ -1053,7 +1056,6 @@ export class InMemorySoc implements SocPersistence {
             .includes(search),
       )
       .sort((left, right) => {
-        if (left.priority !== right.priority) return left.priority < right.priority ? -1 : 1;
         return newestFirst({ at: left.occurredAt, id: left.id }, { at: right.occurredAt, id: right.id });
       });
     return Promise.resolve({ items, total: items.length });

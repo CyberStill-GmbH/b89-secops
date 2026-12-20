@@ -37,6 +37,7 @@ import {
   InMemoryRateLimitStore,
   InMemorySessionStore,
   openSession,
+  matchesCidr,
   policyForNetwork,
   registerFailure,
   registerSuccess,
@@ -49,6 +50,7 @@ import {
   type NetworkPolicy,
   type RequestOrigin,
   type Session,
+  type SessionAuthenticationMethod,
   type SessionStore,
   type SignInDenialReason,
   type TokenExchange,
@@ -124,6 +126,12 @@ import {
   type DemoAccount,
   type DemoAdminLogin,
 } from '../access/demo-admin-credentials.js';
+import {
+  SOC_AGENT_ROLE,
+  SOC_AGENT_SUBJECT_PREFIX,
+  SocAgentAccountLogin,
+  type SocAgentAccount,
+} from '../access/soc-agent-credentials.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
 import { rolesFromIdToken } from './role-grants.js';
 import type { AnalystHost } from './analyst-host.js';
@@ -317,6 +325,8 @@ export interface RuntimeOptions {
    * la habilitó y validó; su vigencia la decide `activeAt` en cada intento y en cada request.
    */
   readonly demoAdminLogin?: DemoAdminLogin;
+  readonly socAgentAccountLogin?: SocAgentAccountLogin;
+  readonly socAgentAllowedCidrs?: readonly string[];
   readonly profile: string;
   readonly clientSecret?: string;
   /** Service credential for the private deterministic correlator; absent disables its API. */
@@ -463,9 +473,13 @@ export type SignInFailure = { readonly reason: SignInDenialReason; readonly mess
  * esperado y el canje nunca se mezclan: un token de un emisor no valida contra el otro.
  */
 type IdentitySource =
-  | { readonly kind: 'directory' }
+  | {
+      readonly kind: 'directory';
+      readonly authenticationMethod: SessionAuthenticationMethod;
+    }
   | {
       readonly kind: 'demo-admin';
+      readonly authenticationMethod: 'password';
       readonly login: DemoAdminLogin;
       /** Cuenta demo cuya contraseña se verificó: fija el único `sub` y el único rol admitidos. */
       readonly account: DemoAccount;
@@ -807,6 +821,11 @@ export class SecOpsRuntime {
       roles.length === 1 &&
       roles[0] === account.role
     );
+  }
+
+  private socAgentAccountSessionAllowed(subjectId: string, roles: readonly string[]): boolean {
+    const account = this.options.socAgentAccountLogin?.accountForSubject(subjectId);
+    return account !== undefined && roles.length === 1 && roles[0] === account.role;
   }
 
   public get isLocalIdentity(): boolean {
@@ -1469,6 +1488,7 @@ export class SecOpsRuntime {
     const network = evaluateNetwork(origin, this.networkPolicy);
     const originKey = network.clientIp ?? 'unknown';
     const issuer = this.localIssuer;
+    const socAgentAccountLogin = this.options.socAgentAccountLogin;
     const demo = this.options.demoAdminLogin?.activeAt(at)
       ? this.options.demoAdminLogin
       : undefined;
@@ -1479,7 +1499,7 @@ export class SecOpsRuntime {
       diagnostic: Pick<SignInDiagnostic, 'stage' | 'code'>,
     ) =>
       this.denied(reason, originKey, correlationId, at, network.clientIp, diagnostic, auditReason);
-    if (!issuer && !demo) {
+    if (!issuer && !demo && !socAgentAccountLogin) {
       return deny('TOKEN_INVALID', { stage: 'password', code: 'PASSWORD_LOGIN_UNAVAILABLE' });
     }
     // Mismo cupo por origen que el callback de Entra: un script no puede probar contraseñas
@@ -1525,10 +1545,37 @@ export class SecOpsRuntime {
         { state: request.state, code, browserBinding: request.browserBinding },
         origin,
         correlationId,
-        { kind: 'demo-admin', login: demo, account },
+        { kind: 'demo-admin', authenticationMethod: 'password', login: demo, account },
       );
       if (result.ok) await this.attempts.save(registerSuccess(counter, at));
       return { ...result, flow };
+    }
+    const agentVerification = socAgentAccountLogin
+      ? await socAgentAccountLogin.authenticate(username, password)
+      : undefined;
+    if (agentVerification?.result === 'busy') {
+      return deny('RATE_LIMITED', { stage: 'rate_limit', code: 'SOC_AGENT_BUSY' });
+    }
+    if (agentVerification?.result === 'match') {
+      const allowedCidrs = this.options.socAgentAllowedCidrs ?? [];
+      const sourceAllowed =
+        network.decision !== 'untrusted_chain' &&
+        network.clientIp !== null &&
+        allowedCidrs.some((cidr) => matchesCidr(network.clientIp!, cidr));
+      if (!sourceAllowed) {
+        await this.attempts.save(registerFailure(counter, at));
+        return deny('TOKEN_INVALID', { stage: 'password', code: 'SOC_AGENT_SOURCE_DENIED' });
+      }
+      const result = await this.openSocAgentSession(
+        agentVerification.account,
+        origin,
+        correlationId,
+        input.returnTo,
+        at,
+        network.clientIp,
+      );
+      if (result.ok) await this.attempts.save(registerSuccess(counter, at));
+      return result;
     }
     const principal = issuer?.verifyPassword(username, password);
     if (!issuer || !principal) {
@@ -1546,9 +1593,68 @@ export class SecOpsRuntime {
       { state: begun.state, code, browserBinding: begun.browserBinding },
       origin,
       correlationId,
+      'password',
     );
     if (result.ok) await this.attempts.save(registerSuccess(counter, at));
     return { ...result, flow };
+  }
+
+  private async openSocAgentSession(
+    account: SocAgentAccount,
+    origin: RequestOrigin,
+    correlationId: string,
+    returnTo: string,
+    at: Date,
+    clientIp: string | null,
+  ): Promise<
+    | { readonly ok: true; readonly value: SignInSuccess; readonly flow: PasswordFlow }
+    | { readonly ok: false; readonly failure: SignInFailure }
+  > {
+    const { request } = await this.openHandshake(origin, returnTo);
+    const flow: PasswordFlow = {
+      state: request.state,
+      browserBinding: request.browserBinding,
+      returnTo: this.takeReturnTo(request.state, request.browserBinding),
+    };
+    // This direct session path does not exchange an OIDC code. The controller expires the
+    // browser flow cookie, so no nonce remains necessary after the redirect target is captured.
+    this.pendingNonces.delete(request.state);
+    this.pendingReturnTo.delete(request.state);
+    const existing = await this.sessions.activeBySubject(this.tenantId, account.subjectId);
+    const roles = [SOC_AGENT_ROLE];
+    const capabilities = effectiveCapabilities(roles, BFF_SCOPES);
+    const plan = openSession(
+      {
+        subjectId: account.subjectId,
+        displayName: account.displayName,
+        email: account.username,
+        tenantId: this.tenantId,
+        roles,
+        scopes: [...this.options.access.scopes],
+        capabilities: capabilities as ReadonlySet<Capability>,
+        amr: ['pwd'],
+        authenticationMethod: 'password',
+        clientIp: clientIp ?? 'unknown',
+      },
+      existing,
+      at,
+    );
+    for (const id of plan.supersedes) {
+      const previous = existing.find((candidate) => candidate.id === id);
+      if (previous) {
+        await this.sessions.update(revokeSession(previous, 'superseded', at), previous.revision);
+      }
+    }
+    await this.sessions.create(plan.session);
+    await this.auditSignIn(
+      'succeeded',
+      account.subjectId,
+      correlationId,
+      at,
+      clientIp,
+      'soc_agent_password_login',
+    );
+    return { ok: true, value: { session: plan.session, supersededSessions: plan.supersedes }, flow };
   }
 
   private readonly pendingNonces = new Map<string, { nonce: string; expiresAt: Date }>();
@@ -1623,11 +1729,15 @@ export class SecOpsRuntime {
     },
     origin: RequestOrigin,
     correlationId: string,
+    authenticationMethod?: SessionAuthenticationMethod,
   ): Promise<
     | { readonly ok: true; readonly value: SignInSuccess }
     | { readonly ok: false; readonly failure: SignInFailure }
   > {
-    return this.completeSignInWith(input, origin, correlationId, { kind: 'directory' });
+    return this.completeSignInWith(input, origin, correlationId, {
+      kind: 'directory',
+      authenticationMethod: authenticationMethod ?? (this.localIssuer ? 'local' : 'entra'),
+    });
   }
 
   /**
@@ -1873,6 +1983,7 @@ export class SecOpsRuntime {
         scopes: [...this.options.access.scopes],
         capabilities: capabilities as ReadonlySet<Capability>,
         amr: claims!.amr ?? [],
+        authenticationMethod: source.authenticationMethod,
         clientIp: network.clientIp ?? 'unknown',
         ...(claims!.sid ? { idpSessionId: claims!.sid } : {}),
       },
@@ -2063,10 +2174,28 @@ export class SecOpsRuntime {
     if (!evaluation.valid) {
       return { ok: false, reason: stored ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED' };
     }
+    if (evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX)) {
+      const sourceAllowed =
+        network.clientIp !== null &&
+        (this.options.socAgentAllowedCidrs ?? []).some((cidr) =>
+          matchesCidr(network.clientIp!, cidr),
+        );
+      if (!sourceAllowed) return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
+    }
     // Excepción demo vencida, apagada o de otro sujeto: la sesión deja de valer en el acto.
     if (
       isDemoAdminSubject(evaluation.session.subjectId) &&
       !this.demoAdminSessionAllowed(evaluation.session.subjectId, evaluation.session.roles, now)
+    ) {
+      await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
+      return { ok: false, reason: 'SESSION_EXPIRED' };
+    }
+    if (
+      evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX) &&
+      !this.socAgentAccountSessionAllowed(
+        evaluation.session.subjectId,
+        evaluation.session.roles,
+      )
     ) {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
