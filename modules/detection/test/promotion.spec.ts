@@ -301,6 +301,17 @@ describe('C-16 · promoción 1.3.0: hallazgos DLP de endpoint', () => {
     expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe(priority);
   });
 
+  it.each(['101126', '101127'])('la salida de un archivo sensible (%s) es P1 y no se silencia', (ruleId) => {
+    const decision = decidePromotion(
+      dlpEvent(ruleId, 'medium'),
+      { ...NO_CONTEXT, knownBenignRuleIds: new Set([ruleId]) },
+      undefined,
+      NOW,
+    );
+
+    expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe('P1');
+  });
+
   it('la salud del agente DLP no se trata como exposición de datos', () => {
     const decision = decidePromotion(dlpEvent('101122', 'medium'), NO_CONTEXT, undefined, NOW);
 

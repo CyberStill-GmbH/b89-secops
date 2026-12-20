@@ -1307,6 +1307,8 @@ export const SOC_QUERY_LIMITS = Object.freeze({
 
 export interface AlertListFilter {
   readonly tenantId: string;
+  readonly ruleId?: string;
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
   /** `open` = todo lo no cerrado; un estado concreto filtra por igualdad. */
   readonly status?: string;
   readonly priority?: string;
@@ -1326,8 +1328,27 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 function alertWhere(filter: AlertListFilter): Prisma.SocAlertWhereInput {
   const search = filter.search?.trim();
+  const and: Prisma.SocAlertWhereInput[] = [];
+  if (search) {
+    and.push({
+      OR: [
+        { title: { contains: search, mode: 'insensitive' } },
+        { assigneeId: { contains: search, mode: 'insensitive' } },
+        ...(UUID_PATTERN.test(search) ? [{ id: search }] : []),
+      ],
+    });
+  }
+  if (filter.after) {
+    and.push({
+      OR: [
+        { occurredAt: { lt: filter.after.occurredAt } },
+        { occurredAt: filter.after.occurredAt, id: { lt: filter.after.id } },
+      ],
+    });
+  }
   return {
     tenantId: filter.tenantId,
+    ...(filter.ruleId ? { ruleId: filter.ruleId } : {}),
     ...(filter.status === 'open'
       ? { status: { not: 'closed' } }
       : filter.status
@@ -1335,15 +1356,7 @@ function alertWhere(filter: AlertListFilter): Prisma.SocAlertWhereInput {
         : {}),
     ...(filter.priority ? { priority: filter.priority } : {}),
     ...(filter.entityRef ? { entityRefs: { has: filter.entityRef } } : {}),
-    ...(search
-      ? {
-          OR: [
-            { title: { contains: search, mode: 'insensitive' } },
-            { assigneeId: { contains: search, mode: 'insensitive' } },
-            ...(UUID_PATTERN.test(search) ? [{ id: search }] : []),
-          ],
-        }
-      : {}),
+    ...(and.length ? { AND: and } : {}),
   };
 }
 

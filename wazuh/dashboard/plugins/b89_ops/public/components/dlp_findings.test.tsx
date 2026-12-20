@@ -66,7 +66,7 @@ describe('hallazgos DLP en el SIEM', () => {
     const query = JSON.stringify(dlpFindingsQuery('24h'));
     expect(query).toContain('"rule.id":["101110","101111","101112"]');
     expect(query).toContain('now-24h');
-    expect(query).toContain('"rule.id":["101113","101114","101115","101116","101117","101118","101119","101120","101121","101122"]');
+    expect(query).toContain('"rule.id":["101113","101114","101115","101116","101117","101118","101119","101120","101121","101122","101128"]');
     expect(dlpWindow('1y')).toBe('7d');
   });
 
@@ -101,6 +101,42 @@ describe('hallazgos DLP en el SIEM', () => {
     expect(html).toContain('mac-legal</strong>: no recibe la política');
     expect(html).not.toContain('B89_CRED_GITHUB_TOKEN');
     expect(html).toContain('<summary>Últimos hallazgos (1)</summary>');
+  });
+
+  it('cuenta aparte lo que salió del equipo y destaca lo que salió sin cifrar', () => {
+    const hit = (id: string, ruleId: string, data: object) => ({
+      _id: id,
+      _source: { timestamp: '2026-12-17T10:00:00.000Z', agent: { name: 'PC-VENTAS-03' }, rule: { id: ruleId }, data },
+    });
+    const findings = parseDlpFindings('7d', {
+      ...RESPONSE,
+      aggregations: {
+        ...RESPONSE.aggregations,
+        egress: {
+          scoped: {
+            byRule: { buckets: [{ key: '101126', doc_count: 4 }, { key: '101127', doc_count: 1 }] },
+            latest: {
+              hits: {
+                hits: [
+                  hit('s1', '101127', { protect_channel: 'removable', action_code: 'OUTPUT_WRITE_FAILED', file_extension: '.xlsx', yara_rule_id: 'B89_CRED_GITHUB_TOKEN' }),
+                  hit('s2', '101126', { protect_channel: 'shared-folder', action_code: 'ENCRYPTED', file_extension: '.pdf' }),
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(findings.total).toBe(3);
+    expect(findings.egress.latest.map((event) => event.channel)).toEqual(['removable', 'folder']);
+    const html = renderToStaticMarkup(
+      <FindingsPanel findings={findings} range="7d" onRange={() => undefined} basePath="" />,
+    );
+    expect(html).toContain('4 cifradas · 1 sin cifrar');
+    expect(html).toContain('Últimos archivos que salieron');
+    expect(html).toContain('OUTPUT_WRITE_FAILED');
+    expect(html).not.toContain('ENCRYPTED<');
+    expect(html).toContain('a una carpeta de salida');
   });
 
   it('sin permiso o con error lo dice en vez de mostrar cero', () => {

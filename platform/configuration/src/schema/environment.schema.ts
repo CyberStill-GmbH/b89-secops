@@ -87,6 +87,12 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_DEMO_ACCOUNTS',
   'B89_DEMO_ACCOUNTS_REF',
   'B89_DEMO_LOGIN_WITH_ENTRA',
+  'B89_SOC_AGENT_ACCOUNTS',
+  'B89_SOC_AGENT_ALLOWED_CIDRS',
+  // Shared runtime env files forward these endpoint bootstrap settings to the API container;
+  // the API does not read them, but they must not make strict env validation fail at startup.
+  'B89_DLP_WAZUH_MANAGER',
+  'B89_DLP_WAZUH_REGISTRATION_PASSWORD',
   'B89_CONSOLE_BASE_URL',
   'B89_TEAMS_WORKFLOW_URL_REF',
   'B89_DETECTION_PRIVILEGED_IDENTITIES',

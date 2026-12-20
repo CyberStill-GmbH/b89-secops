@@ -91,3 +91,5 @@ diseño, no la plataforma vigente:
 - Cada afirmación de estado usa la leyenda de arriba; lo no comprobado se marca **por verificar**.
 - Las decisiones nuevas se agregan como fila en [10-decisiones.md](10-decisiones.md), no como un
   archivo ADR nuevo. Los cambios del despliegue se anotan en [22](22-registro-de-cambios.md).
+
+- Estado operativo del motor de aprendizaje SOC: [verificación y rollback](soc-learning/34-estado-operativo-2026-12-19.md).

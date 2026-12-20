@@ -1845,7 +1845,13 @@ describe('C-10(b) · administración de sesiones', () => {
     });
   }
 
-  type SessionRow = { ref: string; subjectId: string; current: boolean; revision: number };
+  type SessionRow = {
+    ref: string;
+    subjectId: string;
+    current: boolean;
+    revision: number;
+    authenticationMethod: string;
+  };
 
   it('el analista y el líder no pueden ver sesiones', async () => {
     const analyst = await signIn('analista@b89.example');
@@ -1862,6 +1868,7 @@ describe('C-10(b) · administración de sesiones', () => {
 
     const own = body.items.find((row) => row.current);
     expect(own?.subjectId).toBe('local-platform-admin-1');
+    expect(own?.authenticationMethod).toBe('local');
     expect(body.items.every((row) => /^h:[0-9a-f]{64}$/u.test(row.ref))).toBe(true);
     // La referencia nunca funciona como cookie de sesión.
     const target = body.items.find((row) => row.subjectId === 'local-analyst-1')!;

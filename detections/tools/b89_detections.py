@@ -19,7 +19,7 @@ import argparse
 import json
 import re
 import shutil
-import sys
+import sysmanda 
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path

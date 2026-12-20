@@ -68,6 +68,19 @@ describe('versión del agente DLP', () => {
     expect((await controller.listEndpoints(console())).items[0]?.agent).toBeNull();
   });
 
+  it('consultar actualizaciones exige credencial y no simula un latido del escáner', async () => {
+    const { controller, credential, advance } = await enrolled();
+    const request = versioned(credential, '1.3.0', 'windows-x64');
+    await controller.heartbeatAgent(request);
+    const before = (await controller.listEndpoints(console())).items[0];
+    advance(180_000);
+    await controller.agentUpdate(request);
+    const after = (await controller.listEndpoints(console())).items[0];
+    expect(after?.lastSeenAt).toEqual(before?.lastSeenAt);
+    expect(after?.agent).toEqual(before?.agent);
+    await expect(controller.agentUpdate(versioned('invalid', '1.3.0', 'windows-x64'))).rejects.toThrow();
+  });
+
   it('valida versión y plataforma declaradas', () => {
     const parse = (version: string, platform?: string) =>
       reportedAgentVersion(versioned('x'.repeat(43), version, platform));

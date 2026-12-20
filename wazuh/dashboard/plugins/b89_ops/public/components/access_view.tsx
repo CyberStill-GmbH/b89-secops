@@ -1217,6 +1217,21 @@ function SessionsPanel() {
       mobileOptions: { header: false },
     },
     {
+      field: 'authenticationMethod',
+      name: 'Acceso',
+      render: (value: AdminSession['authenticationMethod']) => (
+        <EuiBadge color="hollow">
+          {value === 'entra'
+            ? 'Microsoft Entra'
+            : value === 'password'
+              ? 'Usuario y contraseña'
+              : value === 'local'
+                ? 'Emisor local'
+                : 'Método sin dato'}
+        </EuiBadge>
+      ),
+    },
+    {
       field: 'state',
       name: 'Estado',
       render: (value: AdminSession['state'], session: AdminSession) => (

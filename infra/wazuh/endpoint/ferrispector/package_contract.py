@@ -26,7 +26,7 @@ from typing import Any, Mapping
 
 MANIFEST_SCHEMA = "b89.rabbitdlp.package-manifest/1"
 PRODUCT = "RabbitDLP"
-PRODUCT_VERSION = "1.2.0"
+PRODUCT_VERSION = "1.3.0"
 ENGINE = "YARA-X CLI"
 ENGINE_VERSION = "1.24.0"
 INSTALL_MODE = (
@@ -140,6 +140,11 @@ def verify_package_files(manifest: Mapping[str, Any], root: pathlib.Path) -> Non
             raise ContractError(f"Falta {paths[kind]} en el paquete.")
         if sha256_bytes(path.read_bytes()) != manifest[field]:
             raise ContractError(f"{paths[kind]} no coincide con el manifiesto del paquete.")
+    # Optional module: present only in packages built with the encryption binary.
+    protect = root / "bin" / ("rabbitdlp-protect.exe" if kind == "windows" else "rabbitdlp-protect")
+    if protect.is_file() != ("protectBinarySha256" in manifest) or (
+            protect.is_file() and sha256_bytes(protect.read_bytes()) != manifest["protectBinarySha256"]):
+        raise ContractError("El módulo de cifrado no coincide con el manifiesto del paquete.")
 
 
 def check_extracted_package(directory: pathlib.Path, os_name: str, architecture: str) -> dict[str, Any]:

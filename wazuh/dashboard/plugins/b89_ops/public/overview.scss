@@ -2162,3 +2162,23 @@ a.b89Kpi__chip {
   flex-wrap: wrap;
   gap: $ouiSizeXS;
 }
+.b89GroupWizard { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr); gap: 24px; }
+.b89GroupWizard__steps { list-style: none; margin: 0; padding: 0; }
+.b89GroupWizard__steps li, .b89GroupChoice, .b89GroupWizard__members label { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+.b89GroupWizard__steps li[aria-current] { font-weight: 700; border-bottom: 2px solid currentColor; }
+.b89GroupWizard__steps span { font-variant-numeric: tabular-nums; }
+.b89GroupWizard h3, .b89GroupIndex h3 { font-size: 1.2rem; font-weight: 600; }
+.b89GroupWizard fieldset, .b89GroupWizard p, .b89GroupWizard__summary { margin: 16px 0; }
+.b89GroupChoice strong { display: block; margin-bottom: 3px; }
+.b89GroupChoice { align-items: baseline; cursor: pointer; }
+.b89GroupWizard__members { max-height: 18rem; overflow: auto; }
+.b89GroupWizard__members span { margin-left: auto; }
+.b89GroupWizard__summary { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; }
+.b89GroupWizard footer, .b89GroupIndex header { display: flex; align-items: center; gap: 12px; margin: 16px 0; }
+.b89GroupIndex header { justify-content: space-between; }
+.b89GroupWizard footer { justify-content: flex-end; }
+.b89GroupIndex__table { overflow-x: auto; margin: 16px 0; }
+.b89GroupIndex__table table { width: 100%; border-collapse: collapse; }
+.b89GroupIndex__table td, .b89GroupIndex__table th { text-align: left; padding: 10px; border-bottom: 1px solid rgba(128,128,128,.35); }
+.b89GroupIndex__table td button + button { margin-left: 10px; }
+@media (max-width: 700px) { .b89GroupWizard { grid-template-columns: 1fr; } }

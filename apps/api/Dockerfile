@@ -8,6 +8,32 @@
 # writes release-manifest.json plus a CycloneDX SBOM; B89_BUILD_COMMIT ties the manifest to the
 # source commit (.git is not in the context). RABBITDLP_REQUIRE_INSTALLERS fails the image if a
 # wizard is missing, so the console never falls back to serving a ZIP.
+#
+# rabbitdlp-protect: the encryption module (Rust) for Windows and Linux, x64 and arm64. Windows uses
+# llvm-mingw, the same toolchain used in development; Linux is static (musl). Downloads are pinned.
+FROM --platform=linux/amd64 rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS rabbitdlp-protect
+ADD --checksum=sha256:7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz /tmp/llvm-mingw.tar.xz
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends xz-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir /opt/llvm-mingw \
+    && tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1 \
+    && rustup target add x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm \
+       x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+ENV RUSTFLAGS="-C target-feature=+crt-static" \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang \
+    CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=/opt/llvm-mingw/bin/aarch64-w64-mingw32-clang \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+COPY infra/wazuh/endpoint/ferrispector/protect/ /src/protect/
+WORKDIR /src/protect
+RUN cargo build --release --locked --target x86_64-pc-windows-gnullvm --target aarch64-pc-windows-gnullvm \
+       --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl \
+    && install -D target/x86_64-pc-windows-gnullvm/release/rabbitdlp-protect.exe /out/windows-x64/rabbitdlp-protect.exe \
+    && install -D target/aarch64-pc-windows-gnullvm/release/rabbitdlp-protect.exe /out/windows-arm64/rabbitdlp-protect.exe \
+    && install -D target/x86_64-unknown-linux-musl/release/rabbitdlp-protect /out/linux-x64/rabbitdlp-protect \
+    && install -D target/aarch64-unknown-linux-musl/release/rabbitdlp-protect /out/linux-arm64/rabbitdlp-protect
+
 FROM --platform=linux/amd64 amake/innosetup:innosetup6-bookworm@sha256:d2cbee59d65d6f3d93b590d16116b0f0494dca5cba527b944fac5f4a29aff26f AS rabbitdlp
 USER root
 RUN apt-get update \
@@ -15,12 +41,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o xclient -m 0755 /rabbitdlp-packages
 COPY --chown=xclient infra/wazuh/endpoint/ferrispector/ /src/ferrispector/
+COPY --from=rabbitdlp-protect --chown=xclient /out/ /rabbitdlp-protect/
 USER xclient
 ARG B89_BUILD_COMMIT=unknown
 RUN iscc="$(find "$HOME/.wine/drive_c" -iname ISCC.exe -print -quit)" \
     && test -n "$iscc" \
     && B89_BUILD_COMMIT="$B89_BUILD_COMMIT" RABBITDLP_ISCC="wine '$iscc'" RABBITDLP_ISCC_PATHS=wine \
-       RABBITDLP_REQUIRE_INSTALLERS=1 python3 /src/ferrispector/build-release-packages.py /rabbitdlp-packages
+       RABBITDLP_PROTECT_DIR=/rabbitdlp-protect RABBITDLP_REQUIRE_INSTALLERS=1 python3 /src/ferrispector/build-release-packages.py /rabbitdlp-packages
 
 FROM --platform=linux/amd64 node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS build
 

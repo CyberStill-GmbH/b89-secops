@@ -23,13 +23,10 @@ rules:
         102013, 102014, 102015, 102016, 102017, 102018, 102019]
   installed_as: etc/rules/b89_soc_cloudflare_web_attacks_owasp.xml
 owasp:
-  A01 control de acceso: 102003 (recorrido de rutas, inclusión de archivos)
-  A03 inyección: 102001 (SQL), 102002 (XSS), 102004 (comandos), 102006 (plantillas)
-  A05 configuración: 102007 (herramientas de escaneo), 101516/101517/102013 (rutas sensibles)
-  A06 componentes vulnerables: 102006 (Log4Shell)
-  A07 autenticación: 102015-102019 (fuerza bruta y relleno de credenciales)
-  A10 SSRF: 102005 (metadatos de nube, esquemas gopher/dict/ldap/file)
-  fuera de alcance del log: A02, A04, A08 y A09 (no dejan huella en la URL; requieren la aplicación)
+  A01 Broken Access Control, señales de intento: 102003 (recorrido de rutas) y 102005 (SSRF); no prueban bypass ni vulnerabilidad.
+  A05 Injection, patrones observados en la solicitud: 102001 (SQL), 102002 (XSS), 102004 (comandos), 102006 (JNDI/plantillas); no prueban explotación.
+  A07 Authentication Failures: 102015-102019 (intentos de fuerza bruta y relleno de credenciales); no prueban una falla de autenticación.
+  Sin mapeo por estas señales HTTP: A02, A03, A04, A06, A08, A09 y A10. El User-Agent de escáner, las rutas sensibles y un HTTP 500 no demuestran misconfiguración, falla de cadena de suministro ni manejo incorrecto de excepciones.
 mitre:
 - technique: T1190
   tactic: initial-access

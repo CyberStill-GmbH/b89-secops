@@ -791,6 +791,8 @@ export class PostgresSocPersistence implements SocPersistence {
   public async listAlerts(query: AlertQuery): Promise<QueryResult<Alert>> {
     const result = await this.queries.listAlerts({
       tenantId: query.tenantId,
+      ...(query.ruleId ? { ruleId: query.ruleId } : {}),
+      ...(query.after ? { after: query.after } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.search ? { search: query.search } : {}),

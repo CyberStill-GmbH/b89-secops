@@ -1,0 +1,122 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { PrismaDlpPolicyStore } from '../src/dlp-policy-store.js';
+
+const url = process.env['DLP_TEST_DATABASE_URL'];
+
+describe.skipIf(!url)('distribución de políticas por grupo en PostgreSQL', () => {
+  it('aísla el borrador, comprueba el alcance y descarta acuses anteriores al traslado', async () => {
+    const store = PrismaDlpPolicyStore.connect({ connectionString: url! });
+    const tenant = randomUUID();
+    const group = randomUUID();
+    const endpoint = randomUUID();
+    const token = 'a' + tenant.replaceAll('-', '') + '0'.repeat(31);
+    const now = new Date();
+    try {
+      expect(await store.putPolicy(tenant, { mode: 'base' }, 0, 'admin', now)).toBe(true);
+      expect(await store.createGroup(tenant, group, 'Finanzas', 'admin')).toBe(true);
+      const inherited = (await store.groupPolicy(tenant, group))!;
+      const before = (await store.groupDetail(tenant, group))!;
+      await store.issueEnrollmentToken({
+        id: endpoint,
+        tenantId: tenant,
+        groupId: group,
+        tokenHash: token,
+        expiresAt: new Date(now.getTime() + 60000),
+        now,
+      });
+      await store.enrollEndpoint({
+        tenantId: tenant,
+        tokenHash: token,
+        credentialHash: token,
+        hostname: 'prueba',
+        agentId: '017',
+        at: now,
+      });
+      expect(await store.saveGroupDraft(tenant, group, { mode: 'propia' }, 0)).toBe(true);
+      expect((await store.effectivePolicy(tenant, endpoint))?.document).toEqual({ mode: 'base' });
+      expect(
+        await store.publishGroup(
+          tenant,
+          group,
+          { mode: 'propia' },
+          inherited.revision,
+          'admin',
+          before.scope,
+          1,
+        ),
+      ).toBe(false);
+      const scope = (await store.groupDetail(tenant, group))!.scope;
+      expect(
+        await store.publishGroup(
+          tenant,
+          group,
+          { mode: 'propia' },
+          inherited.revision,
+          'admin',
+          scope,
+          1,
+        ),
+      ).toBe(true);
+      await store.putPolicy(tenant, { mode: 'base2' }, 1, 'admin', now);
+      const assigned = (await store.effectivePolicy(tenant, endpoint))!;
+      expect(assigned.document).toEqual({ mode: 'propia' });
+      expect(
+        await store.moveMembers(tenant, null, [
+          { id: endpoint, revision: 0 },
+          { id: randomUUID(), revision: 0 },
+        ]),
+      ).toBe(false);
+      expect(await store.moveMembers(tenant, null, [{ id: endpoint, revision: 0 }])).toBe(true);
+      const moved = (await store.effectivePolicy(tenant, endpoint))!;
+      expect(moved.document).toEqual({ mode: 'base2' });
+      expect(moved.revision).toBeGreaterThan(assigned.revision);
+      expect(
+        await store.acknowledgePolicy({
+          tenantId: tenant,
+          endpointId: endpoint,
+          revision: assigned.revision,
+          policyVersion: '1.0.0',
+          usbControlStatus: 'disabled',
+          usbControlCode: null,
+          at: now,
+        }),
+      ).toBe(false);
+      // Un equipo que no confirma la política igual deja dicho por qué no cifra.
+      await store.recordEgressProtection({
+        tenantId: tenant,
+        endpointId: endpoint,
+        status: 'error',
+        code: 'PROTECT_TOOL_MISSING',
+        at: now,
+      });
+      expect(await store.enrollment({ tenantId: tenant, id: endpoint })).toMatchObject({
+        egressProtectionStatus: 'error',
+        egressProtectionCode: 'PROTECT_TOOL_MISSING',
+        egressProtectionCheckedAt: now,
+      });
+      const assignment = (await store.endpoints(tenant)).find((e) => e.id === endpoint);
+      const copy = randomUUID();
+      const options = {
+        source: group,
+        expectedRevision: assigned.revision,
+        fallback: {},
+        members: [{ id: endpoint, revision: assignment!.assignmentRevision! }],
+      };
+      expect(
+        await store.createGroup(tenant, copy, 'Ventas', 'admin', {
+          ...options,
+          expectedRevision: 0,
+        }),
+      ).toBe(false);
+      expect(await store.groupPolicy(tenant, copy)).toBeUndefined();
+      expect(await store.createGroup(tenant, copy, 'Ventas', 'admin', options)).toBe(true);
+      expect((await store.groupPolicy(tenant, copy))?.document).toEqual({ mode: 'propia' });
+      expect((await store.effectivePolicy(tenant, endpoint))?.document).toEqual({ mode: 'propia' });
+      expect(await store.groupHistory(tenant, group)).toHaveLength(1);
+      expect(await store.groupPolicy(randomUUID(), group)).toBeUndefined();
+    } finally {
+      await store.close();
+    }
+  });
+});

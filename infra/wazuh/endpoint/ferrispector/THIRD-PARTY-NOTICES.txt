@@ -30,3 +30,8 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Ferrispector is a B89 wrapper. It is not an official VirusTotal or Google product.
+
+rabbitdlp-protect (Windows packages that include bin\rabbitdlp-protect.exe)
+Statically links these Rust crates, each under MIT or Apache-2.0 unless noted:
+age, sha2, serde_json, quick-xml (MIT), zip (MIT), curve25519-dalek and
+x25519-dalek (BSD-3-Clause), and their dependencies. Exact versions: protect/Cargo.lock.

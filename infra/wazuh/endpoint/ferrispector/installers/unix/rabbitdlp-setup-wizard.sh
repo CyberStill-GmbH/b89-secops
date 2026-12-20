@@ -175,7 +175,7 @@ $(sed 's/^/• /' "$ROOTS_FILE")
   done
 
   while :; do
-    CONTROL_URL="$(ask_text 'Conectar con B89' 'URL HTTPS de la consola B89, sin ruta (por ejemplo https://security.b89.io)' "$CONTROL_URL")" || exit 0
+    CONTROL_URL="$(ask_text 'Conectar con B89' 'URL HTTPS de la consola B89, sin ruta (por ejemplo https://dev.security.b89.io)' "$CONTROL_URL")" || exit 0
     CONTROL_URL="$(printf '%s' "$CONTROL_URL" | tr -d '[:space:]')"
     CONTROL_URL="${CONTROL_URL%/}"
     case "$CONTROL_URL" in

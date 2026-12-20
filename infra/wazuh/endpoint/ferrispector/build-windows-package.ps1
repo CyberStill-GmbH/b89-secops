@@ -10,7 +10,10 @@ param(
   [string] $PolicyVersion = '1.0.0',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $ProductVersion = '1.2.0',
+  [string] $ProductVersion = '1.3.0',
+
+  # rabbitdlp-protect.exe ya compilado para $Architecture (carpeta protect). Opcional.
+  [string] $ProtectBinaryPath,
 
   [Parameter(Mandatory = $true)]
   [string] $OutputPath
@@ -85,6 +88,7 @@ try {
   $policyPath = Join-Path $stagePath 'policy'
   New-Item -ItemType Directory -Path $binPath, $policyPath -Force | Out-Null
   Copy-Item -LiteralPath $yr.FullName -Destination (Join-Path $binPath 'yr.exe')
+  if ($ProtectBinaryPath) { Copy-Item -LiteralPath $ProtectBinaryPath -Destination (Join-Path $binPath 'rabbitdlp-protect.exe') }
   $sourcePolicyPath = Join-Path $policyPath 'approved-dlp-rules.yar'
   $compiledPolicyPath = Join-Path $policyPath 'dlp-rules.yarc'
   Copy-Item -LiteralPath $RulesPath -Destination $sourcePolicyPath
@@ -123,8 +127,10 @@ try {
   Remove-Item -LiteralPath $sourcePolicyPath -Force
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ferrispector.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-windows-endpoint.ps1') -Destination $stagePath
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'update-windows-endpoint.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-device-control.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-quarantine.ps1') -Destination $stagePath
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-protect.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'restore-quarantined-file.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-package-contract.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'remove-windows-endpoint.ps1') -Destination $stagePath
@@ -168,6 +174,9 @@ try {
     rulesSha256 = (Get-FileHash -LiteralPath $compiledPolicyPath -Algorithm SHA256).Hash.ToLowerInvariant()
     licenseNotice = 'THIRD-PARTY-NOTICES.txt'
     installMode = 'detection, exact-fingerprint quarantine and optional removable-storage control (local Windows policy or Defender); monitored roots are operator supplied'
+  }
+  if ($ProtectBinaryPath) {
+    $manifest.protectBinarySha256 = (Get-FileHash -LiteralPath (Join-Path $binPath 'rabbitdlp-protect.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
   }
   $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stagePath 'manifest.json') -Encoding utf8
 

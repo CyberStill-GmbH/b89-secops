@@ -34,6 +34,10 @@ import {
   type DemoAdminLoginConfig,
 } from './schema/demo-admin-login.schema.js';
 import {
+  parseSocAgentAccounts,
+  type SocAgentAccountsConfig,
+} from './schema/soc-agent-accounts.schema.js';
+import {
   parseApi,
   parseControlPlaneSecretConfig,
   parseFullEnvironment,
@@ -124,6 +128,12 @@ export function loadDemoAdminLoginConfig(
   const profile = profileFrom(environment);
   const access = parseAccess(environment, profile);
   return deepFreeze(parseDemoAdminLogin(environment, profile, access, now));
+}
+
+export function loadSocAgentAccounts(environment: EnvironmentInput): SocAgentAccountsConfig {
+  const profile = profileFrom(environment);
+  const access = parseAccess(environment, profile);
+  return deepFreeze(parseSocAgentAccounts(environment, profile, access));
 }
 
 /**

@@ -7,13 +7,28 @@ import { DLP_FINDINGS_ROUTE, emptyDlpFindings, normalizeDlpScope } from '../../c
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 
 export interface DlpPolicy {
+  readonly inherited?: boolean;
+  readonly scope?: string;
+  readonly draftRevision?: number;
+  readonly draft?: Pick<DlpPolicy,'enabledRuleIds'|'fingerprintsSha256'|'quarantineExactFingerprints'|'usbControl'|'egressProtection'> | null;
+  readonly history?: readonly {generation:number; publishedAt:string; publishedBy:string; inherited:boolean}[];
   readonly revision: number;
   readonly policyVersion: string;
   readonly enabledRuleIds: readonly string[];
   readonly fingerprintsSha256: readonly string[];
   readonly quarantineExactFingerprints: boolean;
   readonly usbControl: DlpUsbControlPolicy;
+  /** Servidores anteriores no lo envían: equivale a apagado. */
+  readonly egressProtection?: DlpEgressProtection;
   readonly updatedAt: string | null;
+}
+
+/** Cifrado de archivos sensibles al salir por USB o por `egressRoots`. Solo Windows. */
+export interface DlpEgressProtection {
+  readonly mode: 'off' | 'egress';
+  /** Clave pública `age1…`; la privada la guarda la empresa, fuera de B89. */
+  readonly recipient: string | null;
+  readonly egressRoots: readonly string[];
 }
 
 export interface DlpUsbControlGroup {
@@ -54,6 +69,10 @@ export interface DlpAgentVersion {
 }
 
 export interface DlpEndpoint {
+  readonly groupId?: string | null;
+  readonly inheritsBase?: boolean;
+  readonly desiredRevision?: number;
+  readonly assignmentRevision?: number;
   readonly id: string;
   readonly hostname: string;
   readonly agentId: string | null;
@@ -65,6 +84,12 @@ export interface DlpEndpoint {
   readonly usbControlStatus?: DlpUsbControlStatus;
   readonly usbControlCode?: string | null;
   readonly usbControlCheckedAt?: string | null;
+  /** Cifrado al salir según el agente; null u omitido si nunca lo informó. */
+  readonly egressProtection?: {
+    readonly status: string;
+    readonly code: string | null;
+    readonly checkedAt: string | null;
+  } | null;
   readonly revokedAt?: string | null;
   /** null u omitido: el agente aún no informó su versión (agentes anteriores a 1.2.0). */
   readonly agent?: DlpAgentVersion | null;
@@ -95,30 +120,34 @@ export interface DlpEnrollmentStatus {
   } | null;
 }
 
-export async function getDlpPolicy(api: B89ApiClient): Promise<DlpPolicy> {
-  return api.get<DlpPolicy>('/dlp/policy');
+export async function getDlpPolicy(api: B89ApiClient, groupId?: string): Promise<DlpPolicy> {
+  return api.get<DlpPolicy>(groupId ? `/dlp/groups/${encodeURIComponent(groupId)}/policy` : '/dlp/policy');
 }
 
 export async function saveDlpPolicy(
   api: B89ApiClient,
   input: {
+    readonly scope?:string | undefined;
+    readonly draftRevision?:number | undefined;
     readonly expectedRevision: number;
     readonly policyVersion: string;
     readonly enabledRuleIds: readonly string[];
     readonly fingerprintsSha256: readonly string[];
     readonly quarantineExactFingerprints: boolean;
     readonly usbControl: DlpUsbControlPolicy;
+    readonly egressProtection: DlpEgressProtection;
   },
+  groupId?: string,
 ): Promise<DlpPolicy> {
-  return api.put<DlpPolicy>('/dlp/policy', input);
+  return api.put<DlpPolicy>(groupId ? `/dlp/groups/${encodeURIComponent(groupId)}/policy` : '/dlp/policy', input);
 }
 
 export async function getDlpEndpoints(api: B89ApiClient): Promise<DlpEndpointsResponse> {
   return api.get<DlpEndpointsResponse>('/dlp/endpoints');
 }
 
-export async function createDlpEnrollmentToken(api: B89ApiClient): Promise<DlpEnrollmentToken> {
-  return api.post<DlpEnrollmentToken>('/dlp/enrollment-tokens', {});
+export async function createDlpEnrollmentToken(api: B89ApiClient, groupId?: string): Promise<DlpEnrollmentToken> {
+  return api.post<DlpEnrollmentToken>('/dlp/enrollment-tokens', groupId ? {groupId} : {});
 }
 
 export async function getDlpEnrollmentStatus(api: B89ApiClient, id: string): Promise<DlpEnrollmentStatus> {

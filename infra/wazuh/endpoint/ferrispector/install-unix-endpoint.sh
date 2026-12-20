@@ -13,6 +13,8 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 DEST=/opt/b89/ferrispector
 DATA=/var/lib/b89/ferrispector
 CONFIG="$DATA/config.json"
+DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
+DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
 MARK_BEGIN='<!-- B89:FERRISPECTOR:BEGIN -->'
 MARK_END='<!-- B89:FERRISPECTOR:END -->'
 
@@ -43,10 +45,16 @@ PY
 
 if [ "$ACTION" = remove ]; then
   if [ "$OS" = macos ]; then
+    launchctl bootout system/io.b89.rabbitdlp.update >/dev/null 2>&1 || true
+    rm -f /Library/LaunchDaemons/io.b89.rabbitdlp.update.plist
     launchctl bootout system/io.b89.ferrispector >/dev/null 2>&1 || true
     rm -f /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
+    systemctl disable --now b89-rabbitdlp-update.timer >/dev/null 2>&1 || true
+    systemctl stop b89-rabbitdlp-update.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/b89-rabbitdlp-update.timer /etc/systemd/system/b89-rabbitdlp-update.service
     systemctl disable --now b89-ferrispector.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/b89-ferrispector.service.d/watch-roots.conf
     rm -f /etc/systemd/system/b89-ferrispector.service
     systemctl daemon-reload
   fi
@@ -107,11 +115,18 @@ install_release_files() {
   install -d -o root -g wheel -m 0755 "$DEST" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST"
   install -d -o root -g wheel -m 0755 "$DEST/bin" "$DEST/policy" 2>/dev/null || install -d -o root -g root -m 0755 "$DEST/bin" "$DEST/policy"
   install -m 0755 "$SCRIPT_DIR/bin/yr" "$DEST/bin/yr"
+  # Módulo de cifrado: solo en los paquetes de Linux.
+  if [ -f "$SCRIPT_DIR/bin/rabbitdlp-protect" ]; then
+    install -m 0755 "$SCRIPT_DIR/bin/rabbitdlp-protect" "$DEST/bin/rabbitdlp-protect"
+  else
+    rm -f "$DEST/bin/rabbitdlp-protect"
+  fi
   install -m 0644 "$SCRIPT_DIR/policy/dlp-rules.yarc" "$DEST/policy/dlp-rules.yarc"
   install -m 0644 "$SCRIPT_DIR/policy/fingerprints.sha256" "$DEST/policy/fingerprints.sha256"
   install -m 0644 "$SCRIPT_DIR/THIRD-PARTY-NOTICES.txt" "$DEST/THIRD-PARTY-NOTICES.txt"
   install -m 0644 "$SCRIPT_DIR/manifest.json" "$DEST/manifest.json"
   install -m 0755 "$SCRIPT_DIR/ferrispector.py" "$DEST/ferrispector.py"
+  install -m 0644 "$SCRIPT_DIR/update-unix-endpoint.py" "$DEST/update-unix-endpoint.py"
   if [ -f "$SCRIPT_DIR/diagnose-unix-endpoint.py" ]; then
     install -m 0755 "$SCRIPT_DIR/diagnose-unix-endpoint.py" "$DEST/diagnose-unix-endpoint.py"
     install_diagnostic_launcher
@@ -120,8 +135,6 @@ install_release_files() {
 
 # Acceso gráfico al diagnóstico: entrada de menú en Linux y una app en /Applications en macOS.
 # La ventana corre como la persona y pide permisos de administrador solo para leer el estado.
-DIAG_DESKTOP=/usr/share/applications/rabbitdlp-diagnostico.desktop
-DIAG_APP="/Applications/Diagnóstico de RabbitDLP.app"
 install_diagnostic_launcher() {
   if [ "$OS" = macos ]; then
     command -v osacompile >/dev/null 2>&1 || return 0
@@ -155,8 +168,63 @@ start_service() {
   if [ "$OS" = macos ]; then
     launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
   else
+    # The sandbox is read-only except for agent state and explicitly enrolled watch roots.
+    dropin=/etc/systemd/system/b89-ferrispector.service.d
+    install -d -m 0755 "$dropin"
+    "$PYTHON" -I - "$CONFIG" "$dropin/watch-roots.conf" <<'PY'
+import json, os, pathlib, sys
+roots = json.loads(pathlib.Path(sys.argv[1]).read_text())["watch_roots"]
+# Removable media: the agent replaces a sensitive copy with its encrypted version.
+lines = ["[Service]", "ReadWritePaths=-/media -/run/media -/mnt"]
+for root in roots:
+    if not os.path.isabs(root) or any(ord(char) < 32 for char in root):
+        raise SystemExit("Ruta vigilada no válida para systemd.")
+    escaped = root.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    lines.append('ReadWritePaths="-' + escaped + '"')
+if any(os.path.commonpath([root, tmp]) in (root, tmp) for root in roots for tmp in ("/tmp", "/var/tmp")):
+    lines.append("PrivateTmp=no")
+path = pathlib.Path(sys.argv[2])
+temporary = path.with_suffix(".tmp")
+temporary.write_text("\n".join(lines) + "\n")
+os.replace(temporary, path)
+PY
     systemctl daemon-reload
     systemctl enable --now b89-ferrispector.service
+  fi
+}
+
+install_update_schedule() {
+  if [ "$OS" = macos ]; then
+    plist=/Library/LaunchDaemons/io.b89.rabbitdlp.update.plist
+    cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>io.b89.rabbitdlp.update</string>
+<key>ProgramArguments</key><array><string>$PYTHON</string><string>-I</string><string>$DEST/update-unix-endpoint.py</string></array>
+<key>StartInterval</key><integer>60</integer>
+</dict></plist>
+PLIST
+    launchctl print system/io.b89.rabbitdlp.update >/dev/null 2>&1 || launchctl bootstrap system "$plist"
+  else
+    cat > /etc/systemd/system/b89-rabbitdlp-update.service <<UNIT
+[Unit]
+Description=RabbitDLP package update
+[Service]
+Type=oneshot
+ExecStart=$PYTHON -I $DEST/update-unix-endpoint.py
+UNIT
+    cat > /etc/systemd/system/b89-rabbitdlp-update.timer <<UNIT
+[Unit]
+Description=Check for a published RabbitDLP release
+[Timer]
+OnActiveSec=60
+OnUnitInactiveSec=60
+AccuracySec=5
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now b89-rabbitdlp-update.timer
   fi
 }
 
@@ -173,6 +241,7 @@ if [ "$ACTION" = upgrade ]; then
   stop_service
   install_release_files
   start_service
+  install_update_schedule
   echo "RabbitDLP se actualizó; se conservaron las carpetas aprobadas y la inscripción del equipo."
   exit 0
 fi
@@ -260,5 +329,6 @@ WantedBy=multi-user.target
 UNIT
 fi
 start_service
+install_update_schedule
 restart_wazuh
 echo "RabbitDLP está instalado y vigila únicamente las carpetas aprobadas. El servicio opera como administrador para poder leerlas."

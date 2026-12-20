@@ -36,6 +36,7 @@ import {
   type DlpPackagePlatform,
   dlpInstallerFileName,
   dlpInstallerKind,
+  readDlpPackageCatalog,
 } from './dlp-packages.controller.js';
 import { agentVersionView, reportedAgentVersion } from './dlp-agent-version.js';
 import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
@@ -44,6 +45,8 @@ import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 
 const DLP_EIGHT_DIGITS_RULE_ID = 'B89_PII_EIGHT_DIGITS';
+/** Solo alerta: el agente nunca cifra un archivo únicamente por esta regla. */
+const DLP_SHORT_PASSWORD_RULE_ID = 'B89_SECRET_SHORT_PASSWORD';
 
 export const DLP_RULE_IDS = Object.freeze([
   'B89_CRED_PRIVATE_KEY_PEM',
@@ -58,6 +61,7 @@ export const DLP_RULE_IDS = Object.freeze([
   'B89_PII_PERU_DNI_CONTEXTUAL',
   'B89_PII_PERU_RUC_CONTEXTUAL',
   DLP_EIGHT_DIGITS_RULE_ID,
+  DLP_SHORT_PASSWORD_RULE_ID,
 ] as const);
 
 /** This rule is always applied by the endpoint and is deliberately not user-toggleable. */
@@ -89,6 +93,89 @@ const DISABLED_USB_CONTROL = Object.freeze({
   supportedPlanConfirmed: false,
   allowedGroups: [] as const,
 });
+
+const DISABLED_EGRESS_PROTECTION = Object.freeze({
+  mode: 'off' as const,
+  recipient: null,
+  egressRoots: [] as const,
+});
+const AGE_RECIPIENT = /^age1[0-9a-z]{58}$/u;
+const MAX_EGRESS_ROOTS = 20;
+const SYSTEM_FOLDERS = new Set([
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  '$recycle.bin',
+  'system volume information',
+]);
+
+/**
+ * Carpeta local de Windows cuyo contenido sale del equipo; `*` sirve dentro de un nombre
+ * (`C:\\Users\\*\\OneDrive`). Devuelve null para unidades enteras, perfiles completos o carpetas
+ * del sistema. El agente repite la comprobación sobre la ruta ya resuelta.
+ */
+function egressRootOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const root = value.trim().replace(/\\+$/u, '');
+  // eslint-disable-next-line no-control-regex
+  if (root.length > 240 || !/^[A-Za-z]:\\[^<>:"/|?\u0000-\u001f]+$/u.test(root)) return null;
+  const segments = root.slice(3).split('\\');
+  const first = segments[0]!.toLowerCase();
+  if (
+    segments.some(
+      (segment) =>
+        !segment.trim() ||
+        /^\.+$/u.test(segment) ||
+        /~\d/u.test(segment) ||
+        segment.toLowerCase() === 'appdata',
+    ) ||
+    first.includes('*') ||
+    SYSTEM_FOLDERS.has(first) ||
+    (first === 'users' && segments.length < 3) ||
+    segments.at(-1)!.replaceAll('*', '').length < 2
+  ) {
+    return null;
+  }
+  return root;
+}
+
+function egressProtectionOf(value: unknown): DlpPolicyDocument['egressProtection'] | null {
+  if (!isRecord(value)) return null;
+  const { mode, recipient, egressRoots } = value;
+  if (
+    (mode !== 'off' && mode !== 'egress') ||
+    !(recipient === null || (typeof recipient === 'string' && AGE_RECIPIENT.test(recipient))) ||
+    (mode === 'egress' && recipient === null) ||
+    !Array.isArray(egressRoots) ||
+    egressRoots.length > MAX_EGRESS_ROOTS
+  ) {
+    return null;
+  }
+  const roots = new Map<string, string>();
+  for (const item of egressRoots) {
+    const root = egressRootOf(item);
+    if (root === null) return null;
+    roots.set(root.toLowerCase(), root);
+  }
+  return { mode, recipient, egressRoots: [...roots.values()].sort((a, b) => a.localeCompare(b)) };
+}
+
+/**
+ * Una consola anterior no conoce el cifrado y no lo envía. Se conserva lo publicado: guardar otra
+ * parte de la política no puede apagarlo sin que nadie lo vea.
+ */
+async function withPublishedProtection(
+  body: unknown,
+  correlationId: string,
+  published: () => Promise<Parameters<typeof currentPolicy>[0]>,
+): Promise<unknown> {
+  if (!isRecord(body) || body['egressProtection'] !== undefined) return body;
+  return {
+    ...body,
+    egressProtection: currentPolicy(await published(), correlationId).egressProtection,
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -219,6 +306,10 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   ) {
     return invalid('usbControl');
   }
+  const egressProtection = egressProtectionOf(
+    value['egressProtection'] ?? DISABLED_EGRESS_PROTECTION,
+  );
+  if (!egressProtection) return invalid('egressProtection');
   return {
     policyVersion,
     enabledRuleIds: [...rules].sort(),
@@ -231,6 +322,7 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       supportedPlanConfirmed: usbControl['supportedPlanConfirmed'],
       allowedGroups: allowedGroups.sort((a, b) => a.name.localeCompare(b.name)),
     },
+    egressProtection,
   };
 }
 
@@ -250,6 +342,7 @@ function parsePolicyUpdate(
       fingerprintsSha256: body['fingerprintsSha256'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
       usbControl: body['usbControl'],
+      egressProtection: body['egressProtection'],
     },
     correlationId,
     true,
@@ -294,6 +387,7 @@ function defaultPolicy(): DlpPolicyDocument {
     fingerprintsSha256: [],
     quarantineExactFingerprints: false,
     usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
+    egressProtection: { ...DISABLED_EGRESS_PROTECTION, egressRoots: [] },
   };
 }
 
@@ -302,7 +396,7 @@ function currentPolicy(
     { readonly revision: number; readonly document: unknown; readonly updatedAt: Date } | undefined,
   correlationId: string,
 ) {
-  const policy = row ? documentOf(row.document, correlationId) : defaultPolicy();
+  const policy = row?.document != null ? documentOf(row.document, correlationId) : defaultPolicy();
   return {
     revision: row?.revision ?? 0,
     ...policy,
@@ -310,6 +404,9 @@ function currentPolicy(
     updatedAt: row?.updatedAt.toISOString() ?? null,
   };
 }
+
+const EGRESS_PROTECTION_STATUSES = ['disabled', 'active', 'error', 'not-applicable'] as const;
+const EGRESS_PROTECTION_CODE = /^[A-Z][A-Z0-9_]{2,47}$/u;
 
 function bearer(request: IncomingRequest): string | undefined {
   const value = request.headers.authorization;
@@ -379,17 +476,20 @@ export class DlpPolicyController {
     return resolved;
   }
 
-  private async agent(request: IncomingRequest) {
+  private async agent(request: IncomingRequest, recordHeartbeat = true) {
     const correlationId = correlationIdOf(request);
     const token = bearer(request);
     if (!token) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     // Heartbeat, política y acuse declaran la versión instalada; un agente antiguo no la envía.
-    const reported = reportedAgentVersion(request);
+    const reported = recordHeartbeat && reportedAgentVersion(request);
     const endpoint = await this.store(correlationId).endpointByToken({
       tenantId: this.runtime.tenantId,
       tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+      recordHeartbeat,
       at: this.runtime.now(),
-      ...(reported ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform } : {}),
+      ...(reported
+        ? { agentVersion: reported.agentVersion, agentPlatform: reported.agentPlatform }
+        : {}),
     });
     if (!endpoint) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     return { correlationId, endpoint };
@@ -415,6 +515,285 @@ export class DlpPolicyController {
     });
   }
 
+  @Get('groups')
+  public async groups(@Req() request: IncomingRequest) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.read');
+    const store = this.store(correlationId);
+    if (!store.groups) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    return { items: await store.groups(actor.tenantId) };
+  }
+
+  @Post('groups')
+  public async createGroup(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const name = isRecord(body) && typeof body['name'] === 'string' ? body['name'].trim() : '';
+    if (!name || name.length > 80) throw new ApiError('VALIDATION_FAILED', correlationId, ['name']);
+    if (!isRecord(body)) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+    const source = body['source'] ?? null;
+    const rawMembers = body['members'] ?? [];
+    if (
+      (source !== null && (typeof source !== 'string' || !source)) ||
+      !Array.isArray(rawMembers) ||
+      rawMembers.length > 100
+    )
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['source', 'members']);
+    const members = rawMembers.map((m: unknown) => {
+      if (!isRecord(m) || typeof m['id'] !== 'string')
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+      return { id: m['id'], revision: expectedRevisionOf(m, correlationId) };
+    });
+    if (new Set(members.map((m) => m.id)).size !== members.length)
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+    const id = randomUUID();
+    if (
+      !(await this.store(correlationId).createGroup?.(actor.tenantId, id, name, actor.subjectId, {
+        source,
+        expectedRevision: source ? expectedRevisionOf(body, correlationId) : 0,
+        fallback: defaultPolicy(),
+        members,
+      }))
+    )
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.created',
+      { type: 'dlp_group', id },
+      { source, memberCount: members.length },
+    );
+    return { id, name };
+  }
+
+  @Put('groups/:id')
+  public async editGroup(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (
+      !isRecord(body) ||
+      typeof body['name'] !== 'string' ||
+      !body['name'].trim() ||
+      body['name'].trim().length > 80 ||
+      typeof body['archive'] !== 'boolean'
+    )
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['name', 'archive']);
+    if (
+      !(await this.store(correlationId).editGroup?.(
+        actor.tenantId,
+        id,
+        body['name'].trim(),
+        body['archive'],
+        expectedRevisionOf(body, correlationId),
+      ))
+    )
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.updated',
+      { type: 'dlp_group', id },
+      { archived: body['archive'] },
+    );
+    return { id };
+  }
+
+  @Get('groups/:id/publications/:revision')
+  public async publication(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Param('revision') revision: string,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.read');
+    const result = await this.store(correlationId).publication?.(
+      actor.tenantId,
+      id,
+      Number(revision),
+    );
+    if (!result) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    return result;
+  }
+
+  @Post('groups/move')
+  public async moveMembers(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (
+      !isRecord(body) ||
+      !(body['groupId'] === null || typeof body['groupId'] === 'string') ||
+      !Array.isArray(body['members']) ||
+      !body['members'].length ||
+      body['members'].length > 100
+    )
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+    const members = body['members'].map((item: unknown) => {
+      if (!isRecord(item) || typeof item['id'] !== 'string')
+        throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+      return { id: item['id'], revision: expectedRevisionOf(item, correlationId) };
+    });
+    if (new Set(members.map((m) => m.id)).size !== members.length)
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['members']);
+    if (!(await this.store(correlationId).moveMembers?.(actor.tenantId, body['groupId'], members)))
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.members.moved',
+      { type: 'dlp_group', id: body['groupId'] ?? 'base' },
+      { count: members.length },
+    );
+    return { moved: members.length };
+  }
+
+  @Post('endpoints/:id/group')
+  public async moveEndpoint(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    if (!isRecord(body) || !(body['groupId'] === null || typeof body['groupId'] === 'string'))
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['groupId']);
+    const groupId = body['groupId'];
+    if (
+      !(await this.store(correlationId).moveEndpoint?.(
+        actor.tenantId,
+        id,
+        groupId,
+        expectedRevisionOf(body, correlationId),
+      ))
+    )
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.endpoint.group_changed',
+      { type: 'dlp_endpoint', id },
+      { groupId },
+    );
+    return { id, groupId };
+  }
+
+  @Get('groups/:id/policy')
+  public async readGroupPolicy(@Req() request: IncomingRequest, @Param('id') id: string) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.read');
+    const store = this.store(correlationId);
+    const row = await store.groupPolicy?.(actor.tenantId, id);
+    if (!row) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const endpoints = await store.endpoints(actor.tenantId);
+    return {
+      ...currentPolicy(row, correlationId),
+      ...(await store.groupDetail?.(actor.tenantId, id)),
+      history: await store.groupHistory?.(actor.tenantId, id),
+      canManage: actor.capabilities.has('dlp.configure'),
+      endpointCount: endpoints.filter((e) => e.groupId === id && !e.revokedAt).length,
+    };
+  }
+
+  @Post('groups/:id/policy/preview')
+  public async previewGroupPolicy(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true, false);
+    const store = this.store(correlationId);
+    const [row, detail, endpoints] = await Promise.all([
+      store.groupPolicy?.(actor.tenantId, id),
+      store.groupDetail?.(actor.tenantId, id),
+      store.endpoints(actor.tenantId),
+    ]);
+    if (!row || !detail) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const draft = parsePolicyUpdate(
+      await withPublishedProtection(body, correlationId, async () => row),
+      correlationId,
+    );
+    if (draft.expectedRevision !== row.revision)
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    return {
+      scope: detail.scope,
+      ...policyDiff(currentPolicy(row, correlationId), draft.document),
+      impact: endpointImpact(
+        endpoints.filter((e) => e.groupId === id),
+        row.revision,
+        this.runtime.now(),
+        DLP_ONLINE_WINDOW_MS,
+      ),
+    };
+  }
+
+  @Put('groups/:id/draft')
+  public async saveGroupDraft(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const store = this.store(correlationId);
+    const { document, expectedRevision } = parsePolicyUpdate(
+      await withPublishedProtection(body, correlationId, async () =>
+        store.groupPolicy?.(actor.tenantId, id),
+      ),
+      correlationId,
+    );
+    if (
+      !(await store.saveGroupDraft?.(
+        actor.tenantId,
+        id,
+        document,
+        expectedRevision,
+      ))
+    )
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(actor, correlationId, 'dlp.group.draft_saved', { type: 'dlp_group', id }, {});
+    return { draftRevision: expectedRevision + 1 };
+  }
+
+  @Put('groups/:id/policy')
+  public async updateGroupPolicy(
+    @Req() request: IncomingRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const store = this.store(correlationId);
+    if (
+      !isRecord(body) ||
+      typeof body['scope'] !== 'string' ||
+      typeof body['draftRevision'] !== 'number'
+    )
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['scope', 'draftRevision']);
+    const inherit = isRecord(body) && body['inherit'] === true;
+    const document = inherit
+      ? null
+      : parsePolicyUpdate(
+          await withPublishedProtection(body, correlationId, async () =>
+            store.groupPolicy?.(actor.tenantId, id),
+          ),
+          correlationId,
+        ).document;
+    if (
+      !(await store.publishGroup?.(
+        actor.tenantId,
+        id,
+        document,
+        expectedRevisionOf(body, correlationId),
+        actor.subjectId,
+        body['scope'],
+        body['draftRevision'],
+      ))
+    )
+      throw new ApiError('STATE_CONFLICT', correlationId);
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.group.policy_updated',
+      { type: 'dlp_group', id },
+      { inherit },
+    );
+    return this.readGroupPolicy(request, id);
+  }
+
   @Get('policy')
   @Header('Cache-Control', 'no-store')
   public async getPolicy(@Req() request: IncomingRequest) {
@@ -429,7 +808,9 @@ export class DlpPolicyController {
       correlationId,
       ...policy,
       canManage: actor.capabilities.has('dlp.configure'),
-      endpointCount: endpoints.filter((endpoint) => endpoint.revokedAt === null).length,
+      endpointCount: endpoints.filter(
+        (endpoint) => endpoint.revokedAt === null && endpoint.inheritsBase !== false,
+      ).length,
     };
   }
 
@@ -439,7 +820,10 @@ export class DlpPolicyController {
     const store = this.store(correlationId);
     let update: ReturnType<typeof parsePolicyUpdate>;
     try {
-      update = parsePolicyUpdate(body, correlationId);
+      update = parsePolicyUpdate(
+        await withPublishedProtection(body, correlationId, () => store.policy(actor.tenantId)),
+        correlationId,
+      );
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
@@ -475,9 +859,12 @@ export class DlpPolicyController {
         usbControlEngine: policy.usbControl.engine,
         usbControlAccess: policy.usbControl.access,
         usbAllowedGroupCount: policy.usbControl.allowedGroups.length,
+        egressProtectionMode: policy.egressProtection.mode,
+        egressProtectionRecipient: policy.egressProtection.recipient,
+        egressRootCount: policy.egressProtection.egressRoots.length,
       },
     );
-    return { correlationId, ...policy, propagationIntervalSeconds: 30 };
+    return { correlationId, ...policy, propagationIntervalSeconds: 5 };
   }
 
   /**
@@ -492,7 +879,10 @@ export class DlpPolicyController {
     const store = this.store(correlationId);
     let draft: ReturnType<typeof parsePolicyDraft>;
     try {
-      draft = parsePolicyDraft(body, correlationId);
+      draft = parsePolicyDraft(
+        await withPublishedProtection(body, correlationId, () => store.policy(actor.tenantId)),
+        correlationId,
+      );
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
@@ -514,7 +904,7 @@ export class DlpPolicyController {
       stale: draft.basedOnRevision !== null && draft.basedOnRevision !== published.revision,
       ...changes,
       impact: endpointImpact(
-        endpoints,
+        endpoints.filter((endpoint) => endpoint.inheritsBase !== false),
         published.revision,
         this.runtime.now(),
         DLP_ONLINE_WINDOW_MS,
@@ -539,8 +929,12 @@ export class DlpPolicyController {
       policyRevision: policy.revision,
       onlineWindowSeconds: DLP_ONLINE_WINDOW_MS / 1_000,
       items: endpoints.map((endpoint) => {
-        const view = endpointView(endpoint, policy.revision, now);
+        const view = endpointView(endpoint, endpoint.desiredRevision ?? policy.revision, now);
         return {
+          groupId: endpoint.groupId ?? null,
+          assignmentRevision: endpoint.assignmentRevision ?? 0,
+          inheritsBase: endpoint.inheritsBase ?? true,
+          desiredRevision: endpoint.desiredRevision ?? policy.revision,
           id: view.id,
           hostname: view.hostname,
           agentId: view.agentId,
@@ -552,6 +946,14 @@ export class DlpPolicyController {
           usbControlStatus: view.usbControlStatus,
           usbControlCode: view.usbControlCode,
           usbControlCheckedAt: view.usbControlCheckedAt,
+          // Cifrado al salir informado por el agente (null si nunca lo informó).
+          egressProtection: endpoint.egressProtectionStatus
+            ? {
+                status: endpoint.egressProtectionStatus,
+                code: endpoint.egressProtectionCode ?? null,
+                checkedAt: endpoint.egressProtectionCheckedAt?.toISOString() ?? null,
+              }
+            : null,
           revokedAt: view.revokedAt,
           // Cobertura del último ciclo de escaneo, con fuente y hora propias (null si el agente
           // aún no envió resumen). No interviene en `status`, que solo describe política y contacto.
@@ -565,8 +967,11 @@ export class DlpPolicyController {
 
   @Post('enrollment-tokens')
   @Header('Cache-Control', 'no-store')
-  public async createEnrollmentToken(@Req() request: IncomingRequest) {
+  public async createEnrollmentToken(@Req() request: IncomingRequest, @Body() body?: unknown) {
     const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const groupId = isRecord(body) ? body['groupId'] : undefined;
+    if (groupId !== undefined && typeof groupId !== 'string')
+      throw new ApiError('VALIDATION_FAILED', correlationId, ['groupId']);
     const token = randomBytes(32).toString('base64url');
     const id = randomUUID();
     const now = this.runtime.now();
@@ -575,6 +980,7 @@ export class DlpPolicyController {
     let created: boolean;
     try {
       created = await store.issueEnrollmentToken({
+        ...(groupId ? { groupId } : {}),
         id,
         tenantId: actor.tenantId,
         tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
@@ -722,7 +1128,8 @@ export class DlpPolicyController {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
       const row = await this.store(correlationId).enrollment({ tenantId: actor.tenantId, id });
-      if (!row || !row.enrolledAt || row.revokedAt) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+      if (!row || !row.enrolledAt || row.revokedAt)
+        throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
       if (row.hostname !== confirmHostname) {
         throw new ApiError('VALIDATION_FAILED', correlationId, ['confirmHostname']);
       }
@@ -787,19 +1194,58 @@ export class DlpPolicyController {
     };
   }
 
+  private async agentRelease(request: IncomingRequest) {
+    const { correlationId } = await this.agent(request, false);
+    const platform = reportedAgentVersion(request)?.agentPlatform;
+    if (!platform) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const catalog = await readDlpPackageCatalog(INSTALLER_DIR);
+    const item = catalog.items.find(entry => entry.platform === platform && entry.accepted);
+    return { item, correlationId };
+  }
+
+  @Get('agent/update')
+  @Header('Cache-Control', 'no-store')
+  public async agentUpdate(@Req() request: IncomingRequest) {
+    const { item } = await this.agentRelease(request);
+    return { release: item ? { version: item.productVersion, sha256: item.packageSha256 } : null };
+  }
+
+  @Get('agent/update/:digest')
+  @Header('Cache-Control', 'no-store')
+  public async agentUpdatePackage(@Req() request: IncomingRequest, @Param('digest') digest: string) {
+    const { item, correlationId } = await this.agentRelease(request);
+    if (!item || digest !== item.packageSha256) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
+    const bytes = await readFile(join(INSTALLER_DIR, `RabbitDLP-${item.platform}.zip`));
+    if (createHash('sha256').update(bytes).digest('hex') !== digest) {
+      throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
+    }
+    return new StreamableFile(bytes, { type: 'application/zip', length: bytes.length });
+  }
+
   @Get('agent/policy')
   @Header('Cache-Control', 'no-store')
   public async getAgentPolicy(@Req() request: IncomingRequest) {
-    const { correlationId } = await this.agent(request);
-    const row = await this.store(correlationId).policy(this.runtime.tenantId);
+    const { correlationId, endpoint } = await this.agent(request);
+    const store = this.store(correlationId);
+    const known = request.headers['x-rabbitdlp-policy-revision'];
+    if (known === String(endpoint.appliedRevision) && endpoint.policyVersion && store.desiredRevision) {
+      const desired = await store.desiredRevision(endpoint.tenantId, endpoint.id);
+      if (desired === endpoint.appliedRevision) return { correlationId, revision: desired, unchanged: true };
+    }
+    const row = store.effectivePolicy
+      ? await store.effectivePolicy(endpoint.tenantId, endpoint.id)
+      : await store.policy(endpoint.tenantId);
     const policy = currentPolicy(row, correlationId);
-    // Agents issued before this rule was introduced reject any unknown ID in enabledRuleIds.
-    const enabledRuleIds = policy.enabledRuleIds.filter((id) => id !== DLP_EIGHT_DIGITS_RULE_ID);
+    // Agents issued before these rules were introduced reject any unknown ID in enabledRuleIds.
+    const enabledRuleIds = policy.enabledRuleIds.filter(
+      (id) => id !== DLP_EIGHT_DIGITS_RULE_ID && id !== DLP_SHORT_PASSWORD_RULE_ID,
+    );
     return {
       correlationId,
       ...policy,
       enabledRuleIds,
       extendedEnabledRuleIds: policy.enabledRuleIds.filter((id) => id === DLP_EIGHT_DIGITS_RULE_ID),
+      detectOnlyRuleIds: policy.enabledRuleIds.filter((id) => id === DLP_SHORT_PASSWORD_RULE_ID),
     };
   }
 
@@ -876,23 +1322,57 @@ export class DlpPolicyController {
         : scanSummaryOf(rawScan, this.runtime.now());
     const scanSummaryResult =
       rawScan === undefined || rawScan === null ? 'absent' : scanSummary ? 'accepted' : 'rejected';
+    const store = this.store(correlationId);
     const policy = currentPolicy(
-      await this.store(correlationId).policy(this.runtime.tenantId),
+      store.effectivePolicy
+        ? await store.effectivePolicy(endpoint.tenantId, endpoint.id)
+        : await store.policy(endpoint.tenantId),
       correlationId,
     );
     if (body['revision'] !== policy.revision || body['policyVersion'] !== policy.policyVersion) {
       throw new ApiError('STATE_CONFLICT', correlationId);
     }
-    if (policy.enabledRuleIds.includes(DLP_EIGHT_DIGITS_RULE_ID)) {
-      const applied = body['extendedAppliedRuleIds'];
-      if (!Array.isArray(applied) || applied.length !== 1 || applied[0] !== DLP_EIGHT_DIGITS_RULE_ID) {
-        return {
-          correlationId,
-          appliedRevision: endpoint.appliedRevision,
-          policyVersion: endpoint.policyVersion,
-          pendingRuleIds: [DLP_EIGHT_DIGITS_RULE_ID],
-        };
-      }
+    // Un equipo con un agente anterior, o que no pudo activar el cifrado, sigue «pendiente».
+    const pendingRuleIds = (
+      [
+        [DLP_EIGHT_DIGITS_RULE_ID, 'extendedAppliedRuleIds'],
+        [DLP_SHORT_PASSWORD_RULE_ID, 'detectOnlyAppliedRuleIds'],
+      ] as const
+    ).flatMap(([id, field]) => {
+      const applied = body[field];
+      const confirmed = Array.isArray(applied) && applied.length === 1 && applied[0] === id;
+      return policy.enabledRuleIds.includes(id) && !confirmed ? [id] : [];
+    });
+    const protection = isRecord(body['egressProtection']) ? body['egressProtection'] : {};
+    const protectionStatus = protection['status'];
+    const protectionCode = protection['code'];
+    if (
+      typeof protectionStatus === 'string' &&
+      (EGRESS_PROTECTION_STATUSES as readonly string[]).includes(protectionStatus)
+    ) {
+      await store.recordEgressProtection?.({
+        endpointId: endpoint.id,
+        tenantId: endpoint.tenantId,
+        status: protectionStatus,
+        code:
+          typeof protectionCode === 'string' && EGRESS_PROTECTION_CODE.test(protectionCode)
+            ? protectionCode
+            : null,
+        at: this.runtime.now(),
+      });
+    }
+    const protectionPending =
+      policy.egressProtection.mode === 'egress' &&
+      protection['status'] !== 'active' &&
+      protection['status'] !== 'not-applicable';
+    if (pendingRuleIds.length || protectionPending) {
+      return {
+        correlationId,
+        appliedRevision: endpoint.appliedRevision,
+        policyVersion: endpoint.policyVersion,
+        ...(pendingRuleIds.length ? { pendingRuleIds } : {}),
+        ...(protectionPending ? { pendingEgressProtection: true } : {}),
+      };
     }
     const saved = await this.store(correlationId).acknowledgePolicy({
       endpointId: endpoint.id,

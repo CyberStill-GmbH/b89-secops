@@ -93,7 +93,7 @@ done
 
 CONTROL_URL=''
 while :; do
-  CONTROL_URL="$(ask_text 'URL HTTPS de la consola B89, sin ruta (por ejemplo https://security.b89.io)' "$CONTROL_URL" 0 2>/dev/null)" \
+  CONTROL_URL="$(ask_text 'URL HTTPS de la consola B89, sin ruta (por ejemplo https://dev.security.b89.io)' "$CONTROL_URL" 0 2>/dev/null)" \
     || say_error 'Instalación cancelada; no se modificó el equipo.'
   CONTROL_URL="$(printf '%s' "$CONTROL_URL" | tr -d '[:space:]')"; CONTROL_URL="${CONTROL_URL%/}"
   case "$CONTROL_URL" in https://?*) case "$CONTROL_URL" in *@*|*\?*|*\#*) ;; *) break ;; esac ;; esac

@@ -891,6 +891,7 @@ model AccessSession {
   scopes            String[]  @default([]) @db.Text
   capabilities      String[]  @default([]) @db.Text
   amr               String[]  @default([]) @db.Text
+    authenticationMethod String?   @map("authentication_method") @db.Text
   createdAt         DateTime  @map("created_at") @db.Timestamptz(3)
   lastSeenAt        DateTime  @map("last_seen_at") @db.Timestamptz(3)
   absoluteExpiresAt DateTime  @map("absolute_expires_at") @db.Timestamptz(3)
@@ -1291,6 +1292,7 @@ model AiAnalystSettings {
 
 // Política Ferrispector por tenant y credenciales por endpoint para sincronización autenticada.
 model DlpPolicy {
+  generation Int @default(0)
   tenantId  String   @id @map("tenant_id") @db.Text
   document  Json     @db.JsonB
   revision  Int      @default(1)
@@ -1326,7 +1328,41 @@ model CloudflareIpReview {
   @@map("cloudflare_ip_reviews")
 }
 
+model DlpGroup {
+  archived Boolean @default(false)
+  metadataRevision Int @default(0) @map("metadata_revision")
+  draft Json? @db.JsonB
+  draftRevision Int @default(0) @map("draft_revision")
+  tenantId String @map("tenant_id")
+  id String
+  name String @db.VarChar(80)
+  document Json? @db.JsonB
+  generation Int @default(0)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz
+  updatedBy String @map("updated_by")
+  endpoints DlpEndpoint[]
+  publications DlpGroupPublication[]
+  @@id([tenantId,id])
+  @@map("dlp_groups")
+}
+
+model DlpGroupPublication {
+  tenantId String @map("tenant_id")
+  groupId String @map("group_id")
+  generation Int
+  document Json? @db.JsonB
+  publishedBy String @map("published_by")
+  publishedAt DateTime @map("published_at") @db.Timestamptz
+  group DlpGroup @relation(fields:[tenantId,groupId],references:[tenantId,id],onDelete:NoAction,onUpdate:NoAction)
+  @@id([tenantId,groupId,generation])
+  @@map("dlp_group_publications")
+}
+
 model DlpEndpoint {
+  groupId String? @map("group_id")
+  assignmentRevision Int @default(0) @map("assignment_revision")
+  group DlpGroup? @relation(fields:[tenantId,groupId],references:[tenantId,id],onDelete:NoAction,onUpdate:NoAction)
+  @@index([tenantId,groupId],map:"dlp_group_members")
   id                  String    @id @db.Text
   tenantId            String    @map("tenant_id") @db.Text
   tokenHash           String    @unique @map("token_hash") @db.Text
@@ -1349,6 +1385,10 @@ model DlpEndpoint {
   agentVersion           String?   @map("agent_version") @db.VarChar(48)
   agentPlatform          String?   @map("agent_platform") @db.VarChar(16)
   agentVersionReportedAt DateTime? @map("agent_version_reported_at") @db.Timestamptz(3)
+  // Cifrado al salir informado por el agente. Ver migración 20261217120000.
+  egressProtectionStatus    String?   @map("egress_protection_status") @db.VarChar(16)
+  egressProtectionCode      String?   @map("egress_protection_code") @db.VarChar(48)
+  egressProtectionCheckedAt DateTime? @map("egress_protection_checked_at") @db.Timestamptz(3)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "dlp_endpoints_tenant_seen_idx")

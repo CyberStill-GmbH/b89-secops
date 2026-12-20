@@ -9,7 +9,6 @@
  */
 
 export const ATLASSIAN_ACTIVITY_ROUTE = '/api/b89_ops/atlassian/activity';
-export const ATLASSIAN_APP_PATH = '/app/b89-atlassian';
 export const ATLASSIAN_DAYS = 30;
 export const BITBUCKET_SUMMARY_RULE = '102031';
 export const BITBUCKET_UNPROTECTED_RULE = '102035';
@@ -115,7 +114,7 @@ const privilege = { term: { 'rule.groups': 'b89_privilege_change' } };
 const notMetric = { bool: { must_not: [{ term: { 'rule.groups': 'b89_posture_metric' } }] } };
 
 /** Una búsqueda acotada: 30 días por día (Lima), postura vigente, latidos y lo más reciente. */
-export function atlassianActivityQuery(): Record<string, unknown> {
+export function atlassianActivityQuery(source?: AtlassianSource): Record<string, unknown> {
   const since = `now-${ATLASSIAN_DAYS}d/d`;
   return {
     size: 0,
@@ -250,7 +249,7 @@ export function atlassianActivityQuery(): Record<string, unknown> {
         aggs: { names: { terms: { field: 'data.bitbucket.repo.name', size: 50 } } },
       },
       recent: {
-        filter: { bool: { filter: [{ bool: { should: [bitbucket, jira] } }, notMetric, { range: { 'rule.level': { gte: 5 } } }] } },
+        filter: { bool: { filter: [source ? { term: { 'rule.groups': source } } : { bool: { should: [bitbucket, jira] } }, notMetric, { range: { 'rule.level': { gte: 5 } } }] } },
         aggs: {
           hits: {
             top_hits: {

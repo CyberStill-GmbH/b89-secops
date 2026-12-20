@@ -4,7 +4,7 @@ param(
   [string] $Architecture = 'x64',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $AppVersion = '1.1.1',
+  [string] $AppVersion = '1.3.0',
 
   [string] $OutputDirectory,
 

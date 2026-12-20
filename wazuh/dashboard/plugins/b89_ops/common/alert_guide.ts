@@ -248,6 +248,53 @@ const DLP_FINGERPRINT: AlertGuide = {
   ],
 };
 
+const DLP_EGRESS_ENCRYPTED: AlertGuide = {
+  urgency: 'act',
+  headline: 'Un archivo con datos sensibles salía de un equipo y quedó cifrado.',
+  whatHappened:
+    'Alguien copió un archivo sensible a un USB o a una carpeta que sale del equipo. RabbitDLP reemplazó esa copia por una cifrada (.rabbit) que solo se abre con la clave de la empresa.',
+  isItReal: [
+    'Pregunta a quien usa el equipo qué archivo era y a quién iba.',
+    'Puede ser un respaldo o una entrega de trabajo legítima que usó un medio no aprobado.',
+  ],
+  whatToDo: [
+    'Si no estaba autorizado, abre un incidente.',
+    'Si el archivo tenía una credencial, rótala igual.',
+    'Si la entrega era legítima, el custodio de la clave puede abrir el archivo.',
+  ],
+};
+
+const DLP_EGRESS_PLAINTEXT: AlertGuide = {
+  urgency: 'act',
+  headline: 'Un archivo con datos sensibles salió de un equipo SIN cifrar.',
+  whatHappened:
+    'RabbitDLP detectó el archivo en un USB o en una carpeta que sale del equipo, pero no pudo cifrarlo. Esa copia se puede leer.',
+  isItReal: [
+    'FILE_BUSY: el archivo seguía abierto; RabbitDLP lo sigue intentando y avisará si logra cifrarlo.',
+    'OUTPUT_WRITE_FAILED: normalmente falta espacio en el destino o es de solo lectura.',
+  ],
+  whatToDo: [
+    'Recupera el USB o borra la copia de la carpeta compartida ahora.',
+    'Rota las credenciales que tuviera el archivo.',
+    'Abre un incidente y anota el código de error.',
+  ],
+};
+
+const DLP_EGRESS_UNREADABLE: AlertGuide = {
+  urgency: 'review',
+  headline: 'Salió de un equipo un archivo que no se puede revisar por dentro.',
+  whatHappened:
+    'Alguien copió a un USB o a una carpeta de salida un archivo con contraseña, RAR o 7z. RabbitDLP no puede saber si lleva datos sensibles, así que no lo cifró: solo avisa.',
+  isItReal: [
+    'DOCUMENT_ENCRYPTED: un Office o PDF con contraseña. ARCHIVE_PARTLY_UNREADABLE: un ZIP con archivos con contraseña o demasiado anidados. ARCHIVE_UNSUPPORTED: RAR o 7z.',
+    'Puede ser una entrega legítima: muchas áreas mandan archivos con contraseña por norma.',
+  ],
+  whatToDo: [
+    'Pregunta a quien usa el equipo qué contiene y por qué lo protegió así.',
+    'Si no hay motivo de trabajo, recupera el USB o borra la copia y abre un incidente.',
+  ],
+};
+
 const DLP_AGENT_HEALTH: AlertGuide = {
   urgency: 'review',
   headline: 'El agente DLP de un equipo no está funcionando bien.',
@@ -384,6 +431,15 @@ const RULE_GUIDES: Readonly<Record<string, AlertGuide>> = {
   '101120': DLP_USB_MANY,
   '101121': DLP_USB_POLICY_ERROR,
   '101122': DLP_WATCH_ROOT,
+  '101126': DLP_EGRESS_ENCRYPTED,
+  '101127': DLP_EGRESS_PLAINTEXT,
+  '101128': {
+    ...DLP_AGENT_HEALTH,
+    headline: 'El cifrado de archivos al salir está activado pero no funciona en un equipo.',
+    whatHappened:
+      'RabbitDLP sigue detectando, pero no puede cifrar: falta el módulo, la clave pública no es válida o no pudo vigilar el USB. Los archivos sensibles pueden salir legibles.',
+  },
+  '101129': DLP_EGRESS_UNREADABLE,
   // Backoffice de pagos
   '101531': STOLEN_CREDENTIAL,
   '101545': {

@@ -35,6 +35,32 @@ Oxlint terminó con código 0 y 14 warnings, principalmente expresiones de contr
 
 No se ejecutaron la suite de red team, axe/WCAG en navegador, mediciones de rendimiento ni ensayos concurrentes/reinicio contra PostgreSQL real. Las métricas de evaluación cubiertas por pruebas unitarias y fixtures sintéticos no sustituyen la adjudicación protegida de 250 casos ni la cohorte prospectiva por regla. Se conserva el estado operativo deshabilitado del ADR 001 hasta completar esas comprobaciones en el entorno autorizado.
 
+## Saturación de alertas y expectativa de aprendizaje (revisión 2026-12-19)
+
+El código revisado confirma que el cierre de una alerta no alimenta el modelo RCF de OpenSearch.
+OpenSearch Anomaly Detection aprende distribuciones de sus eventos de entrada. Los veredictos del
+analista pertenecen a una ruta separada de B89. Esa ruta solo se compone cuando
+`B89_LEARNING_ENABLED=true`; el valor por defecto es `false`. Cuando está habilitada, se encolan
+trabajos fuera de la ingesta, se evalúan cierres humanos con motivo estructurado y los patrones
+reutilizables requieren verificación, aprobaciones y contexto vigente. La habilitación no hace que
+cada cierre suprima de inmediato la siguiente alerta.
+
+La agrupación por huella registra alertas equivalentes y permite presentarlas juntas. Conserva
+individualmente el estado y la prioridad de cada alerta, y por sí sola no evita crear ni contar
+eventos posteriores. Las reglas de alto impacto permanecen fuera de la supresión gobernada. Esta
+separación explica por qué cerrar falsos positivos no reduce automáticamente los eventos recibidos.
+
+La revisión también halló que el detector `b89-waf-blocks-per-zone` carecía de mapeo en el lector
+de resultados y era descartado antes de la promoción SOC. El mapeo se añadió al código local y se
+registró en [la cobertura de OpenSearch AD](../detection-engineering/16-opensearch-ad-alert-delivery.md).
+No se verificó en AWS.
+
+No hay un corte de alertas exportado, telemetría del entorno ni confirmación de las variables
+efectivas que permita atribuir el volumen de más de 100 000 a un detector concreto. Para cerrar ese
+diagnóstico hacen falta conteos por regla y fuente, estados de grupos, veredictos y cierres, salud de
+los workers, resultados AD pendientes/aceptados, y `GET /api/learning/health` del entorno afectado.
+Hasta contrastar esos datos, el motor no debe pasar a `active` y las alertas P1/P2 siguen visibles.
+
 ## Evidencia que corresponde a operación
 
 El custodio debe aportar el manifiesto protegido y la cobertura conocida. Dos revisores adjudican independientemente y el líder resuelve discrepancias. Plataforma concilia reservas, latencia y disponibilidad en las ventanas medidas. El dueño y el líder SOC verifican la decisión de cambio, y cada patrón requiere sus aprobaciones elegibles. Registrar versión, evidencia y revisión exacta de cada decisión. Sin volumen suficiente o evidencia de paro, la regla permanece fuera de operación activa.

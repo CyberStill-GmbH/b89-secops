@@ -30,6 +30,16 @@ export interface DlpPolicyDocument {
       readonly identities: readonly string[];
     }[];
   };
+  /**
+   * Cifrado de archivos sensibles al copiarlos a un USB o a `egressRoots` (solo Windows).
+   * El modo `all` del agente no está aquí: cifra el trabajo local y se decide al instalar.
+   */
+  readonly egressProtection: {
+    readonly mode: 'off' | 'egress';
+    /** Clave pública `age1…`. La privada nunca pasa por B89. */
+    readonly recipient: string | null;
+    readonly egressRoots: readonly string[];
+  };
 }
 
 /** Reglas cuyo uso exige aprobación de privacidad (DNI/RUC). */
@@ -59,6 +69,10 @@ export type DlpPolicyOperation =
   | 'usb-engine-changed'
   | 'usb-access-changed'
   | 'usb-plan-confirmation-changed'
+  | 'encryption-enabled'
+  | 'encryption-disabled'
+  | 'encryption-key-changed'
+  | 'encryption-folders-changed'
   | 'policy-version-changed';
 
 export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocument) {
@@ -124,6 +138,20 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
   if (published.usbControl.supportedPlanConfirmed !== draft.usbControl.supportedPlanConfirmed) {
     operations.push('usb-plan-confirmation-changed');
   }
+  const encryptionBefore = published.egressProtection;
+  const encryptionAfter = draft.egressProtection;
+  const rootsAdded = difference(encryptionAfter.egressRoots, encryptionBefore.egressRoots);
+  const rootsRemoved = difference(encryptionBefore.egressRoots, encryptionAfter.egressRoots);
+  const encryptionKeyChanged = encryptionBefore.recipient !== encryptionAfter.recipient;
+  const encryptionFoldersChanged = rootsAdded.length > 0 || rootsRemoved.length > 0;
+  if (encryptionBefore.mode === 'off' && encryptionAfter.mode === 'egress') {
+    operations.push('encryption-enabled');
+  }
+  if (encryptionBefore.mode === 'egress' && encryptionAfter.mode === 'off') {
+    operations.push('encryption-disabled');
+  }
+  if (encryptionKeyChanged) operations.push('encryption-key-changed');
+  if (encryptionFoldersChanged) operations.push('encryption-folders-changed');
   if (published.policyVersion !== draft.policyVersion) operations.push('policy-version-changed');
 
   // Acciones que modifican el equipo: cuarentena (mueve archivos) y USB (restringe dispositivos).
@@ -133,7 +161,9 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
     (draft.quarantineExactFingerprints && fingerprintsAdded.length > 0) ||
     operations.includes('usb-enabled') ||
     operations.includes('usb-disabled') ||
-    (draft.usbControl.enabled && (usbAllowlistChanged || usbEngineChanged || usbAccessChanged));
+    (draft.usbControl.enabled && (usbAllowlistChanged || usbEngineChanged || usbAccessChanged)) ||
+    encryptionBefore.mode !== encryptionAfter.mode ||
+    (encryptionAfter.mode === 'egress' && (encryptionKeyChanged || encryptionFoldersChanged));
 
   return {
     hasChanges: operations.length > 0,
@@ -166,6 +196,12 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
       groupsAdded,
       groupsRemoved,
       groupsChanged,
+    },
+    egressProtection: {
+      mode: { from: encryptionBefore.mode, to: encryptionAfter.mode },
+      recipientChanged: encryptionKeyChanged,
+      rootsAdded,
+      rootsRemoved,
     },
   };
 }
@@ -201,7 +237,7 @@ export function endpointImpact(
     online,
     offline: receiving.length - online,
     pendingPublishedRevision: receiving.filter(
-      (endpoint) => endpoint.appliedRevision < publishedRevision,
+      (endpoint) => endpoint.appliedRevision < (endpoint.desiredRevision ?? publishedRevision),
     ).length,
     confirmedRevisions: [...revisions.entries()]
       .sort((a, b) => b[0] - a[0])
@@ -230,6 +266,11 @@ export function recoveryPlan(publishedRevision: number, operations: readonly Dlp
   if (operations.some((operation) => operation.startsWith('usb-'))) {
     steps.push(
       'Después del acuse, revisa el estado USB efectivo por equipo y los conflictos con Intune o GPO.',
+    );
+  }
+  if (operations.some((operation) => operation.startsWith('encryption-'))) {
+    steps.push(
+      'Revertir la política no descifra los archivos .rabbit: se abren uno a uno con la clave privada de la empresa.',
     );
   }
   return {

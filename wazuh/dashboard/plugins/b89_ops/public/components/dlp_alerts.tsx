@@ -67,7 +67,7 @@ export function dlpReportPrompt(context: {
   const lines = [
     'Prepara un informe de DLP (RabbitDLP) de los últimos 7 días para el equipo de seguridad.',
     'Incluye: 1) alertas «B89 DLP» de la cola por prioridad y estado; 2) hallazgos por tipo (dato personal, credencial, documento protegido) y por equipo; 3) equipos con fallas del agente, sin conexión o con la política desactualizada; 4) qué conviene hacer ahora y qué reglas ajustar.',
-    'Usa la cola de alertas y los eventos del SIEM (reglas 101110 a 101122). No incluyas contenido de archivos ni datos personales completos.',
+    'Usa la cola de alertas y los eventos del SIEM (reglas 101110 a 101122 y 101126 a 101129). No incluyas contenido de archivos ni datos personales completos.',
   ];
   const facts: string[] = [];
   if (context.openAlerts !== null) facts.push(`${context.openAlerts} alertas DLP abiertas`);

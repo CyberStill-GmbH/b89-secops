@@ -223,6 +223,21 @@ class UnixInstallerScriptTests(unittest.TestCase):
         self.assertIn("$RabbitDlpPackage = [string]$setup.packagePath", script)
         self.assertNotRegex(script, r"\$FerrispectorPackage\b")
 
+    def test_windows_installer_works_on_localized_windows_and_reads_the_exit_code(self):
+        # Regresión: «BUILTIN\\Administrators» no existe en Windows en español (icacls 1332) y, sin leer
+        # Handle, PowerShell 5.1 deja ExitCode vacío: un registro correcto se informaba como fallo.
+        script = (self.ferrispector / "install-windows-endpoint.ps1").read_text(encoding="utf-8-sig")
+        self.assertNotIn("BUILTIN\\Administrators", script)
+        self.assertIn("*S-1-5-32-544", script)
+        self.assertIn("$null = $process.Handle", script)
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows PowerShell")
+    def test_windows_installer_functions(self):
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                                 str(pathlib.Path(__file__).with_name("test-windows-installer-connectivity.ps1"))],
+                                capture_output=True)
+        self.assertEqual(0, result.returncode, result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace"))
+
     def test_windows_heartbeat_sends_a_user_agent(self):
         # Regresión: sin User-Agent, el WAF del balanceador de la consola responde 403 y el equipo
         # aparece «Sin conexión» con DLP_CREDENTIAL_REJECTED aunque la credencial es válida.

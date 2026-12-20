@@ -152,6 +152,26 @@ rule B89_SECRET_CREDENTIAL_ASSIGNMENT
     $label and $value
 }
 
+rule B89_SECRET_SHORT_PASSWORD
+{
+  meta:
+    policy_id = "B89-DLP-CRED-010"
+    policy_version = "1.2.0"
+    title = "Short password written next to its label"
+    category = "credential"
+    severity = "medium"
+    note = "detect only: the endpoint never encrypts or quarantines on this rule alone"
+
+  strings:
+    // The value needs a letter and a digit and must end there: «password: string»,
+    // «password=${VAR}» and «password = os.environ[...]» do not match.
+    $letter_first = /(password|passwd|pwd|contrase(\xc3\xb1|\xf1|n)a|clave)["' \t]{0,3}[:=][ \t]{0,3}["']?[A-Za-z][A-Za-z0-9!@#$%&*+._-]{2,30}[0-9][A-Za-z0-9!@#$%&*+._-]{0,20}(["',;<\s]|$)/ nocase ascii
+    $digit_first = /(password|passwd|pwd|contrase(\xc3\xb1|\xf1|n)a|clave)["' \t]{0,3}[:=][ \t]{0,3}["']?[0-9][A-Za-z0-9!@#$%&*+._-]{2,30}[A-Za-z][A-Za-z0-9!@#$%&*+._-]{0,20}(["',;<\s]|$)/ nocase ascii
+
+  condition:
+    any of them
+}
+
 rule B89_PII_PERU_DNI_CONTEXTUAL
 {
   meta:

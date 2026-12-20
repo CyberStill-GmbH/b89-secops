@@ -151,6 +151,88 @@ describe('conexión de equipos DLP', () => {
     expect((await controller.listEndpoints(console())).items[0]?.status).toBe('current');
   });
 
+  describe('cifrado al salir y contraseñas cortas', () => {
+    const recipient = `age1${'q'.repeat(58)}`;
+    const on = { mode: 'egress', recipient, egressRoots: ['C:\\Users\\*\\OneDrive\\'] };
+    const body = (expectedRevision: number, extra: object = {}) => ({
+      expectedRevision,
+      policyVersion: `1.${expectedRevision + 1}.0`,
+      enabledRuleIds: ['B89_CRED_GITHUB_TOKEN'],
+      fingerprintsSha256: [],
+      quarantineExactFingerprints: false,
+      usbControl: { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
+      ...extra,
+    });
+    const connected = async () => {
+      const h = harness();
+      const issued = await h.controller.createEnrollmentToken(console());
+      const { endpointCredential } = await h.controller.enrollAgent(agent(issued.token), { hostname: 'PC-1', agentId: 'a1' });
+      return { ...h, endpoint: agent(endpointCredential) };
+    };
+
+    it('está apagado por defecto y el equipo queda pendiente hasta que cifra de verdad', async () => {
+      const { controller, endpoint } = await connected();
+      expect((await controller.getPolicy(console())).egressProtection).toEqual({ mode: 'off', recipient: null, egressRoots: [] });
+
+      const preview = await controller.previewPolicy(console(), body(0, { egressProtection: on }));
+      expect(preview.operations).toEqual(expect.arrayContaining(['encryption-enabled', 'encryption-key-changed', 'encryption-folders-changed']));
+      expect(preview.requiresImpactReview).toBe(true);
+      expect(preview.recovery.text).toContain('.rabbit');
+
+      await controller.putPolicy(console(), body(0, { egressProtection: on }));
+      const policy = await controller.getAgentPolicy(endpoint);
+      expect(policy).toMatchObject({ egressProtection: { ...on, egressRoots: ['C:\\Users\\*\\OneDrive'] } });
+      const ack = { revision: policy.revision, policyVersion: policy.policyVersion, usbControl: USB_DISABLED };
+      for (const egressProtection of [undefined, { status: 'error', code: 'RECIPIENT_PIN_MISMATCH' }, { status: 'disabled' }]) {
+        expect(await controller.acknowledgePolicy(endpoint, { ...ack, egressProtection })).toMatchObject({ pendingEgressProtection: true });
+      }
+      // La consola ve la razón aunque el equipo siga pendiente; un estado o código ajeno no se guarda.
+      await controller.acknowledgePolicy(endpoint, { ...ack, egressProtection: { status: 'error', code: 'PROTECT_TOOL_MISSING' } });
+      await controller.acknowledgePolicy(endpoint, { ...ack, egressProtection: { status: 'inventado', code: 'X' } });
+      expect((await controller.listEndpoints(console())).items[0]).toMatchObject({
+        status: 'updating',
+        egressProtection: { status: 'error', code: 'PROTECT_TOOL_MISSING' },
+      });
+      expect(await controller.acknowledgePolicy(endpoint, { ...ack, egressProtection: { status: 'active', code: '<b>no</b>' } })).toMatchObject({ appliedRevision: 1 });
+      expect((await controller.listEndpoints(console())).items[0]?.egressProtection).toMatchObject({ status: 'active', code: null });
+    });
+
+    it('una consola anterior que no conoce el cifrado no lo apaga', async () => {
+      const { controller } = harness();
+      await controller.putPolicy(console(), body(0, { egressProtection: on }));
+      expect((await controller.previewPolicy(console(), body(1))).operations).not.toContain('encryption-disabled');
+      expect((await controller.putPolicy(console(), body(1))).egressProtection.mode).toBe('egress');
+    });
+
+    it('rechaza claves privadas, claves ausentes y carpetas peligrosas', async () => {
+      const { controller } = harness();
+      const rejected = [
+        { ...on, recipient: null },
+        { ...on, recipient: 'AGE-SECRET-KEY-1ABC' },
+        { ...on, mode: 'all' },
+        ...[
+          'C:\\', 'C:\\*', 'C:\\Windows\\Temp', 'C:\\Program Files\\X', 'C:\\Users', 'C:\\Users\\ana', 'C:\\Users\\*\\*',
+          'C:\\Users\\ana\\AppData\\Local', 'C:\\Datos\\..\\Windows', 'C:\\PROGRA~1\\X', '\\\\servidor\\carpeta', 'Datos', 7,
+        ].map((root) => ({ ...on, egressRoots: [root] })),
+      ];
+      for (const egressProtection of rejected) {
+        expect(await failure(() => controller.putPolicy(console(), body(0, { egressProtection }))), JSON.stringify(egressProtection)).toBe(422);
+      }
+    });
+
+    it('la regla de contraseñas cortas viaja aparte para no romper agentes anteriores', async () => {
+      const { controller, endpoint } = await connected();
+      const ruleId = 'B89_SECRET_SHORT_PASSWORD';
+      await controller.putPolicy(console(), body(0, { enabledRuleIds: ['B89_CRED_GITHUB_TOKEN', ruleId] }));
+      const policy = await controller.getAgentPolicy(endpoint);
+      expect(policy.enabledRuleIds).toEqual(['B89_CRED_GITHUB_TOKEN']);
+      expect(policy).toMatchObject({ detectOnlyRuleIds: [ruleId], extendedEnabledRuleIds: [] });
+      const ack = { revision: policy.revision, policyVersion: policy.policyVersion, usbControl: USB_DISABLED };
+      expect(await controller.acknowledgePolicy(endpoint, ack)).toMatchObject({ pendingRuleIds: [ruleId] });
+      expect(await controller.acknowledgePolicy(endpoint, { ...ack, detectOnlyAppliedRuleIds: [ruleId] })).toMatchObject({ appliedRevision: 1 });
+    });
+  });
+
   it('latido, acuse de revisión y revocación', async () => {
     const { controller, advance } = harness();
     const issued = await controller.createEnrollmentToken(console());

@@ -12,14 +12,20 @@ export const DLP_FINDINGS_ROUTE = '/api/b89_ops/dlp/findings';
 export const DLP_FINDING_RULES = ['101110', '101111', '101112'] as const;
 /**
  * Salud del agente y control USB: 101113-101118 (política, escaneo, latido), 101119-101121 (USB:
- * conexión, varios dispositivos, política no aplicada) y 101122 (carpeta vigilada no disponible).
+ * conexión, varios dispositivos, política no aplicada), 101122 (carpeta vigilada no disponible) y
+ * 101128 (el equipo no puede cifrar).
  */
 export const DLP_HEALTH_RULES = [
   '101113', '101114', '101115', '101116', '101117', '101118',
-  '101119', '101120', '101121', '101122',
+  '101119', '101120', '101121', '101122', '101128',
 ] as const;
 /** Solo estas reglas se cuentan como alertas que requieren atención. */
-export const DLP_ACTIONABLE_HEALTH_RULES = ['101114', '101116', '101118', '101120', '101121', '101122'] as const;
+export const DLP_ACTIONABLE_HEALTH_RULES = ['101114', '101116', '101118', '101120', '101121', '101122', '101128'] as const;
+/**
+ * Archivos que salieron del equipo: 101126 cifrado, 101127 sin cifrar, 101129 imposible de revisar.
+ * Se cuentan aparte de los hallazgos: el mismo archivo también genera su hallazgo de contenido.
+ */
+export const DLP_EGRESS_RULES = ['101126', '101127', '101129'] as const;
 /** Contexto y eventos sueltos: se cuentan, pero no marcan el equipo como «por revisar». */
 export const DLP_DIAGNOSTIC_HEALTH_RULES = ['101113', '101115', '101117', '101119'] as const;
 /** Reglas nativas Wazuh FIM: modificación, eliminación y alta de archivo. */
@@ -28,6 +34,7 @@ export const DLP_WINDOWS = ['24h', '7d', '30d'] as const;
 export type DlpWindow = (typeof DLP_WINDOWS)[number];
 
 const LATEST = 20;
+const EGRESS_LATEST = 10;
 const FIM_LATEST = 12;
 const MAX_FIM_HOSTS = 200;
 
@@ -84,6 +91,11 @@ export interface DlpFindings {
   readonly byDiagnosticRule: ReadonlyArray<{ readonly ruleId: string; readonly count: number }>;
   /** Equipos con alertas sostenidas del agente. */
   readonly agentIssues: ReadonlyArray<{ readonly host: string; readonly ruleId: string; readonly count: number; readonly last: string | null }>;
+  /** Archivos sensibles que salieron del equipo (USB o carpetas de salida). */
+  readonly egress: {
+    readonly byRule: ReadonlyArray<{ readonly ruleId: string; readonly count: number }>;
+    readonly latest: readonly DlpEgressEvent[];
+  };
   readonly fim: {
     /** Equipos DLP enrolados incluidos en el filtro FIM. */
     readonly scopedHosts: number;
@@ -91,6 +103,18 @@ export interface DlpFindings {
     readonly byRule: ReadonlyArray<{ readonly ruleId: string; readonly count: number }>;
     readonly latest: readonly DlpFimEvent[];
   };
+}
+
+export interface DlpEgressEvent {
+  readonly id: string;
+  readonly at: string;
+  readonly host: string;
+  readonly ruleId: string;
+  readonly detector: string | null;
+  readonly extension: string | null;
+  readonly channel: 'removable' | 'folder' | null;
+  /** Código del agente (`OUTPUT_WRITE_FAILED`, `DOCUMENT_ENCRYPTED`…). */
+  readonly code: string | null;
 }
 
 export interface DlpFimEvent {
@@ -138,6 +162,24 @@ export function dlpFindingsQuery(window: DlpWindow, enrolledHosts: readonly stri
                 aggs: { rules: { terms: { field: 'rule.id', size: DLP_HEALTH_RULES.length }, aggs: { last: { max: { field: 'timestamp' } } } } },
               },
               rules: { terms: { field: 'rule.id', size: DLP_HEALTH_RULES.length } },
+            },
+          },
+        },
+      },
+      egress: {
+        global: {},
+        aggs: {
+          scoped: {
+            filter: { bool: { filter: [range, { terms: { 'rule.id': [...DLP_EGRESS_RULES] } }] } },
+            aggs: {
+              byRule: { terms: { field: 'rule.id', size: DLP_EGRESS_RULES.length } },
+              latest: {
+                top_hits: {
+                  size: EGRESS_LATEST,
+                  sort: [{ timestamp: { order: 'desc' } }],
+                  _source: ['timestamp', 'agent.name', 'rule.id', 'data.endpoint', 'data.yara_rule_id', 'data.file_extension', 'data.protect_channel', 'data.action_code'],
+                },
+              },
             },
           },
         },
@@ -214,6 +256,21 @@ export function parseDlpFindings(
     };
   })).filter((issue) => (DLP_ACTIONABLE_HEALTH_RULES as readonly string[]).includes(issue.ruleId));
   const healthRuleBuckets = buckets(healthScoped.rules);
+  const egressScoped = obj(obj(aggs.egress).scoped);
+  const egressLatest = arr(obj(obj(egressScoped.latest).hits).hits).map((hit): DlpEgressEvent => {
+    const source = obj(obj(hit)._source);
+    const data = obj(source.data);
+    return {
+      id: str(obj(hit)._id) ?? '',
+      at: str(source.timestamp) ?? '',
+      host: str(obj(source.agent).name) ?? str(data.endpoint) ?? 'Equipo sin nombre',
+      ruleId: str(obj(source.rule).id) ?? '',
+      detector: str(data.yara_rule_id),
+      extension: str(data.file_extension),
+      channel: data.protect_channel === 'removable' ? 'removable' : data.protect_channel ? 'folder' : null,
+      code: str(data.action_code),
+    };
+  });
   const fimScoped = obj(obj(aggs.fim).scoped);
   const scope = normalizeDlpScope(enrolledHosts, enrolledAgentIds);
   const fimLatest = arr(obj(obj(fimScoped.latest).hits).hits).map((hit): DlpFimEvent => {
@@ -247,6 +304,10 @@ export function parseDlpFindings(
       .filter((bucket) => (DLP_DIAGNOSTIC_HEALTH_RULES as readonly string[]).includes(bucket.key))
       .map((bucket) => ({ ruleId: bucket.key, count: bucket.count })),
     agentIssues: issues,
+    egress: {
+      byRule: buckets(egressScoped.byRule).map((bucket) => ({ ruleId: bucket.key, count: bucket.count })),
+      latest: egressLatest,
+    },
     fim: {
       scopedHosts: new Set([...scope.hosts, ...scope.agentIds]).size,
       total: fimTotal,
@@ -257,5 +318,5 @@ export function parseDlpFindings(
 }
 
 export function emptyDlpFindings(window: DlpWindow, readable: DlpFindings['readable']): DlpFindings {
-  return { window, readable, total: 0, affectedHosts: 0, byDetector: [], byHost: [], latest: [], byFindingRule: [], byAlertRule: [], byDiagnosticRule: [], agentIssues: [], fim: { scopedHosts: 0, total: 0, byRule: [], latest: [] } };
+  return { window, readable, total: 0, affectedHosts: 0, byDetector: [], byHost: [], latest: [], byFindingRule: [], byAlertRule: [], byDiagnosticRule: [], agentIssues: [], egress: { byRule: [], latest: [] }, fim: { scopedHosts: 0, total: 0, byRule: [], latest: [] } };
 }

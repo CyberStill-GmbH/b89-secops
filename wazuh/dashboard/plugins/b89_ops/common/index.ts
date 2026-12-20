@@ -95,14 +95,8 @@ export const B89_APPS = [
     order: 36.5,
     category: 'soc',
   },
-  {
-    id: 'b89-atlassian',
-    view: 'atlassian',
-    title: 'Bitbucket y Jira',
-    icon: 'b89-audit.svg',
-    order: 36.7,
-    category: 'soc',
-  },
+  { id: 'b89-bitbucket', view: 'bitbucket', title: 'Bitbucket', icon: 'bitbucket.svg', order: 36.71, category: 'soc' },
+  { id: 'b89-jira', view: 'jira', title: 'Jira', icon: 'jira.svg', order: 36.72, category: 'soc' },
   {
     id: 'b89-policies',
     view: 'policies',

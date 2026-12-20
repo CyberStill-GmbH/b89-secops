@@ -82,3 +82,5 @@ svg/vendors/snyk-on-dark.svg	dashboard	src/core/server/core_app/assets/b89/vendo
 svg/vendors/snyk.svg	dashboard	src/core/server/core_app/assets/b89/vendors/snyk.svg
 svg/vendors/wazuh-on-dark.svg	dashboard	src/core/server/core_app/assets/b89/vendors/wazuh-on-dark.svg
 svg/vendors/wazuh.svg	dashboard	src/core/server/core_app/assets/b89/vendors/wazuh.svg
+svg/bitbucket.svg	dashboard	src/core/server/core_app/assets/b89/bitbucket.svg
+svg/jira.svg	dashboard	src/core/server/core_app/assets/b89/jira.svg

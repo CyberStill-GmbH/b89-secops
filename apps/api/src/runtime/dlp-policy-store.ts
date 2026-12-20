@@ -7,6 +7,10 @@ export interface DlpPolicyRecord {
 }
 
 export interface DlpEndpointRecord {
+  readonly groupId?: string | null;
+  readonly inheritsBase?: boolean;
+  readonly desiredRevision?: number;
+  readonly assignmentRevision?: number;
   readonly id: string;
   readonly tenantId: string;
   readonly hostname: string | null;
@@ -34,6 +38,10 @@ export interface DlpEndpointRecord {
   readonly agentVersion?: string | null;
   readonly agentPlatform?: string | null;
   readonly agentVersionReportedAt?: Date | null;
+  /** Cifrado al salir que informó el agente. Opcionales para stores anteriores. */
+  readonly egressProtectionStatus?: string | null;
+  readonly egressProtectionCode?: string | null;
+  readonly egressProtectionCheckedAt?: Date | null;
   readonly enrollmentExpiresAt: Date;
 }
 
@@ -78,6 +86,61 @@ export const DLP_STORAGE_CODES = Object.freeze([
 export type DlpStorageCode = (typeof DLP_STORAGE_CODES)[number];
 
 export interface DlpPolicyStore {
+  desiredRevision?(tenantId: string, endpointId: string): Promise<number | undefined>;
+  groups?(tenantId: string): Promise<{ id: string; name: string; inherited: boolean }[]>;
+  createGroup?(tenantId:string,id:string,name:string,actor:string,options?: {
+    source:string|null; expectedRevision:number; fallback:unknown; members:{id:string;revision:number}[];
+  }):Promise<boolean>;
+  editGroup?(
+    tenant: string,
+    id: string,
+    name: string,
+    archive: boolean,
+    expected: number,
+  ): Promise<boolean>;
+  publication?(
+    tenant: string,
+    id: string,
+    revision: number,
+  ): Promise<{ document: unknown } | undefined>;
+  moveMembers?(
+    tenant: string,
+    group: string | null,
+    members: { id: string; revision: number }[],
+  ): Promise<boolean>;
+  moveEndpoint?(
+    tenantId: string,
+    id: string,
+    groupId: string | null,
+    expected: number,
+  ): Promise<boolean>;
+  groupPolicy?(tenantId: string, id: string): Promise<DlpPolicyRecord | undefined>;
+  groupDetail?(
+    tenant: string,
+    id: string,
+  ): Promise<
+    { draft: unknown; draftRevision: number; scope: string; inherited: boolean } | undefined
+  >;
+  saveGroupDraft?(
+    tenant: string,
+    id: string,
+    document: unknown,
+    expected: number,
+  ): Promise<boolean>;
+  groupHistory?(
+    tenant: string,
+    id: string,
+  ): Promise<{ generation: number; publishedAt: Date; publishedBy: string; inherited: boolean }[]>;
+  publishGroup?(
+    tenantId: string,
+    id: string,
+    document: unknown,
+    expected: number,
+    actor: string,
+    scope: string,
+    draftRevision: number,
+  ): Promise<boolean>;
+  effectivePolicy?(tenantId: string, id: string): Promise<DlpPolicyRecord | undefined>;
   policy(tenantId: string): Promise<DlpPolicyRecord | undefined>;
   putPolicy(
     tenantId: string,
@@ -87,6 +150,7 @@ export interface DlpPolicyStore {
     updatedAt: Date,
   ): Promise<boolean>;
   issueEnrollmentToken(input: {
+    groupId?: string;
     id: string;
     tenantId: string;
     tokenHash: string;
@@ -109,6 +173,7 @@ export interface DlpPolicyStore {
     tenantId: string;
     tokenHash: string;
     at: Date;
+    recordHeartbeat?: boolean;
     /** Validados por la API. Sin versión se conserva la última conocida (agentes antiguos). */
     agentVersion?: string | undefined;
     agentPlatform?: string | undefined;
@@ -124,6 +189,13 @@ export interface DlpPolicyStore {
     scanSummary?: DlpScanSummary;
     at: Date;
   }): Promise<boolean>;
+  recordEgressProtection?(input: {
+    endpointId: string;
+    tenantId: string;
+    status: string;
+    code: string | null;
+    at: Date;
+  }): Promise<void>;
   endpoints(tenantId: string): Promise<readonly DlpEndpointRecord[]>;
   revokeEndpoint(input: { tenantId: string; id: string; at: Date }): Promise<boolean>;
 }

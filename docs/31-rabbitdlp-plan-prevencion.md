@@ -26,6 +26,13 @@ Fuentes del repositorio: [agente y empaquetado](../infra/wazuh/endpoint/ferrispe
   mientras la nueva regla esté activa. La extracción de celdas XLSX sigue en el alcance pendiente.
 - El núcleo local de huella de texto incluye pruebas de PDF textual y DOCX. Su uso desde el catálogo y los
   agentes queda pendiente. [Contrato del extractor](../infra/wazuh/endpoint/ferrispector/document_fingerprint/README.md)
+- El agente de Windows y el de Linux pueden cifrar un archivo sensible al llegar a un USB (en Windows, también a una
+  carpeta de salida) y generar una alerta P1 (101126, o 101127 si no pudo). Está apagado por defecto y se activa por política desde la consola o
+  con el instalador. Extrae texto de Office, ZIP y PDF. Falta probarlo con un USB físico.
+  [Huecos y estado](33-rabbitdlp-huecos.md)
+  [Runbook](detection-engineering/runbooks/dlp-endpoint.md)
+- Hay reglas de correo de Exchange Online para Business Standard, Business Premium, E3 y E5. Sin desplegar.
+  [Reglas de correo](../infra/m365/exchange-dlp/README.md)
 - La vista por grupos, la prevención y la excepción administrativa requieren las integraciones definidas
   abajo. El instalador gráfico existente está disponible como código. Validar el EXE requiere un compilador
   Inno Setup autorizado y un equipo Windows de pruebas.
@@ -39,6 +46,8 @@ Fuentes del repositorio: [agente y empaquetado](../infra/wazuh/endpoint/ferrispe
 - Probar original y copia renombrada, PDF y DOCX equivalentes con texto sintético, documento diferente, formato fuera de alcance y entrada inválida. Verificar despliegue mixto con agentes antiguos. La aceptación integral exige registrar en consola, aplicar una revisión, inspeccionar las copias y confirmar el hallazgo en Wazuh con el identificador correcto.
 
 ### 2. Regla de ocho dígitos y agrupación de flota
+
+La propuesta posterior amplía el filtro de inventario a un alcance editable de política. [Arquitectura de políticas por grupo](32-rabbitdlp-politicas-por-grupo.md)
 
 - Crear una regla optativa separada de la regla contextual existente. Evaluar texto y celdas de XLSX, incluyendo valores con cero inicial cuando el formato visible lo preserve. Definir en la política cómo se tratan valores numéricos, cadenas y límites entre celdas.
 - Probar ocho dígitos, con y sin etiqueta, secuencias de siete y nueve, fórmulas, números con formato y documentos benignos. Acordar con Privacidad el umbral de falsos positivos antes de aplicar bloqueo. Mantener la regla apagada por defecto.

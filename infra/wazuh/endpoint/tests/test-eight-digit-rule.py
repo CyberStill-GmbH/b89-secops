@@ -66,6 +66,8 @@ class ExtendedPolicyTests(unittest.TestCase):
                 "enabledRuleIds": [],
                 "extendedEnabledRuleIds": [RULE_ID],
                 "fingerprintsSha256": [],
+                "quarantineExactFingerprints": False,
+                "usbControl": {"enabled": False, "allowedGroups": []},
             }
             state = {"revision": 3, "policy_version": "1.1.0", "enabled_rule_ids": [], "files": {"report.txt": "old"}}
             request = Mock(side_effect=[response, {}])
@@ -77,6 +79,7 @@ class ExtendedPolicyTests(unittest.TestCase):
                 "revision": 3,
                 "policyVersion": "1.1.0",
                 "extendedAppliedRuleIds": [RULE_ID],
+                "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"},
             })
 
 

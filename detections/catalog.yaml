@@ -68,6 +68,7 @@ id_ranges:
   # rango network (Wazuh se queda con la primera definición: las de b89_soc_*); se renumeró +300 con los mismos offsets.
   - {from: 102100, to: 102149, source: platform,    owner: platform-monitoring,       note: "Salud de la plataforma (102100-102129) y canarios (102130-102149): b89_watch_platform_rules.xml"}
   - {from: 102150, to: 102179, source: vulnerability, owner: platform-monitoring,     note: "Priorización KEV/EPSS: hijas Snyk, eventos b89-vulnprio y detector de Wazuh: b89_watch_vulnprio_rules.xml"}
+  - {from: 102180, to: 102199, source: aws, owner: soc-detection-engineering, note: "Solicitudes ALB y conexiones VPC rechazadas para remittance; normalizador con entrada S3 pendiente de conectar"}
   - {from: 102070, to: 102079, source: remittance, owner: soc-detection-engineering, note: "API remittance: operaciones de alto impacto; entrada de eventos pendiente de integrar"}
 
 # Archivos de reglas B89 existentes (ruta canónica, no se mueven) y su suite de wazuh-logtest.
@@ -169,7 +170,7 @@ lists:
   - name: b89-authorized-scanners
     path: etc/lists/b89-authorized-scanners
     source: detections/lists/b89-authorized-scanners
-    used_by: [101743, 102008]
+    used_by: [101743, 102008, 102181, 102182, 102183, 102184, 102185, 102186, 102187, 102193, 102195]
     purpose: "Escáneres/pentest autorizados en el WAF (con vencimiento en el valor)"
   - name: b89-backoffice-trusted-egress
     path: etc/lists/b89-backoffice-trusted-egress
@@ -218,6 +219,10 @@ lists:
     source: detections/lists/b89-m365-mail-apps
     used_by: [100532]
     purpose: "ClientAppId de clientes de correo reconocidos (Outlook, OWA, Teams…): la lectura del dueño con ellos queda en 3"
+  - name: b89-m365-verified-mail-apps
+    path: etc/lists/b89-m365-verified-mail-apps
+    used_by: [100532, 100536]
+    purpose: "ClientAppId observado en auditoría de buzón y con verifiedPublisher activo en Entra; lista dinámica sincronizada desde Graph"
   - name: b89-m365-shared-mailboxes
     path: etc/lists/b89-m365-shared-mailboxes
     source: detections/lists/b89-m365-shared-mailboxes

@@ -654,3 +654,10 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Plugin: Admin y Analista SOC ven titular coincidente, actividad, estado revisable, busqueda y CSV; agregacion de IPs ampliada a 1.000 con aviso si se trunca.
 - Instantanea real de solo lectura: 88.416 registros observados y 173 IPs unicas en 31 dias; 31 coincidencias con allowlist de produccion, 142 sin coincidencia exacta/CIDR. Ultima ingesta 2026-11-26T15:55:20Z, 8 minutos antes de la captura. 90.116 registros marcados como muestreados, por lo que el total no equivale a transacciones. Archivos en output/cloudflare-payment-ip-inventory-20261126.csv y output/cloudflare-payment-ip-inventory-20261126-summary.json.
 - Verificacion local: typecheck API y assistant aprobados; falta ejecutar el typecheck/build de b89_ops dentro del entorno OSD 2.19.6. Sin cambios de estado en IPs ni alertas durante la consulta.
+
+## 2026-12-19 · Motor de aprendizaje SOC en sombra (dev)
+
+- Nodo `b89-soc-dev-node` (`dev.security.b89.io`), release `7b5588ee881a5951230c0bcdb48a6fb1fc269a56`.
+- API recreada solo con configuración; `B89_LEARNING_ENABLED=true`, `B89_LEARNING_MAX_MODE=shadow`, refresco 15 min, cero reglas con permiso de actuar. API `healthy`; heartbeat del worker observado con 4 s de antigüedad.
+- La ingesta Wazuh Indexer respondió `success` con 657 registros y 0 promovidos en la última pasada. No se observaron trabajos ni decisiones del motor; no se acredita aún una evaluación de extremo a extremo.
+- No se activó autocierre ni respuesta activa Wazuh. La cola existente tenía 246.729 alertas abiertas P1–P3, fuera del alcance de esta activación en sombra. Detalle y rollback: [estado operativo](soc-learning/34-estado-operativo-2026-12-19.md).

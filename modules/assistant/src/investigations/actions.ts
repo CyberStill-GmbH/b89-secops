@@ -51,7 +51,6 @@ export const ACTION_REASON_CODES = [
   'REVIEW_STATE_CHANGE_NOTICE',
 ] as const;
 export type ActionReasonCode = (typeof ACTION_REASON_CODES)[number];
-
 export type ReviewUrgency = 'immediate' | 'digest';
 
 export interface PlannedAction {
@@ -374,8 +373,7 @@ export interface SocActions {
   ): Promise<{ readonly reportId?: string }>;
 }
 
-/**
- * Nota del cierre benigno. Solo texto generado por B89 (nunca del modelo ni de la alerta): la
+ /* Nota del cierre benigno. Solo texto generado por B89 (nunca del modelo ni de la alerta): la
  * conclusión por reglas y sus señales, que se arman con conteos y referencias.
  */
 export function closeBenignNote(job: InvestigationJob): string {

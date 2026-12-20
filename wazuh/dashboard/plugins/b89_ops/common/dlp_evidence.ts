@@ -4,15 +4,15 @@
 
 /**
  * Qué encontró RabbitDLP (Ferrispector), leído del documento original de Wazuh de una alerta
- * 101110-101112. Puro: lo usan el detalle de la alerta, la investigación y la pregunta a Bunny.
+ * 101110-101112 (hallazgo) o 101126, 101127 y 101129 (archivo que salió del equipo). Puro: lo usan el detalle de la alerta, la investigación y la pregunta a Bunny.
  *
  * Ferrispector nunca manda el contenido ni la ruta del archivo: solo el tipo de dato, la
  * extensión, el tamaño y las huellas. Esta lectura no inventa lo que no llega.
  */
 
-import { DLP_FINDING_RULES } from './dlp_findings';
+import { DLP_EGRESS_RULES, DLP_FINDING_RULES } from './dlp_findings';
 
-export type DlpEvidenceKind = 'sensitive' | 'credential' | 'fingerprint';
+export type DlpEvidenceKind = 'sensitive' | 'credential' | 'fingerprint' | 'encrypted' | 'plaintext' | 'unreadable';
 
 export interface DlpEvidence {
   readonly kind: DlpEvidenceKind;
@@ -47,6 +47,7 @@ export const DLP_DETECTOR_LABEL: Readonly<Record<string, string>> = {
   B89_CRED_AWS_ACCESS_KEY_PAIR: 'Claves de acceso de AWS',
   B89_SECRET_DATABASE_CONNECTION: 'Conexiones a bases de datos con contraseña',
   B89_SECRET_CREDENTIAL_ASSIGNMENT: 'Contraseñas escritas en archivos',
+  B89_SECRET_SHORT_PASSWORD: 'Posibles contraseñas cortas',
   B89_PII_PERU_DNI_CONTEXTUAL: 'Números de DNI',
   B89_PII_EIGHT_DIGITS: 'Números de ocho dígitos (posible DNI)',
   B89_PII_PERU_RUC_CONTEXTUAL: 'Números de RUC',
@@ -57,12 +58,18 @@ const KIND_OF_RULE: Readonly<Record<string, DlpEvidenceKind>> = {
   '101110': 'sensitive',
   '101111': 'credential',
   '101112': 'fingerprint',
+  '101126': 'encrypted',
+  '101127': 'plaintext',
+  '101129': 'unreadable',
 };
 
 const SUMMARY: Readonly<Record<DlpEvidenceKind, string>> = {
   sensitive: 'Un archivo del equipo contiene datos personales o de negocio que la política marca como sensibles.',
   credential: 'Un archivo del equipo guarda una credencial en texto: quien abra el archivo puede usarla.',
   fingerprint: 'Apareció en el equipo una copia idéntica de un documento registrado como protegido.',
+  encrypted: 'Alguien llevó un archivo sensible a un USB o a una carpeta que sale del equipo. La copia quedó cifrada: sin la clave de la empresa no se puede leer.',
+  plaintext: 'Un archivo sensible salió del equipo y no se pudo cifrar: esa copia se puede leer.',
+  unreadable: 'Salió del equipo un archivo con contraseña, RAR o 7z. RabbitDLP no puede revisar su contenido y no lo cifró.',
 };
 
 type Json = Record<string, unknown>;
@@ -83,7 +90,7 @@ function size(value: unknown): number | null {
 }
 
 export function isDlpFindingRule(ruleId: string | null | undefined): boolean {
-  return Boolean(ruleId && (DLP_FINDING_RULES as readonly string[]).includes(ruleId));
+  return Boolean(ruleId && ([...DLP_FINDING_RULES, ...DLP_EGRESS_RULES] as readonly string[]).includes(ruleId));
 }
 
 /** `_source` de Wazuh → evidencia DLP; null si el documento no es un hallazgo de Ferrispector. */
@@ -102,6 +109,8 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
       ? DLP_DETECTOR_LABEL.B89_DLP_EXACT_FILE_FINGERPRINT!
       : kind === 'credential'
         ? 'Credencial'
+        : kind === 'unreadable'
+        ? 'Archivo que no se puede revisar'
         : 'Dato sensible';
   const extension = text(data.file_extension, 32);
   const mitre = Array.isArray(obj(rule.mitre).id)
@@ -152,6 +161,19 @@ export const DLP_FIRST_STEPS: Readonly<Record<DlpEvidenceKind, readonly string[]
   credential: [
     'Da por expuesta la credencial: pide a su dueño que la revoque o la rote hoy mismo.',
     'Después, que borre el archivo o quite el secreto; buscar el mismo SHA-256 en otros equipos dice si se copió.',
+  ],
+  encrypted: [
+    'Habla con la persona del equipo: qué archivo era, a quién iba y si estaba autorizado.',
+    'Si no lo estaba, abre un incidente. Si contenía una credencial, rótala igual.',
+  ],
+  plaintext: [
+    'Recupera el USB o borra la copia de la carpeta compartida ahora.',
+    'Rota las credenciales que tuviera el archivo y abre un incidente.',
+    'Mira en «DLP de endpoints» por qué ese equipo no cifra.',
+  ],
+  unreadable: [
+    'Pregunta a la persona qué contiene y por qué lo protegió así.',
+    'Si no hay motivo de trabajo, recupera la copia y abre un incidente.',
   ],
   fingerprint: [
     'Confirma con la persona por qué tiene una copia del documento protegido.',

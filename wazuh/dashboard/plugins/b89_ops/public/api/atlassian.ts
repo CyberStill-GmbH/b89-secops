@@ -9,10 +9,11 @@ import { B89ApiError } from './client';
 export async function fetchAtlassianActivity(
   basePath: string,
   fetchImpl: typeof fetch = (...args) => window.fetch(...args),
+  source?: 'bitbucket' | 'jira',
 ): Promise<AtlassianActivity> {
   let response: Response;
   try {
-    response = await fetchImpl(`${basePath}${ATLASSIAN_ACTIVITY_ROUTE}`, {
+    response = await fetchImpl(`${basePath}${ATLASSIAN_ACTIVITY_ROUTE}${source ? `?source=${source}` : ''}`, {
       credentials: 'same-origin',
       headers: { accept: 'application/json', 'osd-xsrf': 'true' },
       cache: 'no-store',

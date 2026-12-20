@@ -16,6 +16,16 @@ param(
 
   [string] $DlpControlPlaneUrl,
 
+  # Cifrado al salir del equipo (rabbitdlp-protect.ps1). Sin estos parámetros se conserva lo que
+  # el equipo ya tenía; un equipo nuevo queda con el cifrado apagado.
+  [ValidateSet('off', 'egress', 'all')]
+  [string] $ProtectMode,
+
+  [ValidatePattern('^age1[0-9a-z]{58}$')]
+  [string] $ProtectRecipient,
+
+  [string[]] $EgressRoot,
+
   [System.Security.SecureString] $RegistrationPassword,
 
   [string] $SetupConfigPath,
@@ -31,12 +41,12 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
   if (-not (Test-Path -LiteralPath $nativePowerShell -PathType Leaf)) {
     throw 'RabbitDLP necesita PowerShell de 64 bits y no lo encontró en este Windows.'
   }
-  if ($RegistrationPassword -or @($WatchRoot).Count -gt 1) {
+  if ($RegistrationPassword -or @($WatchRoot).Count -gt 1 -or @($EgressRoot).Count -gt 1) {
     throw 'Ejecuta el instalador desde Windows PowerShell de 64 bits (no x86) para usar varias carpetas o una contraseña de registro.'
   }
   $forwarded = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
   foreach ($name in @('RabbitDlpPackage', 'ExpectedPackageSha256', 'WazuhManager', 'WazuhAgentGroup', 'WazuhAgentName',
-      'WatchRoot', 'DlpControlPlaneUrl', 'SetupConfigPath', 'ProgressFilePath')) {
+      'WatchRoot', 'DlpControlPlaneUrl', 'ProtectMode', 'ProtectRecipient', 'EgressRoot', 'SetupConfigPath', 'ProgressFilePath')) {
     if ($PSBoundParameters.ContainsKey($name)) { $forwarded += @("-$name", [string](@($PSBoundParameters[$name])[0])) }
   }
   & $nativePowerShell @forwarded
@@ -61,6 +71,7 @@ $script:RabbitDlpWazuhConfigBackupPath = $null
 $script:RabbitDlpWazuhConfigWasChanged = $false
 $script:RabbitDlpWazuhWasRunning = $false
 $script:RabbitDlpEnrollmentCompleted = $false
+$script:RabbitDlpEnrollmentKept = $false
 $script:RabbitDlpCommitted = $false
 $script:RabbitDlpSecrets = @()
 $script:RabbitDlpCurrentStage = 'Preparando los datos del asistente.'
@@ -99,7 +110,10 @@ function Write-RabbitDlpFailure {
 
   $message = 'Etapa: ' + $script:RabbitDlpCurrentStage + [Environment]::NewLine + [string]$Failure.Exception.Message
   if ($RollbackError) { $message += [Environment]::NewLine + 'No se pudo revertir completamente: ' + $RollbackError }
-  if ($script:RabbitDlpEnrollmentCompleted) {
+  if ($script:RabbitDlpEnrollmentKept) {
+    $message += [Environment]::NewLine + 'El equipo ya quedó inscrito en B89 y su credencial se conservó: corrige el problema y vuelve a ejecutar el instalador dejando la clave vacía.'
+  }
+  elseif ($script:RabbitDlpEnrollmentCompleted) {
     $message += [Environment]::NewLine + 'La inscripción remota se completó: revoca el equipo en DLP de endpoints antes de volver a intentarlo.'
   }
   foreach ($secret in $script:RabbitDlpSecrets) {
@@ -183,7 +197,7 @@ function Write-RabbitDlpFailure {
 
 try {
 if ($SetupConfigPath) {
-  if (-not (Test-Path -LiteralPath $SetupConfigPath -PathType Leaf)) { throw 'RabbitDLP setup data is missing.' }
+  if (-not (Test-Path -LiteralPath $SetupConfigPath -PathType Leaf)) { throw 'Faltan los datos del asistente de RabbitDLP.' }
   $setup = Get-Content -LiteralPath $SetupConfigPath -Raw | ConvertFrom-Json -ErrorAction Stop
   $RabbitDlpPackage = [string]$setup.packagePath
   $ExpectedPackageSha256 = [string]$setup.packageSha256
@@ -192,7 +206,7 @@ if ($SetupConfigPath) {
   $WazuhAgentName = if ([string]::IsNullOrWhiteSpace([string]$setup.wazuhAgentName)) { $env:COMPUTERNAME } else { [string]$setup.wazuhAgentName }
   $WatchRoot = @($setup.watchRoots | ForEach-Object { [string]$_ })
   $DlpControlPlaneUrl = [string]$setup.dlpControlPlaneUrl
-  $DlpEnrollmentToken = [string]$setup.dlpEnrollmentToken
+  $DlpEnrollmentToken = ([string]$setup.dlpEnrollmentToken).Trim()
   if ($DlpEnrollmentToken) { $script:RabbitDlpSecrets += $DlpEnrollmentToken }
   if ($setup.wazuhRegistrationPassword) {
     $script:RabbitDlpSecrets += [string]$setup.wazuhRegistrationPassword
@@ -217,10 +231,134 @@ function Assert-Administrator {
 function Set-PrivateAcl {
   param([Parameter(Mandatory = $true)][string] $Path)
   $item = Get-Item -LiteralPath $Path -Force
-  $systemAcl = if ($item.PSIsContainer) { 'SYSTEM:(OI)(CI)F' } else { 'SYSTEM:F' }
-  $adminAcl = if ($item.PSIsContainer) { 'BUILTIN\Administrators:(OI)(CI)F' } else { 'BUILTIN\Administrators:F' }
+  # SIDs, not names: the Administrators group is localized («Administradores» in Spanish Windows)
+  # and icacls fails with 1332 when it gets the English name.
+  $rights = if ($item.PSIsContainer) { ':(OI)(CI)F' } else { ':F' }
+  $systemAcl = '*S-1-5-18' + $rights
+  $adminAcl = '*S-1-5-32-544' + $rights
   & icacls.exe $Path /inheritance:r /grant:r $systemAcl $adminAcl | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACLs on $Path." }
+  if ($LASTEXITCODE -ne 0) { throw "Windows no pudo restringir los permisos de $Path (icacls $LASTEXITCODE)." }
+}
+
+function Test-RabbitDlpTcpPort {
+  param([Parameter(Mandatory = $true)][string]$HostName, [Parameter(Mandatory = $true)][int]$Port, [int]$TimeoutMilliseconds = 8000)
+  $client = [Net.Sockets.TcpClient]::new()
+  try { return ($client.ConnectAsync($HostName, $Port).Wait($TimeoutMilliseconds) -and $client.Connected) }
+  catch { return $false }
+  finally { $client.Dispose() }
+}
+
+function Assert-RabbitDlpWazuhReachable {
+  param([Parameter(Mandatory = $true)][string]$AgentManager, [string]$ConsoleUrl, [int[]]$Ports = @(1515, 1514))
+  $closed = @($Ports | Where-Object { -not (Test-RabbitDlpTcpPort -HostName $AgentManager -Port $_) })
+  if ($closed.Count -eq 0) { return }
+  $message = "Este equipo no puede conectarse al administrador Wazuh «$AgentManager» por TCP $($closed -join ' y '). No se modificó el equipo."
+  # The console load balancer does not carry the agent ports. Only suggest an address that answers.
+  $candidate = if ($ConsoleUrl) { 'agents.' + ([Uri]$ConsoleUrl).DnsSafeHost } else { '' }
+  if ($candidate -and $candidate -ne $AgentManager -and
+      @($Ports | Where-Object { -not (Test-RabbitDlpTcpPort -HostName $candidate -Port $_) }).Count -eq 0) {
+    throw "$message La dirección «$candidate» sí responde: escríbela en «Administrador Wazuh» y vuelve a intentarlo."
+  }
+  throw "$message Comprueba la dirección (no es la URL de la consola) y que el firewall, la VPN o la red permitan TCP 1514 y 1515."
+}
+
+# Error body of a failed request. Windows PowerShell 5.1 leaves ErrorDetails empty when the answer is
+# chunked (some proxies do it), so the response stream is the fallback.
+function Get-RabbitDlpProblem {
+  param([Parameter(Mandatory = $true)]$Failure)
+  $body = if ($Failure.ErrorDetails) { [string]$Failure.ErrorDetails.Message } else { '' }
+  if (-not $body -and $Failure.Exception -is [Net.WebException] -and $Failure.Exception.Response) {
+    try {
+      $stream = $Failure.Exception.Response.GetResponseStream()
+      if ($stream.CanSeek) { $stream.Position = 0 }
+      $body = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8).ReadToEnd()
+    }
+    catch { $body = '' }
+  }
+  if (-not $body) { return $null }
+  try { return ($body | ConvertFrom-Json -ErrorAction Stop) } catch { return $null }
+}
+
+# Turns a failed console request into the action the operator can take. Never includes the key.
+function Get-RabbitDlpConsoleFailure {
+  param([Parameter(Mandatory = $true)]$Failure, [Parameter(Mandatory = $true)][string]$ConsoleUrl)
+  $exception = $Failure.Exception
+  while ($exception -and $exception -isnot [Net.WebException] -and $exception.InnerException) { $exception = $exception.InnerException }
+  $response = if ($exception -is [Net.WebException]) { $exception.Response } else { $null }
+  if ($response) {
+    $status = [int]$response.StatusCode
+    $problem = Get-RabbitDlpProblem -Failure $Failure
+    $code = [string]$problem.code
+    $reference = if ([string]$problem.correlationId -match '^[A-Za-z0-9-]{8,64}$') { " Referencia: $($problem.correlationId)." } else { '' }
+    $text = if ($status -eq 404 -and $code -eq 'RESOURCE_UNAVAILABLE') {
+      'La consola B89 rechazó la clave de inscripción: es incorrecta, ya se usó o venció (dura 30 minutos). Crea una nueva en «DLP de endpoints → Conectar un equipo».'
+    }
+    elseif ($status -eq 403) { "La consola $ConsoleUrl o un proxy intermedio bloqueó la solicitud (HTTP 403)." }
+    elseif ($status -ge 500) { "La consola $ConsoleUrl no está disponible en este momento (HTTP $status). Inténtalo en unos minutos." }
+    elseif ($code) { "La consola B89 rechazó los datos del equipo (HTTP $status, $code)." }
+    else { "La dirección $ConsoleUrl respondió HTTP $status, pero no es la API de la consola B89. Copia la URL desde «Conectar un equipo»." }
+    return $text + $reference
+  }
+  if ($exception -is [Net.WebException]) {
+    switch ([string]$exception.Status) {
+      'NameResolutionFailure' { return "No existe o no se puede resolver la dirección $ConsoleUrl. Copia la URL desde «Conectar un equipo» y revisa el DNS." }
+      'TrustFailure' { return "Windows no confía en el certificado de $ConsoleUrl. Revisa la fecha y hora del equipo y si un proxy inspecciona HTTPS." }
+      'SecureChannelFailure' { return "No se pudo establecer HTTPS con $ConsoleUrl. Revisa el proxy y la compatibilidad con TLS 1.2." }
+    }
+  }
+  return "No se pudo conectar con la consola $ConsoleUrl por HTTPS: $($exception.Message)"
+}
+
+# Read-only probe: without a credential the B89 API answers 404 RESOURCE_UNAVAILABLE. It proves DNS,
+# TLS, proxy and routing without spending the one-time key.
+function Assert-RabbitDlpConsoleReachable {
+  param([Parameter(Mandatory = $true)][string]$ConsoleUrl)
+  $base = $ConsoleUrl.TrimEnd('/')
+  try { Invoke-RestMethod -Method Get -Uri ($base + '/api/dlp/agent/policy') -TimeoutSec 20 | Out-Null }
+  catch {
+    if ([string](Get-RabbitDlpProblem -Failure $_).code -eq 'RESOURCE_UNAVAILABLE') { return }
+    throw ((Get-RabbitDlpConsoleFailure -Failure $_ -ConsoleUrl $base) + ' No se modificó el equipo.')
+  }
+  throw "La dirección $base respondió, pero no es la API de la consola B89. Copia la URL desde «Conectar un equipo». No se modificó el equipo."
+}
+
+# Spends the one-time key. Not retried: if the answer is lost the key may already be used.
+function Invoke-RabbitDlpEnrollment {
+  param([Parameter(Mandatory = $true)][string]$ConsoleUrl, [Parameter(Mandatory = $true)][string]$EnrollmentToken, [Parameter(Mandatory = $true)][string]$AgentId)
+  $base = $ConsoleUrl.TrimEnd('/')
+  try {
+    $result = Invoke-RestMethod -Method Post -Uri ($base + '/api/dlp/agent/enroll') -Headers @{ Authorization = "Bearer $EnrollmentToken" } `
+      -ContentType 'application/json' -Body (@{ hostname = $env:COMPUTERNAME; agentId = $AgentId } | ConvertTo-Json -Compress) -TimeoutSec 20
+  }
+  catch { throw (Get-RabbitDlpConsoleFailure -Failure $_ -ConsoleUrl $base) }
+  if (-not $result.endpointId -or $result.endpointCredential -notmatch '^[A-Za-z0-9_-]{40,64}$') {
+    throw 'La consola B89 no devolvió una credencial válida. Revoca el equipo en DLP de endpoints y crea una clave nueva.'
+  }
+  return $result
+}
+
+function Get-WazuhEnrollmentFailure {
+  param([AllowEmptyString()][string]$Output, [int]$ExitCode)
+  if ($Output -match '(?i)invalid password') { return 'Wazuh rechazó la contraseña de registro. Vuelve a ejecutar el asistente y escribe la contraseña vigente.' }
+  if ($Output -match '(?i)duplicate agent name') { return "Ya existe en Wazuh un agente llamado «$WazuhAgentName». Elimínalo en la consola o indica otro nombre para este equipo." }
+  if ($Output -match '(?i)invalid group') { return "El grupo Wazuh «$WazuhAgentGroup» no existe. Usa default o crea primero el grupo." }
+  if ($Output -match '(?i)version') { return 'El administrador Wazuh rechazó la versión del agente. Comparte este diagnóstico con Plataforma.' }
+  if ($Output -match '(?i)unable to connect') { return 'El agente Wazuh no pudo conectarse al administrador por TCP 1515. Revisa el firewall o la VPN.' }
+  return "agent-auth.exe terminó con código $ExitCode. Revisa la salida del registro de Wazuh."
+}
+
+# An agent that never enrolled keeps the address of the failed attempt. Correcting it is safe; an
+# agent already enrolled in another manager is never re-pointed.
+function Get-WazuhConfigWithManager {
+  param([Parameter(Mandatory = $true)][string]$Configuration, [Parameter(Mandatory = $true)][string]$AgentManager)
+  $addresses = [regex]::Matches($Configuration, '<address>\s*([^<]*?)\s*</address>')
+  if ($addresses.Count -ne 1) { throw 'El ossec.conf de Wazuh no tiene una única dirección de administrador; corrígelo antes de instalar RabbitDLP.' }
+  return $Configuration.Remove($addresses[0].Index, $addresses[0].Length).Insert($addresses[0].Index, "<address>$AgentManager</address>")
+}
+
+function Test-WazuhAgentEnrolled {
+  $keys = Get-Item -LiteralPath 'C:\Program Files (x86)\ossec-agent\client.keys' -ErrorAction SilentlyContinue
+  return [bool]($keys -and $keys.Length -gt 0 -and (Get-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue))
 }
 
 function Get-WindowsArchitecture {
@@ -331,13 +469,19 @@ function Invoke-WazuhAgentEnrollment {
   $script:RabbitDlpEnrollmentStdErrPath = Join-Path $temporaryRoot 'wazuh-agent-auth.stderr.log'
   $arguments = @('-m', $AgentManager, '-A', $WazuhAgentName, '-G', $WazuhAgentGroup) -join ' '
   $process = Start-Process -FilePath $agentAuthPath -ArgumentList $arguments -WorkingDirectory $AgentHome -RedirectStandardOutput $script:RabbitDlpEnrollmentStdOutPath -RedirectStandardError $script:RabbitDlpEnrollmentStdErrPath -PassThru -WindowStyle Hidden
+  # Windows PowerShell 5.1 leaves ExitCode empty unless the handle is read while the process is alive;
+  # an empty code is -ne 0, so a successful enrollment was reported as a failure.
+  $null = $process.Handle
   if (-not $process.WaitForExit(60000)) {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
     throw 'El registro directo de Wazuh agotó el tiempo de espera de 60 segundos. Consulta la conectividad y la salida de agent-auth.'
   }
   $process.Refresh()
   if ($process.ExitCode -ne 0) {
-    throw "agent-auth.exe terminó con código $($process.ExitCode). Revisa si el grupo existe, si la contraseña coincide y si TCP 1515 está accesible."
+    $authOutput = @(Get-Content -LiteralPath $script:RabbitDlpEnrollmentStdOutPath, $script:RabbitDlpEnrollmentStdErrPath -ErrorAction SilentlyContinue) -join [Environment]::NewLine
+    # A rejected password must not be reused silently by the next attempt.
+    if ($authOutput -match '(?i)invalid password') { Remove-Item -LiteralPath (Join-Path $AgentHome 'authd.pass') -Force -ErrorAction SilentlyContinue }
+    throw (Get-WazuhEnrollmentFailure -Output $authOutput -ExitCode $process.ExitCode)
   }
   $clientKeyPath = Join-Path $AgentHome 'client.keys'
   if (-not (Test-Path -LiteralPath $clientKeyPath -PathType Leaf) -or (Get-Item -LiteralPath $clientKeyPath).Length -eq 0) {
@@ -354,7 +498,13 @@ function Install-WazuhAgentIfMissing {
     if (-not (Test-Path -LiteralPath $agentConfig)) { throw 'WazuhSvc exists but its ossec.conf is missing.' }
     $configText = Get-Content -LiteralPath $agentConfig -Raw
     if ($configText -notmatch ('<address>' + [regex]::Escape($AgentManager) + '</address>')) {
-      throw "Wazuh agent is already installed and points to a different manager; no settings were changed."
+      if (Test-WazuhAgentEnrolled) {
+        throw "El agente Wazuh de este equipo ya está registrado en otro administrador, distinto de «$AgentManager». No se cambió nada: usa el administrador actual o quita antes ese agente."
+      }
+      Write-RabbitDlpProgress -Step 2 -Percent 20 -Message 'Corrigiendo la dirección de un registro de Wazuh sin terminar.'
+      $updatedConfig = Get-WazuhConfigWithManager -Configuration $configText -AgentManager $AgentManager
+      Copy-Item -LiteralPath $agentConfig -Destination ($agentConfig + '.rabbitdlp-backup') -Force
+      [IO.File]::WriteAllText($agentConfig, $updatedConfig, [Text.UTF8Encoding]::new($false))
     }
     $agentHome = 'C:\Program Files (x86)\ossec-agent'
     $clientKeyPath = Join-Path $agentHome 'client.keys'
@@ -396,7 +546,13 @@ function Install-WazuhAgentIfMissing {
   $msiUrl = "https://packages.wazuh.com/4.x/windows/wazuh-agent-$version-1.msi"
   $script:RabbitDlpMsiLogPath = $msiPath + '.log'
   try {
-    Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath
+    for ($attempt = 1; $true; $attempt++) {
+      try { Invoke-WebRequest -UseBasicParsing -Uri $msiUrl -OutFile $msiPath -TimeoutSec 300; break }
+      catch {
+        if ($attempt -ge 3) { throw "No se pudo descargar el agente Wazuh desde packages.wazuh.com: $($_.Exception.Message)" }
+        Start-Sleep -Seconds (3 * $attempt)
+      }
+    }
     Write-RabbitDlpProgress -Step 2 -Percent 21 -Message 'Verificando la firma digital de Wazuh.'
     $signature = Get-AuthenticodeSignature -LiteralPath $msiPath
     if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) {
@@ -485,7 +641,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
       -not (Test-Path -LiteralPath $sourceFingerprints -PathType Leaf)) {
     throw 'Ferrispector package must contain YARA-X, its DLP rules and a SHA-256 fingerprint catalog.'
   }
-  foreach ($requiredScript in @('rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'restore-quarantined-file.ps1')) {
+  foreach ($requiredScript in @('rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'rabbitdlp-protect.ps1', 'restore-quarantined-file.ps1')) {
     if (-not (Test-Path -LiteralPath (Join-Path $temporaryRoot $requiredScript) -PathType Leaf)) {
       throw "RabbitDLP package is missing $requiredScript. Build a current signed-off package."
     }
@@ -496,6 +652,13 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   if ($engineHash -ne $manifest.engineBinarySha256.ToLowerInvariant() -or $rulesHash -ne $manifest.rulesSha256.ToLowerInvariant() -or
       $fingerprintHash -ne $manifest.fingerprintCatalogSha256.ToLowerInvariant()) {
     throw 'Ferrispector package file hashes do not match the manifest.'
+  }
+  # Optional module: a package built without it still detects, but cannot encrypt.
+  $sourceProtect = Join-Path $temporaryRoot 'bin\rabbitdlp-protect.exe'
+  $packageCanProtect = Test-Path -LiteralPath $sourceProtect -PathType Leaf
+  if ($packageCanProtect -and
+      (Get-FileHash -LiteralPath $sourceProtect -Algorithm SHA256).Hash -ne [string]$manifest.protectBinarySha256) {
+    throw 'RabbitDLP encryption module does not match the manifest.'
   }
   foreach ($line in (Get-Content -LiteralPath $sourceFingerprints)) {
     $value = $line.Trim()
@@ -511,6 +674,10 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   Get-ChildItem -LiteralPath $temporaryRoot -Filter '*.ps1' -File -Recurse | Unblock-File
 
   # All package/configuration checks complete before changing the endpoint.
+  Write-RabbitDlpProgress -Step 2 -Percent 10 -Message 'Comprobando la conexión con Wazuh y con la consola B89.'
+  # An enrolled agent buffers events while offline, so repairs and updates do not need these ports.
+  if (-not (Test-WazuhAgentEnrolled)) { Assert-RabbitDlpWazuhReachable -AgentManager $WazuhManager -ConsoleUrl $DlpControlPlaneUrl }
+  if ($DlpControlPlaneUrl) { Assert-RabbitDlpConsoleReachable -ConsoleUrl $DlpControlPlaneUrl }
   Write-RabbitDlpProgress -Step 2 -Percent 14 -Message 'Preparando el agente Wazuh del equipo.'
   Install-WazuhAgentIfMissing -AgentManager $WazuhManager
 
@@ -532,8 +699,10 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'bin') -Destination $stagePath -Recurse
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'policy') -Destination $stagePath -Recurse
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'ferrispector.ps1') -Destination $stagePath
+    Copy-Item -LiteralPath (Join-Path $temporaryRoot 'update-windows-endpoint.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-device-control.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-quarantine.ps1') -Destination $stagePath
+    Copy-Item -LiteralPath (Join-Path $temporaryRoot 'rabbitdlp-protect.ps1') -Destination $stagePath
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'restore-quarantined-file.ps1') -Destination $stagePath
     $packagedRemover = Join-Path $temporaryRoot 'remove-windows-endpoint.ps1'
     if (Test-Path -LiteralPath $packagedRemover -PathType Leaf) { Copy-Item -LiteralPath $packagedRemover -Destination $stagePath }
@@ -558,6 +727,22 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     watch_roots = @($WatchRoot | ForEach-Object { [IO.Path]::GetFullPath($_) })
     include_subdirectories = $true
     reconcile_interval_minutes = 60
+  }
+  # An update runs without these parameters: losing them would silently turn encryption off.
+  $previousProtection = $null
+  if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+    try { $previousProtection = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop } catch { }
+  }
+  $config.protect_mode = if ($ProtectMode) { $ProtectMode } elseif ($previousProtection.protect_mode) { [string]$previousProtection.protect_mode } else { 'off' }
+  $config.protect_recipient = if ($ProtectRecipient) { $ProtectRecipient } else { [string]$previousProtection.protect_recipient }
+  $config.egress_roots = @(if ($PSBoundParameters.ContainsKey('EgressRoot')) { $EgressRoot } else { $previousProtection.egress_roots }) |
+    Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath([string]$_) }
+  $config.egress_roots = @($config.egress_roots | Where-Object { $_ })
+  $previousProtection = $null
+  if ($config.protect_mode -ne 'off') {
+    if (-not $packageCanProtect) { throw 'Este paquete no incluye el módulo de cifrado; usa un paquete que lo incluya o -ProtectMode off.' }
+    & (Join-Path $releasePath 'bin\rabbitdlp-protect.exe') check --recipient $config.protect_recipient | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Para cifrar hace falta -ProtectRecipient con la clave pública (age1...) de la empresa.' }
   }
   if ($DlpControlPlaneUrl) {
     Write-RabbitDlpProgress -Step 4 -Percent 52 -Message 'Inscribiendo el equipo en DLP de B89.'
@@ -585,7 +770,6 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
       $config.agent_credential = [string]$existingEnrollment.agent_credential
       $config.agent_id = [string]$existingEnrollment.agent_id
       $existingEnrollment = $null
-      $script:RabbitDlpEnrollmentCompleted = $true
       Write-RabbitDlpProgress -Step 4 -Percent 68 -Message 'Se conservó la inscripción existente de este equipo.'
     }
     elseif ($DlpEnrollmentToken) {
@@ -604,10 +788,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
       $enrollmentToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenBstr)
       if (-not $enrollmentToken) { throw 'A DLP enrollment token is required when a control plane is configured.' }
       $agentId = [guid]::NewGuid().ToString('N').Substring(0, 16)
-      $enrollmentUri = $controlPlane.AbsoluteUri.TrimEnd('/') + '/api/dlp/agent/enroll'
-      $enrollment = Invoke-RestMethod -Method Post -Uri $enrollmentUri -Headers @{ Authorization = "Bearer $enrollmentToken" } `
-        -ContentType 'application/json' -Body (@{ hostname = $env:COMPUTERNAME; agentId = $agentId } | ConvertTo-Json -Compress) -TimeoutSec 20
-      if (-not $enrollment.endpointId -or $enrollment.endpointCredential -notmatch '^[A-Za-z0-9_-]{40,64}$') { throw 'The DLP control plane did not return a new endpoint credential. Revoke the endpoint and create a fresh enrollment token.' }
+      $enrollment = Invoke-RabbitDlpEnrollment -ConsoleUrl $controlPlane.AbsoluteUri -EnrollmentToken $enrollmentToken -AgentId $agentId
       $script:RabbitDlpEnrollmentCompleted = $true
       $config.control_plane_url = $controlPlane.AbsoluteUri.TrimEnd('/')
       $config.agent_credential = [string]$enrollment.endpointCredential
@@ -678,7 +859,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
   Write-RabbitDlpProgress -Step 5 -Percent 78 -Message 'Registrando el servicio RabbitDLP para iniciar con Windows.'
-  Register-ScheduledTask -TaskName 'RabbitDLP' -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Monitorea las carpetas aprobadas; gestiona cuarentena de huellas exactas y control USB opcional.' -Force | Out-Null
+  Register-ScheduledTask -TaskName 'RabbitDLP' -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Monitorea las carpetas aprobadas; gestiona cuarentena de huellas exactas y control USB opcional.' -Force -ErrorAction Stop | Out-Null
   $script:RabbitDlpNewTaskCreated = $true
   Write-RabbitDlpProgress -Step 5 -Percent 88 -Message 'Vinculando los eventos JSON con el agente Wazuh.'
   $agentConfigPath = 'C:\Program Files (x86)\ossec-agent\ossec.conf'
@@ -701,7 +882,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   }
   Write-RabbitDlpProgress -Step 6 -Percent 94 -Message 'Iniciando RabbitDLP y comprobando la tarea programada.'
   $taskStartedAt = Get-Date
-  Start-ScheduledTask -TaskName 'RabbitDLP'
+  Start-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop
   # A slow disk or antivirus scan of a fresh PowerShell host can take longer than 15 seconds.
   $deadline = [DateTime]::UtcNow.AddSeconds(60)
   do {
@@ -722,7 +903,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   $restoreToolsRoot = Join-Path $env:ProgramData 'B89\RabbitDLP'
   New-Item -ItemType Directory -Path $restoreToolsRoot -Force | Out-Null
   Set-PrivateAcl -Path $restoreToolsRoot
-  $localUtilities = @('rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'restore-quarantined-file.ps1')
+  $localUtilities = @('rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'restore-quarantined-file.ps1', 'update-windows-endpoint.ps1')
   # ZIP channel: keep a local removal path next to the restore tools (the EXE also has its uninstaller).
   if (Test-Path -LiteralPath (Join-Path $releasePath 'remove-windows-endpoint.ps1') -PathType Leaf) { $localUtilities += 'remove-windows-endpoint.ps1' }
   foreach ($utilityName in $localUtilities) {
@@ -734,6 +915,13 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
     } else { $script:RabbitDlpRestoreToolsCreated[$utilityDestination] = $true }
     Copy-Item -LiteralPath (Join-Path $releasePath $utilityName) -Destination $utilityDestination -Force
     Set-PrivateAcl -Path $utilityDestination
+  }
+  if (-not (Get-ScheduledTask -TaskName 'RabbitDLP Update' -ErrorAction SilentlyContinue)) {
+    $updateScript = Join-Path $restoreToolsRoot 'update-windows-endpoint.ps1'
+    $updateAction = New-ScheduledTaskAction -Execute $powerShell -Argument ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + $updateScript + '"')
+    $updateTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $updateSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskName 'RabbitDLP Update' -Action $updateAction -Trigger $updateTrigger -Settings $updateSettings -User SYSTEM -RunLevel Highest -ErrorAction Stop | Out-Null
   }
   $script:RabbitDlpCommitted = $true
   if ($script:RabbitDlpConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpConfigBackupPath)) {
@@ -775,6 +963,11 @@ catch {
         Copy-Item -LiteralPath $script:RabbitDlpConfigBackupPath -Destination $script:RabbitDlpConfigPath -Force
         Set-PrivateAcl -Path $script:RabbitDlpConfigPath
       }
+      elseif ($script:RabbitDlpEnrollmentCompleted) {
+        # The one-time key is spent. Keep the credential (SYSTEM and Administrators only) so the next
+        # attempt reuses it instead of needing a new key and leaving a ghost endpoint in the console.
+        $script:RabbitDlpEnrollmentKept = $true
+      }
       else {
         Remove-Item -LiteralPath $script:RabbitDlpConfigPath -Force -ErrorAction SilentlyContinue
       }
@@ -814,7 +1007,7 @@ catch {
         (Test-Path -LiteralPath $script:RabbitDlpReleasePath)) {
       Remove-Item -LiteralPath $script:RabbitDlpReleasePath -Recurse -Force -ErrorAction SilentlyContinue
     }
-    if ($script:RabbitDlpDataWasCreated -and $dataRoot -and (Test-Path -LiteralPath $dataRoot)) {
+    if ($script:RabbitDlpDataWasCreated -and -not $script:RabbitDlpEnrollmentKept -and $dataRoot -and (Test-Path -LiteralPath $dataRoot)) {
       Remove-Item -LiteralPath $dataRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     }

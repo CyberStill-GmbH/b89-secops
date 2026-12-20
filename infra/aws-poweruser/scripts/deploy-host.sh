@@ -513,5 +513,6 @@ if [[ ${SKIP_API_BUILD:-0} != 1 ]]; then
 fi
 bash "$SRC/infra/aws-poweruser/scripts/bootstrap-wazuh-app.sh"
 bash "$SRC/infra/aws-poweruser/scripts/bootstrap-detection-content.sh"
+bash "$SRC/infra/aws-poweruser/scripts/setup-verified-m365-apps.sh"
 "${COMPOSE[@]}" ps --format 'table {{.Name}}\t{{.Status}}'
 log 'listo'

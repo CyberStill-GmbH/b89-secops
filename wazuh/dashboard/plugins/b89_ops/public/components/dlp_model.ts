@@ -10,6 +10,7 @@
 
 import { B89ApiError } from '../api/client';
 import type {
+  DlpEgressProtection,
   DlpEndpoint,
   DlpEnrollmentStatus,
   DlpEnrollmentToken,
@@ -98,6 +99,18 @@ export const DLP_RULES: readonly DlpRule[] = [
     hint: 'Once dígitos junto a la palabra RUC.',
     advanced: true,
   },
+  {
+    id: 'B89_PII_EIGHT_DIGITS',
+    label: 'Números de ocho dígitos (posible DNI)',
+    hint: 'Cualquier número de ocho dígitos, sin contexto. Genera muchas alertas falsas.',
+    advanced: true,
+  },
+  {
+    id: 'B89_SECRET_SHORT_PASSWORD',
+    label: 'Posibles contraseñas cortas',
+    hint: 'De 6 a 11 caracteres junto a «contraseña», «clave» o «password». Solo alerta: no cifra el archivo.',
+    advanced: true,
+  },
 ];
 
 const RULE_LABEL = new Map(DLP_RULES.map((rule) => [rule.id, rule.label]));
@@ -161,6 +174,40 @@ export function nextVersion(value: string): string {
 
 // ------------------------------------------------------------------ cambios sin guardar
 
+export const NO_EGRESS_PROTECTION: DlpEgressProtection = {
+  mode: 'off',
+  recipient: null,
+  egressRoots: [],
+};
+
+/** Mientras se escribe se conservan las líneas tal cual; para comparar y guardar se limpian. */
+export function normalizeEgressProtection(value: DlpEgressProtection): DlpEgressProtection {
+  return {
+    mode: value.mode,
+    recipient: value.recipient?.trim() || null,
+    egressRoots: [...new Set(value.egressRoots.map((root) => root.trim()).filter(Boolean))],
+  };
+}
+
+const protectionKey = (value: DlpEgressProtection): string => {
+  const { mode, recipient, egressRoots } = normalizeEgressProtection(value);
+  return JSON.stringify([mode, recipient, [...egressRoots].sort()]);
+};
+
+/** Primer problema del cifrado editado, o null. La API repite la validación y es la que manda. */
+export function egressProtectionError(edited: DlpEgressProtection): string | null {
+  const value = normalizeEgressProtection(edited);
+  if (value.recipient && !/^age1[0-9a-z]{58}$/u.test(value.recipient)) {
+    return 'La clave pública debe empezar por «age1» y tener 62 caracteres. No pegues la clave privada (AGE-SECRET-KEY).';
+  }
+  if (value.mode === 'egress' && !value.recipient) {
+    return 'Pega la clave pública de la empresa para activar el cifrado.';
+  }
+  if (value.egressRoots.length > 20) return 'Indica como máximo 20 carpetas.';
+  const bad = value.egressRoots.find((root) => !/^[A-Za-z]:\\[^<>:"/|?]+$/u.test(root));
+  return bad ? `«${bad}» no es una carpeta local de Windows, por ejemplo C:\\Users\\*\\OneDrive.` : null;
+}
+
 export interface PolicyDiff {
   readonly enabled: readonly string[];
   readonly disabled: readonly string[];
@@ -168,17 +215,23 @@ export interface PolicyDiff {
   readonly fingerprintsRemoved: number;
   readonly quarantineChanged: boolean;
   readonly usbControlChanged: boolean;
+  readonly egressProtectionChanged: boolean;
 }
 
 export function policyDiff(
   policy: Pick<
     DlpPolicy,
-    'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'
+    | 'enabledRuleIds'
+    | 'fingerprintsSha256'
+    | 'quarantineExactFingerprints'
+    | 'usbControl'
+    | 'egressProtection'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
   quarantineExactFingerprints = policy.quarantineExactFingerprints,
   usbControl: DlpUsbControlPolicy = policy.usbControl,
+  egressProtection: DlpEgressProtection = policy.egressProtection ?? NO_EGRESS_PROTECTION,
 ): PolicyDiff {
   const before = new Set(policy.enabledRuleIds);
   const after = new Set(rules);
@@ -193,6 +246,9 @@ export function policyDiff(
     fingerprintsRemoved: [...hashesBefore].filter((hash) => !hashesAfter.has(hash)).length,
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
+    egressProtectionChanged:
+      protectionKey(egressProtection) !==
+      protectionKey(policy.egressProtection ?? NO_EGRESS_PROTECTION),
   };
 }
 
@@ -201,7 +257,8 @@ export function hasChanges(diff: PolicyDiff): boolean {
     diff.enabled.length + diff.disabled.length + diff.fingerprintsAdded + diff.fingerprintsRemoved >
       0 ||
     diff.quarantineChanged ||
-    diff.usbControlChanged
+    diff.usbControlChanged ||
+    diff.egressProtectionChanged
   );
 }
 
@@ -220,6 +277,7 @@ export function describeDiff(diff: PolicyDiff): string[] {
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
+  if (diff.egressProtectionChanged) lines.push('Cambia el cifrado de archivos al salir');
   return lines;
 }
 
@@ -284,6 +342,39 @@ export function usbStatusLabel(
       return { text: 'USB: pendiente de recibir la política', tone: 'subdued' };
     default:
       return { text: 'USB: sin confirmar', tone: 'subdued' };
+  }
+}
+
+const EGRESS_CODE_TEXT: Readonly<Record<string, string>> = {
+  PROTECT_TOOL_MISSING: 'falta el módulo de cifrado; reinstala el paquete actual',
+  PROTECT_TOOL_FAILED: 'el módulo de cifrado no funciona; reinstala el paquete actual',
+  RECIPIENT_MISSING: 'no recibió la clave pública',
+  RECIPIENT_INVALID: 'la clave pública no es válida',
+  RECIPIENT_PIN_MISMATCH: 'sigue usando la primera clave que recibió; la de la consola es otra',
+  REMOVABLE_WATCH_FAILED: 'no pudo vigilar el USB',
+  FANOTIFY_UNAVAILABLE: 'este Linux no permite vigilar el USB',
+};
+
+/** Estado del cifrado al salir en un equipo; `null` si la política no lo pide. */
+export function egressStatusLabel(
+  protection: { readonly status: string; readonly code: string | null } | null | undefined,
+  enabled: boolean,
+): { text: string; tone: 'success' | 'warning' | 'danger' | 'subdued' } | null {
+  if (!enabled) return null;
+  switch (protection?.status) {
+    case 'active':
+      return { text: 'Cifra al salir', tone: 'success' };
+    case 'error':
+      return {
+        text: `No cifra bien: ${EGRESS_CODE_TEXT[protection.code ?? ''] ?? protection.code ?? 'sin detalle'}`,
+        tone: 'danger',
+      };
+    case 'not-applicable':
+      return { text: 'No cifra: macOS aún no lo admite', tone: 'warning' };
+    case 'disabled':
+      return { text: 'Cifrado: pendiente de recibir la política', tone: 'subdued' };
+    default:
+      return { text: 'No informa cifrado; actualiza el agente', tone: 'warning' };
   }
 }
 
@@ -512,7 +603,7 @@ export function rolloutProgress(
 ): { applied: number; total: number } {
   const active = endpoints.filter((endpoint) => endpointHealth(endpoint) !== 'revoked');
   return {
-    applied: active.filter((endpoint) => (endpoint.currentRevision ?? -1) >= revision).length,
+    applied: active.filter((endpoint) => (endpoint.currentRevision ?? -1) >= (endpoint.desiredRevision ?? revision)).length,
     total: active.length,
   };
 }

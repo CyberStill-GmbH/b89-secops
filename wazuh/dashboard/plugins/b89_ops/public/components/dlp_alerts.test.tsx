@@ -92,7 +92,7 @@ describe('Alertas DLP en la pantalla DLP', () => {
   it('el informe para Bunny pide lo que importa e incluye el contexto de la consola', () => {
     const prompt = dlpReportPrompt({ openAlerts: 3, endpoints: 12, attention: 2 });
     expect(prompt).toContain('informe de DLP');
-    expect(prompt).toContain('101110 a 101122');
+    expect(prompt).toContain('101110 a 101122 y 101126 a 101129');
     expect(prompt).toContain('3 alertas DLP abiertas, 12 equipos conectados, 2 necesitan atención');
     expect(dlpReportPrompt({ openAlerts: null, endpoints: null, attention: null })).not.toContain(
       'Lo que muestra la consola',

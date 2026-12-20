@@ -49,6 +49,12 @@ export {
   type DemoAdminLoginConfig,
   type DemoAdminLoginDeployment,
 } from './demo-admin-login.schema.js';
+export {
+  parseSocAgentAccounts,
+  SOC_AGENT_ACCOUNT_USERNAMES,
+  type SocAgentAccountConfig,
+  type SocAgentAccountsConfig,
+} from './soc-agent-accounts.schema.js';
 export { parseAlertMailSender, parseTeamsWorkflowUrl } from './notifications.schema.js';
 export {
   parseSocClosurePolicy,

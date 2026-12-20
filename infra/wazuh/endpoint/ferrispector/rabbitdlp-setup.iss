@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.1"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef Architecture
   #define Architecture "x64"
@@ -282,7 +282,7 @@ begin
 
   WazuhPage := CreateInputQueryPage(wpWelcome,
     'Conexión con Wazuh', 'RabbitDLP envía sus alertas a un agente Wazuh instalado en este equipo.',
-    'Indica el administrador que ya está configurado en Wazuh.');
+    'Escribe el servidor que recibe a los agentes, por ejemplo agents.dev.security.b89.io. No es la URL de la consola.');
   WazuhPage.Add('Administrador Wazuh (nombre de host o IP)', False);
   WazuhPage.Add('Grupo Wazuh (debe existir en el administrador)', False);
   WazuhPage.Add('Nombre de este equipo en Wazuh (opcional)', False);
@@ -340,7 +340,7 @@ begin
   else
     DlpPage := CreateInputQueryPage(WatchPage.ID,
       'Conectar con B89', 'Usa la clave de un solo uso creada en DLP de endpoints.',
-      'Escribe la URL base HTTPS de B89 (por ejemplo, https://servidor), sin una pantalla ni la ruta /api. La clave se consume al inscribir este equipo y no se guarda en RabbitDLP.');
+      'Escribe la URL base HTTPS de B89 (por ejemplo, https://dev.security.b89.io), sin una pantalla ni la ruta /api. La clave se consume al inscribir este equipo y no se guarda en RabbitDLP.');
   DlpPage.Add('URL HTTPS de la consola B89', False);
   DlpPage.Add('Clave de inscripción de DLP', True);
   if ExistingDlpEnrollment then DlpPage.Values[0] := ExistingDlpUrl;
@@ -380,7 +380,7 @@ begin
     Manager := Trim(WazuhPage.Values[0]);
     GroupName := Trim(WazuhPage.Values[1]);
     if not IsValidManager(Manager) then begin
-      MsgBox('Escribe el nombre de host o la dirección IP del administrador Wazuh.', mbError, MB_OK);
+      MsgBox('Escribe solo el nombre de host o la IP del administrador Wazuh, sin https:// ni puerto. Por ejemplo: agents.dev.security.b89.io.', mbError, MB_OK);
       Result := False;
       Exit;
     end;
@@ -473,7 +473,7 @@ begin
     '"wazuhAgentName":"' + JsonEscape(AgentName) + '",' +
     '"watchRoots":' + WatchJson + ',' +
     '"dlpControlPlaneUrl":"' + JsonEscape(Trim(DlpPage.Values[0])) + '",' +
-    '"dlpEnrollmentToken":"' + JsonEscape(DlpPage.Values[1]) + '",' +
+    '"dlpEnrollmentToken":"' + JsonEscape(Trim(DlpPage.Values[1])) + '",' +
     '"wazuhRegistrationPassword":"' + JsonEscape(PasswordValue) + '"' +
     '}';
   Result := SettingsJson;

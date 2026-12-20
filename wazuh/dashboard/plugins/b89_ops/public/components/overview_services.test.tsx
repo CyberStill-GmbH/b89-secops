@@ -46,7 +46,7 @@ describe('Servicios en el inicio', () => {
     expect(html).toContain('Ver actividad');
     for (const id of ['bitbucket', 'jira'] as const) {
       expect(integrationLinks(integrationSpec(id), '/b'))
-        .toContainEqual({ label: 'Ver actividad', href: '/b/app/b89-atlassian' });
+        .toContainEqual({ label: 'Ver actividad', href: `/b/app/b89-${id}` });
     }
     expect(attentionQuery('bitbucket', true)).toBe('rule.level >= 12 and rule.groups: "bitbucket"');
     expect(attentionQuery('jira', false)).toBe('rule.level >= 8 and rule.groups: "jira"');

@@ -25,9 +25,11 @@ import {
   EuiTextArea,
   EuiToolTip,
 } from '@elastic/eui';
+import { DlpGroupWizard } from './dlp_group_wizard';
 import { ALERTS_PATH, LOGOUT_PATH } from '../../common';
 import { B89ApiError } from '../api/client';
 import type {
+  DlpEgressProtection,
   DlpEndpoint,
   DlpEnrollmentToken,
   DlpPolicy,
@@ -49,6 +51,7 @@ import {
   checkEnrollment,
   describeDiff,
   DLP_RULES,
+  egressProtectionError,
   endpointHealth,
   hasChanges,
   HEALTH_ACTION,
@@ -58,6 +61,8 @@ import {
   installerSteps,
   minutesLeft,
   nextVersion,
+  NO_EGRESS_PROTECTION,
+  normalizeEgressProtection,
   parseFingerprints,
   fingerprintDocument,
   policyDiff,
@@ -69,6 +74,7 @@ import {
   USB_MODE_LABEL,
   usbModeOf,
   usbPolicyForMode,
+  egressStatusLabel,
   usbStatusLabel,
   wizardReducer,
 } from './dlp_model';
@@ -78,14 +84,14 @@ import { getDlpFindings } from '../api/dlp';
 import { protectionReductions, TypedConfirmModal } from './dlp_confirm';
 import { DlpAlertsSection } from './dlp_alerts';
 
-const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Política', 'Instalación'] as const;
+const DLP_SECTIONS = ['Alertas', 'Monitoreo', 'Equipos', 'Grupos', 'Política', 'Instalación'] as const;
 type DlpSection = (typeof DLP_SECTIONS)[number];
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 import { detectorLabel } from './dlp_model';
 
 // La lista se refresca cada 5 s (decisión del dueño, 9e3b05a): un equipo recién instalado aparece solo.
 const ENDPOINT_POLL_MS = 5_000;
-const ROLLOUT_POLL_MS = 5_000;
+const ROLLOUT_POLL_MS = 2_000;
 const ENROLLMENT_POLL_MS = 5_000;
 const INSTALL_PREFS_KEY = 'b89.dlp.install';
 
@@ -370,6 +376,7 @@ function EndpointRow({
   endpoint,
   policyRevision,
   usbMode,
+  encrypts,
   canConfigure,
   now,
   newestVersion,
@@ -379,6 +386,7 @@ function EndpointRow({
   policyRevision: number | null;
   newestVersion: string | null;
   usbMode: UsbMode;
+  encrypts: boolean;
   canConfigure: boolean;
   now: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
@@ -389,6 +397,7 @@ function EndpointRow({
   const lagging =
     health === 'updating' && policyRevision !== null && endpoint.currentRevision !== null;
   const usb = usbStatusLabel(endpoint.usbControlStatus, endpoint.usbControlCode, usbMode);
+  const encryption = health === 'revoked' ? null : egressStatusLabel(endpoint.egressProtection, encrypts);
   const version = agentVersionLabel(endpoint, newestVersion);
   return (
     <tr data-health={health}>
@@ -410,7 +419,7 @@ function EndpointRow({
         <EuiBadge color={HEALTH_TONE[health]}>{HEALTH_LABEL[health]}</EuiBadge>
         {lagging && (
           <small>
-            Tiene la revisión {endpoint.currentRevision}; la vigente es {policyRevision}.
+            Tiene la revisión {endpoint.currentRevision}; la vigente es {endpoint.desiredRevision ?? policyRevision}.
           </small>
         )}
         {action && <small>{action}</small>}
@@ -429,6 +438,13 @@ function EndpointRow({
         <td data-label="USB">
           {usb ? (
             <span className={`b89Dlp__count b89Dlp__count--${usb.tone}`}>{usb.text}</span>
+          ) : null}
+        </td>
+      )}
+      {encrypts && (
+        <td data-label="Cifrado">
+          {encryption ? (
+            <span className={`b89Dlp__count b89Dlp__count--${encryption.tone}`}>{encryption.text}</span>
           ) : null}
         </td>
       )}
@@ -459,14 +475,18 @@ export function EndpointList({
   endpoints,
   policyRevision,
   usbMode = 'off',
+  encrypts = false,
   canConfigure,
   now = Date.now(),
   onRevoke,
   onConnect,
+  releases,
 }: {
+  releases?: Readonly<Record<string,string>>;
   endpoints: readonly DlpEndpoint[];
   policyRevision: number | null;
   usbMode?: UsbMode;
+  encrypts?: boolean;
   canConfigure: boolean;
   now?: number;
   onRevoke: (endpoint: DlpEndpoint) => void;
@@ -498,6 +518,7 @@ export function EndpointList({
             <th scope="col">Equipo</th>
             <th scope="col">Estado</th>
             {usbMode !== 'off' && <th scope="col">USB</th>}
+            {encrypts && <th scope="col">Cifrado</th>}
             <th scope="col">Último contacto</th>
             <th scope="col">
               <span className="b89VisuallyHidden">Acciones</span>
@@ -510,8 +531,9 @@ export function EndpointList({
               key={endpoint.id}
               endpoint={endpoint}
               policyRevision={policyRevision}
-              newestVersion={newestVersion}
+              newestVersion={releases ? releases[endpoint.agent?.platform ?? ''] ?? null : newestVersion}
               usbMode={usbMode}
+              encrypts={encrypts}
               canConfigure={canConfigure}
               now={now}
               onRevoke={onRevoke}
@@ -933,13 +955,13 @@ export function RulesPanel({
             compressed
             label="Poner en cuarentena copias exactas detectadas"
             checked={quarantineExactFingerprints}
-            disabled={!canConfigure || parsed.values.length === 0}
+            disabled={!canConfigure || (!quarantineExactFingerprints && parsed.values.length === 0)}
             onChange={(event) => onQuarantineChange(event.target.checked)}
           />
           <p className="b89Dlp__hint">
-            Solo actúa sobre huellas SHA-256 de esta lista. El archivo se mueve a una carpeta local
-            protegida y se puede restaurar con permisos de administrador. Las coincidencias de
-            reglas de contenido siguen siendo alertas.
+            En Windows, macOS y Linux, el agente retira de las carpetas vigiladas los archivos cuyo
+            SHA-256 coincide con esta lista. Un administrador puede restaurarlos desde la cuarentena
+            local. Las reglas de contenido generan alertas.
           </p>
         </div>
         <EuiTextArea
@@ -1059,6 +1081,114 @@ export function UsbControlPanel({
   );
 }
 
+/**
+ * Cifrado al salir del equipo. Solo maneja la clave pública: quien tenga acceso a la consola no
+ * puede abrir los archivos cifrados.
+ */
+export function EgressProtectionPanel({
+  policy,
+  usbMode,
+  canConfigure,
+  validationError,
+  onChange,
+}: {
+  policy: DlpEgressProtection;
+  usbMode: UsbMode;
+  canConfigure: boolean;
+  validationError: string | null;
+  onChange: (policy: DlpEgressProtection) => void;
+}) {
+  const on = policy.mode === 'egress';
+  return (
+    <section className="b89Panel" aria-labelledby="b89-dlp-encryption">
+      <div className="b89Panel__header">
+        <div>
+          <h2 id="b89-dlp-encryption">Cifrado al salir del equipo</h2>
+          <p className="b89Dlp__sub">
+            Si alguien copia un archivo sensible a un USB, la copia queda ilegible y se crea una
+            alerta P1. Funciona en Windows y Linux; macOS todavía no cifra. No necesita licencias de Microsoft.
+          </p>
+        </div>
+        <span className="b89Panel__meta">{on ? 'Activo' : 'Apagado'}</span>
+      </div>
+      {validationError && (
+        <EuiCallOut color="danger" size="s" title="Revisa el cifrado">
+          <p>{validationError}</p>
+        </EuiCallOut>
+      )}
+      <EuiSwitch
+        label="Cifrar los archivos sensibles que salgan del equipo"
+        checked={on}
+        disabled={!canConfigure}
+        onChange={(event) => onChange({ ...policy, mode: event.target.checked ? 'egress' : 'off' })}
+      />
+      {on && (usbMode === 'read-only' || usbMode === 'block') && (
+        <p className="b89Dlp__hint">
+          El control de USB ya impide copiar archivos a un USB. El cifrado actuará solo en las
+          carpetas de abajo.
+        </p>
+      )}
+      <p>
+        <label htmlFor="b89-dlp-recipient">Clave pública de la empresa</label>
+        <EuiFieldText
+          id="b89-dlp-recipient"
+          fullWidth
+          placeholder="age1…"
+          spellCheck={false}
+          autoComplete="off"
+          value={policy.recipient ?? ''}
+          disabled={!canConfigure}
+          onChange={(event) => onChange({ ...policy, recipient: event.target.value || null })}
+        />
+      </p>
+      <details className="b89Dlp__details">
+        <summary>Cómo crear la clave</summary>
+        <p>
+          En un equipo de confianza con RabbitDLP, abre PowerShell como administrador y ejecuta{' '}
+          <Mono>
+            {
+              '& (Get-ChildItem "$env:ProgramFiles\\B89\\RabbitDLP" -Recurse -Filter rabbitdlp-protect.exe | Select-Object -First 1).FullName keygen --out "$env:USERPROFILE\\clave-rabbit.txt"'
+            }
+          </Mono>
+          . Pega aquí la clave pública que muestra. Guarda <Mono>clave-rabbit.txt</Mono> en la bóveda
+          de la empresa, con una copia, y bórrala del equipo: sin ella nadie puede abrir los
+          archivos cifrados.
+        </p>
+      </details>
+      <p>
+        <label htmlFor="b89-dlp-egress-roots">Carpetas que también salen del equipo (una por línea)</label>
+        <EuiTextArea
+          id="b89-dlp-egress-roots"
+          fullWidth
+          rows={3}
+          spellCheck={false}
+          placeholder={'C:\\Users\\*\\OneDrive\nC:\\Users\\*\\Dropbox'}
+          value={policy.egressRoots.join('\n')}
+          disabled={!canConfigure}
+          onChange={(event) =>
+            onChange({
+              ...policy,
+              egressRoots: event.target.value ? event.target.value.split('\n') : [],
+            })
+          }
+        />
+      </p>
+      <ul className="b89Dlp__notes">
+        <li>
+          Opcional y solo en Windows. Úsalo para nubes personales. No pongas el OneDrive de la empresa si ahí se
+          sincronizan Escritorio y Documentos: se cifraría el trabajo diario.
+        </li>
+        <li>Los archivos que ya estaban en el USB o en la carpeta no se tocan.</li>
+        <li>
+          Cada equipo recuerda la primera clave pública que recibe y rechaza otra enviada desde
+          aquí. Para cambiarla hay que reinstalar el agente con la clave nueva.
+        </li>
+        <li>No cubre lo que se sube desde el navegador, WhatsApp o Telegram.</li>
+      </ul>
+    </section>
+  );
+}
+
 /** Aparece solo con cambios sin guardar y dice exactamente qué cambiará. */
 export function SaveBar({
   diff,
@@ -1171,8 +1301,9 @@ const HEALTH_RULE_LABEL: Readonly<Record<string, string>> = {
   '101120': 'conectó varios USB distintos en una hora',
   '101121': 'no aplicó la política USB',
   '101122': 'tiene una carpeta vigilada no disponible',
+  '101128': 'no puede cifrar los archivos que salen',
 };
-const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; source: 'finding' | 'health' | 'diagnostic' }> = [
+const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; source: 'finding' | 'health' | 'diagnostic' | 'egress' }> = [
   { id: '101110', label: 'Dato sensible o personal', level: 5, source: 'finding' },
   { id: '101111', label: 'Credencial reconocible', level: 8, source: 'finding' },
   { id: '101112', label: 'Documento protegido por huella', level: 10, source: 'finding' },
@@ -1186,7 +1317,16 @@ const SOC_RULES: ReadonlyArray<{ id: string; label: string; level: number; sourc
   { id: '101120', label: 'Varios USB distintos en una hora', level: 7, source: 'health' },
   { id: '101121', label: 'Política USB no aplicada', level: 6, source: 'health' },
   { id: '101122', label: 'Carpeta vigilada no disponible', level: 5, source: 'health' },
+  { id: '101126', label: 'Archivo sensible cifrado al salir', level: 12, source: 'egress' },
+  { id: '101127', label: 'Archivo sensible salió sin cifrar', level: 14, source: 'egress' },
+  { id: '101128', label: 'El equipo no puede cifrar', level: 8, source: 'health' },
+  { id: '101129', label: 'Salió un archivo imposible de revisar', level: 8, source: 'egress' },
 ];
+const EGRESS_LABEL: Readonly<Record<string, string>> = {
+  '101126': 'Cifrado',
+  '101127': 'Salió sin cifrar',
+  '101129': 'No se pudo revisar',
+};
 const FIM_CHANGE_LABEL: Readonly<Record<string, string>> = {
   '550': 'Modificado',
   '553': 'Eliminado',
@@ -1223,6 +1363,9 @@ export function FindingsPanel({
   const issueHostCount = findings ? new Set(findings.agentIssues.map((issue) => issue.host)).size : 0;
   const findingRuleCounts = new Map((findings?.byFindingRule ?? []).map((item) => [item.ruleId, item.count]));
   const healthRuleCounts = new Map((findings?.byAlertRule ?? []).map((item) => [item.ruleId, item.count]));
+  const egressRuleCounts = new Map((findings?.egress.byRule ?? []).map((item) => [item.ruleId, item.count]));
+  const egressTotal = [...egressRuleCounts.values()].reduce((sum, count) => sum + count, 0);
+  const egressPlaintext = egressRuleCounts.get('101127') ?? 0;
   const diagnosticRuleCounts = new Map((findings?.byDiagnosticRule ?? []).map((item) => [item.ruleId, item.count]));
   return (
     <section className="b89Panel" aria-labelledby="b89-dlp-findings">
@@ -1276,6 +1419,14 @@ export function FindingsPanel({
               <strong className="b89Tabular">{findings.affectedHosts}</strong>
               <small>con hallazgos DLP</small>
             </div>
+            <div className={`b89Dlp__metric${egressPlaintext ? ' b89Dlp__metric--warning' : ''}`}>
+              <span>Salidas del equipo</span>
+              <strong className="b89Tabular">{egressTotal}</strong>
+              <small>
+                {egressRuleCounts.get('101126') ?? 0} cifradas · {egressPlaintext} sin cifrar ·{' '}
+                {egressRuleCounts.get('101129') ?? 0} sin poder revisar
+              </small>
+            </div>
             <div className={`b89Dlp__metric${findings.agentIssues.length ? ' b89Dlp__metric--warning' : ''}`}>
               <span>Alertas de salud</span>
               <strong className="b89Tabular">{findings.byAlertRule.reduce((sum, item) => sum + item.count, 0)}</strong>
@@ -1311,7 +1462,7 @@ export function FindingsPanel({
             </div>
             <p className="b89Muted">
               Cada hallazgo abre una alerta: dato sensible como P3, credencial o copia exacta de un
-              documento protegido como P2. El Analista IA y Bunny las investigan desde la cola.
+              documento protegido como P2. Un archivo sensible que sale del equipo, cifrado o no, es P1. El Analista IA y Bunny las investigan desde la cola.
             </p>
             <ul className="b89Dlp__ruleMonitorGrid">
               {SOC_RULES.map((rule) => {
@@ -1319,6 +1470,8 @@ export function FindingsPanel({
                   ? findingRuleCounts.get(rule.id) ?? 0
                   : rule.source === 'health'
                     ? healthRuleCounts.get(rule.id) ?? 0
+                    : rule.source === 'egress'
+                    ? egressRuleCounts.get(rule.id) ?? 0
                     : diagnosticRuleCounts.get(rule.id) ?? 0;
                 return (
                   <li key={rule.id}>
@@ -1399,6 +1552,54 @@ export function FindingsPanel({
                 </ul>
               </div>
             </div>
+          )}
+          {findings.egress.latest.length > 0 && (
+            <section aria-labelledby="b89-dlp-egress">
+              <h3 id="b89-dlp-egress">Últimos archivos que salieron</h3>
+              <div className="b89TableScroll">
+                <table className="b89Dlp__table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Cuándo</th>
+                      <th scope="col">Equipo</th>
+                      <th scope="col">Resultado</th>
+                      <th scope="col">Archivo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {findings.egress.latest.map((event) => (
+                      <tr key={event.id || `${event.at}-${event.host}-${event.ruleId}`}>
+                        <td>
+                          <Timestamp iso={event.at} focusable={false} />
+                        </td>
+                        <th scope="row" data-b89-no-translate="">
+                          {event.host}
+                        </th>
+                        <td>
+                          {EGRESS_LABEL[event.ruleId] ?? 'Otro resultado'}
+                          {event.ruleId !== '101126' && event.code && (
+                            <small>
+                              Código: <Mono>{event.code}</Mono>
+                            </small>
+                          )}
+                        </td>
+                        <td>
+                          {event.extension ?? 'sin extensión'}
+                          {event.channel && (event.channel === 'removable' ? ' a un USB' : ' a una carpeta de salida')}
+                          {event.detector && <small>{detectorLabel(event.detector)}</small>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <a
+                className="b89InlineLink"
+                href={discoverHref(basePath, range, 'rule.id:(101126 or 101127 or 101129)')}
+              >
+                Ver todas las salidas en el SIEM
+              </a>
+            </section>
           )}
           {findings.latest.length > 0 && (
             <details className="b89Guide__details b89Dlp__more">
@@ -1548,14 +1749,64 @@ function FindingsLoader({ basePath, enrolledEndpoints, totalEndpointCount }: { b
 
 // ======================================================================== pantalla
 
+type PolicyGroup = { id: string; name: string; inherited: boolean; metadataRevision:number };
+
 export function DlpView() {
+  const [group, setGroup] = useState<PolicyGroup | null>(null);
+  const [initial, setInitial] = useState<DlpSection>('Alertas');
+  return (
+    <DlpWorkspace
+      key={group?.id ?? 'base'}
+      group={group}
+      initial={initial}
+      onScope={(next) => {
+        setInitial(next ? 'Política' : 'Grupos');
+        setGroup(next);
+      }}
+    />
+  );
+}
+
+function DlpWorkspace({
+  group,
+  initial,
+  onScope,
+}: {
+  group: PolicyGroup | null;
+  initial: DlpSection;
+  onScope: (group: PolicyGroup | null) => void;
+}) {
   const { api, can, basePath } = useConsole();
   const canRead = can('dlp.read');
   const canConfigure = can('dlp.configure');
   const logoutHref = `${basePath}${LOGOUT_PATH}`;
 
   // «Alertas» primero: es lo que alguien tiene que mirar. «Monitoreo» son los conteos del SIEM.
-  const [section, setSection] = useState<DlpSection>('Alertas');
+  const [section, setSection] = useState<DlpSection>(initial);
+  const [releases, setReleases] = useState<Record<string,string>>({});
+  useEffect(() => {
+    if (section !== 'Equipos' || !canConfigure) return;
+    let active = true;
+    const refreshReleases = () => api.get<{ items: { platform:string; productVersion:string|null; accepted:boolean }[] }>('/dlp/packages')
+      .then(catalog => {
+        if (!active) return;
+        const available:Record<string,string> = {};
+        for (const item of catalog.items) {
+          if (item.accepted && item.productVersion) available[item.platform] = item.productVersion;
+        }
+        setReleases(available);
+      }).catch(() => { /* Keep the last known catalog during a temporary outage. */ });
+    void refreshReleases();
+    const timer = window.setInterval(refreshReleases, 30_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [api, section, canConfigure]);
+  const [groups, setGroups] = useState<PolicyGroup[]>([]);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupSearch, setGroupSearch] = useState('');
+  const [createdName, setCreatedName] = useState('');
+  const [moveIds, setMoveIds] = useState<string[]>([]);
+  const [destination, setDestination] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
   const [policy, setPolicy] = useState<DlpPolicy | null>(null);
   const [policyError, setPolicyError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -1574,6 +1825,9 @@ export function DlpView() {
     supportedPlanConfirmed: false,
     allowedGroups: [],
   });
+  const [egressProtection, setEgressProtection] =
+    useState<DlpEgressProtection>(NO_EGRESS_PROTECTION);
+  const [egressError, setEgressError] = useState<string | null>(null);
   const [usbControlError, setUsbControlError] = useState<string | null>(null);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1604,6 +1858,8 @@ export function DlpView() {
     setFingerprintsText(data.fingerprintsSha256.join('\n'));
     setQuarantineExactFingerprints(data.quarantineExactFingerprints);
     setUsbControl(data.usbControl);
+    setEgressProtection(data.egressProtection ?? NO_EGRESS_PROTECTION);
+    setEgressError(null);
     setFingerprintError(null);
     setConflict(false);
   };
@@ -1611,24 +1867,46 @@ export function DlpView() {
   const loadPolicy = useCallback(async () => {
     setPolicyError(null);
     try {
-      applyPolicy(await getDlpPolicy(api));
+      applyPolicy(await getDlpPolicy(api, group?.id));
     } catch (error) {
       setPolicyError(error);
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, group]);
 
   const loadEndpoints = useCallback(async () => {
     try {
       const result = await getDlpEndpoints(api);
-      setEndpoints(result.items);
+      setEndpoints(group ? result.items.filter((e) => e.groupId === group.id) : result.items);
       setEndpointsError(null);
     } catch (error) {
       // Se conservan los datos anteriores: la pantalla pasa a «degradada», no a vacía.
       setEndpointsError(error);
     }
+  }, [api, group]);
+
+  const loadGroups = useCallback(async () => {
+    const response = await api.get<{ items: PolicyGroup[] }>('/dlp/groups');
+    setGroups(response.items);
   }, [api]);
+  useEffect(() => {
+    if (canRead && (section === 'Grupos' || section === 'Instalación'))
+      void loadGroups().catch(setActionError);
+  }, [section, canRead, loadGroups]);
+  const changeGroup = async (operation: () => Promise<void>) => {
+    setGroupBusy(true);
+    setActionError(null);
+    try {
+      await operation();
+      await loadGroups();
+      await loadEndpoints();
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setGroupBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!canRead) return;
@@ -1637,7 +1915,13 @@ export function DlpView() {
   }, [canRead, loadPolicy, loadEndpoints]);
 
   // Mientras una revisión recién guardada se distribuye, se consulta más seguido (5 min máx.).
-  const progress = policy && endpoints ? rolloutProgress(endpoints, policy.revision) : null;
+  const progress =
+    policy && endpoints
+      ? rolloutProgress(
+          group ? endpoints : endpoints.filter((e) => e.inheritsBase !== false),
+          policy.revision,
+        )
+      : null;
   const fastPoll = Boolean(
     rollout && progress && progress.applied < progress.total && now - rollout.at < 5 * 60_000,
   );
@@ -1686,7 +1970,14 @@ export function DlpView() {
   const diff = useMemo(
     () =>
       policy
-        ? policyDiff(policy, rules, parsed.values, quarantineExactFingerprints, usbControl)
+        ? policyDiff(
+            policy,
+            rules,
+            parsed.values,
+            quarantineExactFingerprints,
+            usbControl,
+            egressProtection,
+          )
         : {
             enabled: [],
             disabled: [],
@@ -1694,8 +1985,9 @@ export function DlpView() {
             fingerprintsRemoved: 0,
             quarantineChanged: false,
             usbControlChanged: false,
+            egressProtectionChanged: false,
           },
-    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl],
+    [policy, rules, parsed.values, quarantineExactFingerprints, usbControl, egressProtection],
   );
   const summary = endpoints ? summarizeFleet(endpoints) : null;
   // Keep revoked enrollments in the FIM lookback so analysts retain recent file-change context.
@@ -1705,7 +1997,7 @@ export function DlpView() {
   const createToken = async () => {
     dispatch({ type: 'creating' });
     try {
-      const token = await createDlpEnrollmentToken(api);
+      const token = await createDlpEnrollmentToken(api, destination || undefined);
       if (mounted.current) dispatch({ type: 'created', token });
     } catch (error) {
       if (mounted.current) dispatch({ type: 'createFailed', error });
@@ -1768,6 +2060,9 @@ export function DlpView() {
       }
     }
     setUsbControlError(null);
+    const encryptionProblem = egressProtectionError(egressProtection);
+    setEgressError(encryptionProblem);
+    if (encryptionProblem) return false;
     return true;
   };
 
@@ -1780,14 +2075,23 @@ export function DlpView() {
     setFingerprintError(null);
     setSaveStepUp(false);
     try {
-      const updated = await saveDlpPolicy(api, {
-        expectedRevision: policy.revision,
-        policyVersion: nextVersion(policy.policyVersion),
-        enabledRuleIds: rules,
-        fingerprintsSha256: parsed.values,
-        quarantineExactFingerprints,
-        usbControl: { ...usbControl, allowedGroups: normalizeUsbGroups(usbControl.allowedGroups) },
-      });
+      const updated = await saveDlpPolicy(
+        api,
+        {
+          ...(group ? { scope: policy.scope, draftRevision: policy.draftRevision } : {}),
+          expectedRevision: policy.revision,
+          policyVersion: nextVersion(policy.policyVersion),
+          enabledRuleIds: rules,
+          fingerprintsSha256: parsed.values,
+          quarantineExactFingerprints,
+          usbControl: {
+            ...usbControl,
+            allowedGroups: normalizeUsbGroups(usbControl.allowedGroups),
+          },
+          egressProtection: normalizeEgressProtection(egressProtection),
+        },
+        group?.id,
+      );
       applyPolicy(updated);
       setRollout({ revision: updated.revision, changes, at: Date.now() });
       void loadEndpoints();
@@ -1798,6 +2102,39 @@ export function DlpView() {
 
   const save = async () => {
     if (!policy || !validatePolicy()) return;
+    if (group) {
+      try {
+        const preview = await api.post<{
+          scope: string;
+          impact: { enrolledEndpoints: number; offline: number };
+        }>(`/dlp/groups/${group.id}/policy/preview`, {
+          expectedRevision: policy.revision,
+          policyVersion: nextVersion(policy.policyVersion),
+          enabledRuleIds: rules,
+          fingerprintsSha256: parsed.values,
+          quarantineExactFingerprints,
+          usbControl,
+          egressProtection: normalizeEgressProtection(egressProtection),
+        });
+        if (preview.scope !== policy.scope) {
+          setConflict(true);
+          return;
+        }
+        if (
+          !window.confirm(
+            [
+              `Publicar en ${group.name} · ${preview.impact.enrolledEndpoints} equipos · ${preview.impact.offline} sin conexión`,
+              ...describeDiff(diff),
+            ].join('\n'),
+          )
+        )
+          return;
+      } catch (error) {
+        if (error instanceof B89ApiError && error.code === 'STATE_CONFLICT') setConflict(true);
+        else setActionError(error);
+        return;
+      }
+    }
     // Quitar protección (reglas, documentos, cuarentena, USB) pide confirmación escrita.
     const reductions = protectionReductions(
       policy,
@@ -1805,6 +2142,7 @@ export function DlpView() {
       parsed.values,
       quarantineExactFingerprints,
       usbControl,
+      normalizeEgressProtection(egressProtection),
     );
     if (reductions.length > 0) {
       setReductionConfirm(reductions);
@@ -1846,10 +2184,15 @@ export function DlpView() {
     if (error instanceof B89ApiError && error.code === 'VALIDATION_FAILED' && revokeTarget) {
       // La API compara el nombre escrito con el registrado: si no coincide, la fila quedó vieja.
       return (
-        <EuiCallOut color="danger" size="s" iconType="cross" title="El equipo no coincide con el registrado">
+        <EuiCallOut
+          color="danger"
+          size="s"
+          iconType="cross"
+          title="El equipo no coincide con el registrado"
+        >
           <p>
-            El nombre registrado de este equipo cambió o ya no existe. Cierra este aviso, espera a que
-            la lista se actualice y vuelve a intentarlo.
+            El nombre registrado de este equipo cambió o ya no existe. Cierra este aviso, espera a
+            que la lista se actualice y vuelve a intentarlo.
           </p>
         </EuiCallOut>
       );
@@ -1874,7 +2217,9 @@ export function DlpView() {
       });
     } catch (error) {
       if (isCurrent()) {
-        setFingerprintError(error instanceof Error ? error.message : 'No se pudo calcular la huella.');
+        setFingerprintError(
+          error instanceof Error ? error.message : 'No se pudo calcular la huella.',
+        );
       }
     } finally {
       if (isCurrent()) setRegistering(false);
@@ -1942,25 +2287,357 @@ export function DlpView() {
         {Boolean(actionError) && <ErrorCallout error={actionError} />}
 
         <nav className="b89Dlp__navigation" aria-label="Secciones de RabbitDLP">
-          {DLP_SECTIONS.filter((name) => name !== 'Instalación' || canConfigure).map((name) => (
-            <button type="button" key={name} aria-current={section === name ? 'page' : undefined}
-              onClick={() => setSection(name)}>
+          {DLP_SECTIONS.filter((name) =>
+            group ? name === 'Política' : name !== 'Instalación' || canConfigure,
+          ).map((name) => (
+            <button
+              type="button"
+              key={name}
+              aria-current={section === name ? 'page' : undefined}
+              onClick={() => setSection(name)}
+            >
               {name}
               {name === 'Política' && hasChanges(diff) && <small>Sin guardar</small>}
             </button>
           ))}
         </nav>
         <header className="b89Dlp__pageHeading">
-          <h2>{section === 'Instalación' ? 'Instalar y conectar' : section}</h2>
-          <p>{{
-            Alertas: 'Lo que RabbitDLP encontró y hay que revisar. Abre cada alerta, investígala o pide a Bunny un resumen o un informe.',
-            Monitoreo: 'Conteos del SIEM por regla y por equipo, fallas del agente y cambios de archivos (FIM) en el periodo elegido.',
-            Equipos: 'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
-            Política: 'Revisa las reglas, las huellas de documentos y el control USB antes de distribuir cambios.',
-            Instalación: 'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
-          }[section]}</p>
+          <h2>
+            {section === 'Instalación'
+              ? 'Instalar y conectar'
+              : section === 'Política' && !group
+                ? 'Política base'
+                : section}
+          </h2>
+          <p>
+            {
+              {
+                Alertas:
+                  'Lo que RabbitDLP encontró y hay que revisar. Abre cada alerta, investígala o pide a Bunny un resumen o un informe.',
+                Monitoreo:
+                  'Conteos del SIEM por regla y por equipo, fallas del agente y cambios de archivos (FIM) en el periodo elegido.',
+                Grupos: 'Asigna equipos y publica políticas por grupo.',
+                Equipos:
+                  'Comprueba el último contacto y la revisión de política aplicada por cada equipo.',
+                Política:
+                  'Revisa las reglas, las huellas de documentos, el control USB y el cifrado antes de distribuir cambios.',
+                Instalación:
+                  'Descarga el instalador con asistente de tu plataforma y conecta el equipo con una clave de un solo uso.',
+              }[section]
+            }
+          </p>
         </header>
-        <div hidden={section === 'Política' || section === 'Instalación'}>
+        {group && (
+          <section className="b89Panel">
+            <button type="button" onClick={() => onScope(null)}>
+              Volver a grupos
+            </button>
+            <h3>Política de {group.name}</h3>
+            <p>{endpoints?.filter((e) => !e.revokedAt).length ?? '—'} equipos en el alcance</p>
+            {endpoints && (
+              <details>
+                <summary>Equipos y estado de aplicación</summary>
+                <ul>
+                  {endpoints
+                    .filter((e) => !e.revokedAt)
+                    .map((e) => (
+                      <li key={e.id}>
+                        {e.hostname} · {e.status === 'offline' ? 'Sin conexión · ' : ''}
+                        {e.currentRevision === e.desiredRevision ? 'Confirmada' : 'Pendiente'} · USB{' '}
+                        {e.usbControlStatus ?? 'desconocido'}
+                      </li>
+                    ))}
+                </ul>
+              </details>
+            )}
+            {canConfigure && policy && policy.inherited === false && (
+              <button
+                disabled={groupBusy}
+                onClick={() =>
+                  void changeGroup(async () => {
+                    if (
+                      !window.confirm(`¿Aplicar la política base a los equipos de ${group.name}?`)
+                    )
+                      return;
+                    await api.put(`/dlp/groups/${group.id}/policy`, {
+                      expectedRevision: policy.revision,
+                      scope: policy.scope,
+                      draftRevision: policy.draftRevision,
+                      inherit: true,
+                    });
+                    onScope(null);
+                  })
+                }
+              >
+                Volver a heredar la base
+              </button>
+            )}
+            {policy && canConfigure && (
+              <button
+                disabled={groupBusy}
+                onClick={() =>
+                  void changeGroup(async () => {
+                    if (!validatePolicy()) return;
+                    const draft = {
+                      enabledRuleIds: rules,
+                      fingerprintsSha256: parsed.values,
+                      quarantineExactFingerprints,
+                      usbControl,
+                      egressProtection: normalizeEgressProtection(egressProtection),
+                    };
+                    const result = await api.put<{ draftRevision: number }>(
+                      `/dlp/groups/${group.id}/draft`,
+                      {
+                        ...draft,
+                        expectedRevision: policy.draftRevision,
+                        policyVersion: nextVersion(policy.policyVersion),
+                      },
+                    );
+                    setPolicy({ ...policy, draftRevision: result.draftRevision, draft });
+                  })
+                }
+              >
+                Guardar borrador
+              </button>
+            )}
+            {policy?.draft && canConfigure && (
+              <button
+                onClick={() => {
+                  const d = policy.draft!;
+                  setRules([...d.enabledRuleIds]);
+                  setFingerprintsText(d.fingerprintsSha256.join('\n'));
+                  setQuarantineExactFingerprints(d.quarantineExactFingerprints);
+                  setUsbControl(d.usbControl);
+                  setEgressProtection(d.egressProtection ?? NO_EGRESS_PROTECTION);
+                }}
+              >
+                Recuperar borrador
+              </button>
+            )}
+            {!!policy?.history?.length && (
+              <details>
+                <summary>Historial de publicaciones</summary>
+                <ul>
+                  {policy.history.map((h) => (
+                    <li key={h.generation}>
+                      Revisión {h.generation} · {h.inherited ? 'Base' : 'Propia'} · {h.publishedBy}{' '}
+                      · <Timestamp iso={h.publishedAt} />
+                      {canConfigure && !h.inherited && (
+                        <button
+                          onClick={() =>
+                            void changeGroup(async () => {
+                              const { document: d } = await api.get<{ document: DlpPolicy }>(
+                                `/dlp/groups/${group.id}/publications/${h.generation}`,
+                              );
+                              setRules([...d.enabledRuleIds]);
+                              setFingerprintsText(d.fingerprintsSha256.join('\n'));
+                              setQuarantineExactFingerprints(d.quarantineExactFingerprints);
+                              setUsbControl(d.usbControl);
+                              setEgressProtection(d.egressProtection ?? NO_EGRESS_PROTECTION);
+                            })
+                          }
+                        >
+                          Cargar revisión en el editor
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </section>
+        )}
+        {section === 'Grupos' && creatingGroup && (
+          <DlpGroupWizard
+            groups={groups}
+            endpoints={endpoints}
+            onCancel={() => setCreatingGroup(false)}
+            onCreated={(item) => {
+              setCreatingGroup(false);
+              setCreatedName(item.name);
+              setGroupSearch('');
+              void changeGroup(async () => {});
+            }}
+          />
+        )}
+        {section === 'Grupos' && !creatingGroup && (
+          <section className="b89Panel b89GroupIndex">
+            {createdName && <EuiCallOut color="success" title={`Grupo ${createdName} creado`} />}
+            <header>
+              <h3>Grupos de política ({groups.length})</h3>
+              {canConfigure && (
+                <EuiButton
+                  fill
+                  onClick={() => {
+                    setCreatedName('');
+                    setCreatingGroup(true);
+                  }}
+                >
+                  Crear grupo
+                </EuiButton>
+              )}
+            </header>
+            <EuiFieldText
+              aria-label="Buscar grupos"
+              placeholder="Buscar grupo por nombre"
+              value={groupSearch}
+              onChange={(e) => setGroupSearch(e.target.value)}
+            />
+            <div className="b89GroupIndex__table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Grupo</th>
+                    <th>Política</th>
+                    <th>Equipos activos</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {!groupSearch && (
+                    <tr>
+                      <td>Sin asignar</td>
+                      <td>Base</td>
+                      <td>{endpoints?.filter((e) => !e.groupId && !e.revokedAt).length ?? '—'}</td>
+                      <td>
+                        <EuiButtonEmpty size="xs" onClick={() => setSection('Política')}>
+                          Ver política base
+                        </EuiButtonEmpty>
+                      </td>
+                    </tr>
+                  )}
+                  {groups
+                    .filter((item) =>
+                      item.name.toLowerCase().includes(groupSearch.trim().toLowerCase()),
+                    )
+                    .map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <button className="b89LinkButton" onClick={() => onScope(item)}>
+                            {item.name}
+                          </button>
+                        </td>
+                        <td>{item.inherited ? 'Hereda la base' : 'Política propia'}</td>
+                        <td>
+                          {endpoints?.filter((e) => e.groupId === item.id && !e.revokedAt).length ??
+                            '—'}
+                        </td>
+                        <td>
+                          {canConfigure && (
+                            <>
+                              <button
+                                disabled={groupBusy}
+                                onClick={() =>
+                                  void changeGroup(async () => {
+                                    const name = window
+                                      .prompt('Nombre del grupo', item.name)
+                                      ?.trim();
+                                    if (!name || name === item.name) return;
+                                    await api.put(`/dlp/groups/${item.id}`, {
+                                      name,
+                                      archive: false,
+                                      expectedRevision: item.metadataRevision,
+                                    });
+                                  })
+                                }
+                              >
+                                Renombrar
+                              </button>
+                              <button
+                                disabled={
+                                  groupBusy ||
+                                  endpoints?.some((e) => e.groupId === item.id && !e.revokedAt)
+                                }
+                                onClick={() =>
+                                  void changeGroup(async () => {
+                                    if (!window.confirm(`¿Archivar ${item.name}?`)) return;
+                                    await api.put(`/dlp/groups/${item.id}`, {
+                                      name: item.name,
+                                      archive: true,
+                                      expectedRevision: item.metadataRevision,
+                                    });
+                                  })
+                                }
+                              >
+                                Archivar
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+            {groupSearch &&
+              !groups.some((g) =>
+                g.name.toLowerCase().includes(groupSearch.trim().toLowerCase()),
+              ) && <p>Ningún grupo coincide con la búsqueda.</p>}
+            {canConfigure && (
+              <fieldset disabled={groupBusy}>
+                <legend>Mover equipo</legend>
+                <label>
+                  Equipos (hasta 100){' '}
+                  <select
+                    multiple
+                    value={moveIds}
+                    onChange={(e) =>
+                      setMoveIds(Array.from(e.target.selectedOptions, (option) => option.value))
+                    }
+                  >
+                    {endpoints
+                      ?.filter((e) => !e.revokedAt)
+                      .map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.hostname ?? e.id} ·{' '}
+                          {groups.find((g) => g.id === e.groupId)?.name ?? 'Sin asignar'}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label>
+                  Destino{' '}
+                  <select value={destination} onChange={(e) => setDestination(e.target.value)}>
+                    <option value="">Sin asignar (base)</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  disabled={!moveIds.length || moveIds.length > 100}
+                  onClick={() =>
+                    void changeGroup(async () => {
+                      const members = (endpoints ?? []).filter(
+                        (e) => moveIds.includes(e.id) && (e.groupId ?? '') !== destination,
+                      );
+                      if (
+                        !members.length ||
+                        !window.confirm(
+                          `¿Mover ${members.length} equipos a ${groups.find((g) => g.id === destination)?.name ?? 'Sin asignar'}?\n${members.map((e) => e.hostname).join(', ')}`,
+                        )
+                      )
+                        return;
+                      await api.post('/dlp/groups/move', {
+                        groupId: destination || null,
+                        members: members.map((e) => ({
+                          id: e.id,
+                          expectedRevision: e.assignmentRevision ?? 0,
+                        })),
+                      });
+                      setMoveIds([]);
+                    })
+                  }
+                >
+                  Confirmar traslado
+                </button>
+              </fieldset>
+            )}
+          </section>
+        )}
+        <div hidden={section === 'Grupos' || section === 'Política' || section === 'Instalación'}>
           {endpoints === null && !endpointsError ? (
             <EuiLoadingContent lines={2} />
           ) : (
@@ -1974,9 +2651,7 @@ export function DlpView() {
           )}
         </div>
         <div hidden={section !== 'Instalación'}>
-          {canConfigure && (
-            <InstallerDownloads api={api} />
-          )}
+          {canConfigure && <InstallerDownloads api={api} />}
         </div>
 
         {section === 'Alertas' && (
@@ -1991,7 +2666,11 @@ export function DlpView() {
             enrolledEndpoints={fimEndpoints}
             totalEndpointCount={fimEndpointCount}
           />
-          <EuiButtonEmpty iconType="arrowRight" iconSide="right" onClick={() => setSection('Equipos')}>
+          <EuiButtonEmpty
+            iconType="arrowRight"
+            iconSide="right"
+            onClick={() => setSection('Equipos')}
+          >
             Ver el estado de cada equipo
           </EuiButtonEmpty>
         </div>
@@ -2007,23 +2686,42 @@ export function DlpView() {
         )}
 
         {canConfigure && section === 'Instalación' && (
-          <ConnectWizard
-            state={wizard}
-            install={install}
-            now={now}
-            logoutHref={logoutHref}
-            onInstallChange={updateInstall}
-            onCreate={() => void createToken()}
-            onCancel={() => void cancelToken()}
-            onClose={() => dispatch({ type: 'close' })}
-          />
+          <>
+            <label>
+              Grupo del equipo al conectar{' '}
+              <select
+                value={destination}
+                disabled={wizard.step !== 'closed'}
+                onChange={(e) => setDestination(e.target.value)}
+              >
+                <option value="">Sin asignar (base)</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ConnectWizard
+              state={wizard}
+              install={install}
+              now={now}
+              logoutHref={logoutHref}
+              onInstallChange={updateInstall}
+              onCreate={() => void createToken()}
+              onCancel={() => void cancelToken()}
+              onClose={() => dispatch({ type: 'close' })}
+            />
+          </>
         )}
 
         {section === 'Equipos' && endpoints !== null && (
           <EndpointList
+            releases={releases}
             endpoints={endpoints}
             policyRevision={policy?.revision ?? null}
             usbMode={policy ? usbModeOf(policy.usbControl) : 'off'}
+            encrypts={policy?.egressProtection?.mode === 'egress'}
             canConfigure={canConfigure}
             now={now}
             onRevoke={setRevokeTarget}
@@ -2032,58 +2730,68 @@ export function DlpView() {
         )}
 
         <div className="b89Dlp__policyWorkspace" hidden={section !== 'Política'}>
-        {loading && !policy ? (
-          <EuiLoadingContent lines={4} />
-        ) : (
-          policy && (
-            <>
-              <RulesPanel
-                rules={rules}
-                fingerprintsText={fingerprintsText}
-                fingerprintError={fingerprintError}
-                quarantineExactFingerprints={quarantineExactFingerprints}
-                canConfigure={canConfigure}
-                onToggle={(id, on) =>
-                  setRules((current) =>
-                    on
-                      ? [...current.filter((rule) => rule !== id), id]
-                      : current.filter((rule) => rule !== id),
-                  )
-                }
-                onFingerprintsChange={(text) => {
-                  setFingerprintsText(text);
-                  setFingerprintError(null);
-                }}
-                onQuarantineChange={setQuarantineExactFingerprints}
-                onImport={importFile}
-                onRegister={(event) => void registerDocument(event)}
-                registering={registering}
-              />
-              <UsbControlPanel
-                policy={usbControl}
-                canConfigure={canConfigure}
-                validationError={usbControlError}
-                onChange={(next) => {
-                  setUsbControl({ ...next, allowedGroups: [...next.allowedGroups] });
-                  setUsbControlError(null);
-                }}
-              />
-              {canConfigure && (
-                <SaveBar
-                  diff={diff}
-                  saving={saving}
-                  stepUp={saveStepUp}
-                  conflict={conflict}
-                  logoutHref={logoutHref}
-                  onSave={() => void save()}
-                  onDiscard={() => applyPolicy(policy)}
-                  onReload={() => void loadPolicy()}
-                  onDismissStepUp={() => setSaveStepUp(false)}
+          {loading && !policy ? (
+            <EuiLoadingContent lines={4} />
+          ) : (
+            policy && (
+              <>
+                <RulesPanel
+                  rules={rules}
+                  fingerprintsText={fingerprintsText}
+                  fingerprintError={fingerprintError}
+                  quarantineExactFingerprints={quarantineExactFingerprints}
+                  canConfigure={canConfigure}
+                  onToggle={(id, on) =>
+                    setRules((current) =>
+                      on
+                        ? [...current.filter((rule) => rule !== id), id]
+                        : current.filter((rule) => rule !== id),
+                    )
+                  }
+                  onFingerprintsChange={(text) => {
+                    setFingerprintsText(text);
+                    setFingerprintError(null);
+                  }}
+                  onQuarantineChange={setQuarantineExactFingerprints}
+                  onImport={importFile}
+                  onRegister={(event) => void registerDocument(event)}
+                  registering={registering}
                 />
-              )}
-            </>
-          )
-        )}
+                <UsbControlPanel
+                  policy={usbControl}
+                  canConfigure={canConfigure}
+                  validationError={usbControlError}
+                  onChange={(next) => {
+                    setUsbControl({ ...next, allowedGroups: [...next.allowedGroups] });
+                    setUsbControlError(null);
+                  }}
+                />
+                <EgressProtectionPanel
+                  policy={egressProtection}
+                  usbMode={usbModeOf(usbControl)}
+                  canConfigure={canConfigure}
+                  validationError={egressError}
+                  onChange={(next) => {
+                    setEgressProtection(next);
+                    setEgressError(null);
+                  }}
+                />
+                {canConfigure && (
+                  <SaveBar
+                    diff={diff}
+                    saving={saving}
+                    stepUp={saveStepUp}
+                    conflict={conflict}
+                    logoutHref={logoutHref}
+                    onSave={() => void save()}
+                    onDiscard={() => applyPolicy(policy)}
+                    onReload={() => void loadPolicy()}
+                    onDismissStepUp={() => setSaveStepUp(false)}
+                  />
+                )}
+              </>
+            )
+          )}
         </div>
       </div>
 

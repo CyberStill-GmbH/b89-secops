@@ -1,5 +1,5 @@
 /**
- * Texto legible de los hallazgos RabbitDLP (reglas Wazuh 101110–101112) para los avisos de
+ * Texto legible de los hallazgos RabbitDLP (reglas Wazuh 101110–101112, 101126 y 101127) para los avisos de
  * Teams/correo y para Bunny. La regla Wazuh describe el hallazgo con el ID técnico del detector
  * («regla B89_CRED_GITHUB_TOKEN») y con el nombre interno del agente (Ferrispector); el analista
  * necesita saber qué tipo de dato se encontró, por qué importa y qué hacer primero.
@@ -17,6 +17,7 @@ export const DLP_DETECTOR_LABEL: Readonly<Record<string, string>> = Object.freez
   B89_CRED_AWS_ACCESS_KEY_PAIR: 'claves de acceso de AWS',
   B89_SECRET_DATABASE_CONNECTION: 'conexiones a bases de datos con contraseña',
   B89_SECRET_CREDENTIAL_ASSIGNMENT: 'contraseñas escritas en archivos',
+  B89_SECRET_SHORT_PASSWORD: 'posibles contraseñas cortas',
   B89_PII_PERU_DNI_CONTEXTUAL: 'números de DNI',
   B89_PII_EIGHT_DIGITS: 'números de ocho dígitos (posible DNI)',
   B89_PII_PERU_RUC_CONTEXTUAL: 'números de RUC',
@@ -36,13 +37,25 @@ const FINDINGS: Readonly<Record<string, { why: string; next: string }>> = Object
     why: 'Apareció en el equipo una copia idéntica de un documento registrado como protegido: puede ser una fuga en curso.',
     next: 'Averigua con el usuario cómo llegó la copia al equipo, busca el mismo SHA-256 en otros equipos y, si no está autorizado, contén el equipo desde «DLP en equipos».',
   },
+  '101126': {
+    why: 'Alguien llevó un archivo con datos sensibles a un USB o a una carpeta que sale del equipo. RabbitDLP cifró esa copia: sin la clave de la empresa no se puede leer.',
+    next: 'Habla con el usuario del equipo para saber qué archivo era y a quién iba. Si no estaba autorizado, abre un incidente; si contenía una credencial, rótala igual.',
+  },
+  '101127': {
+    why: 'Un archivo con datos sensibles llegó a un USB o a una carpeta que sale del equipo y no se pudo cifrar: esa copia se puede leer.',
+    next: 'Recupera el USB o borra la copia de la carpeta compartida ahora, rota las credenciales que tuviera y revisa el código de error para corregir el cifrado en ese equipo.',
+  },
+  '101129': {
+    why: 'Salió del equipo un archivo que RabbitDLP no puede leer por dentro (con contraseña, RAR o 7z): puede llevar datos sensibles y no se cifró.',
+    next: 'Pregunta al usuario qué contiene y por qué lo protegió así. Si no hay motivo de trabajo, recupera el USB o borra la copia de la carpeta compartida y abre un incidente.',
+  },
 });
 
 export function isDlpFindingRule(ruleId: string | null | undefined): boolean {
   return Boolean(ruleId && FINDINGS[ruleId]);
 }
 
-/** Por qué importa y primer paso de un hallazgo DLP, o `undefined` si la regla no es 101110–101112. */
+/** Por qué importa y primer paso de un hallazgo DLP, o `undefined` si la regla no es 101110–101112, 101126, 101127 y 101129. */
 export function dlpFindingExplanation(ruleId: string | null | undefined): { why: string; next: string } | undefined {
   return ruleId ? FINDINGS[ruleId] : undefined;
 }
@@ -75,7 +88,7 @@ const sha256 = (value: unknown): string | null => {
 /** Datos estructurados de un hallazgo DLP para Bunny: solo metadatos, nunca contenido. */
 export interface DlpFindingFacts {
   readonly ruleId: string;
-  readonly kind: 'dato sensible' | 'credencial' | 'copia de documento protegido';
+  readonly kind: 'dato sensible' | 'credencial' | 'copia de documento protegido' | 'archivo sensible cifrado al salir' | 'archivo sensible salió sin cifrar' | 'archivo que no se puede revisar al salir';
   readonly detector: string | null;
   readonly detectorLabel: string | null;
   readonly endpoint: string | null;
@@ -93,10 +106,13 @@ const KIND: Readonly<Record<string, DlpFindingFacts['kind']>> = {
   '101110': 'dato sensible',
   '101111': 'credencial',
   '101112': 'copia de documento protegido',
+  '101126': 'archivo sensible cifrado al salir',
+  '101127': 'archivo sensible salió sin cifrar',
+  '101129': 'archivo que no se puede revisar al salir',
 };
 
 /**
- * Hechos de un hallazgo a partir del documento Wazuh (`rule.id` 101110–101112 y `data.*` de
+ * Hechos de un hallazgo a partir del documento Wazuh (`rule.id` 101110–101112, 101126 y 101127 y `data.*` de
  * b89_ferrispector). `raw` puede faltar (rol sin events.read_raw o evento no encontrado): entonces
  * solo se devuelve lo que da la regla.
  */

@@ -56,9 +56,10 @@
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
   </rule>
+  <!-- Wazuh ya cuenta las repeticiones por agente (salvo global_frequency). No agregar
+       same_field agent.id: no es un campo del evento y la regla no dispara nunca. -->
   <rule id="101114" level="7" frequency="10" timeframe="600">
     <if_matched_sid>101113</if_matched_sid>
-    <same_field>agent.id</same_field>
     <description>B89 DLP: Ferrispector lleva más de 5 minutos sin recibir la política (credencial revocada o servidor inaccesible).</description>
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
@@ -73,7 +74,6 @@
   </rule>
   <rule id="101116" level="6" frequency="20" timeframe="900">
     <if_matched_sid>101115</if_matched_sid>
-    <same_field>agent.id</same_field>
     <description>B89 DLP: Ferrispector falla al revisar muchos archivos del mismo equipo; la protección puede estar incompleta.</description>
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
@@ -88,7 +88,6 @@
   </rule>
   <rule id="101118" level="7" frequency="10" timeframe="600">
     <if_matched_sid>101117</if_matched_sid>
-    <same_field>agent.id</same_field>
     <description>B89 DLP: el equipo lleva unos 5 minutos sin poder confirmar su conexión con el servidor.</description>
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,</group>
@@ -113,7 +112,6 @@
   </rule>
   <rule id="101120" level="7" frequency="3" timeframe="3600" ignore="1800">
     <if_matched_sid>101119</if_matched_sid>
-    <same_field>agent.id</same_field>
     <different_field>device_serial</different_field>
     <description>B89 DLP: tres o más dispositivos USB distintos conectados en una hora en el mismo equipo; revisar posible copia masiva de datos.</description>
     <options>no_full_log</options>
@@ -171,5 +169,52 @@
     <description>B89 DLP: almacenamiento local degradado en $(endpoint) ($(storage_code)); la cuarentena o el registro de eventos pueden no completarse.</description>
     <options>no_full_log</options>
     <group>b89_dlp,b89_dlp_health,b89_dlp_telemetry,</group>
+  </rule>
+  <!--
+    Cifrado al salir del equipo (101126-101129, RabbitDLP con protect_mode activo). Un archivo con
+    datos sensibles llegó a un USB o a una carpeta que sale del equipo. 101126: quedó cifrado.
+    101127: NO se pudo cifrar y sigue legible. Ambas son P1 en B89 (priorización 1.5.0) por
+    decisión del dueño. 101128: el cifrado está activado pero no funciona.
+    101129: salió un archivo con contraseña, RAR o 7z que nadie puede revisar; no se cifra.
+  -->
+  <rule id="101126" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^file_protection$</field>
+    <description>B89 DLP: RabbitDLP cifró un archivo sensible que salía del equipo $(endpoint) por $(protect_channel) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="101127" level="14">
+    <if_sid>101126</if_sid>
+    <field name="protect_status">^failed$</field>
+    <description>B89 DLP: un archivo sensible salió SIN CIFRAR del equipo $(endpoint) por $(protect_channel) ($(action_code), regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="101128" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^protection_unavailable$</field>
+    <description>B89 DLP: el cifrado al salir está activado pero no funciona en $(endpoint) ($(error_code)); los archivos sensibles pueden salir legibles.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_health,</group>
+  </rule>
+  <rule id="101129" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^egress_unreadable$</field>
+    <description>B89 DLP: salió del equipo $(endpoint) por $(protect_channel) un archivo que no se puede revisar ($(action_code)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
   </rule>
 </group>
