@@ -7,7 +7,7 @@
   de aplicaciones cliente (b89-m365-mail-apps) y de buzones compartidos (b89-m365-shared-mailboxes), y una
   regla de volumen para el acceso masivo a buzones ajenos.
   LogonType de Exchange: 0 = dueño, 1 = administrador, 2 = delegado.
-  Rango B89 M365 100500–100549 (100531–100535). Se instala como b89_soc_m365_mailbox_access_noise.xml,
+  Rango B89 M365 100500–100549 (100531–100535, 100539–100544). Se instala como b89_soc_m365_mailbox_access_noise.xml,
   después de las reglas estándar de Wazuh (0565-ms_office365_rules.xml).
 -->
 <group name="office365,b89_m365,b89_tuning,">
@@ -75,6 +75,37 @@
     <same_field>office365.UserId</same_field>
     <same_field>office365.MailboxOwnerUPN</same_field>
     <description>B89 M365: aplicación con publisher verificado generó 100 o más accesos delegados a adjuntos de un buzón en 15 minutos.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1114.002</id></mitre>
+    <group>b89_attack,</group>
+  </rule>
+
+  <!-- Acceso de sistema de Exchange (ClientInfoString Client=RESTSystem): procesos internos de Microsoft 365
+       (sustrato, buzones de grupo GUID@<tenant>.onmicrosoft.com) que Exchange registra como LogonType 2 con un
+       SID de servicio S-1-8-…. Fue el 98 % del volumen de 100533 el 2026-12-20: auditoría, sin promoción. -->
+  <rule id="100542" level="3">
+    <if_sid>100533</if_sid>
+    <field name="office365.ClientInfoString" type="pcre2">(^|;)Client=RESTSystem(;|$)</field>
+    <description>B89 M365: acceso de sistema de Exchange (RESTSystem) al buzón $(office365.MailboxOwnerUPN); auditado.</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Delegado con un cliente de correo aprobado (allowlist b89-m365-mail-apps: Outlook, OWA, Power Automate…):
+       uso normal de un buzón delegado. La recolección masiva sigue cubierta por 100544. -->
+  <rule id="100543" level="3">
+    <if_sid>100533</if_sid>
+    <list field="office365.ClientAppId" lookup="match_key">etc/lists/b89-m365-mail-apps</list>
+    <description>B89 M365: $(office365.UserId) accedió al buzón de $(office365.MailboxOwnerUPN) como delegado con una aplicación aprobada ($(office365.ClientAppId)); auditado.</description>
+    <options>no_full_log</options>
+    <mitre><id>T1114.002</id></mitre>
+  </rule>
+
+  <!-- Una aplicación aprobada no exime la lectura de muchos buzones ajenos distintos. -->
+  <rule id="100544" level="10" frequency="10" timeframe="900" ignore="1800">
+    <if_matched_sid>100543</if_matched_sid>
+    <same_field>office365.UserId</same_field>
+    <different_field>office365.MailboxOwnerUPN</different_field>
+    <description>B89 M365: $(office365.UserId) accedió con una aplicación aprobada a 10 o más buzones ajenos distintos en 15 minutos (posible recolección de correo).</description>
     <options>no_full_log</options>
     <mitre><id>T1114.002</id></mitre>
     <group>b89_attack,</group>

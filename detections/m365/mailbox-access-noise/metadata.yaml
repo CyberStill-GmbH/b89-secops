@@ -10,7 +10,7 @@ owner: soc-detection-engineering
 reviewers:
 - b89.soc.lead
 created: '2026-11-25'
-updated: '2026-11-25'
+updated: '2026-12-20'
 hypothesis: >-
   La lectura del buzón por su dueño con un cliente de Microsoft es actividad normal; lo que indica robo de
   correo es una aplicación desconocida con la sesión del dueño, un acceso ajeno fuera de los buzones
@@ -28,6 +28,9 @@ rules:
   - 100539
   - 100540
   - 100541
+  - 100542
+  - 100543
+  - 100544
   installed_as: etc/rules/b89_soc_m365_mailbox_access_noise.xml
 mitre:
 - technique: T1114.002
@@ -54,6 +57,7 @@ tuning:
 - 'App observada en auditoría de buzón con verifiedPublisher activo y servicio habilitado baja a auditoría (100539); 100 accesos al mismo buzón o 10 buzones ajenos en 15 minutos elevan a 10 (100540/100541).'
 - 'Delegado/administrador conserva 5 (100533) salvo buzón compartido declarado (100534, nivel 3).'
 - 'Acceso masivo a buzones ajenos: 100535 (10) — detección nueva, antes inexistente.'
+- '2026-12-20 · decisión del dueño SOC (todo 100533 era falso positivo): el acceso de sistema de Exchange (ClientInfoString Client=RESTSystem, SID S-1-8-…, app ed2cb067…; 98 % del volumen) baja a auditoría (100542) y el delegado con un cliente de b89-m365-mail-apps (Outlook, OWA, Power Automate) también (100543). 10+ buzones ajenos en 15 min con app aprobada siguen elevando a 10 (100544).'
 measurement:
   window: '2026-12-13 a 2026-12-20 UTC; wazuh-alerts-*, AWS CLI/EIC, consulta read-only'
   before:
