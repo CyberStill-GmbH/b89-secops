@@ -149,8 +149,10 @@ export class AgentMcpController {
     const { actor, session, agent, lane, token } = resolved;
     // Las lecturas internas viajan con la sesión del agente como cookie: misma autorización por
     // ruta que una persona, sin abrir un camino nuevo dentro del API.
+    // `ip` es un getter del prototipo en Fastify: el spread no lo copia y la lectura interna saldría
+    // como 127.0.0.1, fuera del CIDR de agentes (todas las herramientas de lectura daban 403/404).
     const asSession: IncomingRequest = {
-      ...request,
+      ip: request.ip,
       headers: {
         ...request.headers,
         authorization: undefined,
