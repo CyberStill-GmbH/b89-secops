@@ -50,7 +50,7 @@ false_positives:
 escalate_when:
 - 'La aplicación de 100532 no es conocida por TI o tiene consentimiento reciente (correlación con consentimiento OAuth).'
 - 'El acceso ajeno (100533) es de alguien sin delegación documentada o desde IP/país inusual.'
-- 'Cualquier 100535 (lectura de muchos buzones) fuera de una migración planificada.'
+- 'Cualquier 100541 o 100544 (muchos buzones con una app) fuera de una migración planificada; 100535 quedó en auditoría (2026-12-20).'
 tuning:
 - '2026-11-25 · 91578 del dueño (LogonType 0) baja de 5 a 3 (100531); sigue indexado y consultable.'
 - 'Dueño con ClientAppId fuera de b89-m365-mail-apps sube a 6 (100532): no se pierde el robo de token o app OAuth.'
