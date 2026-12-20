@@ -239,7 +239,8 @@ Revisión de lo que impedía que los agentes actuaran solos y de lo que falta.
 | H12 | N15 (cuentas de consola de Grok y Duet) no estaba en `main` | **Cerrado:** integrado desde la release de dev del 20 dic. Dot no tiene login de consola por diseño: los agentes trabajan por el piloto y la pasarela, no por la interfaz |
 | H13 | «Sesiones» no distinguía una sesión de agente | **Cerrado:** el token de la pasarela se registra como `authentication_method = agent` (migración `20261220130000`). Falta la etiqueta en la consola (Codex) |
 | H14 | Dos rangos de red de agentes | **Cerrado:** sin `B89_AGENT_GATEWAY_ALLOWED_CIDRS`, la pasarela usa `B89_SOC_AGENT_ALLOWED_CIDRS`, con la misma regla: nunca `/0` |
-| H15 | En dev, `B89_SOC_AGENT_ALLOWED_CIDRS=0.0.0.0/0,::/0`: el login de consola de agentes se acepta desde cualquier IP | Abierto (hallazgo). Restringirlo a la red de quien opera los agentes. Por eso la pasarela sigue apagada en dev |
+| H15 | En dev, `B89_SOC_AGENT_ALLOWED_CIDRS=0.0.0.0/0,::/0`: el login de consola de agentes se aceptaba desde cualquier IP | **Cerrado (2026-12-20):** rango único de agentes `10.89.0.0/24` (VPC) y `100.56.47.204/32` (salida del host). La consola y la pasarela solo aceptan agentes que corren dentro de la infraestructura B89 |
+| H17 | El control de cuentas de consola (N15) revocaba la sesión de Dot emitida por la pasarela (401 `SESSION_EXPIRED` en la primera llamada) | **Cerrado:** las sesiones `authentication_method = agent` las valida la configuración de la pasarela |
 | H16 | Etiqueta `EXPIRADA_SIN_ACTIVIDAD` y acciones `agent.autopilot.*` en la consola | Abierto (Codex) |
 
 ## Pruebas

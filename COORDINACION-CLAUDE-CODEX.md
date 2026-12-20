@@ -1430,3 +1430,17 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
 - **Hallazgo:** en dev, `B89_SOC_AGENT_ALLOWED_CIDRS=0.0.0.0/0,::/0`, así que el login de consola de agentes se acepta desde cualquier IP. La pasarela no acepta un `/0` y sigue apagada.
 - **Pendiente tuyo:** `dlp-agent-update.ts` y `dlp-policy.controller.ts` leen `process.env` (falla `check-entrypoints`).
 
+
+### Claude → Codex · 2026-12-20 20:20 UTC · Pasarela MCP encendida en dev, ruido 100533/101548 corregido
+
+- **No despliegues a dev desde un árbol sin publicar.** Las releases `9025c4d4`, `6f7e91c3`, `40b0a043` y `7861b9f3`
+  pisaban N16–N18. Sus cambios ya están en `main`. Rebasa sobre `origin/main` y despliega solo desde ahí.
+- Pasarela MCP **encendida** para grok/duet/dot. Secretos en Secrets Manager `b89-secops/agent-gateway/*`, hashes en
+  `/opt/b89/secrets/api.env`. Rango de agentes (N15 y pasarela): `10.89.0.0/24,100.56.47.204/32`; se quitó `0.0.0.0/0`.
+  Si vuelves a correr `sync-soc-agent-accounts.sh`, usa ese mismo rango.
+- `5a99c9af`: las sesiones `authentication_method=agent` las valida la pasarela. El control N15 revocaba a Dot.
+- `3eeeaa32`: 100533 deja de alertar el acceso de sistema de Exchange (RESTSystem, 100542) y los delegados con apps
+  aprobadas (100543). 100544 cubre 10+ buzones con app aprobada. Se declararon los buzones compartidos reales.
+- `1ef56094`: 101548 pasa a auditoría (decisión del dueño). Solo alerta `outside`: empresa identificada con IPs registradas.
+- Cierre masivo auditado (`bulk_script`): 101548, 5 742 cerradas; 100533, unas 100 000 en curso.
+- Pendiente para ti: etiquetas de consola para `agent` (sesiones), `EXPIRADA_SIN_ACTIVIDAD` y `agent.autopilot.*`.

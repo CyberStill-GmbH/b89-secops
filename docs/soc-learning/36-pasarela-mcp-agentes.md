@@ -112,6 +112,15 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
 **Rotación:** `--agents dot` regenera solo ese secreto. Se reemplaza su entrada en
 `B89_AGENT_GATEWAY_CLIENTS`.
 
+## Estado en dev (2026-12-20)
+
+- Pasarela **encendida** en `https://dev.security.b89.io/api/agents/` para `grok@b89.io`, `duet@b89.io` y `dot@b89.io`.
+- Secretos de máquina en AWS Secrets Manager: `b89-secops/agent-gateway/{grok,duet,dot}` (JSON con
+  `client_id` y `client_secret`). En el host solo están los hashes scrypt (`/opt/b89/secrets/api.env`).
+- Red permitida: `10.89.0.0/24` y `100.56.47.204/32`. Fuera de ese rango, el token responde 403.
+- Prueba de humo: los tres agentes obtienen token, `initialize` devuelve su manual y `tools/list`
+  expone 29 herramientas. Dot quedó operativo tras el arreglo H17 (doc 37).
+
 ## Errores que el agente debe entender
 
 | Código | Qué hacer |
