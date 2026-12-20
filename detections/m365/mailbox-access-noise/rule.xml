@@ -7,7 +7,7 @@
   de aplicaciones cliente (b89-m365-mail-apps) y de buzones compartidos (b89-m365-shared-mailboxes), y una
   regla de volumen para el acceso masivo a buzones ajenos.
   LogonType de Exchange: 0 = dueño, 1 = administrador, 2 = delegado.
-  Rango B89 M365 100500–100549 (100531–100535, 100539–100544). Se instala como b89_soc_m365_mailbox_access_noise.xml,
+  Rango B89 M365 100500–100549 (100531–100534, 100539–100544; 100535 retirado). Se instala como b89_soc_m365_mailbox_access_noise.xml,
   después de las reglas estándar de Wazuh (0565-ms_office365_rules.xml).
 -->
 <group name="office365,b89_m365,b89_tuning,">
@@ -48,17 +48,9 @@
     <options>no_full_log</options>
   </rule>
 
-  <!-- Acceso masivo a buzones ajenos (10+ distintos en 15 min). Decisión del dueño SOC (2026-12-20): todas sus
-       alertas fueron falsos positivos (SID de sistema de Exchange). Queda en auditoría (3), sin promoción;
-       la recolección con apps aprobadas o verificadas sigue cubierta por 100541 y 100544. -->
-  <rule id="100535" level="3" frequency="10" timeframe="900" ignore="1800">
-    <if_matched_sid>100533</if_matched_sid>
-    <same_field>office365.UserId</same_field>
-    <different_field>office365.MailboxOwnerUPN</different_field>
-    <description>B89 M365: $(office365.UserId) accedió a 10 o más buzones ajenos distintos en 15 minutos (auditoría).</description>
-    <options>no_full_log</options>
-    <mitre><id>T1114.002</id></mitre>
-  </rule>
+  <!-- 100535 (10+ buzones ajenos en 15 min) se eliminó el 2026-12-20 por decisión del dueño SOC: todas sus alertas
+       fueron falsos positivos del SID de sistema de Exchange. El ID queda retirado; no reutilizarlo.
+       La recolección con apps aprobadas o verificadas sigue cubierta por 100541 y 100544. -->
 
   <!-- Una aplicación con publisher verificado y observada en eventos reales de buzón queda en auditoría.
        La CDB la actualiza el job de detections/tools/sync-verified-m365-apps.py tras validar Graph. -->
