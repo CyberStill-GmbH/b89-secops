@@ -7,6 +7,8 @@
  * respuesta: esas siguen en B89 Respond con aprobación humana.
  */
 
+import { hasPromptInjection } from '../model-governance.js';
+import { assessEvidence } from './assessment.js';
 import { isCorrelatedEvidence, unhealthySources } from './policy.js';
 import type { AnalystSettings } from './settings.js';
 import type {
@@ -38,6 +40,8 @@ export const ACTION_REASON_CODES = [
   'ESCALATE_VERIFIED_TRUE_POSITIVE',
   'ESCALATE_CORRELATED_P1',
   'CLOSE_KNOWN_BENIGN',
+  'CLOSE_MODEL_VERIFIED',
+  'CLOSE_CROSS_CONFIRMED',
   'ACKNOWLEDGE_INVESTIGATED',
   'REPORT_PER_RUN',
   'REVIEW_ESCALATION_RECOMMENDED',
@@ -49,6 +53,7 @@ export const ACTION_REASON_CODES = [
   'REVIEW_USAGE_UNRECONCILED',
   'REVIEW_FAILED',
   'REVIEW_STATE_CHANGE_NOTICE',
+  'REVIEW_AUTOCLOSE_QA',
 ] as const;
 export type ActionReasonCode = (typeof ACTION_REASON_CODES)[number];
 
@@ -99,8 +104,54 @@ export const ACTION_HARD_GUARDS = Object.freeze({
    * cierra a mano el ruido de alto volumen), pero sí todas las demás guardas.
    */
   closeRuleAssessmentReason: 'RULE_ASSESSMENT_BENIGN',
-  /** Prioridades que pueden cerrarse; P1 y P2 nunca. */
+  /** Prioridades que puede cerrar la vía DETERMINISTA (sin modelo); P1 y P2 nunca por esta vía. */
   closeablePriorities: Object.freeze(['P3', 'P4']) as readonly InvestigationPriority[],
+  /**
+   * Vía del veredicto del modelo (autonomía L1, docs/soc-learning/35, decisión N16). Solo con el
+   * interruptor del despliegue `B89_ANALYST_MODEL_VERDICT_CLOSE=true` y dentro de
+   * `closeBenign.maxPriority`. Exige veredicto verificado (citas válidas), evidencia completa,
+   * fuentes sanas, cero verdaderos positivos previos, sin incidente y sin intento de manipulación.
+   */
+  modelClose: Object.freeze({
+    /** Confianza mínima del modelo por prioridad. */
+    minConfidence: Object.freeze({
+      P1: 'high',
+      P2: 'high',
+      P3: 'high',
+      P4: 'medium',
+    }) as Readonly<Record<InvestigationPriority, InvestigationConfidence>>,
+    /**
+     * Confirmación cruzada: dos evaluadores independientes deben coincidir. El modelo y la
+     * valoración por reglas (sin modelo, otra fuente de juicio) concluyen falso positivo y la
+     * valoración no encuentra NINGUNA señal de riesgo.
+     */
+    crossConfirmationPriorities: Object.freeze(['P1', 'P2']) as readonly InvestigationPriority[],
+    /** P1 solo con el nivel avanzado del modelo: nunca un P1 con el modelo económico. */
+    advancedTierPriorities: Object.freeze(['P1']) as readonly InvestigationPriority[],
+  }),
+  /**
+   * Reglas que un agente nunca cierra, por decisión del dueño: una alerta por llamada de remittance
+   * (102071–102074) y archivo sensible que sale del equipo (101126, 101127).
+   */
+  neverAutoCloseRuleIds: Object.freeze([
+    '102071',
+    '102072',
+    '102073',
+    '102074',
+    '101126',
+    '101127',
+  ]) as readonly string[],
+  /**
+   * Control de calidad de cierres automáticos: porcentaje de cierres que se envían a revisión
+   * humana. P1 siempre y de inmediato (es crítico por definición); P2 siempre, en el resumen;
+   * P3 una muestra determinista del 5 %; P4 ninguno.
+   */
+  autoCloseQaPercent: Object.freeze({
+    P1: 100,
+    P2: 100,
+    P3: 5,
+    P4: 0,
+  }) as Readonly<Record<InvestigationPriority, number>>,
   /** Mínimo absoluto de cierres previos como falso positivo (vía del patrón benigno conocido). */
   closeMinHistory: 3,
   /** Verdaderos positivos previos tolerados para cerrar. */
@@ -130,6 +181,11 @@ export interface ActionPlanContext {
   readonly inference: InvestigationInference;
   /** Pedidos `immediate` del tenant en la última hora (lo cuenta quien llama). */
   readonly immediateReviewsLastHour?: number;
+  /**
+   * Interruptor del despliegue (`B89_ANALYST_MODEL_VERDICT_CLOSE`): habilita la vía de cierre por
+   * veredicto del modelo. Ausente o `false`: solo la vía determinista.
+   */
+  readonly modelVerdictClose?: boolean;
 }
 
 /** Clave estable de agrupación: candidato, o regla + entidad principal. */
@@ -171,7 +227,121 @@ const STATUS_REVIEW_REASON: Readonly<
   failed: 'REVIEW_FAILED',
 };
 
-/** ¿Cumple el expediente TODAS las guardas duras de cierre benigno? */
+const PRIORITY_RANK: Readonly<Record<InvestigationPriority, number>> = {
+  P1: 1,
+  P2: 2,
+  P3: 3,
+  P4: 4,
+};
+
+/** Muestra determinista y estable por expediente (0–99): el mismo trabajo cae siempre igual. */
+export function qaBucket(jobId: string): number {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < jobId.length; index += 1) {
+    hash ^= jobId.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0) % 100;
+}
+
+/** ¿Pide este cierre automático una revisión de control de calidad? */
+export function autoCloseNeedsQa(job: InvestigationJob): boolean {
+  return qaBucket(job.id) < ACTION_HARD_GUARDS.autoCloseQaPercent[job.priority];
+}
+
+/** Guardas comunes a las dos vías: evidencia, fuentes, historial, vínculos y reglas protegidas. */
+function closeCommonGuards(
+  job: InvestigationJob,
+  result: InvestigationResult,
+  evidence: EvidenceBundle,
+  settings: AnalystSettings,
+  context: ActionPlanContext,
+): boolean {
+  const guards = ACTION_HARD_GUARDS;
+  const maxRank = PRIORITY_RANK[settings.closeBenign.maxPriority];
+  return (
+    context.status === 'completed' &&
+    result.verified &&
+    result.verdict === 'likely_false_positive' &&
+    // Cualquier señal de riesgo o urgencia (incluidas las del dominio) impide cerrar.
+    !result.deterministic.reasons.includes('RULE_ASSESSMENT_RISK') &&
+    PRIORITY_RANK[job.priority] >= maxRank &&
+    evidence.alerts.length > 0 &&
+    evidence.alerts.every((alert) => PRIORITY_RANK[alert.priority] >= maxRank) &&
+    evidence.alerts.every(
+      (alert) => alert.ruleId === null || !guards.neverAutoCloseRuleIds.includes(alert.ruleId),
+    ) &&
+    evidence.completeness.complete &&
+    !evidence.completeness.truncated &&
+    unhealthySources(evidence).length === 0 &&
+    evidence.history.truePositive <= guards.closeMaxTruePositives &&
+    evidence.alerts.every((alert) => !alert.incidentId)
+  );
+}
+
+/**
+ * Vía de cierre que cumple el expediente, o `null` si no cumple TODAS las guardas duras.
+ *
+ * - `CLOSE_KNOWN_BENIGN`: vía determinista (sin modelo), solo P3/P4, como siempre.
+ * - `CLOSE_MODEL_VERIFIED`: veredicto verificado del modelo con la confianza exigida (P3/P4).
+ * - `CLOSE_CROSS_CONFIRMED`: P1/P2; el modelo y la valoración por reglas coinciden por separado,
+ *   sin ninguna señal de riesgo. P1 exige además el nivel avanzado del modelo.
+ */
+export function closeBenignPath(
+  job: InvestigationJob,
+  result: InvestigationResult | null,
+  evidence: EvidenceBundle | null,
+  settings: AnalystSettings,
+  context: ActionPlanContext,
+): Extract<
+  ActionReasonCode,
+  'CLOSE_KNOWN_BENIGN' | 'CLOSE_MODEL_VERIFIED' | 'CLOSE_CROSS_CONFIRMED'
+> | null {
+  const guards = ACTION_HARD_GUARDS;
+  if (!result || !evidence) return null;
+  if (!closeCommonGuards(job, result, evidence, settings, context)) return null;
+
+  if (context.inference === 'none') {
+    const knownPattern = result.deterministic.reasons.includes(guards.closeRequiresReason);
+    const ruleAssessment =
+      result.deterministic.reasons.includes(guards.closeRuleAssessmentReason) &&
+      result.confidence === 'medium';
+    // El patrón benigno conocido exige cierres manuales previos; la valoración por reglas ya
+    // exige cero señales de riesgo y no tiene historial que exigir (ver closeRuleAssessmentReason).
+    const historyOk = knownPattern
+      ? evidence.history.falsePositive >=
+        Math.max(guards.closeMinHistory, settings.closeBenign.minHistory)
+      : ruleAssessment;
+    const deterministicOk =
+      (knownPattern || ruleAssessment) &&
+      historyOk &&
+      guards.closeablePriorities.includes(job.priority) &&
+      evidence.alerts.every((alert) => guards.closeablePriorities.includes(alert.priority));
+    return deterministicOk ? 'CLOSE_KNOWN_BENIGN' : null;
+  }
+
+  // ── Vía del veredicto del modelo ───────────────────────────────────────────────────────────
+  if (context.modelVerdictClose !== true) return null;
+  const model = guards.modelClose;
+  if (CONFIDENCE_RANK[result.confidence] < CONFIDENCE_RANK[model.minConfidence[job.priority]]) {
+    return null;
+  }
+  if (model.advancedTierPriorities.includes(job.priority) && context.inference !== 'advanced') {
+    return null;
+  }
+  // Los datos no son órdenes: un intento de manipulación dentro de la evidencia impide cerrar.
+  if (evidence.promptInjection === true || hasPromptInjection(evidence)) return null;
+  // Correlación o reputación maliciosa: nunca se cierra por veredicto, se escala o se revisa.
+  if (isCorrelatedEvidence(evidence)) return null;
+  const assessment = assessEvidence(evidence, job.priority);
+  if (assessment.risk.length > 0) return null;
+  if (model.crossConfirmationPriorities.includes(job.priority)) {
+    return assessment.verdict === 'likely_false_positive' ? 'CLOSE_CROSS_CONFIRMED' : null;
+  }
+  return 'CLOSE_MODEL_VERIFIED';
+}
+
+/** ¿Cumple el expediente TODAS las guardas duras de cierre benigno (por alguna vía)? */
 export function closeBenignAllowed(
   job: InvestigationJob,
   result: InvestigationResult | null,
@@ -179,38 +349,7 @@ export function closeBenignAllowed(
   settings: AnalystSettings,
   context: ActionPlanContext,
 ): boolean {
-  const guards = ACTION_HARD_GUARDS;
-  if (!result || !evidence) return false;
-  const maxPriority = settings.closeBenign.maxPriority;
-  const knownPattern = result.deterministic.reasons.includes(guards.closeRequiresReason);
-  const ruleAssessment =
-    result.deterministic.reasons.includes(guards.closeRuleAssessmentReason) &&
-    result.confidence === 'medium';
-  // El patrón benigno conocido exige cierres manuales previos; la valoración por reglas ya
-  // exige cero señales de riesgo y no tiene historial que exigir (ver closeRuleAssessmentReason).
-  const historyOk = knownPattern
-    ? evidence.history.falsePositive >=
-      Math.max(guards.closeMinHistory, settings.closeBenign.minHistory)
-    : ruleAssessment;
-  return (
-    context.inference === 'none' &&
-    context.status === 'completed' &&
-    result.verified &&
-    result.verdict === 'likely_false_positive' &&
-    (knownPattern || ruleAssessment) &&
-    // Cualquier señal de riesgo o urgencia (incluidas las del dominio) impide cerrar.
-    !result.deterministic.reasons.includes('RULE_ASSESSMENT_RISK') &&
-    historyOk &&
-    guards.closeablePriorities.includes(job.priority) &&
-    job.priority >= maxPriority &&
-    evidence.alerts.length > 0 &&
-    evidence.alerts.every((alert) => guards.closeablePriorities.includes(alert.priority)) &&
-    evidence.completeness.complete &&
-    !evidence.completeness.truncated &&
-    unhealthySources(evidence).length === 0 &&
-    evidence.history.truePositive <= guards.closeMaxTruePositives &&
-    evidence.alerts.every((alert) => !alert.incidentId)
-  );
+  return closeBenignPath(job, result, evidence, settings, context) !== null;
 }
 
 /**
@@ -283,12 +422,17 @@ export function planActions(
     mayChangeState &&
     settings.actions.closeBenign &&
     result?.verdict === 'likely_false_positive';
+  let autoClosed = false;
   if (closeCandidate) {
-    if (closeBenignAllowed(job, result, evidence, settings, context)) {
-      plan.push({ kind: 'close_benign', reason: 'CLOSE_KNOWN_BENIGN' });
+    const path = closeBenignPath(job, result, evidence, settings, context);
+    if (path !== null) {
+      plan.push({ kind: 'close_benign', reason: path });
+      autoClosed = true;
       if (ACTION_HARD_GUARDS.stateChangeRequiresReviewNotice) {
         reviewReason ??= 'REVIEW_STATE_CHANGE_NOTICE';
       }
+      // Control de calidad: P1 y P2 siempre; P3 en muestra; P4 nunca.
+      if (autoCloseNeedsQa(job)) reviewReason ??= 'REVIEW_AUTOCLOSE_QA';
     } else {
       // Una candidatura que no satisface el contrato de cierre no se pierde: pasa a una persona.
       reviewReason ??= 'REVIEW_BENIGN_NOT_CLOSEABLE';
@@ -317,20 +461,24 @@ export function planActions(
   const notifiable =
     settings.review.notifyPriorities.includes(job.priority) &&
     (settings.review.notifyOnStatuses as readonly string[]).includes(context.status);
-  if (statusReason && notifiable) reviewReason ??= statusReason;
+  if (statusReason && notifiable && !autoClosed) reviewReason ??= statusReason;
   plan.push(...report);
   const stateChange = plan.some((action) => STATE_CHANGING_ACTIONS.includes(action.kind));
   if (reviewReason !== null && (settings.actions.requestReview || stateChange)) {
     plan.push({
       kind: 'request_review',
       reason: reviewReason,
-      urgency: reviewUrgency({
-        priority: job.priority,
-        verifiedEscalation:
-          verifiedEscalation && (reviewReason === 'REVIEW_ESCALATION_RECOMMENDED' || escalating),
-        immediateReviewsLastHour: context.immediateReviewsLastHour ?? 0,
-        maxImmediatePerHour: settings.review.maxImmediatePerHour,
-      }),
+      urgency:
+        reviewReason === 'REVIEW_AUTOCLOSE_QA' && job.priority !== 'P1'
+          ? 'digest'
+          : reviewUrgency({
+              priority: job.priority,
+              verifiedEscalation:
+                verifiedEscalation &&
+                (reviewReason === 'REVIEW_ESCALATION_RECOMMENDED' || escalating),
+              immediateReviewsLastHour: context.immediateReviewsLastHour ?? 0,
+              maxImmediatePerHour: settings.review.maxImmediatePerHour,
+            }),
       groupKey: reviewGroupKey(job, evidence),
     });
   }
@@ -361,7 +509,14 @@ export interface SocActions {
     result: InvestigationResult,
   ): Promise<{ readonly incidentId?: string; readonly disposition?: 'created' | 'attached' }>;
   acknowledge(job: InvestigationJob): Promise<void>;
-  closeBenign(job: InvestigationJob, note: string): Promise<void>;
+  /**
+   * Cierra la alerta como falso positivo y, si pertenece a un grupo de huella fina, sus repetidas
+   * abiertas como `DUPLICADA` (devuelve cuántas). Idempotente por (trabajo, acción).
+   */
+  closeBenign(
+    job: InvestigationJob,
+    note: string,
+  ): Promise<void | { readonly duplicatesClosed: number }>;
   requestReview(
     job: InvestigationJob,
     result: InvestigationResult | null,
@@ -378,10 +533,26 @@ export interface SocActions {
  * Nota del cierre benigno. Solo texto generado por B89 (nunca del modelo ni de la alerta): la
  * conclusión por reglas y sus señales, que se arman con conteos y referencias.
  */
-export function closeBenignNote(job: InvestigationJob): string {
+export function closeBenignNote(job: InvestigationJob, reason?: ActionReasonCode): string {
   const head = `Cierre automático del Analista IA (${job.policyVersion}).`;
   const tail = ` Expediente ${job.id}.`;
   const result = job.result;
+  if (
+    result !== null &&
+    (reason === 'CLOSE_MODEL_VERIFIED' || reason === 'CLOSE_CROSS_CONFIRMED')
+  ) {
+    const how =
+      reason === 'CLOSE_CROSS_CONFIRMED'
+        ? ' Confirmación cruzada: el análisis con IA y la valoración por reglas concluyeron falso positivo por separado, sin señales de riesgo.'
+        : ' Falso positivo verificado por el análisis con IA (citas comprobadas), sin señales de riesgo.';
+    const confidence =
+      result.confidence === 'high' ? 'alta' : result.confidence === 'medium' ? 'media' : 'baja';
+    const body = `${how} Confianza ${confidence}. ${result.summary}`.slice(
+      0,
+      TRIAGE_NOTE_MAX - head.length - tail.length,
+    );
+    return `${head}${body}${tail}`;
+  }
   const ruleBased =
     result !== null &&
     result.deterministic.reasons.includes(ACTION_HARD_GUARDS.closeRuleAssessmentReason);

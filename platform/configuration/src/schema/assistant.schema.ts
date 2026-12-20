@@ -36,6 +36,8 @@ export const ANALYST_VARIABLES = [
   'B89_ANALYST_RATE_CARD',
   'B89_ANALYST_CONCURRENCY',
   'B89_ANALYST_BACKLOG_SWEEP',
+  'B89_ANALYST_MODEL_VERDICT_CLOSE',
+  'B89_AGENT_TRIAGE_ENABLED',
 ] as const;
 
 /** Tarifa por nivel en micro-USD por millón de tokens (cuentas disjuntas). */
@@ -182,7 +184,7 @@ export function validateAssistantEnvironment(
     throw configurationError('CONFIG_REQUIRED_VALUE_MISSING', 'B89_BUNNY_API_KEY', profile?.name);
   }
   // Analista IA: apagado por defecto; reutiliza proveedor y credenciales de Bunny.
-  for (const name of ['B89_ANALYST_ENABLED', 'B89_ANALYST_BACKLOG_SWEEP']) {
+  for (const name of ['B89_ANALYST_ENABLED', 'B89_ANALYST_BACKLOG_SWEEP', 'B89_ANALYST_MODEL_VERDICT_CLOSE', 'B89_AGENT_TRIAGE_ENABLED']) {
     const raw = value(name);
     if (raw !== undefined && !FLAGS.includes(raw)) fail(name);
   }

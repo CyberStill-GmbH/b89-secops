@@ -1,0 +1,378 @@
+/**
+ * Autonomía L1 de los agentes SOC por MCP (docs/soc-learning/35, decisión N16).
+ *
+ * Grok, Duet y Dot inician sesión con su cuenta persistente (N15) y operan como un L1: cierran y
+ * reabren alertas sin consola. Todo lo que se puede deshacer lo hacen solos; la contención sigue
+ * en B89 Respond con aprobación humana. Las guardas viven AQUÍ, en el servidor, no en el prompt:
+ *
+ * - Interruptor del despliegue `B89_AGENT_TRIAGE_ENABLED` (apagado por defecto) y capacidad
+ *   `alerts.triage`. Solo cuentas de agente (`b89-agent:`): una persona usa la consola.
+ * - Motivo de catálogo, justificación ≥ 20 caracteres y referencia a evidencia en cada cierre.
+ * - Nunca una alerta vinculada a un incidente ni asignada a una persona; nunca las reglas
+ *   protegidas (`ACTION_HARD_GUARDS.neverAutoCloseRuleIds`).
+ * - P1/P2 como falso positivo solo con CONFIRMACIÓN CRUZADA: el Analista IA investigó la misma
+ *   alerta por su cuenta y concluyó falso positivo verificado, con modelo y confianza alta. Si aún
+ *   no hay veredicto, se encola la investigación y el agente reintenta después.
+ * - `DUPLICADA` exige la original: misma regla y mismo grupo de huella fina (o misma entidad), y
+ *   nunca una duplicada de prioridad más alta que su original.
+ * - `EXPIRADA_SIN_ACTIVIDAD` solo P3/P4, con 30 días de antigüedad y 7 sin repeticiones.
+ * - Topes por cuenta: 300 cambios por hora y 3000 por día; al superarlos se detiene.
+ * - Auditoría append-only por los casos de uso del SOC; origen `service_other`: jamás alimenta el
+ *   motor de aprendizaje (closure.ts).
+ */
+
+import type { Actor } from '@b89/access';
+import { ACTION_HARD_GUARDS, type ToolOutcome } from '@b89/assistant';
+import {
+  executeAlertCommand,
+  isAgentSubject,
+  type Alert,
+  type ClosureReason,
+  type EvidenceRef,
+} from '@b89/soc';
+
+import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
+
+export const AGENT_CLOSE_REASONS = [
+  'FP_ACTIVIDAD_LEGITIMA_CONOCIDA',
+  'FP_REGLA_MAL_AFINADA',
+  'FP_DATOS_ERRONEOS',
+  'DUPLICADA',
+  'EXPIRADA_SIN_ACTIVIDAD',
+] as const satisfies readonly ClosureReason[];
+export type AgentCloseReason = (typeof AGENT_CLOSE_REASONS)[number];
+
+export const AGENT_TRIAGE_LIMITS = Object.freeze({
+  perHour: 300,
+  perDay: 3_000,
+  expiredMinAgeDays: 30,
+  expiredQuietDays: 7,
+  statementMin: 20,
+  statementMax: 2_000,
+  evidenceRefsMax: 8,
+});
+
+const DAY_MS = 86_400_000;
+const PRIORITY_RANK: Readonly<Record<string, number>> = { P1: 1, P2: 2, P3: 3, P4: 4 };
+const EVIDENCE_KINDS = new Set<EvidenceRef['kind']>([
+  'alert',
+  'incident',
+  'investigation',
+  'url',
+  'ticket',
+]);
+
+/** Ventanas deslizantes por cuenta de agente (por proceso del API). */
+export class AgentActionBudget {
+  private readonly stamps = new Map<string, number[]>();
+
+  public constructor(private readonly limits = AGENT_TRIAGE_LIMITS) {}
+
+  /** Consume un cambio si hay cupo; `false` al superar el tope de la hora o del día. */
+  public take(subjectId: string, nowMs: number): boolean {
+    const recent = (this.stamps.get(subjectId) ?? []).filter((at) => nowMs - at < DAY_MS);
+    const lastHour = recent.filter((at) => nowMs - at < 3_600_000).length;
+    if (lastHour >= this.limits.perHour || recent.length >= this.limits.perDay) {
+      this.stamps.set(subjectId, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    this.stamps.set(subjectId, recent);
+    return true;
+  }
+}
+
+const SHARED_BUDGET = new AgentActionBudget();
+
+export interface AgentCloseInput {
+  readonly alertId: string;
+  readonly reason: AgentCloseReason;
+  readonly statement: string;
+  readonly duplicateOf?: string;
+  readonly evidenceRefs?: readonly EvidenceRef[];
+  /** Dato que prueba la legitimidad (p. ej. `process.sha256`); exigido por el dominio en FP conocido. */
+  readonly legitimacyField?: string;
+}
+
+export interface AgentTriageActions {
+  closeAlert(input: AgentCloseInput): Promise<ToolOutcome>;
+  reopenAlert(input: {
+    readonly alertId: string;
+    readonly statement: string;
+  }): Promise<ToolOutcome>;
+}
+
+const refuse = (code: string, error: string): ToolOutcome => ({
+  ok: false,
+  error: `${code}: ${error}`,
+});
+
+/** Acciones de triage del agente, o `undefined` si esta sesión no puede usarlas. */
+export function agentTriageActions(
+  runtime: Pick<
+    SecOpsRuntime,
+    'tenantId' | 'soc' | 'analyst' | 'governedAssistant' | 'socDependencies' | 'now'
+  >,
+  actor: Actor,
+  correlationId: string,
+  budget: AgentActionBudget = SHARED_BUDGET,
+): AgentTriageActions | undefined {
+  const host = runtime.analyst;
+  if (
+    runtime.governedAssistant ||
+    !host ||
+    host.config.agentTriage !== true ||
+    !isAgentSubject(actor.subjectId) ||
+    !actor.capabilities.has('alerts.triage') ||
+    actor.tenantId !== runtime.tenantId
+  ) {
+    return undefined;
+  }
+  const tenantId = runtime.tenantId;
+
+  const load = async (alertId: string): Promise<Alert | undefined> => {
+    const alert = await runtime.soc.alertById(tenantId, alertId);
+    return alert && alert.tenantId === tenantId ? alert : undefined;
+  };
+
+  const run = async (alert: Alert, command: Parameters<typeof executeAlertCommand>[1]['command']) =>
+    executeAlertCommand(runtime.socDependencies(), {
+      actor,
+      alertId: alert.id,
+      correlationId,
+      command,
+    });
+
+  /** Confirmación cruzada de un P1/P2: veredicto propio del Analista IA sobre la misma alerta. */
+  const crossConfirmation = async (
+    alert: Alert,
+  ): Promise<
+    | { readonly ok: true; readonly investigationId: string }
+    | { readonly ok: false; readonly outcome: ToolOutcome }
+  > => {
+    if (!host.enabled) {
+      return {
+        ok: false,
+        outcome: refuse(
+          'CROSS_CONFIRMATION_UNAVAILABLE',
+          'el Analista IA está apagado; un P1/P2 no se cierra sin un segundo veredicto.',
+        ),
+      };
+    }
+    const { job } = await host.enqueueAlert(alert, { source: 'backlog' });
+    const result = job.result;
+    if (job.status === 'queued' || job.status === 'running') {
+      return {
+        ok: false,
+        outcome: refuse(
+          'CROSS_CONFIRMATION_PENDING',
+          `el Analista IA está investigando esta alerta (expediente ${job.id}); reintenta cuando termine.`,
+        ),
+      };
+    }
+    const confirmed =
+      result !== null &&
+      result.verified &&
+      result.verdict === 'likely_false_positive' &&
+      result.confidence === 'high' &&
+      job.inference !== null &&
+      job.inference !== 'none' &&
+      !result.deterministic.reasons.includes('RULE_ASSESSMENT_RISK');
+    if (!confirmed) {
+      return {
+        ok: false,
+        outcome: refuse(
+          'CROSS_CONFIRMATION_DISAGREES',
+          `el Analista IA no confirma falso positivo con confianza alta (expediente ${job.id}); el caso pasa a una persona.`,
+        ),
+      };
+    }
+    return { ok: true, investigationId: job.id };
+  };
+
+  const sameFineGroup = async (left: Alert, right: Alert): Promise<boolean> => {
+    if (left.ruleId === null || left.ruleId !== right.ruleId) return false;
+    const groupOf = runtime.soc.alertGroupOf?.bind(runtime.soc);
+    if (groupOf) {
+      const [a, b] = await Promise.all([groupOf(tenantId, left.id), groupOf(tenantId, right.id)]);
+      if (a && b) return a.id === b.id && a.level === 'fine';
+    }
+    const entity = (alert: Alert) => [...alert.entityRefs].sort().join('|');
+    return left.entityRefs.length > 0 && entity(left) === entity(right);
+  };
+
+  return {
+    async closeAlert(input) {
+      const alert = await load(input.alertId);
+      if (!alert) return refuse('NOT_FOUND', 'la alerta no existe en este tenant.');
+      if (alert.status === 'closed')
+        return { ok: true, data: { alertId: alert.id, status: 'closed', changed: false } };
+      if (alert.incidentId)
+        return refuse('ALERT_LINKED', 'la alerta pertenece a un incidente: se trabaja allí.');
+      if (alert.assigneeId && alert.assigneeId !== actor.subjectId) {
+        return refuse('ALREADY_HANDLED', 'la alerta está asignada a otra persona o agente.');
+      }
+      if (
+        alert.ruleId !== null &&
+        ACTION_HARD_GUARDS.neverAutoCloseRuleIds.includes(alert.ruleId)
+      ) {
+        return refuse('PROTECTED_RULE', 'esta regla exige decisión humana por política del dueño.');
+      }
+      const statement = input.statement.trim();
+      if (
+        statement.length < AGENT_TRIAGE_LIMITS.statementMin ||
+        statement.length > AGENT_TRIAGE_LIMITS.statementMax
+      ) {
+        return refuse(
+          'STATEMENT_INVALID',
+          `la justificación debe tener entre ${AGENT_TRIAGE_LIMITS.statementMin} y ${AGENT_TRIAGE_LIMITS.statementMax} caracteres.`,
+        );
+      }
+      const refs: EvidenceRef[] = (input.evidenceRefs ?? [])
+        .filter((ref) => EVIDENCE_KINDS.has(ref.kind))
+        .slice(0, AGENT_TRIAGE_LIMITS.evidenceRefsMax);
+
+      const nowMs = runtime.now().getTime();
+      const fpReason =
+        input.reason === 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA' ||
+        input.reason === 'FP_REGLA_MAL_AFINADA' ||
+        input.reason === 'FP_DATOS_ERRONEOS';
+
+      if (input.reason === 'DUPLICADA') {
+        if (!input.duplicateOf || input.duplicateOf === alert.id) {
+          return refuse('DUPLICATE_OF_REQUIRED', 'indica la alerta original en duplicateOf.');
+        }
+        const original = await load(input.duplicateOf);
+        if (!original) return refuse('DUPLICATE_OF_NOT_FOUND', 'la alerta original no existe.');
+        if ((PRIORITY_RANK[alert.priority] ?? 0) < (PRIORITY_RANK[original.priority] ?? 5)) {
+          return refuse(
+            'DUPLICATE_HIGHER_PRIORITY',
+            'una duplicada no puede ser más grave que su original.',
+          );
+        }
+        if (!(await sameFineGroup(alert, original))) {
+          return refuse(
+            'DUPLICATE_NOT_SAME_FINGERPRINT',
+            'la original no comparte regla y huella fina.',
+          );
+        }
+        refs.unshift({ kind: 'alert', ref: original.id });
+      } else if (input.reason === 'EXPIRADA_SIN_ACTIVIDAD') {
+        if (alert.priority !== 'P3' && alert.priority !== 'P4') {
+          return refuse('EXPIRY_PRIORITY', 'solo caducan P3 y P4.');
+        }
+        const group = await runtime.soc.alertGroupOf?.(tenantId, alert.id);
+        const lastSeen = Math.max(alert.occurredAt.getTime(), group?.lastSeenAt.getTime() ?? 0);
+        if (nowMs - alert.createdAt.getTime() < AGENT_TRIAGE_LIMITS.expiredMinAgeDays * DAY_MS) {
+          return refuse(
+            'EXPIRY_TOO_RECENT',
+            `la alerta tiene menos de ${AGENT_TRIAGE_LIMITS.expiredMinAgeDays} días.`,
+          );
+        }
+        if (nowMs - lastSeen < AGENT_TRIAGE_LIMITS.expiredQuietDays * DAY_MS) {
+          return refuse(
+            'EXPIRY_STILL_ACTIVE',
+            `hubo repeticiones en los últimos ${AGENT_TRIAGE_LIMITS.expiredQuietDays} días.`,
+          );
+        }
+        refs.unshift({ kind: 'alert', ref: alert.id });
+      } else if (fpReason && (alert.priority === 'P1' || alert.priority === 'P2')) {
+        const confirmation = await crossConfirmation(alert);
+        if (!confirmation.ok) return confirmation.outcome;
+        refs.unshift({ kind: 'investigation', ref: confirmation.investigationId });
+      }
+      if (refs.length === 0)
+        return refuse('EVIDENCE_REQUIRED', 'el cierre exige al menos una referencia a evidencia.');
+      if (!budget.take(actor.subjectId, nowMs)) {
+        return refuse(
+          'AGENT_BUDGET_EXCEEDED',
+          'se alcanzó el tope de cambios por hora o por día de esta cuenta; detente y avisa.',
+        );
+      }
+
+      let current = alert;
+      if (current.status === 'new') {
+        const acknowledged = await run(current, {
+          name: 'acknowledge',
+          expectedRevision: current.revision,
+        });
+        if (!acknowledged.ok) return refuse(acknowledged.reason, 'no se pudo tomar la alerta.');
+        current = acknowledged.value;
+      }
+      if (fpReason && current.status === 'acknowledged') {
+        const triaged = await run(current, {
+          name: 'triage',
+          verdict: 'false_positive',
+          note: statement,
+          expectedRevision: current.revision,
+        });
+        if (!triaged.ok) return refuse(triaged.reason, 'no se pudo clasificar la alerta.');
+        current = triaged.value;
+      }
+      const closed = await run(current, {
+        name: 'close',
+        note: statement,
+        expectedRevision: current.revision,
+        closure: {
+          reason: input.reason,
+          justification: {
+            evidenceType: 'log_correlation',
+            statement,
+            ...(input.reason === 'FP_ACTIVIDAD_LEGITIMA_CONOCIDA'
+              ? { legitimacyField: input.legitimacyField ?? 'agent.investigation' }
+              : {}),
+          },
+          evidenceRefs: refs.filter(
+            (ref, index) =>
+              refs.findIndex((other) => other.kind === ref.kind && other.ref === ref.ref) === index,
+          ),
+        },
+      });
+      if (!closed.ok) return refuse(closed.reason, 'el dominio rechazó el cierre.');
+      return {
+        ok: true,
+        data: {
+          alertId: closed.value.id,
+          status: closed.value.status,
+          reason: input.reason,
+          changed: true,
+        },
+        citations: [{ kind: 'alert', id: closed.value.id, label: `Alerta ${closed.value.id}` }],
+      };
+    },
+
+    async reopenAlert(input) {
+      const alert = await load(input.alertId);
+      if (!alert) return refuse('NOT_FOUND', 'la alerta no existe en este tenant.');
+      if (alert.status !== 'closed')
+        return { ok: true, data: { alertId: alert.id, status: alert.status, changed: false } };
+      const statement = input.statement.trim();
+      if (
+        statement.length < AGENT_TRIAGE_LIMITS.statementMin ||
+        statement.length > AGENT_TRIAGE_LIMITS.statementMax
+      ) {
+        return refuse(
+          'STATEMENT_INVALID',
+          'explica qué elemento nuevo justifica reabrir (20 a 2000 caracteres).',
+        );
+      }
+      if (!budget.take(actor.subjectId, runtime.now().getTime())) {
+        return refuse(
+          'AGENT_BUDGET_EXCEEDED',
+          'se alcanzó el tope de cambios de esta cuenta; detente y avisa.',
+        );
+      }
+      const reopened = await run(alert, {
+        name: 'reopen',
+        expectedRevision: alert.revision,
+        note: statement,
+      });
+      if (!reopened.ok) return refuse(reopened.reason, 'el dominio rechazó la reapertura.');
+      return {
+        ok: true,
+        data: { alertId: reopened.value.id, status: reopened.value.status, changed: true },
+        citations: [{ kind: 'alert', id: reopened.value.id, label: `Alerta ${reopened.value.id}` }],
+      };
+    },
+  };
+}

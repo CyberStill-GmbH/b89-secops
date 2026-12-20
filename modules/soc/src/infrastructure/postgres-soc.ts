@@ -795,6 +795,8 @@ export class PostgresSocPersistence implements SocPersistence {
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.search ? { search: query.search } : {}),
       ...(query.entityRef ? { entityRef: query.entityRef } : {}),
+      ...(query.order ? { order: query.order } : {}),
+      ...(query.after ? { after: query.after } : {}),
     });
     return { items: result.rows.map(toAlert), total: result.total };
   }

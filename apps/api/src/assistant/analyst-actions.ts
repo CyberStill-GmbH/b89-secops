@@ -10,7 +10,10 @@
  * - `escalate`: abre (o reutiliza) un incidente desde la alerta (`openIncidentFromAlert`).
  * - `acknowledge`: `executeAlertCommand('acknowledge')`; si la alerta ya no está `new`, no hace nada.
  * - `closeBenign`: reconocer → triar como `false_positive` con la nota fija → cerrar. Se niega si
- *   una persona tiene la alerta asignada, si está vinculada a un incidente o si es P1/P2.
+ *   una persona tiene la alerta asignada o si está vinculada a un incidente. P1/P2 solo con un
+ *   veredicto verificado del modelo de confianza alta (la confirmación cruzada la decide el plan).
+ *   Después cierra como `DUPLICADA` las repetidas abiertas del mismo grupo de huella fina
+ *   (autonomía L1, docs/soc-learning/35), hasta 100, con las mismas guardas por alerta.
  * - `requestReview`: `requestAlertReview` encola `soc.alert.review_requested` en el outbox; el
  *   despacho aplica ruteo, agrupación, ventanas, topes y el resumen (`digest`).
  * - `attachReport`: nota del incidente (bitácora existente) si lo hay; si no, no adjunta.
@@ -82,7 +85,9 @@ export interface AnalystActionsOptions {
   readonly tenantId: string;
   readonly soc: () => SocDependencies;
   readonly read: Pick<SocReadModel, 'alertById'> &
-    Partial<Pick<SocReadModel, 'listAlerts' | 'incidentById'>>;
+    Partial<
+      Pick<SocReadModel, 'listAlerts' | 'incidentById' | 'alertGroupOf' | 'alertGroupMembers'>
+    >;
   /** Auditoría de la disposición de cada escalación (creado o asociado). */
   readonly audit?: Pick<AuditStore, 'head' | 'append'>;
   /** Ventana en que una escalación reutiliza un incidente abierto del mismo grupo (72 h). */
@@ -109,6 +114,11 @@ export function analystServiceActor(tenantId: string): Actor {
 }
 
 const correlationOf = (job: InvestigationJob) => `ai-investigation:${job.id}`;
+
+/** Máximo de repetidas que un cierre del analista arrastra (el límite del cierre grupal). */
+export const ANALYST_DUPLICATE_CLOSE_LIMIT = 100;
+
+const PRIORITY_RANK: Readonly<Record<string, number>> = { P1: 1, P2: 2, P3: 3, P4: 4 };
 
 export class RuntimeSocActions implements SocActions {
   private readonly actor: Actor;
@@ -259,12 +269,29 @@ export class RuntimeSocActions implements SocActions {
     }
   }
 
-  public async closeBenign(job: InvestigationJob, note: string): Promise<void> {
+  public async closeBenign(
+    job: InvestigationJob,
+    note: string,
+  ): Promise<{ readonly duplicatesClosed: number }> {
     if (this.options.governed) throw new AnalystActionError('GOVERNED_SHADOW');
+    const primary = await this.closePrimary(job, note);
+    return { duplicatesClosed: await this.closeGroupDuplicates(job, primary) };
+  }
+
+  private async closePrimary(job: InvestigationJob, note: string): Promise<Alert> {
     let alert = await this.load(job);
-    if (alert.status === 'closed') return;
-    // Defensa en profundidad sobre las guardas del dominio.
-    if (alert.priority === 'P1' || alert.priority === 'P2') {
+    if (alert.status === 'closed') return alert;
+    // Defensa en profundidad sobre las guardas del dominio: un P1/P2 solo con un veredicto del
+    // modelo verificado, de confianza alta, como falso positivo (el plan exige además la
+    // confirmación cruzada y el interruptor del despliegue).
+    if (
+      (alert.priority === 'P1' || alert.priority === 'P2') &&
+      (job.inference === null ||
+        job.inference === 'none' ||
+        job.result?.verified !== true ||
+        job.result.verdict !== 'likely_false_positive' ||
+        job.result.confidence !== 'high')
+    ) {
       throw new AnalystActionError('PRIORITY_NOT_ALLOWED');
     }
     if (alert.incidentId) throw new AnalystActionError('ALERT_LINKED');
@@ -315,9 +342,79 @@ export class RuntimeSocActions implements SocActions {
           evidenceRefs: [{ kind: 'investigation', ref: job.id }],
         },
       });
-      return;
+      return alert;
     }
     throw new AnalystActionError('ALERT_CHANGED');
+  }
+
+  /**
+   * Repetidas abiertas del grupo de huella fina de la alerta cerrada, como `DUPLICADA` enlazada a
+   * ella. Solo huella fina (misma regla y entidad exactas); nunca una repetida de prioridad más
+   * alta, vinculada a un incidente, asignada a una persona o ya triada con otro veredicto. Un
+   * fallo en una repetida no deshace el cierre principal: la siguiente pasada la retoma.
+   */
+  private async closeGroupDuplicates(job: InvestigationJob, primary: Alert): Promise<number> {
+    const read = this.options.read;
+    if (primary.status !== 'closed' || !read.alertGroupOf || !read.alertGroupMembers) return 0;
+    const group = await read.alertGroupOf(this.options.tenantId, primary.id);
+    if (!group || group.level !== 'fine' || group.tenantId !== this.options.tenantId) return 0;
+    const memberIds = await read.alertGroupMembers(
+      this.options.tenantId,
+      group.id,
+      ANALYST_DUPLICATE_CLOSE_LIMIT + 1,
+    );
+    let closed = 0;
+    for (const memberId of memberIds) {
+      if (memberId === primary.id || closed >= ANALYST_DUPLICATE_CLOSE_LIMIT) continue;
+      const member = await read.alertById(this.options.tenantId, memberId);
+      if (
+        !member ||
+        member.tenantId !== this.options.tenantId ||
+        member.status === 'closed' ||
+        member.incidentId ||
+        member.ruleId !== primary.ruleId ||
+        (PRIORITY_RANK[member.priority] ?? 0) < (PRIORITY_RANK[primary.priority] ?? 5) ||
+        (member.assigneeId && member.assigneeId !== ANALYST_SERVICE_ACTOR_ID) ||
+        (member.verdict !== null && member.verdict !== 'duplicate')
+      ) {
+        continue;
+      }
+      const statement =
+        `Repetida de la misma huella fina que ${primary.id}, cerrada por el Analista IA ` +
+        `como falso positivo (expediente ${job.id}).`;
+      let revision = member.revision;
+      if (member.status === 'new') {
+        // El dominio solo cierra desde «reconocida»: el acuse deja al analista como responsable.
+        const acknowledged = await executeAlertCommand(this.options.soc(), {
+          actor: this.actor,
+          alertId: member.id,
+          correlationId: correlationOf(job),
+          command: { name: 'acknowledge', expectedRevision: revision },
+        });
+        if (!acknowledged.ok) continue;
+        revision = acknowledged.value.revision;
+      }
+      const outcome = await executeAlertCommand(this.options.soc(), {
+        actor: this.actor,
+        alertId: member.id,
+        correlationId: correlationOf(job),
+        command: {
+          name: 'close',
+          note: statement,
+          expectedRevision: revision,
+          closure: {
+            reason: 'DUPLICADA',
+            justification: { evidenceType: 'log_correlation', statement },
+            evidenceRefs: [
+              { kind: 'alert', ref: primary.id },
+              { kind: 'investigation', ref: job.id },
+            ],
+          },
+        },
+      });
+      if (outcome.ok) closed += 1;
+    }
+    return closed;
   }
 
   public async requestReview(

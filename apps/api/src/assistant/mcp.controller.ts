@@ -13,6 +13,7 @@ import { createInternalGet } from './internal-client.js';
 import { dispatchMcpRequest } from './mcp-protocol.js';
 import { buildSocTools } from './soc-tools.js';
 import { governedTools } from './governed-tools.js';
+import { agentTriageActions } from './agent-triage.js';
 import { startInvestigationAction } from './analyst-tools.js';
 import { buildReportTool } from './report-tool.js';
 
@@ -74,12 +75,14 @@ export class AssistantMcpController {
     }
     if (!this.runtime.internalServer) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     const startInvestigation = startInvestigationAction(this.runtime, actor, correlationId, 'mcp');
+    const agentTriage = agentTriageActions(this.runtime, actor, correlationId);
     const get = createInternalGet(this.runtime.internalServer, request);
     const socTools = buildSocTools(
       get,
       { roles: actor.roles, capabilities: [...actor.capabilities] },
       {
         ...(startInvestigation ? { startInvestigation } : {}),
+        ...(agentTriage ? { agentTriage } : {}),
         ...(this.runtime.ipReputation ? { ipReputation: this.runtime.ipReputation } : {}),
         ...(this.runtime.cloudflareTraffic
           ? { cloudflareTraffic: this.runtime.cloudflareTraffic }

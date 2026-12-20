@@ -175,6 +175,8 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_ANALYST_RATE_CARD',
   'B89_ANALYST_CONCURRENCY',
   'B89_ANALYST_BACKLOG_SWEEP',
+  'B89_ANALYST_MODEL_VERDICT_CLOSE',
+  'B89_AGENT_TRIAGE_ENABLED',
   // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; secreto. Sin ella, apagada.
   'B89_ABUSEIPDB_API_KEY',
   'B89_VIRUSTOTAL_API_KEY',
