@@ -7,6 +7,11 @@
  */
 
 import type { DlpEndpointRecord } from '../runtime/dlp-policy-store.js';
+import {
+  DISABLED_DETECTION_DEPTH,
+  sameDetectionDepth,
+  type DlpDetectionDepth,
+} from './dlp-detection-depth.js';
 
 /**
  * Contención en zonas de salida (docs/33): si un archivo con un hallazgo aparece en una memoria USB
@@ -35,6 +40,8 @@ export interface DlpPolicyDocument {
   readonly quarantineExactFingerprints: boolean;
   /** Ausente en documentos anteriores: equivale a `DISABLED_EGRESS_CONTROL`. */
   readonly egressControl?: DlpEgressControl;
+  /** EDM, shingling y OCR. Ausente = los tres apagados. */
+  readonly detectionDepth?: DlpDetectionDepth;
   readonly usbControl: {
     readonly enabled: boolean;
     /**
@@ -84,6 +91,9 @@ export type DlpPolicyOperation =
   | 'egress-enabled'
   | 'egress-disabled'
   | 'egress-changed'
+  | 'detection-depth-enabled'
+  | 'detection-depth-disabled'
+  | 'detection-depth-changed'
   | 'policy-version-changed';
 
 export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocument) {
@@ -159,6 +169,20 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
     [...egressBefore.zones].sort().join(',') !== [...egressAfter.zones].sort().join(',');
   if (egressAfter.enabled && egressBefore.enabled && egressChanged)
     operations.push('egress-changed');
+  // Encender EDM, shingling u OCR es un cambio de privacidad: queda en la vista previa.
+  const depthBefore = published.detectionDepth ?? DISABLED_DETECTION_DEPTH;
+  const depthAfter = draft.detectionDepth ?? DISABLED_DETECTION_DEPTH;
+  const depthEnabled = (['edm', 'shingling', 'ocr'] as const).some(
+    (id) => !depthBefore[id].enabled && depthAfter[id].enabled,
+  );
+  const depthDisabled = (['edm', 'shingling', 'ocr'] as const).some(
+    (id) => depthBefore[id].enabled && !depthAfter[id].enabled,
+  );
+  if (depthEnabled) operations.push('detection-depth-enabled');
+  if (depthDisabled) operations.push('detection-depth-disabled');
+  if (!sameDetectionDepth(depthBefore, depthAfter) && !depthEnabled && !depthDisabled) {
+    operations.push('detection-depth-changed');
+  }
 
   // Acciones que modifican el equipo: cuarentena (mueve archivos) y USB (restringe dispositivos).
   // Agregar huellas con la cuarentena activa también mueve archivos nuevos.
@@ -189,6 +213,7 @@ export function policyDiff(published: DlpPolicyDocument, draft: DlpPolicyDocumen
         fingerprintsRemoved.length > FINGERPRINT_SAMPLE,
     },
     egressControl: { from: egressBefore, to: egressAfter },
+    detectionDepth: { from: depthBefore, to: depthAfter },
     quarantine: {
       from: published.quarantineExactFingerprints,
       to: draft.quarantineExactFingerprints,
