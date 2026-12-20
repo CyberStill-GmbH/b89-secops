@@ -8,7 +8,8 @@
  * - Interruptor del despliegue `B89_AGENT_TRIAGE_ENABLED` (apagado por defecto) y capacidad
  *   `alerts.triage`. Solo cuentas de agente (`b89-agent:`): una persona usa la consola.
  * - Motivo de catálogo, justificación ≥ 20 caracteres y referencia a evidencia en cada cierre.
- * - Nunca una alerta vinculada a un incidente ni asignada a una persona; nunca las reglas
+ * - Nunca una alerta vinculada a un incidente ni asignada a una persona u otro agente (la de una
+ *   cuenta de servicio, como el Analista IA, se asume); nunca las reglas
  *   protegidas (`ACTION_HARD_GUARDS.neverAutoCloseRuleIds`).
  * - P1/P2 como falso positivo solo con CONFIRMACIÓN CRUZADA: el Analista IA investigó la misma
  *   alerta por su cuenta y concluyó falso positivo verificado, con modelo y confianza alta. Si aún
@@ -105,6 +106,14 @@ export interface AgentTriageActions {
     readonly alertId: string;
     readonly statement: string;
   }): Promise<ToolOutcome>;
+}
+
+/**
+ * Asignación que un agente puede asumir: la de una cuenta de servicio (`svc:`, p. ej. el Analista
+ * IA). Nunca la de una persona ni la de otro agente.
+ */
+export function isServiceAssignee(assigneeId: string): boolean {
+  return assigneeId.startsWith('svc:');
 }
 
 const refuse = (code: string, error: string): ToolOutcome => ({
@@ -214,7 +223,7 @@ export function agentTriageActions(
         return { ok: true, data: { alertId: alert.id, status: 'closed', changed: false } };
       if (alert.incidentId)
         return refuse('ALERT_LINKED', 'la alerta pertenece a un incidente: se trabaja allí.');
-      if (alert.assigneeId && alert.assigneeId !== actor.subjectId) {
+      if (alert.assigneeId && alert.assigneeId !== actor.subjectId && !isServiceAssignee(alert.assigneeId)) {
         return refuse('ALREADY_HANDLED', 'la alerta está asignada a otra persona o agente.');
       }
       if (
@@ -296,7 +305,17 @@ export function agentTriageActions(
       }
 
       let current = alert;
-      if (current.status === 'new') {
+      if (current.assigneeId !== null && current.assigneeId !== actor.subjectId) {
+        // Tomada por una cuenta de servicio (p. ej. el Analista IA): el agente la asume antes de
+        // clasificarla, porque el triaje exige ser quien la tiene asignada.
+        const taken = await run(current, {
+          name: 'assign',
+          assigneeId: actor.subjectId,
+          expectedRevision: current.revision,
+        });
+        if (!taken.ok) return refuse(taken.reason, 'no se pudo tomar la alerta.');
+        current = taken.value;
+      } else if (current.status === 'new') {
         const acknowledged = await run(current, {
           name: 'acknowledge',
           expectedRevision: current.revision,

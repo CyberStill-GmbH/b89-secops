@@ -135,6 +135,36 @@ describe('L1 de agentes · cierre', () => {
     });
   });
 
+  it('asume una alerta del Analista IA, pero nunca la de una persona u otro agente', async () => {
+    const fromAnalyst = putAlert({
+      priority: 'P3',
+      status: 'acknowledged',
+      assigneeId: 'svc:b89-ai-analyst',
+    });
+    const outcome = await actions()!.closeAlert({
+      alertId: fromAnalyst.id,
+      reason: 'FP_REGLA_MAL_AFINADA',
+      statement: STATEMENT,
+      evidenceRefs: [{ kind: 'alert', ref: fromAnalyst.id }],
+    });
+    expect(outcome.ok).toBe(true);
+    expect(await soc.alertById(T, fromAnalyst.id)).toMatchObject({
+      status: 'closed',
+      assigneeId: AGENT,
+      verdict: 'false_positive',
+    });
+    for (const owner of ['entra:persona-1', 'b89-agent:fedcba9876543210']) {
+      const owned = putAlert({ priority: 'P3', status: 'acknowledged', assigneeId: owner });
+      const refused = await actions()!.closeAlert({
+        alertId: owned.id,
+        reason: 'FP_REGLA_MAL_AFINADA',
+        statement: STATEMENT,
+        evidenceRefs: [{ kind: 'alert', ref: owned.id }],
+      });
+      expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/^ALREADY_HANDLED/u) });
+    }
+  });
+
   it('P2 como falso positivo exige confirmación cruzada del Analista IA', async () => {
     const alert = putAlert({ priority: 'P2' });
     const close = () =>

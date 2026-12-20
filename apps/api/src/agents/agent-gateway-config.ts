@@ -99,6 +99,15 @@ export function loadAgentGatewayConfig(environment: Environment): AgentGatewayCo
     throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_ALLOWED_CIDRS');
   }
 
+  const disabled = parseDisabledAgents(environment);
+  return Object.freeze({ enabled: true, clients: Object.freeze(clients), allowedCidrs, disabled });
+}
+
+/**
+ * Interruptor por agente (`B89_AGENT_GATEWAY_DISABLED`, p. ej. `dot@b89.io`): un agente apagado no
+ * obtiene token en la pasarela NI trabaja en el piloto autónomo. Un solo interruptor para detenerlo.
+ */
+export function parseDisabledAgents(environment: Environment): ReadonlySet<GatewayAgent> {
   const disabled = new Set<GatewayAgent>();
   for (const value of (environment['B89_AGENT_GATEWAY_DISABLED'] ?? '').split(',')) {
     const agent = value.trim().toLowerCase();
@@ -106,5 +115,5 @@ export function loadAgentGatewayConfig(environment: Environment): AgentGatewayCo
     if (!isAgent(agent)) throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_DISABLED');
     disabled.add(agent);
   }
-  return Object.freeze({ enabled: true, clients: Object.freeze(clients), allowedCidrs, disabled });
+  return disabled;
 }

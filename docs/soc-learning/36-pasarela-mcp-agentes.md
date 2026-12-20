@@ -126,6 +126,9 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
 
 ## Pendiente
 
+- **Trabajo sin cliente externo:** resuelto en N18 con el piloto autónomo
+  ([37](37-piloto-autonomo-agentes.md)). La pasarela queda para clientes MCP externos opcionales.
+
 - **Evidencia real:** nada de esto está probado contra el SOC desplegado. Las pruebas son unitarias, con
   adaptadores en memoria (`apps/api/test/agent-gateway.spec.ts`).
 - **CIDR único con N15:** el login interactivo de N15 tiene `B89_SOC_AGENT_ALLOWED_CIDRS`, en el árbol de
