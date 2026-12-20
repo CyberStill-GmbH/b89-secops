@@ -58,6 +58,7 @@ tuning:
 - 'Delegado/administrador conserva 5 (100533) salvo buzón compartido declarado (100534, nivel 3).'
 - 'Acceso masivo a buzones ajenos: 100535 (10) — detección nueva, antes inexistente.'
 - '2026-12-20 · decisión del dueño SOC (todo 100533 era falso positivo): el acceso de sistema de Exchange (ClientInfoString Client=RESTSystem, SID S-1-8-…, app ed2cb067…; 98 % del volumen) baja a auditoría (100542) y el delegado con un cliente de b89-m365-mail-apps (Outlook, OWA, Power Automate) también (100543). 10+ buzones ajenos en 15 min con app aprobada siguen elevando a 10 (100544).'
+- '2026-12-20 · decisión del dueño SOC: 100535 (10+ buzones ajenos en 15 min) baja de 10 a 3 por falsos positivos del SID de sistema de Exchange; sigue indexada. 100541/100544 conservan la recolección con apps.'
 measurement:
   window: '2026-12-13 a 2026-12-20 UTC; wazuh-alerts-*, AWS CLI/EIC, consulta read-only'
   before:

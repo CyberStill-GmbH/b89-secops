@@ -48,15 +48,16 @@
     <options>no_full_log</options>
   </rule>
 
-  <!-- Acceso masivo: la misma cuenta lee 10+ buzones ajenos distintos en 15 min (recolección de correo). -->
-  <rule id="100535" level="10" frequency="10" timeframe="900" ignore="1800">
+  <!-- Acceso masivo a buzones ajenos (10+ distintos en 15 min). Decisión del dueño SOC (2026-12-20): todas sus
+       alertas fueron falsos positivos (SID de sistema de Exchange). Queda en auditoría (3), sin promoción;
+       la recolección con apps aprobadas o verificadas sigue cubierta por 100541 y 100544. -->
+  <rule id="100535" level="3" frequency="10" timeframe="900" ignore="1800">
     <if_matched_sid>100533</if_matched_sid>
     <same_field>office365.UserId</same_field>
     <different_field>office365.MailboxOwnerUPN</different_field>
-    <description>B89 M365: $(office365.UserId) accedió a 10 o más buzones ajenos distintos en 15 minutos (posible recolección de correo).</description>
+    <description>B89 M365: $(office365.UserId) accedió a 10 o más buzones ajenos distintos en 15 minutos (auditoría).</description>
     <options>no_full_log</options>
     <mitre><id>T1114.002</id></mitre>
-    <group>b89_attack,</group>
   </rule>
 
   <!-- Una aplicación con publisher verificado y observada en eventos reales de buzón queda en auditoría.
