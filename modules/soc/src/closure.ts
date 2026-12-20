@@ -21,6 +21,7 @@ export const CLOSURE_REASONS = [
   'TP_RIESGO_ACEPTADO',
   'DUPLICADA',
   'TP_REAL',
+  'EXPIRADA_SIN_ACTIVIDAD',
 ] as const;
 export type ClosureReason = (typeof CLOSURE_REASONS)[number];
 
@@ -38,7 +39,16 @@ export const CLOSURE_REASON_VERDICTS: Readonly<Record<ClosureReason, readonly Tr
     TP_RIESGO_ACEPTADO: ['benign'],
     DUPLICADA: ['duplicate'],
     TP_REAL: ['true_positive'],
+    // Caducidad (docs/soc-learning/35): sin triaje el veredicto queda vacío; si hubo triaje, solo
+    // un veredicto no malicioso. Nunca alimenta patrones (no está en LEARNABLE_CLOSURE_REASONS).
+    EXPIRADA_SIN_ACTIVIDAD: ['false_positive', 'benign'],
   });
+
+/** Motivos que pueden cerrar una alerta sin triaje previo. */
+export const UNTRIAGED_CLOSURE_REASONS: readonly ClosureReason[] = Object.freeze([
+  'DUPLICADA',
+  'EXPIRADA_SIN_ACTIVIDAD',
+]);
 
 /** Motivos que podrán alimentar patrones de falso positivo (siempre que el origen sea humano). */
 export const LEARNABLE_CLOSURE_REASONS: readonly ClosureReason[] = Object.freeze([
@@ -63,7 +73,18 @@ const SERVICE_ORIGINS: Readonly<Record<string, ClosureOrigin>> = Object.freeze({
   'svc:b89-soc-learning': 'learning_engine',
 });
 
+/**
+ * Cuentas persistentes de agentes SOC (decisión N15: Grok, Duet; N16: Dot). Inician sesión como
+ * una persona, pero NO son personas: sus cierres jamás cuentan como humanos ni alimentan patrones.
+ */
+export const AGENT_SUBJECT_PREFIX = 'b89-agent:';
+
+export function isAgentSubject(subjectId: string): boolean {
+  return subjectId.startsWith(AGENT_SUBJECT_PREFIX);
+}
+
 export function closureOriginFor(subjectId: string): ClosureOrigin {
+  if (isAgentSubject(subjectId)) return 'service_other';
   if (!subjectId.startsWith('svc:')) return 'human';
   return SERVICE_ORIGINS[subjectId] ?? 'service_other';
 }

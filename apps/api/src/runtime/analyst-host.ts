@@ -45,7 +45,7 @@ import {
   type SocActions,
   type StoredAnalystSettings,
 } from '@b89/assistant';
-import type { Alert, SocReadModel } from '@b89/soc';
+import type { Alert, AlertGroup, SocReadModel } from '@b89/soc';
 import type { AnalystDigestInput, DigestLine } from '@b89/soar';
 
 import type { AnalystConfig } from '../assistant/analyst-config.js';
@@ -77,9 +77,11 @@ export const ANALYST_HOST_DEFAULTS = Object.freeze({
   digestIntervalMs: 5 * 60_000,
   /**
    * Trabajos nuevos por pasada del barrido del atraso (cada 5 min). Tras una versión nueva de la
-   * política, las alertas abiertas se reinvestigan con ella (P1 primero) a este ritmo.
+   * política, las alertas abiertas se reinvestigan con ella (P1 primero) a este ritmo. Autonomía
+   * L1 (docs/soc-learning/35): un trabajo por GRUPO de huella fina, no por alerta; la mayoría se
+   * resuelve sin modelo, y el techo diario de inferencia sigue mandando.
    */
-  sweepBatch: 25,
+  sweepBatch: 100,
   /** Incidentes abiertos sin expediente del analista documentados por pasada. */
   incidentSweepBatch: 5,
   /** Trabajos leídos como máximo para un resumen (20 páginas de 100). */
@@ -102,7 +104,12 @@ export interface AnalystHostOptions {
   readonly actions: SocActions;
   readonly models: InvestigationRunnerOptions['models'];
   readonly soc: Pick<SocReadModel, 'listAlerts'> &
-    Partial<Pick<SocReadModel, 'listIncidents' | 'listIncidentAlerts' | 'listIncidentNotes'>>;
+    Partial<
+      Pick<
+        SocReadModel,
+        'listIncidents' | 'listIncidentAlerts' | 'listIncidentNotes' | 'alertGroupsOf'
+      >
+    >;
   readonly clock: () => Date;
   readonly consoleBaseUrl: string;
   /** Envía el resumen diario por la vía de notificación (idempotente por fecha). */
@@ -232,6 +239,7 @@ export class AnalystHost {
       clock: { now: options.clock },
       settings: new ClampedSettingsStore(options.settings, options.config.dailyCeilingMicroUsd),
       actions: options.actions,
+      modelVerdictClose: options.config.modelVerdictClose === true,
       ...(options.retryDelayMs ? { retryDelayMs: options.retryDelayMs } : {}),
       onEvent: (event) => {
         // Solo etapa, tipo e ids: ni detalle libre ni evidencia.
@@ -434,18 +442,48 @@ export class AnalystHost {
       alert.ruleId?.startsWith('b89-correlator:') === true &&
       alert.relatedAlertIds.length > 0 &&
       alert.relatedAlertIds.length <= EVIDENCE_LIMITS.maxRelatedAlerts;
+    // Grupos de huella fina: una investigación por grupo, los más grandes primero. El cierre de
+    // la representante arrastra sus repetidas como DUPLICADA (analyst-actions.ts).
+    let fingerprintGroups: ReadonlyMap<string, AlertGroup> = new Map();
+    if (this.options.soc.alertGroupsOf && eligible.length > 0) {
+      try {
+        fingerprintGroups = await this.options.soc.alertGroupsOf(
+          this.options.tenantId,
+          eligible.map((alert) => alert.id),
+        );
+      } catch {
+        this.log('analyst.sweep.groups_unavailable', { code: 'GROUPS_UNAVAILABLE' });
+      }
+    }
+    const fineGroupOf = (alert: Alert): AlertGroup | undefined => {
+      const found = fingerprintGroups.get(alert.id);
+      return found && found.level === 'fine' && found.tenantId === this.options.tenantId
+        ? found
+        : undefined;
+    };
+    const sizeOf = (alert: Alert): number => fineGroupOf(alert)?.alertCount ?? 1;
     // Within a priority, enqueue the Go case first. Its evidence reader includes the members.
     const pending = eligible.sort((left, right) =>
       PRIORITY_ORDER.indexOf(left.priority) - PRIORITY_ORDER.indexOf(right.priority) ||
       Number(group(right)) - Number(group(left)) ||
+      sizeOf(right) - sizeOf(left) ||
+      // La más reciente del grupo es la representante: tiene el contexto más fresco.
+      (fineGroupOf(left) ? right.createdAt.getTime() - left.createdAt.getTime() : 0) ||
       left.createdAt.getTime() - right.createdAt.getTime(),
     );
     const covered = new Map<string, InvestigationJob>();
+    const claimedGroups = new Set<string>();
     for (const alert of pending) {
         if (this.abort.signal.aborted) return created;
         const parent = covered.get(alert.id);
         // New evidence or a P1 always gets its own immediate path. Never suppress source alerts.
         if (parent && alert.priority !== 'P1' && alert.updatedAt <= parent.createdAt) continue;
+        const fine = alert.priority === 'P1' ? undefined : fineGroupOf(alert);
+        if (fine) {
+          // Una sola representante por grupo y pasada; las demás esperan su decisión.
+          if (claimedGroups.has(fine.id)) continue;
+          claimedGroups.add(fine.id);
+        }
         if (this.known.has(alert.id) && !group(alert)) continue;
         const result = await this.enqueueAlert(alert, { source: 'backlog' });
         if (group(alert) && ['queued', 'running', 'completed', 'requires_review'].includes(result.job.status)) {

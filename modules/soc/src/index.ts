@@ -31,6 +31,7 @@ export {
   type GroupableAlert,
 } from './alert-group.js';
 export {
+  AGENT_SUBJECT_PREFIX,
   CLOSURE_ERROR_CODES,
   CLOSURE_LIMITS,
   CLOSURE_ORIGINS,
@@ -39,7 +40,9 @@ export {
   closureOriginFor,
   EVIDENCE_REF_KINDS,
   EVIDENCE_TYPES,
+  isAgentSubject,
   LEARNABLE_CLOSURE_REASONS,
+  UNTRIAGED_CLOSURE_REASONS,
   validateClosure,
   type AlertClosureRecord,
   type ClosureErrorCode,

@@ -95,6 +95,7 @@ import {
   type SocPersistence,
   type WazuhPushHint,
   type WazuhPushInboxStore,
+  isAgentSubject,
 } from '@b89/soc';
 import {
   ConsoleFallbackChannel,
@@ -186,6 +187,8 @@ import {
 import { CONNECTED_SOURCE_SIGNAL_CATALOG } from './signal-catalog.js';
 import { ANOMALY_DETECTION_PROVIDER } from './opensearch-anomaly-ingestion.js';
 import type { IpReputationLookup } from './abuseipdb.js';
+import type { IocReputationLookup } from './virustotal-ioc.js';
+import { DISABLED_AGENT_GATEWAY, type AgentGatewayConfig } from '../agents/agent-gateway-config.js';
 
 /** C-23: el vocabulario de proveedor entra a la promoción por el borde, no desde el dominio. */
 const PROMOTION_OPTIONS = Object.freeze({
@@ -329,6 +332,10 @@ export interface RuntimeOptions {
   readonly correlatorRead?: { readonly baseUrl: string; readonly token: string };
   /** Reputación externa de IP (AbuseIPDB). Ausente: el enriquecimiento queda apagado. */
   readonly ipReputation?: IpReputationLookup;
+  /** VirusTotal para hash, dominio y URL (herramienta `ioc_reputation`); ausente sin clave. */
+  readonly iocReputation?: IocReputationLookup;
+  /** Pasarela MCP de agentes SOC (N17); apagada si falta. */
+  readonly agentGateway?: AgentGatewayConfig;
   /** Búsqueda en el tráfico de Cloudflare vía gateway (Bunny/MCP). */
   readonly cloudflareTraffic?: CloudflareTrafficSearch;
   readonly teamsWorkflowUrl?: string;
@@ -483,6 +490,22 @@ export interface SignInSuccess {
   readonly supersededSessions: readonly string[];
 }
 
+/**
+ * Capacidades que una cuenta de agente (N15/N17) nunca ejerce aunque su rol las tenga: resolver
+ * revisiones del motor de aprendizaje es juicio humano, y una aprobación de agente no debe entrenar
+ * al motor (N16). Se aplica en cada petición, por cookie o por la pasarela.
+ */
+export const AGENT_DENIED_CAPABILITIES = Object.freeze(['learning.reviews.resolve'] as const);
+
+export function withoutAgentDeniedCapabilities<T extends string>(
+  subjectId: string,
+  capabilities: ReadonlySet<T>,
+): ReadonlySet<T> {
+  if (!isAgentSubject(subjectId)) return capabilities;
+  const denied: readonly string[] = AGENT_DENIED_CAPABILITIES;
+  return new Set([...capabilities].filter((capability) => !denied.includes(capability)));
+}
+
 export class SecOpsRuntime {
   public readonly handshakes = new InMemoryHandshakeStore();
   public readonly sessions: SessionStore;
@@ -509,6 +532,8 @@ export class SecOpsRuntime {
   public readonly correlatorServiceToken: string | undefined;
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
   public readonly ipReputation: IpReputationLookup | undefined;
+  public readonly iocReputation: IocReputationLookup | undefined;
+  public readonly agentGateway: AgentGatewayConfig;
   public readonly cloudflareTraffic: CloudflareTrafficSearch | undefined;
   public readonly cloudflareBlocks: CloudflareBlocksProvider | undefined;
   public readonly cloudflareBlockStore: CloudflareBlockStore | undefined;
@@ -568,6 +593,8 @@ export class SecOpsRuntime {
     this.correlatorServiceToken = options.correlatorServiceToken;
     this.correlatorRead = options.correlatorRead;
     this.ipReputation = options.ipReputation;
+    this.iocReputation = options.iocReputation;
+    this.agentGateway = options.agentGateway ?? DISABLED_AGENT_GATEWAY;
     this.cloudflareTraffic = options.cloudflareTraffic;
     this.clock = options.clock ?? (() => new Date());
     this.csrfKey = options.csrfKey ?? randomBytes(32);
@@ -2099,7 +2126,10 @@ export class SecOpsRuntime {
     // fixed scope ceiling. Recompute that projection on each request so newly deployed
     // capability mappings (for example, DLP read access for SOC analysts) take effect
     // without asking every active user to sign out. This does not add roles or scopes.
-    const capabilities = effectiveCapabilities(evaluation.session.roles, BFF_SCOPES);
+    const capabilities = withoutAgentDeniedCapabilities(
+      evaluation.session.subjectId,
+      effectiveCapabilities(evaluation.session.roles, BFF_SCOPES),
+    );
     const session = { ...evaluation.session, capabilities };
     await this.sessions.update(session, stored!.revision);
     return {

@@ -359,6 +359,13 @@ export interface AlertQuery {
   readonly search?: string;
   /** Referencia opaca de entidad (`ent_…`, D-10b) para agrupar por usuario o IP. */
   readonly entityRef?: string;
+  /**
+   * Recorrido completo del atraso (autonomía L1, docs/soc-learning/35): `oldest` ordena por
+   * `occurredAt`/`id` ascendente y `after` continúa estrictamente después de esa fila. Sin esto el
+   * listado devuelve las más recientes, como siempre, con el tope de filas del adapter.
+   */
+  readonly order?: 'newest' | 'oldest';
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
 }
 
 export interface IncidentQuery {

@@ -1314,6 +1314,9 @@ export interface AlertListFilter {
   readonly search?: string;
   /** Referencia opaca `ent_…` (D-10b) para ver todas las alertas de una entidad. */
   readonly entityRef?: string;
+  /** `oldest`: ascendente por (occurredAt, id), con `after` como cursor exclusivo. */
+  readonly order?: 'newest' | 'oldest';
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
 }
 
 export interface IncidentListFilter {
@@ -1823,10 +1826,21 @@ export class PrismaSocQueries {
     filter: AlertListFilter,
   ): Promise<{ readonly rows: readonly AlertRow[]; readonly total: number }> {
     const where = alertWhere(filter);
+    const oldest = filter.order === 'oldest';
+    const after = oldest && filter.after
+      ? {
+          OR: [
+            { occurredAt: { gt: filter.after.occurredAt } },
+            { occurredAt: filter.after.occurredAt, id: { gt: filter.after.id } },
+          ],
+        }
+      : undefined;
     const [rows, total] = await Promise.all([
       this.client.socAlert.findMany({
-        where,
-        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        where: after ? { AND: [where, after] } : where,
+        orderBy: oldest
+          ? [{ occurredAt: 'asc' }, { id: 'asc' }]
+          : [{ occurredAt: 'desc' }, { id: 'desc' }],
         take: SOC_QUERY_LIMITS.maximumListRows,
       }),
       this.client.socAlert.count({ where }),

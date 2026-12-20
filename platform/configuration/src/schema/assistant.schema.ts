@@ -36,6 +36,12 @@ export const ANALYST_VARIABLES = [
   'B89_ANALYST_RATE_CARD',
   'B89_ANALYST_CONCURRENCY',
   'B89_ANALYST_BACKLOG_SWEEP',
+  'B89_ANALYST_MODEL_VERDICT_CLOSE',
+  'B89_AGENT_TRIAGE_ENABLED',
+  'B89_AGENT_GATEWAY_ENABLED',
+  'B89_AGENT_GATEWAY_CLIENTS',
+  'B89_AGENT_GATEWAY_ALLOWED_CIDRS',
+  'B89_AGENT_GATEWAY_DISABLED',
 ] as const;
 
 /** Tarifa por nivel en micro-USD por millón de tokens (cuentas disjuntas). */
@@ -182,9 +188,16 @@ export function validateAssistantEnvironment(
     throw configurationError('CONFIG_REQUIRED_VALUE_MISSING', 'B89_BUNNY_API_KEY', profile?.name);
   }
   // Analista IA: apagado por defecto; reutiliza proveedor y credenciales de Bunny.
-  for (const name of ['B89_ANALYST_ENABLED', 'B89_ANALYST_BACKLOG_SWEEP']) {
+  for (const name of ['B89_ANALYST_ENABLED', 'B89_ANALYST_BACKLOG_SWEEP', 'B89_ANALYST_MODEL_VERDICT_CLOSE', 'B89_AGENT_TRIAGE_ENABLED', 'B89_AGENT_GATEWAY_ENABLED']) {
     const raw = value(name);
     if (raw !== undefined && !FLAGS.includes(raw)) fail(name);
+  }
+  // El contenido de la pasarela (hashes y CIDR) lo valida loadAgentGatewayConfig al componer el
+  // módulo; aquí solo se exige que, encendida, traiga ambas piezas.
+  if (value('B89_AGENT_GATEWAY_ENABLED') === 'true') {
+    for (const name of ['B89_AGENT_GATEWAY_CLIENTS', 'B89_AGENT_GATEWAY_ALLOWED_CIDRS']) {
+      if (value(name) === undefined) fail(name);
+    }
   }
   for (const name of ['B89_ANALYST_ECONOMY_MODEL', 'B89_ANALYST_ADVANCED_MODEL']) {
     const raw = value(name);

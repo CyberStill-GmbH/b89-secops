@@ -1053,10 +1053,21 @@ export class InMemorySoc implements SocPersistence {
             .includes(search),
       )
       .sort((left, right) => {
+        if (query.order === 'oldest') {
+          return left.occurredAt.getTime() - right.occurredAt.getTime() || (left.id < right.id ? -1 : 1);
+        }
         if (left.priority !== right.priority) return left.priority < right.priority ? -1 : 1;
         return newestFirst({ at: left.occurredAt, id: left.id }, { at: right.occurredAt, id: right.id });
       });
-    return Promise.resolve({ items, total: items.length });
+    const after = query.order === 'oldest' ? query.after : undefined;
+    const page = after
+      ? items.filter(
+          (alert) =>
+            alert.occurredAt.getTime() > after.occurredAt.getTime() ||
+            (alert.occurredAt.getTime() === after.occurredAt.getTime() && alert.id > after.id),
+        )
+      : items;
+    return Promise.resolve({ items: page, total: items.length });
   }
 
   public currentClosureEvidence(

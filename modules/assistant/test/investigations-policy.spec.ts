@@ -561,7 +561,7 @@ describe('AnalystSettings', () => {
       field: 'closeBenign.minHistory',
     });
     expect(
-      clone((v) => ((v['closeBenign'] as Record<string, unknown>)['maxPriority'] = 'P2')),
+      clone((v) => ((v['closeBenign'] as Record<string, unknown>)['maxPriority'] = 'P5')),
     ).toMatchObject({
       ok: false,
     });
