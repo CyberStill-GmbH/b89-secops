@@ -4,7 +4,14 @@ set -euo pipefail
 bash .github/ci/install-scanner.sh trivy
 export PATH="$RUNNER_TEMP/scanners:$PATH"
 
-docker build --file apps/api/Dockerfile --build-arg B89_BUILD_COMMIT="${GITHUB_SHA:-unknown}" --tag b89-ci:api .
+# La etapa rabbitdlp descarga la release fijada; el token de GitHub entra solo como secreto.
+export DOCKER_BUILDKIT=1
+api_build_args=(--file apps/api/Dockerfile --build-arg "B89_BUILD_COMMIT=${GITHUB_SHA:-unknown}" --tag b89-ci:api)
+if [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
+  export GH_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}"
+  api_build_args+=(--secret "id=github_token,env=GH_TOKEN")
+fi
+docker build "${api_build_args[@]}" .
 test "$(docker run --rm b89-ci:api --version)" = v24.21.0
 
 docker run --detach --name b89-ci-api \
