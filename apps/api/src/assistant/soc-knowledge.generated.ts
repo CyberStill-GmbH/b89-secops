@@ -1733,7 +1733,6 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "100532",
     "100533",
     "100534",
-    "100535",
     "100539",
     "100540",
     "100541",
@@ -2654,24 +2653,6 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "file": "detections/m365/mailbox-access-noise/rule.xml",
    "useCases": [
     "B89-DET-M365-006"
-   ]
-  },
-  "100535": {
-   "id": "100535",
-   "level": 10,
-   "description": "B89 M365: $(office365.UserId) accedió a 10 o más buzones ajenos distintos en 15 minutos (posible recolección de correo).",
-   "mitre": [
-    "T1114.002"
-   ],
-   "groups": [
-    "b89_attack"
-   ],
-   "file": "detections/m365/mailbox-access-noise/rule.xml",
-   "useCases": [
-    "B89-DET-M365-006"
-   ],
-   "runbooks": [
-    "100533-m365-delegated-access"
    ]
   },
   "100536": {

@@ -26,7 +26,6 @@ export const HIGH_IMPACT_RULES: ReadonlyMap<number, string> = new Map<number, st
   [100532, 'priority_hint:P1-P2'],
   [100533, 'priority_hint:P1-P2'],
   [100534, 'priority_hint:P1-P2'],
-  [100535, 'priority_hint:P1-P2'],
   [100536, 'priority_hint:P1-P2,tactic:defense-evasion,tactic:persistence'],
   [100539, 'priority_hint:P1-P2'],
   [100540, 'priority_hint:P1-P2'],
