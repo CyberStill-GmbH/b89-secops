@@ -286,7 +286,8 @@ class AgentEnablementTests(unittest.TestCase):
 class ForkEngineScanTests(unittest.TestCase):
     def test_fork_yr_accepts_luhn_ruc_and_aws_and_rejects_near_misses(self):
         version = subprocess.run([FORK_YR, "--version"], capture_output=True, text=True, check=False)
-        self.assertIn("b89", (version.stdout + version.stderr).lower(), version.stderr)
+        reported = (version.stdout + version.stderr).lower()
+        self.assertIn(contract.FORK_ENGINE_VERSION.lower(), reported, version.stderr)
         ruc = "2010000001" + corpus_runner.ruc_check_digit("2010000001")
         bad = ruc[:-1] + str((int(ruc[-1]) + 1) % 10)
         samples = {

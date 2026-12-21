@@ -14,9 +14,12 @@ YARA-X CLI 1.24.0 (el que descarga el Dockerfile de la API) y Ferrispector CLI 1
 (tarjeta con Luhn, RUC con dígito verificador, ID de clave AWS) solo se compila con Ferrispector CLI;
 el manifiesto registra `policySources` y `compiledRuleIds`. Si la consola activa una regla que el
 paquete no compiló, el agente no la escanea, sigue con el resto de la política y la informa en
-`unavailableRuleIds` del acuse. `document_fingerprint/` (también `rabbitdlp-protect fingerprint --in`),
-`exact_data_match/`, `shingle/` y `ocr/` son bibliotecas con pruebas, apagadas por defecto y aún sin
-conexión con el agente ni la consola.
+`unavailableRuleIds` del acuse. Con Ferrispector `main` `f9c757cf` los agentes calculan la huella
+`text-v1` (`rabbitdlp-protect fingerprint --in`) solo si la política trae `fingerprintsTextV1`; la API de B89
+no lo envía, así que no se ejecuta. `exact_data_match/`, `shingle/`, `ocr/` (Tesseract, `--enable`),
+`update_channels.py` y `deployment/` (MSI, deb/rpm, Jamf) son herramientas con pruebas, apagadas y fuera del
+agente y de los paquetes. El complemento de Outlook, el minifiltro de Windows y el agente Rust unificado de
+Ferrispector no se copian.
 
 ## Instalación de un clic (1.4.0)
 

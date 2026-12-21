@@ -826,6 +826,153 @@ function Get-FerrispectorDocumentRuleIds {
   finally { Remove-Item -LiteralPath $textPath -Force -ErrorAction SilentlyContinue }
 }
 
+function Get-FerrispectorOptionalPolicyList {
+  # $null when the console omits the field. Windows PowerShell 5.1 unwraps a one-element JSON array.
+  param($Policy, [Parameter(Mandatory = $true)][string] $Name)
+  $property = $Policy.PSObject.Properties[$Name]
+  if (-not $property) { return $null }
+  $value = $property.Value
+  # Windows PowerShell 5.1 turns both JSON null and [] into $null. A present property with no
+  # value clears the catalog. Python still rejects JSON null. The console omits the field to
+  # leave the previous catalog alone, and it does not send null.
+  if ($null -eq $value) { return ,@() }
+  if ($value -is [string]) { $items = @($value) }
+  elseif ($value -is [System.Array] -or $value -is [System.Collections.IEnumerable]) {
+    $items = @($value | ForEach-Object { $_ })
+  }
+  else { throw 'DLP policy response has an unsupported format.' }
+  # Unary comma: PowerShell otherwise unwraps a one-element array into the string itself.
+  return ,$items
+}
+
+function Get-FerrispectorAppliedTextFingerprints {
+  # An if-expression that yields an empty array becomes $null when assigned. AllowEmptyCollection
+  # still rejects $null, so an omitted fingerprintsTextV1 with an empty local catalog made every
+  # sync throw and the endpoint never acknowledged the console policy.
+  param($PolicyList)
+  if ($null -ne $PolicyList) { $items = @($PolicyList) }
+  else { $items = @($script:TextFingerprintSet.Keys) }
+  if ($null -eq $items) { $items = @() }
+  return ,([string[]]$items)
+}
+
+function Read-FerrispectorTextFingerprints {
+  param([Parameter(Mandatory = $true)][string] $Path)
+  $set = @{}
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $set }
+  foreach ($line in (Get-Content -LiteralPath $Path -ErrorAction Stop)) {
+    $value = $line.Trim()
+    if (-not $value -or $value.StartsWith('#')) { continue }
+    if ($value -notmatch '^text-v1:[0-9a-fA-F]{64}$') { throw 'The local text fingerprint catalog contains an invalid value.' }
+    if ($set.Count -ge 100000) { throw 'The local text fingerprint catalog contains an invalid value.' }
+    $set[('text-v1:' + $value.Substring(8).ToLowerInvariant())] = $true
+  }
+  return $set
+}
+
+function Write-FerrispectorTextFingerprintCatalog {
+  param([AllowEmptyCollection()][string[]] $Values, [Parameter(Mandatory = $true)][int] $Revision)
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add('# Managed by B89 DLP policy revision ' + $Revision)
+  foreach ($value in @($Values | Sort-Object)) { if ($value) { $lines.Add([string]$value) } }
+  $temporary = $script:TextFingerprintCatalogPath + '.sync'
+  [IO.File]::WriteAllLines($temporary, $lines, [Text.UTF8Encoding]::new($false))
+  Move-Item -LiteralPath $temporary -Destination $script:TextFingerprintCatalogPath -Force
+}
+
+function Test-FerrispectorTextFingerprintCandidate {
+  param([Parameter(Mandatory = $true)][string] $Path)
+  try {
+    $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+      $buffer = New-Object byte[] 5
+      $read = $stream.Read($buffer, 0, 5)
+      if ($read -ge 5 -and $buffer[0] -eq 0x25 -and $buffer[1] -eq 0x50 -and $buffer[2] -eq 0x44 -and $buffer[3] -eq 0x46 -and $buffer[4] -eq 0x2D) { return $true }
+      if ($read -ge 4 -and $buffer[0] -eq 0x50 -and $buffer[1] -eq 0x4B -and $buffer[2] -eq 3 -and $buffer[3] -eq 4) { return $true }
+      return $false
+    }
+    finally { $stream.Dispose() }
+  }
+  catch { return $false }
+}
+
+function Get-FerrispectorProtectToolPath {
+  $directory = Split-Path -Parent $script:YaraPath
+  foreach ($name in @('rabbitdlp-protect.exe', 'rabbitdlp-protect')) {
+    $candidate = Join-Path $directory $name
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  }
+  return (Join-Path $directory 'rabbitdlp-protect.exe')
+}
+
+function ConvertTo-FerrispectorProcessArgument {
+  param([Parameter(Mandatory = $true)][string] $Value)
+  return '"' + $Value.Replace('"', '\"') + '"'
+}
+
+function ConvertTo-FerrispectorTextFingerprintAnswer {
+  param($Answer)
+  if ($Answer.status -eq 'fingerprinted' -and [string]$Answer.fingerprint -match '^text-v1:[0-9a-f]{64}$') {
+    return @{ fingerprint = [string]$Answer.fingerprint }
+  }
+  $code = [string]$Answer.code
+  if ($code -in @('no_text', 'encrypted_document', 'unsupported_format')) { return @{} }
+  $map = @{
+    limit_exceeded = 'TEXT_FINGERPRINT_LIMIT'
+    invalid_document = 'TEXT_FINGERPRINT_INVALID'
+    timed_out = 'TEXT_FINGERPRINT_TIMEOUT'
+    extractor_failed = 'TEXT_FINGERPRINT_FAILED'
+  }
+  if ($map.ContainsKey($code)) { return @{ error = [string]$map[$code] } }
+  return @{ error = 'TEXT_FINGERPRINT_FAILED' }
+}
+
+function Invoke-FerrispectorTextFingerprint {
+  # Empty catalog: do not start the helper. Soft misses stay silent. A hard failure is a scan error
+  # and is not, by itself, a reason to encrypt or quarantine.
+  param([Parameter(Mandatory = $true)][string] $Path)
+  if (-not $script:TextFingerprintSet -or $script:TextFingerprintSet.Count -eq 0) { return $null }
+  if (-not (Test-FerrispectorTextFingerprintCandidate -Path $Path)) { return $null }
+  $tool = Get-FerrispectorProtectToolPath
+  if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { return @{ error = 'TEXT_FINGERPRINT_FAILED' } }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $tool
+  $psi.Arguments = 'fingerprint --in ' + (ConvertTo-FerrispectorProcessArgument $Path)
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $psi
+  $stdoutTask = $null
+  $stderrTask = $null
+  try {
+    if (-not $process.Start()) { return @{ error = 'TEXT_FINGERPRINT_FAILED' } }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(12000)) {
+      try { $process.Kill() } catch { }
+      try { $process.WaitForExit(2000) } catch { }
+      try { $null = $stdoutTask.GetAwaiter().GetResult() } catch { }
+      try { $null = $stderrTask.GetAwaiter().GetResult() } catch { }
+      return @{ error = 'TEXT_FINGERPRINT_TIMEOUT' }
+    }
+    $process.WaitForExit()
+    $stdout = [string]$stdoutTask.GetAwaiter().GetResult()
+    $null = $stderrTask.GetAwaiter().GetResult()
+  }
+  catch { return @{ error = 'TEXT_FINGERPRINT_FAILED' } }
+  finally { if ($process) { $process.Dispose() } }
+  $line = @([regex]::Split([string]$stdout, '\r?\n') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1
+  if (-not $line) { return @{ error = 'TEXT_FINGERPRINT_FAILED' } }
+  try { $answer = $line | ConvertFrom-Json -ErrorAction Stop }
+  catch { return @{ error = 'TEXT_FINGERPRINT_FAILED' } }
+  $mapped = ConvertTo-FerrispectorTextFingerprintAnswer -Answer $answer
+  if ($mapped.error) { return $mapped }
+  if ($mapped.fingerprint -and $script:TextFingerprintSet.ContainsKey([string]$mapped.fingerprint)) { return $mapped }
+  return $null
+}
+
 function Invoke-FerrispectorScan {
   # -Protect: the file was just written or moved, so it may be encrypted if it is leaving the host.
   # A full pass never sets it. -AlreadyReported: a retry whose findings already reached the SIEM.
@@ -942,6 +1089,26 @@ function Invoke-FerrispectorScan {
     }
   }
 
+  $textEvent = $null
+  $textError = $null
+  $textResult = Invoke-FerrispectorTextFingerprint -Path $fullPath
+  if ($textResult -and $textResult.error) { $textError = [string]$textResult.error }
+  elseif ($textResult -and $textResult.fingerprint) {
+    $textEvent = @{
+      integration = 'b89_ferrispector'
+      event_type = 'match'
+      endpoint = $env:COMPUTERNAME
+      yara_rule_id = 'B89_DLP_TEXT_FINGERPRINT'
+      text_fingerprint = [string]$textResult.fingerprint
+      file_sha256 = $fileHash
+      file_extension = $item.Extension.ToLowerInvariant()
+      file_size_bytes = [long]$item.Length
+      policy_sha256 = $script:PolicyHash
+    }
+    # Ferrispector PR #4: solo con catálogo fingerprintsTextV1 (la API de B89 aún no lo envía).
+    Add-FerrispectorFileFacts $textEvent $item
+  }
+
   # Ruta con hallazgo: el vigilante del portapapeles la reconoce por su huella (sin la ruta en claro).
   $protectedRule = if ($fingerprintEvent) { 'B89_DLP_EXACT_FILE_FINGERPRINT' } elseif ($ruleEvents.Count) { [string]$ruleEvents[0]['yara_rule_id'] } else { '' }
   if ($exitCode -eq 0) { Set-FerrispectorProtectedPath $fullPath $protectedRule }
@@ -1002,7 +1169,7 @@ function Invoke-FerrispectorScan {
   }
 
   $protectEvent = $null
-  $encryptFor = @(@($fingerprintEvent) + @($ruleEvents) | Where-Object { $_ -and $_.yara_rule_id -notin $script:RabbitDlpDetectOnlyRules })
+  $encryptFor = @(@($fingerprintEvent) + @($textEvent) + @($ruleEvents) | Where-Object { $_ -and $_.yara_rule_id -notin $script:RabbitDlpDetectOnlyRules })
   if ($channel -and -not $quarantined -and $encryptFor.Count -gt 0) {
     $result = Protect-RabbitDlpFile -Path $fullPath -Sha256 $fileHash -Channel $channel
     if ($result.status -ne 'encrypted') {
@@ -1032,6 +1199,7 @@ function Invoke-FerrispectorScan {
       }
     }
   }
+  if ($textError -and $script:LastScanOutcome -eq 'examined') { $script:LastScanOutcome = 'failed' }
   if ($protectEvent) { Write-FerrispectorEvent $protectEvent }
   if ($AlreadyReported) { return }
   if ($channel -and $script:RabbitDlpOpaqueCode -and -not $protectEvent -and -not $quarantined) {
@@ -1048,6 +1216,16 @@ function Invoke-FerrispectorScan {
     }
   }
   if ($fingerprintEvent) { Write-FerrispectorEvent $fingerprintEvent }
+  if ($textError) {
+    Write-FerrispectorEvent @{
+      integration = 'b89_ferrispector'
+      event_type = 'scan_error'
+      file_sha256 = $fileHash
+      file_extension = $item.Extension.ToLowerInvariant()
+      error_code = $textError
+    }
+  }
+  if ($textEvent) { Write-FerrispectorEvent $textEvent }
   foreach ($event in $ruleEvents) { Write-FerrispectorEvent $event }
 }
 
@@ -1430,6 +1608,7 @@ function Set-FerrispectorPolicyState {
     # acknowledged and RemotePolicyReady stayed false, so no file was ever scanned.
     [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]] $EnabledRuleIds,
     [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]] $Fingerprints,
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]] $TextFingerprints,
     [Parameter(Mandatory = $true)][bool] $QuarantineExactFingerprints,
     [Parameter(Mandatory = $true)]$UsbControl,
     [Parameter(Mandatory = $true)][int] $Revision,
@@ -1451,15 +1630,25 @@ function Set-FerrispectorPolicyState {
   if ($Fingerprints.Count -gt 100000 -or @($Fingerprints | Where-Object { $_ -notmatch '^[0-9a-fA-F]{64}$' }).Count -gt 0) {
     throw 'The DLP policy fingerprint catalog is invalid or too large.'
   }
+  if ($TextFingerprints.Count -gt 100000 -or @($TextFingerprints | Where-Object { $_ -notmatch '^text-v1:[0-9a-fA-F]{64}$' }).Count -gt 0) {
+    throw 'The DLP policy text fingerprint catalog is invalid or too large.'
+  }
   $script:EnabledRuleIds = @{}
   foreach ($ruleId in $EnabledRuleIds) { $script:EnabledRuleIds[[string]$ruleId] = $true }
   $script:FingerprintSet = @{}
   foreach ($hash in $Fingerprints) { $script:FingerprintSet[[string]$hash.ToLowerInvariant()] = $true }
+  $script:TextFingerprintSet = @{}
+  foreach ($value in $TextFingerprints) {
+    $script:TextFingerprintSet[('text-v1:' + $value.Substring(8).ToLowerInvariant())] = $true
+  }
   $script:QuarantineExactFingerprints = $QuarantineExactFingerprints
   $script:UsbControlPolicy = $UsbControl
   $script:PolicyRevision = $Revision
   $script:PolicyVersion = $Version
   $canonical = @($script:RulesHash, $script:PolicyVersion, ($EnabledRuleIds | Sort-Object), ($Fingerprints | Sort-Object)) -join "`n"
+  if ($script:TextFingerprintSet.Count -gt 0) {
+    $canonical += "`n" + ((@('text-v1') + @($script:TextFingerprintSet.Keys | Sort-Object)) -join "`n")
+  }
   $sha = [Security.Cryptography.SHA256]::Create()
   try { $script:PolicyHash = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '')).ToLowerInvariant() }
   finally { $sha.Dispose() }
@@ -1553,9 +1742,20 @@ function Sync-FerrispectorPolicy {
     }
     $script:LastUnavailableRules = $absentKey
     $script:UnavailableRuleIds = $absent
+    $textFingerprints = Get-FerrispectorOptionalPolicyList -Policy $policy -Name 'fingerprintsTextV1'
+    if ($null -ne $textFingerprints) {
+      if ($textFingerprints.Count -gt 100000 -or @($textFingerprints | Where-Object { [string]$_ -notmatch '^text-v1:[0-9a-fA-F]{64}$' }).Count -gt 0) {
+        throw 'DLP policy response has an unsupported format.'
+      }
+    }
+    $previousText = (@($script:TextFingerprintSet.Keys) | Sort-Object) -join "`n"
+    $appliedText = Get-FerrispectorAppliedTextFingerprints -PolicyList $textFingerprints
     Set-FerrispectorPolicyState -EnabledRuleIds $applied -Fingerprints $policy.fingerprintsSha256 `
+      -TextFingerprints $appliedText `
       -QuarantineExactFingerprints $policy.quarantineExactFingerprints -UsbControl $policy.usbControl `
       -Revision $revision -Version $policy.policyVersion
+    $currentText = (@($script:TextFingerprintSet.Keys) | Sort-Object) -join "`n"
+    $textChanged = $previousText -cne $currentText
     # Contención en zonas de salida (una API anterior no envía el campo: apagada).
     $egress = $null
     if ($policy.PSObject.Properties.Name -contains 'egressControl') { $egress = $policy.egressControl }
@@ -1610,9 +1810,12 @@ function Sync-FerrispectorPolicy {
     $fingerprintTemporary = $script:FingerprintCatalogPath + '.sync'
     [IO.File]::WriteAllLines($fingerprintTemporary, $fingerprintBody, [Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $fingerprintTemporary -Destination $script:FingerprintCatalogPath -Force
+    if ($null -ne $textFingerprints) {
+      Write-FerrispectorTextFingerprintCatalog -Values @($script:TextFingerprintSet.Keys) -Revision $script:PolicyRevision
+    }
 
     # Rescan before the ack: if the ack fails, the next sync no longer sees a revision change.
-    if ($policyChanged -and $script:LastScanned -and $script:LastScanned.Count -gt 0) {
+    if (($policyChanged -or $textChanged) -and $script:LastScanned -and $script:LastScanned.Count -gt 0) {
       $script:LastScanned.Clear()
       $script:PolicyRescanNeeded = $true
     }
@@ -1649,6 +1852,7 @@ function Sync-FerrispectorPolicy {
     if ($appliedValidated.Count) { $ackBody['validatedAppliedRuleIds'] = @($appliedValidated) }
     if ($absent.Count) { $ackBody['unavailableRuleIds'] = @($absent) }
     if ($detectOnly.Count) { $ackBody['detectOnlyAppliedRuleIds'] = $detectOnly }
+    if ($null -ne $textFingerprints) { $ackBody['textFingerprintsApplied'] = [int]$script:TextFingerprintSet.Count }
     $ackBody['egressProtection'] = $script:ProtectionStatus
     if ($script:LastScanSummary) { $ackBody['scanSummary'] = $script:LastScanSummary }
     if ($script:Bypass -and $script:BypassClock.Elapsed.TotalSeconds -lt $script:Bypass.DeadlineSeconds) {
@@ -1954,9 +2158,12 @@ foreach ($line in (Get-Content -LiteralPath $script:FingerprintCatalogPath -Erro
   if ($fingerprint -notmatch '^[0-9a-fA-F]{64}$') { throw 'The local fingerprint catalog contains an invalid SHA-256 value.' }
   $script:FingerprintSet[$fingerprint.ToLowerInvariant()] = $true
 }
+$script:TextFingerprintCatalogPath = Join-Path (Split-Path -Parent $script:FingerprintCatalogPath) 'fingerprints-text-v1.txt'
+$script:TextFingerprintSet = Read-FerrispectorTextFingerprints -Path $script:TextFingerprintCatalogPath
 if (-not $script:ControlPlaneUrl) {
   Set-FerrispectorPolicyState -EnabledRuleIds @($script:EnabledRuleIds.Keys) `
-    -Fingerprints @($script:FingerprintSet.Keys) -QuarantineExactFingerprints $false `
+    -Fingerprints @($script:FingerprintSet.Keys) -TextFingerprints @($script:TextFingerprintSet.Keys) `
+    -QuarantineExactFingerprints $false `
     -UsbControl $script:UsbControlPolicy -Revision 0 -Version '1.0.0'
 }
 New-Item -ItemType Directory -Path (Split-Path -Parent $script:EventPath) -Force | Out-Null
@@ -1968,6 +2175,7 @@ if ($Mode -eq 'Watch' -and $script:ControlPlaneUrl -and (Test-Path -LiteralPath 
   try {
     $cached = [IO.File]::ReadAllText($script:PolicyCachePath) | ConvertFrom-Json -ErrorAction Stop
     Set-FerrispectorPolicyState -EnabledRuleIds @($cached.enabledRuleIds) -Fingerprints @($script:FingerprintSet.Keys) `
+      -TextFingerprints @($script:TextFingerprintSet.Keys) `
       -QuarantineExactFingerprints $cached.quarantineExactFingerprints -UsbControl $cached.usbControl `
       -Revision $cached.revision -Version $cached.policyVersion
     $script:ConsoleProtection = $cached.egressProtection

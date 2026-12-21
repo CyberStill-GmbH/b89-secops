@@ -29,6 +29,7 @@ Los seis detectores de credenciales de alta confianza quedan activos por defecto
 | B89-DLP-PII-005 | `B89_PII_PERU_RUC_VALID` | Media | RUC con prefijo 10/15/17/20 y dígito verificador válido. Solo Ferrispector CLI | Apagada |
 | B89-DLP-CRED-011 | `B89_CRED_AWS_ACCESS_KEY_ID` | Alta | ID de clave de acceso AWS (prefijo conocido y base32). Solo Ferrispector CLI | Apagada |
 | B89-DLP-FP-001 | `B89_DLP_EXACT_FILE_FINGERPRINT` | Alta | SHA-256 exacto presente en el catálogo corporativo | Siempre disponible |
+| B89-DLP-FP-002 | `B89_DLP_TEXT_FINGERPRINT` | Alta | Huella `text-v1` de un PDF o DOCX presente en `fingerprints-text-v1.txt` (Ferrispector PR #4) | Solo con catálogo no vacío; la API de B89 aún no lo envía. Sin cuarentena en reposo |
 
 Una severidad alta significa que se encontró un formato parecido a una credencial; no confirma que siga activa, pertenezca a B89 o se haya filtrado. El analista valida contexto y rota/revoca por el procedimiento del proveedor. Reglas de DNI/RUC solo coinciden cuando también aparece una etiqueta cercana; aun así pueden existir falsos positivos.
 

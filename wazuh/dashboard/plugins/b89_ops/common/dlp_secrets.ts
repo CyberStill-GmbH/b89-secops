@@ -191,6 +191,13 @@ export const DLP_SECRET_TYPES: Readonly<Record<string, DlpSecretType>> = {
     provider: 'Documento protegido',
     category: 'documento',
   },
+  // Ferrispector PR #4: solo cuando la política trae `fingerprintsTextV1` (la API de B89 aún no lo envía).
+  B89_DLP_TEXT_FINGERPRINT: {
+    type: 'Documento protegido (mismo texto)',
+    format: 'Huella text-v1 del texto normalizado de un PDF o DOCX registrado',
+    provider: 'Documento protegido',
+    category: 'documento',
+  },
 };
 
 /** Tipo de un detector; uno desconocido (regla nueva) se muestra con su ID, sin inventar formato. */

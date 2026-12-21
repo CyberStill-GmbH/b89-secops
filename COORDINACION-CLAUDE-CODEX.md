@@ -1522,3 +1522,7 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   `protect/` agrega `lopdf` y `unicode-normalization` (ya en `Cargo.lock`).
 - No toquen a mano los archivos de esa carpeta que vienen de Ferrispector sin anotarlo aquí: la próxima
   sincronización usa este commit como ancestro común.
+- Segunda pasada sobre Ferrispector `main` `f9c757cf` (misma rama, sigue 1.5.2): PR #4, #16, #19, #21 y #23
+  dentro de la copia, todo apagado o inactivo. Fuera: PR #7 (`dlp/agent`), #8 (Outlook), #13 (minifiltro),
+  #12 y #22. Las reglas Wazuh 101130–101139 de upstream NO entran: chocan con 101130–101136 de B89. El
+  ancestro para la próxima sincronización es `f9c757cf`.

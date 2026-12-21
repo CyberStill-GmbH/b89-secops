@@ -792,3 +792,14 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   detectores nuevos.
 - Versión 1.5.2: los agentes 1.5.1 la reciben por la autoactualización. La imagen de la API sigue
   construyendo con YARA-X CLI, así que las reglas validadas no viajan en los paquetes.
+- Segunda pasada sobre `origin/main` de Ferrispector `f9c757cf` (base `e9e36907`). Tomado en la copia
+  vendorizada: PR #4 (los agentes calculan `text-v1` con `rabbitdlp-protect fingerprint` solo si la política
+  trae `fingerprintsTextV1`; la API de B89 no lo envía, queda inactivo), PR #16 (`update_channels.py` y anillo
+  `stable` por defecto en los actualizadores; el rollback solo si la API lo marca, la de B89 no lo hace),
+  PR #19 (`deployment/`: MSI, deb/rpm, Jamf y token de inscripción, como herramientas; no entran en los
+  paquetes), PR #21 (comentarios de la política de validadores; siguen apagados), PR #23 (OCR con Tesseract
+  en `rabbitdlp-protect ocr --enable` y `ocr/ocr.py`; el agente no lo llama). No se copian: PR #7
+  (`dlp/agent`, esqueleto Rust), PR #8 (complemento de Outlook), PR #13 (minifiltro de Windows), PR #12
+  (atestación de releases, solo workflows) ni PR #22 (ADR). Tampoco las reglas Wazuh 101130–101139 de
+  upstream: chocan con las 101130–101136 de B89 (salida, portapapeles, USB). El motor de los paquetes sigue
+  siendo YARA-X CLI 1.24.0; el contrato acepta además Ferrispector CLI 1.25.0.

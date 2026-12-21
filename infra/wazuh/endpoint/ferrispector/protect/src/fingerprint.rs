@@ -1,9 +1,9 @@
 //! Huella text-v1 de un PDF o DOCX.
 //!
 //! Mismo algoritmo que `../document_fingerprint/fingerprint.py`: texto
-//! en orden, NFKC, casefold, espacios colapsados y SHA-256. El plan para
-//! enchufarlo al agente está en
-//! `docs/dlp/adr/0010-text-v1-fingerprint.md` (repositorio Ferrispector). Este módulo no lo llama.
+//! en orden, NFKC, casefold, espacios colapsados y SHA-256. El agente lo
+//! pide con `fingerprint --in` cuando la política trae `fingerprintsTextV1`
+//! (Ferrispector `docs/dlp/adr/0010-text-v1-fingerprint.md`, `docs/dlp/adr/0016-text-v1-agent.md`).
 
 use std::{
     fs::{self, File},

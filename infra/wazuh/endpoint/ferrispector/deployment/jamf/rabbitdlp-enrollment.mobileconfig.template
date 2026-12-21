@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  PLANTILLA de perfil de configuración para Jamf u otro MDM de Apple.
+  No es un perfil exportado de un tenant Jamf real y no afirma que exista uno.
+  Sustituye los marcadores. No pongas la clave de inscripción en este perfil:
+  el MDM debe dejarla en {{ENROLLMENT_TOKEN_FILE}} o en el entorno del script.
+-->
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadDescription</key>
+      <string>RabbitDLP enrollment settings (template, not a live tenant profile)</string>
+      <key>PayloadDisplayName</key>
+      <string>RabbitDLP enrollment</string>
+      <key>PayloadIdentifier</key>
+      <string>io.b89.rabbitdlp.enrollment.settings</string>
+      <key>PayloadType</key>
+      <string>com.apple.ManagedClient.preferences</string>
+      <key>PayloadUUID</key>
+      <string>{{SETTINGS_PAYLOAD_UUID}}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadContent</key>
+      <dict>
+        <key>io.b89.rabbitdlp</key>
+        <dict>
+          <key>Forced</key>
+          <array>
+            <dict>
+              <key>mcx_preference_settings</key>
+              <dict>
+                <key>ControlPlaneURL</key>
+                <string>{{CONTROL_PLANE_URL}}</string>
+                <key>WatchRoot</key>
+                <string>{{WATCH_ROOT}}</string>
+                <key>EnrollmentTokenFile</key>
+                <string>{{ENROLLMENT_TOKEN_FILE}}</string>
+                <key>PackagePath</key>
+                <string>{{PACKAGE_PATH}}</string>
+              </dict>
+            </dict>
+          </array>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Template configuration profile for RabbitDLP silent enrollment. Not issued by a Jamf tenant.</string>
+  <key>PayloadDisplayName</key>
+  <string>RabbitDLP MDM enrollment (template)</string>
+  <key>PayloadIdentifier</key>
+  <string>io.b89.rabbitdlp.enrollment</string>
+  <key>PayloadOrganization</key>
+  <string>B89</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>{{PROFILE_UUID}}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>

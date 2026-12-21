@@ -4,7 +4,7 @@
 # Assert-RabbitDlpPackageManifest before it changes the endpoint.
 
 $script:RabbitDlpManifestSchema = 'b89.rabbitdlp.package-manifest/1'
-$script:RabbitDlpEngines = @('YARA-X CLI 1.24.0', 'Ferrispector CLI 1.24.0-b89.1')
+$script:RabbitDlpEngines = @('YARA-X CLI 1.24.0', 'Ferrispector CLI 1.25.0')
 # Same policy sources and validator rule ids as package_contract.py. The validated file
 # imports the dlp module and is present only in Ferrispector CLI packages.
 $script:RabbitDlpStarterPolicy = 'starter-credentials.yar'

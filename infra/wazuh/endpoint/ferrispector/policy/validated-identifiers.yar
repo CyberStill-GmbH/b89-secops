@@ -1,12 +1,15 @@
 /*
- * Opt-in RabbitDLP rules that call the Ferrispector `dlp` module.
- * Upstream YARA-X cannot compile `import "dlp"`, so release packages include this
- * file only when the package engine is Ferrispector CLI. See
- * docs/dlp/adr/0009-validator-rules-require-ferrispector-engine.md.
+ * Política por defecto de validadores RabbitDLP (Ferrispector CLI).
+ * Cada regla llama al módulo `dlp` para rechazar coincidencias que solo
+ * parecen un identificador. YARA-X upstream no compila `import "dlp"`, así
+ * que el paquete incluye este archivo solo con Ferrispector CLI.
+ * Ver docs/dlp/adr/0009-validator-rules-require-ferrispector-engine.md y
+ * docs/dlp/adr/0026-default-validator-policy.md.
  *
- * Every rule is off by default. Card numbers and RUC are personal or financial
- * data (privacy opt-in). Patterns are bounded and start with a literal of at
- * least two bytes so the compiler does not warn slow_pattern.
+ * Tarjeta y RUC son datos personales o financieros: siguen apagados hasta
+ * que Privacidad acepte umbrales. El identificador AWS es credencial; el
+ * agente lo deja en la lista extendida. Los patrones empiezan con un
+ * literal de al menos dos bytes para no disparar slow_pattern.
  */
 
 import "dlp"

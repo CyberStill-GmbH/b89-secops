@@ -30,10 +30,10 @@ PRODUCT = "RabbitDLP"
 PRODUCT_VERSION = "1.5.2"
 ENGINE = "YARA-X CLI"
 ENGINE_VERSION = "1.24.0"
-# `yr` built from this repository (YARA-X 1.24.0 plus the `dlp` module and `--scan-archives`).
+# `yr` built from this repository (YARA-X 1.25.0 plus the `dlp` module and `--scan-archives`).
 # Must equal [workspace.package].version in the root Cargo.toml; CI checks it.
 FORK_ENGINE = "Ferrispector CLI"
-FORK_ENGINE_VERSION = "1.24.0-b89.1"
+FORK_ENGINE_VERSION = "1.25.0"
 ACCEPTED_ENGINES = ((ENGINE, ENGINE_VERSION), (FORK_ENGINE, FORK_ENGINE_VERSION))
 INSTALL_MODE = (
     "detection, exact-fingerprint quarantine and optional removable-storage control "
@@ -62,8 +62,9 @@ MINIMUM_OS = {
     "macos": "macOS 12 o posterior con Python 3 y agente Wazuh",
     "linux": "Distribución glibc con systemd, Python 3 y agente Wazuh",
 }
-# Policy sources the builder may compile. ``validated-identifiers.yar`` imports the
-# Ferrispector ``dlp`` module and is compiled only into Ferrispector CLI packages.
+# Fuentes de política que el builder puede compilar. ``validated-identifiers.yar``
+# es la política por defecto de validadores e importa el módulo ``dlp``; solo
+# entra en paquetes Ferrispector CLI.
 STARTER_POLICY_SOURCE = "starter-credentials.yar"
 VALIDATED_POLICY_SOURCE = "validated-identifiers.yar"
 POLICY_SOURCES = (STARTER_POLICY_SOURCE, VALIDATED_POLICY_SOURCE)

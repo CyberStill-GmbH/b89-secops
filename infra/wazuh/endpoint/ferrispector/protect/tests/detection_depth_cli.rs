@@ -1,4 +1,4 @@
-//! Los comandos de ADR 0017-0019 no imprimen identificadores, texto ni rutas.
+//! Los comandos de ADR 0017-0019 y 0046 no imprimen identificadores, texto ni rutas.
 
 use std::{fs, process::Command};
 
@@ -136,10 +136,160 @@ fn shingle_compare_needs_enable_and_ocr_refuses() {
     let off = run(&["ocr", "--in", scan.to_str().unwrap()]);
     assert!(!off.status.success());
     assert_eq!(parse(&off)["code"], "ocr_disabled");
-    let on = run(&["ocr", "--in", scan.to_str().unwrap(), "--enable"]);
+    let rules = dir.path().join("ocr.yar");
+    fs::write(
+        &rules,
+        "rule B89_OCR_FIXTURE { strings: $mark = \"RABBITDLPOCRMARK\" ascii condition: $mark }\n",
+    )
+    .unwrap();
+    let on = tool()
+        .env("RABBITDLP_TESSERACT", dir.path().join("missing-tesseract"))
+        .args([
+            "ocr",
+            "--in",
+            scan.to_str().unwrap(),
+            "--enable",
+            "--rules",
+            rules.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
     assert!(!on.status.success());
     let on_out = String::from_utf8(on.stdout).unwrap();
     assert!(!on_out.contains("scan.png"), "{on_out}");
     assert_eq!(parse_stdout(&on_out)["code"], "ocr_unavailable");
     assert!(parse_stdout(&on_out).get("text").is_none());
+}
+
+#[test]
+fn ocr_scans_when_a_local_engine_is_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let stub = if cfg!(windows) {
+        dir.path().join("tesseract.bat")
+    } else {
+        dir.path().join("tesseract")
+    };
+    if cfg!(windows) {
+        fs::write(&stub, "@echo off\r\necho RABBITDLPOCRMARK\r\n").unwrap();
+    } else {
+        fs::write(&stub, "#!/bin/sh\nprintf '%s\\n' 'RABBITDLPOCRMARK'\n")
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+    }
+    let scan = dir.path().join("cliente-secreto.png");
+    fs::write(&scan, b"\x89PNG\r\n\x1a\n").unwrap();
+    let rules = dir.path().join("ocr.yar");
+    fs::write(
+        &rules,
+        "rule B89_OCR_FIXTURE { strings: $mark = \"RABBITDLPOCRMARK\" ascii condition: $mark }\n",
+    )
+    .unwrap();
+    let yr = yr_binary();
+    if yr.is_none() {
+        eprintln!(
+            "skip ocr_scans_when_a_local_engine_is_present: yr is not built"
+        );
+        return;
+    }
+    let output = tool()
+        .env("RABBITDLP_TESSERACT", &stub)
+        .args([
+            "ocr",
+            "--in",
+            scan.to_str().unwrap(),
+            "--enable",
+            "--rules",
+            rules.to_str().unwrap(),
+            "--engine",
+            yr.unwrap().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(!stdout.contains("RABBITDLPOCRMARK"), "{stdout}");
+    assert!(!stdout.contains("cliente-secreto"), "{stdout}");
+    let body = parse_stdout(&stdout);
+    assert_eq!(body["status"], "scanned");
+    assert_eq!(body["matches"][0], "B89_OCR_FIXTURE");
+    assert!(body.get("text").is_none());
+}
+
+#[test]
+fn live_ocr_runs_only_when_tesseract_exists() {
+    let tesseract = std::env::var_os("RABBITDLP_TESSERACT")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_file())
+        .or_else(|| which("tesseract"));
+    if tesseract.is_none() {
+        eprintln!("skip live_ocr_runs_only_when_tesseract_exists: tesseract is not installed");
+        return;
+    }
+    let yr = yr_binary();
+    if yr.is_none() {
+        eprintln!(
+            "skip live_ocr_runs_only_when_tesseract_exists: yr is not built"
+        );
+        return;
+    }
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/dlp-corpus/ocr-scan.png");
+    let rules = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/dlp-corpus/ocr-scan.yar");
+    let output = tool()
+        .env_remove("RABBITDLP_TESSERACT")
+        .args([
+            "ocr",
+            "--in",
+            fixture.to_str().unwrap(),
+            "--enable",
+            "--rules",
+            rules.to_str().unwrap(),
+            "--engine",
+            yr.unwrap().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(!stdout.contains("RABBITDLPOCRMARK"), "{stdout}");
+    assert!(!stdout.contains("ocr-scan"), "{stdout}");
+    let body = parse_stdout(&stdout);
+    assert_eq!(body["status"], "scanned");
+    assert_eq!(body["matches"][0], "B89_OCR_FIXTURE");
+}
+
+fn yr_binary() -> Option<std::path::PathBuf> {
+    for key in ["RABBITDLP_YR", "B89_YR", "RABBITDLP_FORK_YR"] {
+        if let Ok(value) = std::env::var(key) {
+            let path = std::path::PathBuf::from(value);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let built = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/release/yr");
+    if built.is_file() {
+        return Some(built);
+    }
+    which("yr")
+}
+
+fn which(name: &str) -> Option<std::path::PathBuf> {
+    let file =
+        if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(&file);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }

@@ -10,3 +10,4 @@ wazuh/provider-ingestion/sophos/upstream/** text eol=lf
 infra/wazuh/endpoint/ferrispector/installers/macos/postinstall text eol=lf
 # Vectores de huella text-v1 (Ferrispector): bytes exactos, sin conversión de fin de línea.
 infra/wazuh/endpoint/ferrispector/document_fingerprint/vectors/** -text
+infra/wazuh/endpoint/tests/dlp-corpus/ocr-scan.* -text

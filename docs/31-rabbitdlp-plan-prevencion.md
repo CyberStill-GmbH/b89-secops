@@ -92,6 +92,15 @@ Referencias del proveedor: [actividades Endpoint DLP](https://learn.microsoft.co
   una regla que el paquete no trae, el agente sigue con el resto y la informa en `unavailableRuleIds`.
 - Sin cambios para B89: IDs de detector, huella HMAC, deduplicación por archivo, `.env` sin alerta,
   alcance, salida, cuarentena y contención.
+- Segunda pasada (Ferrispector `main` `f9c757cf`): entra el cableado text-v1 del agente (PR #4, inactivo
+  mientras la API no envíe `fingerprintsTextV1`), canales de actualización (PR #16, `stable`), formatos MDM
+  (PR #19, herramientas fuera del paquete) y OCR con Tesseract (PR #23, apagado). No se distribuyen el
+  complemento de Outlook (PR #8), el minifiltro de Windows (PR #13) ni el agente Rust unificado (PR #7).
+- **Pendiente: rango de reglas Wazuh.** Upstream usa 101130 (`B89_DLP_TEXT_FINGERPRINT`), 101131–101134
+  (Outlook) y 101135–101139 (minifiltro). En B89, 101130–101136 ya significan salida, portapapeles y USB
+  (`dlp-dedupe.ts`, `DLP_EGRESS_RULE_IDS`, consola) y 101140–101199 es Sysmon (`detections/catalog.yaml`).
+  No se importan ni se renumeran: hay que decidir un rango libre antes de activar text-v1, Outlook o el
+  minifiltro. Hasta entonces un hallazgo `B89_DLP_TEXT_FINGERPRINT` cae en la regla genérica 101110.
 
 ## Una alerta por archivo con secretos nuevos (N22, 2026-12-21)
 

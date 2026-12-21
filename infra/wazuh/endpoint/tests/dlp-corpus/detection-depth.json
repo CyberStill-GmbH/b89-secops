@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Synthetic exact-data-match, shingle, and OCR-refusal cases. Identifiers are fictional. No case is a real customer record.",
+  "description": "Synthetic exact-data-match, shingle, and OCR cases. Identifiers are fictional. No case is a real customer record. OCR refusal cases hide the local engine.",
   "salt": "1111111111111111111111111111111111111111111111111111111111111111",
   "cases": [
     {

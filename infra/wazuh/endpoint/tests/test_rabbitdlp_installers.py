@@ -289,6 +289,12 @@ class DiagnosticTests(unittest.TestCase):
             self.assertIn("huella inválida", result["summary"])
             (root / "catalog").write_text("a" * 64 + "\n", encoding="utf-8")
             self.assertEqual("ok", diagnose.startup_check(config)["status"])
+            (root / "fingerprints-text-v1.txt").write_text("# note\nnot-text-v1\n", encoding="utf-8")
+            text_result = diagnose.startup_check(config)
+            self.assertEqual("fail", text_result["status"])
+            self.assertIn("huella de texto inválida", text_result["summary"])
+            (root / "fingerprints-text-v1.txt").write_text("text-v1:" + "ab" * 32 + "\n", encoding="utf-8")
+            self.assertEqual("ok", diagnose.startup_check(config)["status"])
         results = [diagnose.check("B", "ok", "bien"), diagnose.check("A", "fail", "mal", "arreglo")]
         lines = diagnose.report_lines(sorted(results, key=lambda item: diagnose.ORDER[item["status"]]))
         self.assertTrue(lines[3].startswith("[PROBLEMA] A: mal"))
