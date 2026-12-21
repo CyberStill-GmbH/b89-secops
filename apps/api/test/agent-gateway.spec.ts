@@ -35,6 +35,7 @@ import {
   laneTriage,
 } from '../src/agents/agent-escalation.js';
 import { clientCredentialsOf } from '../src/agents/agent-mcp.controller.js';
+import { AgentRateLimiter } from '../src/agents/agent-rate-limit.js';
 import { agentPlaybook } from '../src/agents/agent-playbooks.js';
 import { B89_MCP_PROTOCOL_VERSION, dispatchMcpRequest } from '../src/assistant/mcp-protocol.js';
 import { AgentActionBudget, type AgentTriageActions } from '../src/assistant/agent-triage.js';
@@ -110,7 +111,17 @@ function harness(config: AgentGatewayConfig): Harness {
       };
     },
   };
-  return { gateway: new AgentGateway(config, runtime as never), sessions, audit, clock };
+  // Limitador propio por prueba: los contadores no se filtran entre casos.
+  return {
+    gateway: new AgentGateway(
+      config,
+      runtime as never,
+      new AgentRateLimiter({ log: () => undefined }),
+    ),
+    sessions,
+    audit,
+    clock,
+  };
 }
 
 beforeEach(async () => {
@@ -285,7 +296,11 @@ describe('Pasarela de agentes · token client_credentials', () => {
         origin(AGENT_IP),
         'c',
       ),
-    ).toEqual({ ok: false, reason: 'RATE_LIMITED' });
+    ).toMatchObject({
+      ok: false,
+      reason: 'RATE_LIMITED',
+      rate: { bucket: 'failed_auth_per_minute' },
+    });
     clock.now = new Date(NOW.getTime() + 61_000);
     expect(
       (
@@ -571,7 +586,7 @@ describe('Pasarela de agentes · carril y escalamiento', () => {
 
   it('el escalamiento consume el cupo compartido de escrituras', async () => {
     const alert = putAlert();
-    const budget = new AgentActionBudget({ perHour: 0, perDay: 0 } as never);
+    const budget = new AgentActionBudget({ perHour: 0, perDay: 0 });
     const actions = agentEscalationActions(
       runtime() as never,
       actor('grok@b89.io'),

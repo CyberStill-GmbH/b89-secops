@@ -22,7 +22,11 @@ import {
   type IncidentSeverity,
 } from '@b89/soc';
 
-import type { AgentActionBudget, AgentTriageActions } from '../assistant/agent-triage.js';
+import {
+  budgetRefusal,
+  type AgentActionBudget,
+  type AgentTriageActions,
+} from '../assistant/agent-triage.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import type { AgentLane } from './agent-gateway.js';
 
@@ -94,7 +98,7 @@ export function agentEscalationActions(
   budget: AgentActionBudget,
 ): AgentEscalationActions {
   const tenantId = runtime.tenantId;
-  const spend = (): boolean => budget.take(actor.subjectId, runtime.now().getTime());
+  const spend = () => budget.take(actor.subjectId, runtime.now().getTime());
 
   return {
     async escalateAlert(input) {
@@ -123,12 +127,8 @@ export function agentEscalationActions(
           `el resumen debe tener entre ${AGENT_ESCALATION_LIMITS.summaryMin} y ${AGENT_ESCALATION_LIMITS.summaryMax} caracteres: qué pasó, evidencia y por qué es real.`,
         );
       }
-      if (!spend()) {
-        return refuse(
-          'AGENT_BUDGET_EXCEEDED',
-          'se alcanzó el tope de cambios de esta cuenta; detente y avisa.',
-        );
-      }
+      const spent = await spend();
+      if (!spent.ok) return budgetRefusal(spent);
       if (input.incidentId) {
         const attached = await attachAlertToIncident(runtime.socDependencies(), {
           actor,
@@ -212,12 +212,8 @@ export function agentEscalationActions(
           `la nota debe tener entre ${AGENT_ESCALATION_LIMITS.noteMin} y ${AGENT_ESCALATION_LIMITS.noteMax} caracteres.`,
         );
       }
-      if (!spend()) {
-        return refuse(
-          'AGENT_BUDGET_EXCEEDED',
-          'se alcanzó el tope de cambios de esta cuenta; detente y avisa.',
-        );
-      }
+      const spent = await spend();
+      if (!spent.ok) return budgetRefusal(spent);
       const added = await addIncidentNote(runtime.socDependencies(), {
         actor,
         incidentId: input.incidentId,

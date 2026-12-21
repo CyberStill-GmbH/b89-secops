@@ -59,6 +59,11 @@
       "development": "./src/allowlist-store.ts",
       "default": "./dist/src/allowlist-store.js"
     },
+    "./agent-rate-limit-store": {
+      "types": "./src/agent-rate-limit-store.ts",
+      "development": "./src/agent-rate-limit-store.ts",
+      "default": "./dist/src/agent-rate-limit-store.js"
+    },
     "./cloudflare-night-containment-store": {
       "types": "./src/cloudflare-night-containment-store.ts",
       "development": "./src/cloudflare-night-containment-store.ts",

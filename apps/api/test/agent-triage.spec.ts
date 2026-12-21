@@ -97,7 +97,12 @@ function actions(
       },
     },
   };
-  return agentTriageActions(runtime as never, actorOf(options.subjectId), 'corr-1', options.budget);
+  return agentTriageActions(
+    runtime as never,
+    actorOf(options.subjectId),
+    'corr-1',
+    options.budget ?? new AgentActionBudget(),
+  );
 }
 
 const STATEMENT =
@@ -161,7 +166,10 @@ describe('L1 de agentes · cierre', () => {
         statement: STATEMENT,
         evidenceRefs: [{ kind: 'alert', ref: owned.id }],
       });
-      expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/^ALREADY_HANDLED/u) });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/^ALREADY_HANDLED/u),
+      });
     }
   });
 

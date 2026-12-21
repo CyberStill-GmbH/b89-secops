@@ -8,11 +8,16 @@
  * Solo se registra con `B89_AGENT_GATEWAY_ENABLED=true`. El catálogo de herramientas es el mismo
  * que ve una persona por `/api/assistant/mcp` (mcp-toolset.ts), filtrado por las capacidades del rol
  * analista, más las escrituras de L1 del carril del agente. Ninguna clave de proveedor sale.
+ *
+ * Cupos (N19): toda respuesta lleva `RateLimit-Policy` y `RateLimit`
+ * (draft-ietf-httpapi-ratelimit-headers); un cupo agotado responde 429 con `Retry-After`. En el MCP
+ * el cuerpo JSON-RPC conserva el resultado de la herramienta con `RATE_LIMITED` o
+ * `AGENT_BUDGET_EXCEEDED`, el cupo agotado y `retryAfterSeconds`.
  */
 
 import { Body, Controller, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
 
-import { agentTriageActions, sharedAgentBudget } from '../assistant/agent-triage.js';
+import { AgentActionBudget, agentTriageActions } from '../assistant/agent-triage.js';
 import { governedTools } from '../assistant/governed-tools.js';
 import { dispatchMcpRequest } from '../assistant/mcp-protocol.js';
 import { buildMcpToolset } from '../assistant/mcp-toolset.js';
@@ -23,6 +28,7 @@ import { SECOPS_RUNTIME } from '../soc/tokens.js';
 import { agentEscalationActions, agentEscalationTools, laneTriage } from './agent-escalation.js';
 import { agentPlaybook } from './agent-playbooks.js';
 import type { AgentGateway, GatewayDenial } from './agent-gateway.js';
+import { RateMeter, type RateBucket } from './agent-rate-limit.js';
 
 export const AGENT_GATEWAY = Symbol('AGENT_GATEWAY');
 
@@ -46,6 +52,20 @@ const OAUTH_ERROR: Readonly<Record<GatewayDenial, string>> = {
   AUTH_REQUIRED: 'invalid_client',
   SESSION_EXPIRED: 'invalid_client',
 };
+
+/** Cupos que declara cada endpoint en `RateLimit-Policy`. */
+const TOKEN_POLICIES: readonly RateBucket[] = ['tokens_per_minute', 'failed_auth_per_minute'];
+const MCP_POLICIES: readonly RateBucket[] = [
+  'reads_per_minute',
+  'writes_per_minute',
+  'writes_per_hour',
+  'writes_per_day',
+  'gateway_writes_per_hour',
+];
+
+function applyHeaders(response: OutgoingReply, headers: Readonly<Record<string, string>>): void {
+  for (const [name, value] of Object.entries(headers)) response.header(name, value);
+}
 
 function header(request: IncomingRequest, name: string): string | undefined {
   const value = request.headers[name];
@@ -111,8 +131,19 @@ export class AgentMcpController {
       return;
     }
     const issued = await this.gateway.issueToken(credentials, originOf(request), correlationId);
+    const meter = new RateMeter();
+    if (issued.rate) meter.record(issued.rate);
+    applyHeaders(response, meter.headers(this.gateway.limiter.limits, TOKEN_POLICIES));
     if (!issued.ok) {
-      response.status(DENIAL_STATUS[issued.reason]).send({ error: OAUTH_ERROR[issued.reason] });
+      response.status(DENIAL_STATUS[issued.reason]).send({
+        error: OAUTH_ERROR[issued.reason],
+        ...(issued.rate
+          ? {
+              error_description: `rate limit ${issued.rate.bucket}`,
+              retry_after_seconds: issued.rate.retryAfterSeconds,
+            }
+          : {}),
+      });
       return;
     }
     response.send({
@@ -135,10 +166,21 @@ export class AgentMcpController {
       originOf(request),
     );
     if (!resolved.ok) {
+      if (resolved.rate) {
+        const meter = new RateMeter();
+        meter.record(resolved.rate);
+        applyHeaders(response, meter.headers(this.gateway.limiter.limits, []));
+      }
       response
         .status(DENIAL_STATUS[resolved.reason])
         .header('www-authenticate', 'Bearer realm="b89-agents"')
-        .send({ error: resolved.reason, correlationId });
+        .send({
+          error: resolved.reason,
+          correlationId,
+          ...(resolved.rate
+            ? { bucket: resolved.rate.bucket, retryAfterSeconds: resolved.rate.retryAfterSeconds }
+            : {}),
+        });
       return;
     }
     const internalServer = this.runtime.internalServer;
@@ -159,7 +201,9 @@ export class AgentMcpController {
         cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
       },
     };
-    const budget = sharedAgentBudget();
+    const meter = new RateMeter();
+    // El mismo limitador que la pasarela y el piloto autónomo: un solo cupo de escrituras.
+    const budget = new AgentActionBudget(this.gateway.limiter).metered(meter);
     const triage = agentTriageActions(this.runtime, actor, correlationId, budget);
     const escalation = agentEscalationActions(this.runtime, actor, lane, correlationId, budget);
     const governed = this.runtime.governedAssistant;
@@ -178,13 +222,18 @@ export class AgentMcpController {
       agent,
       actor.subjectId,
       correlationId,
+      meter,
     );
     const result = await dispatchMcpRequest(body, guarded, {
       governed,
       instructions: agentPlaybook(agent),
     });
+    applyHeaders(response, meter.headers(this.gateway.limiter.limits, MCP_POLICIES));
+    // Un cupo agotado en esta request: 429 con Retry-After; el cuerpo JSON-RPC conserva el
+    // resultado de la herramienta (RATE_LIMITED / AGENT_BUDGET_EXCEEDED) para el agente.
+    if (meter.denied) response.status(429);
     if (result === null) {
-      response.status(202).send();
+      response.status(meter.denied ? 429 : 202).send();
       return;
     }
     response.header('content-type', 'application/json').send(result);

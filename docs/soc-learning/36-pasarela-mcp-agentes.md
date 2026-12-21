@@ -23,9 +23,10 @@ edge nginx ── POST solamente · 10 r/s por IP (ráfaga 40) · sin Cookie hac
   ▼
 API B89 · AgentGateway
   ├─ CIDR aprobado al emitir el token y en cada llamada
-  ├─ secreto scrypt por agente · 10 fallos por minuto por IP
+  ├─ secreto scrypt por agente · 10 fallos por minuto por IP (token o bearer inválido)
   ├─ interruptor global y por agente (B89_AGENT_GATEWAY_DISABLED)
-  ├─ 120 llamadas a herramientas por minuto por agente
+  ├─ cupos en PostgreSQL (N19): 30 tokens/min · 120 llamadas/min · 30/300/3000 escrituras
+  │  por minuto/hora/día por agente · techo global 1500 escrituras/h
   └─ catálogo MCP común (mcp-toolset.ts) = el mismo que ve una persona en /api/assistant/mcp
        ├─ lecturas: rutas internas del API con la sesión del agente (misma autorización por ruta)
        ├─ ip_reputation (AbuseIPDB / VirusTotal) · ioc_reputation (VirusTotal: hash, dominio, URL)
@@ -47,10 +48,64 @@ y el vencimiento (1 hora absoluta). Al viajar en una cabecera y no en una cookie
 | 5 | Juicio humano | Ninguna cuenta de agente ejerce `learning.reviews.resolve`. Se quita en cada petición, por cookie o por pasarela |
 | 6 | Carriles | Grok: L1 completo y escala. Duet: L1.5, segundo par de ojos, escala. Dot: higiene (DUPLICADA y EXPIRADA), no escala; propone tuning |
 | 7 | Escalamiento | `escalate_alert` abre un incidente (o suma la alerta a uno abierto). Eso avisa a la persona responsable por el enrutamiento existente. La severidad nunca queda bajo la prioridad (P1 critical, P2 high, P3 medium, P4 low) |
-| 8 | Cupos | 300 escrituras por hora y 3000 por día por agente, compartidos entre cierres, reaperturas y escalamientos. 120 llamadas a herramientas por minuto |
+| 8 | Cupos | Ver [Cupos (N19)](#cupos-n19): contadores en PostgreSQL compartidos entre procesos y reinicios. 120 llamadas a herramientas por minuto; 30/300/3000 escrituras por minuto/hora/día por agente (cierres, reaperturas, escalamientos y notas), techo global de 1500 por hora |
 | 9 | VirusTotal | Solo consulta: nunca sube archivos ni envía URLs a analizar. Indicadores internos no salen. Plan gratuito: 4 por minuto y 500 por día; caché de 24 h (hash) y 6 h (dominio, URL) |
 | 10 | Contención | Fuera de la pasarela: B89 Respond con aprobación humana (N16) |
-| 11 | Auditoría | `agent.gateway.token` en cada emisión y negación. `agent.gateway.tool` en cada escritura y cada negación por cupo. Las lecturas no se auditan una por una (volumen 24/7) |
+| 11 | Auditoría | `agent.gateway.token` en cada emisión y negación (la negación por cupo lleva `bucket` y `retryAfterSeconds`; un origen bloqueado por intentos fallidos no se audita intento por intento, para no amplificar un ataque). `agent.gateway.tool` en cada escritura y cada negación por cupo. Las lecturas no se auditan una por una (volumen 24/7) |
+
+## Cupos (N19)
+
+Con la red de agentes abierta a cualquier origen, el cupo por credencial y por IP es el control
+principal contra abuso. El 2026-12-20, tras un reinicio del API, un agente hizo más de 1.100
+escrituras en ~15 minutos: los contadores vivían en memoria del proceso y cada reinicio regalaba un
+cupo nuevo. Desde N19 viven en PostgreSQL.
+
+| Cupo (`bucket`) | Defecto | Ventana | Alcance |
+|---|---|---|---|
+| `reads_per_minute` | 120 | 1 min | Toda llamada a herramienta, por agente |
+| `writes_per_minute` | 30 | 1 min | Escrituras por agente (ráfaga) |
+| `writes_per_hour` | 300 | 1 h | Escrituras por agente |
+| `writes_per_day` | 3000 | 24 h (UTC) | Escrituras por agente |
+| `gateway_writes_per_hour` | 1500 | 1 h | Techo global: todas las escrituras de todos los agentes |
+| `tokens_per_minute` | 30 | 1 min | Emisión de token, por agente |
+| `failed_auth_per_minute` | 10 | 1 min | Secreto erróneo o bearer inválido, por IP |
+
+- **Escritura** es todo lo que cambia el SOC: `close_alert`, `reopen_alert`, `escalate_alert` y
+  `add_incident_note`. El piloto autónomo ([37](37-piloto-autonomo-agentes.md)) usa los mismos
+  contadores que el MCP.
+- **Almacén:** tabla `agent_rate_limit_counters` (migración
+  `20261220140000_agent_rate_limit_counters`), una fila por clave y ventana fija. Cada escritura hace,
+  en una transacción, `INSERT … ON CONFLICT DO UPDATE SET hits = hits + 1 WHERE hits < tope RETURNING`
+  sobre las cuatro ventanas (minuto, hora y día del agente, y el techo global). Si alguna está llena,
+  la transacción se deshace: una negación no gasta las otras ventanas. Las ventanas vencidas se
+  borran de forma oportunista (cada 10 minutos como mucho).
+- **Ventana fija:** el borde de la ventana admite hasta el doble del tope en dos ventanas seguidas
+  (p. ej. 30 escrituras a las 12:00:59 y 30 a las 12:01:00). Lo acotan las ventanas de hora y día.
+- **Configuración:** `B89_AGENT_GATEWAY_RATE_LIMITS`, `clave=valor` separados por coma; lo que no se
+  indica conserva su defecto. Una clave desconocida o repetida, o un valor que no sea entero entre 1 y
+  1.000.000, detiene el arranque (`AGENT_GATEWAY_CONFIG_INVALID:B89_AGENT_GATEWAY_RATE_LIMITS`).
+
+  ```sh
+  B89_AGENT_GATEWAY_RATE_LIMITS='writes_per_hour=200,gateway_writes_per_hour=800'
+  ```
+
+- **Respuestas HTTP:** el token y el MCP responden con `RateLimit-Policy` (p. ej.
+  `"writes_per_hour";q=300;w=3600`) y `RateLimit` (`"reads_per_minute";r=117;t=42`) según
+  draft-ietf-httpapi-ratelimit-headers. Un cupo agotado responde **429** con `Retry-After` (segundos
+  hasta que se renueva la ventana). El token añade `error: "slow_down"` y `retry_after_seconds`. En el
+  MCP, el cuerpo JSON-RPC conserva el resultado de la herramienta con `RATE_LIMITED` (lecturas) o
+  `AGENT_BUDGET_EXCEEDED` (escrituras) y el sufijo
+  `(bucket=…, limit=…, windowSeconds=…, retryAfterSeconds=…)`.
+- **Modo degradado:** si PostgreSQL falla o tarda más de 2 s, el limitador usa los mismos topes en
+  memoria del proceso (nunca sin límite) y registra `agent.rate_limit.degraded` una vez;
+  `agent.rate_limit.recovered` al volver. En ese modo los conteos son por proceso y se pierden al
+  reiniciar.
+- **Bitácora:** cada negación emite `agent.rate_limited` con `scope` (sujeto del agente, `gateway` o
+  la IP), `bucket`, `limit`, `windowSeconds`, `retryAfterSeconds` y `degraded`. Nunca secretos ni
+  tokens.
+- **Código:** `apps/api/src/agents/agent-rate-limit.ts` (limitador, configuración, cabeceras) y
+  `platform/database/src/agent-rate-limit-store.ts` (SQL). Pruebas en
+  `apps/api/test/agent-rate-limit.spec.ts` y `platform/database/test/postgres-agent-rate-limit.integration.spec.ts`.
 
 ## Herramientas que ve un agente
 
@@ -92,6 +147,7 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
    B89_AGENT_GATEWAY_CLIENTS='{"clients":[{"agent":"grok@b89.io","secretHash":"$scrypt$..."}, ...]}'
    B89_AGENT_GATEWAY_ALLOWED_CIDRS=<IP o rango de donde corren los agentes>
    B89_AGENT_TRIAGE_ENABLED=true          # escrituras L1 (N16)
+   B89_AGENT_GATEWAY_RATE_LIMITS=...      # opcional: ajusta los cupos (N19)
    B89_ANALYST_ENABLED=true               # confirmación cruzada de P1/P2
    B89_VIRUSTOTAL_API_KEY=...             # ioc_reputation (secreto)
    ```
@@ -126,10 +182,11 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
 | Código | Qué hacer |
 |---|---|
 | `401 invalid_client` | Secreto erróneo. No reintentar en bucle: 10 fallos por minuto bloquean el origen |
+| `429 slow_down` (token) | Demasiados tokens o fallos: esperar `Retry-After` |
 | `403 access_denied` / `NETWORK_NOT_ALLOWED` | Fuera del CIDR aprobado |
 | `401 SESSION_EXPIRED` | Pedir un token nuevo |
-| `RATE_LIMITED` (herramienta) | Esperar al minuto siguiente |
-| `AGENT_BUDGET_EXCEEDED` | Detenerse y avisar |
+| `429` + `RATE_LIMITED` (herramienta) | Esperar `retryAfterSeconds` (o `Retry-After`) y reintentar una vez |
+| `429` + `AGENT_BUDGET_EXCEEDED` | Detenerse hasta `retryAfterSeconds`; avisar si el cupo es `writes_per_day` o `gateway_writes_per_hour` |
 | `LANE_FORBIDDEN` | La acción no es de su carril. Dejar la alerta para Grok o Duet |
 | `CROSS_CONFIRMATION_PENDING` / `_DISAGREES` | Ver [35](35-autonomia-l1-agentes.md) |
 
@@ -143,6 +200,6 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
 - **CIDR único con N15:** resuelto. Sin `B89_AGENT_GATEWAY_ALLOWED_CIDRS`, la pasarela usa
   `B89_SOC_AGENT_ALLOWED_CIDRS` y sigue rechazando `/0`. El token se registra como
   `authentication_method = agent`, y cada agente recibe su manual en `initialize` ([37](37-piloto-autonomo-agentes.md)).
-- **Cupos por proceso:** viven en memoria por instancia del API. Con más de una réplica, pasarlos a
-  Postgres o Redis.
+- **Cupos por proceso:** resuelto en N19. Los contadores viven en PostgreSQL y los comparten todos
+  los procesos del API; ver [Cupos (N19)](#cupos-n19).
 - **VirusTotal Premium:** con plan pago, subir `perMinute`/`perDay` en `VIRUSTOTAL_IOC_LIMITS`.

@@ -16,8 +16,9 @@ const COMMON = [
   'Flujo: (1) whoami; (2) list_investigations y get_investigation_report para ver lo que el Analista IA ya concluyó; (3) lee la alerta, su grupo, su entidad y su riesgo; (4) enriquece con ip_reputation e ioc_reputation (VirusTotal: hash, dominio o URL públicos); (5) decide con una acción de tu carril y cita la evidencia.',
   'Coordinación: el Analista IA investiga primero; si no hay expediente, pide start_investigation y vuelve después. Grok atiende P1/P2, Duet P3/P4, Dot la higiene del atraso. No tomes alertas asignadas a una persona u otro agente.',
   'Comunicación: deja constancia con add_incident_note (qué viste, qué fuente, qué expediente). Una escalada abre el incidente y eso avisa a la persona responsable; solo lo crítico (P1) avisa de inmediato.',
-  'Límites del servidor: P1/P2 como falso positivo exigen confirmación cruzada del Analista IA; reglas protegidas y contención (aislar, bloquear, deshabilitar) son siempre humanas; cupo de 300 cambios por hora y 3000 por día.',
-  'Errores: RATE_LIMITED espera al minuto siguiente; AGENT_BUDGET_EXCEEDED detente; LANE_FORBIDDEN deja la alerta al agente que corresponde; CROSS_CONFIRMATION_PENDING reintenta cuando termine el expediente.',
+  'Límites del servidor: P1/P2 como falso positivo exigen confirmación cruzada del Analista IA; reglas protegidas y contención (aislar, bloquear, deshabilitar) son siempre humanas.',
+  'Cupos de tu cuenta (los lleva el servidor y no se reinician con un redeploy): 120 llamadas a herramientas por minuto; 30 cambios por minuto, 300 por hora y 3000 por día (cierres, reaperturas, escaladas y notas); 30 tokens por minuto; además hay un techo global de cambios para todos los agentes. Las respuestas traen las cabeceras RateLimit-Policy y RateLimit: si te quedan pocos, baja el ritmo.',
+  'Errores: RATE_LIMITED (HTTP 429) espera retryAfterSeconds (o la cabecera Retry-After) y reintenta una sola vez; AGENT_BUDGET_EXCEEDED detente, no reintentes antes de retryAfterSeconds y avisa si el cupo es writes_per_day o gateway_writes_per_hour; LANE_FORBIDDEN deja la alerta al agente que corresponde; CROSS_CONFIRMATION_PENDING reintenta cuando termine el expediente.',
   'Nunca pidas ni muestres claves: las herramientas ya usan las credenciales del servidor.',
 ];
 

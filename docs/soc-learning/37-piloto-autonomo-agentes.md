@@ -151,8 +151,10 @@ Las reglas duras no dependen de ese texto: están en el servidor.
 Son las mismas guardas de [35](35-autonomia-l1-agentes.md) y [36](36-pasarela-mcp-agentes.md), en el servidor:
 
 - **Carril por agente:** Dot nunca cierra como falso positivo ni escala.
-- **Cupo compartido por agente:** 300 cambios por hora y 3000 por día, entre MCP y el piloto. Al agotarse,
-  el piloto se detiene en esa pasada y lo deja en la auditoría.
+- **Cupo compartido por agente (N19):** 30 cambios por minuto, 300 por hora y 3000 por día, más un techo
+  global de 1500 por hora para todos los agentes, entre MCP y el piloto. Los contadores viven en
+  PostgreSQL y sobreviven a reinicios ([36 · Cupos](36-pasarela-mcp-agentes.md#cupos-n19)). Al
+  agotarse, el piloto se detiene en esa pasada y lo deja en la auditoría.
 - **Confirmación cruzada:** un falso positivo P1/P2 exige un veredicto propio del Analista IA.
 - **Origen del cierre:** `service_other`. Jamás alimenta el motor de aprendizaje.
 - **Capacidades del agente:** el rol `b89.soc.analyst` sin `learning.reviews.resolve`.
@@ -231,7 +233,7 @@ Revisión de lo que impedía que los agentes actuaran solos y de lo que falta.
 | H4 | `EXPIRADA_SIN_ACTIVIDAD` solo existía como limpieza única | **Cerrado en N18** (Dot continuo) |
 | H5 | Un agente no podía cerrar una alerta que había tomado el Analista IA: el triaje exige ser el asignado | **Cerrado en N18:** el agente asume las alertas de cuentas `svc:`, nunca las de personas u otros agentes |
 | H6 | `high-impact-rules.generated.ts` desactualizado: faltaban 102026/102027 (acceso a credenciales) en el piso de alto impacto | **Cerrado** (regenerado al fusionar a `main`) |
-| H7 | Cupos y cursor del piloto viven en memoria por proceso | Abierto. Con una sola réplica del API (despliegue actual) es correcto. Con más réplicas: correr el piloto en una sola o pasar cupos y cursor a Postgres |
+| H7 | Cupos y cursor del piloto viven en memoria por proceso | **Cupos cerrados en N19** (PostgreSQL, comunes a todos los procesos y persistentes entre reinicios). El cursor sigue en memoria: con más réplicas, correr el piloto en una sola |
 | H8 | Una escalada P2 (incidente high) no avisa de inmediato | Por diseño: solo lo crítico avisa. Si el equipo lo quiere, se cambia en `soc/events.ts` |
 | H9 | Dot propone tuning pero no abre el PR | Abierto: PR semanal con las reglas más caducadas o duplicadas |
 | H10 | Sin dedup en la ingesta: el ruido se crea y luego se cierra | Abierto: dedup en la ingesta por huella fina |

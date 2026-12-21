@@ -1510,3 +1510,16 @@ model CloudflareNightProviderMutation {
 
   @@map("cloudflare_night_provider_mutations")
 }
+
+/// Cupos de la pasarela MCP de agentes (N17): contador por clave y ventana fija, compartido por
+/// todos los procesos del API. Lo escribe `PrismaAgentRateLimitStore` con SQL atómico.
+model AgentRateLimitCounter {
+  bucketKey   String   @map("bucket_key") @db.Text
+  windowStart DateTime @map("window_start") @db.Timestamptz(3)
+  hits        Int
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([bucketKey, windowStart], map: "agent_rate_limit_counters_pkey")
+  @@index([expiresAt], map: "agent_rate_limit_counters_expires_idx")
+  @@map("agent_rate_limit_counters")
+}

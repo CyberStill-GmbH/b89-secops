@@ -11,7 +11,9 @@
  * - Token bearer de vida corta (1 h absoluta, 30 min de inactividad). Al ser cabecera y no cookie,
  *   no hay CSRF que proteger.
  * - CIDR aprobado al emitir el token y en cada llamada; interruptor global y por agente.
- * - Límites: 10 intentos fallidos por minuto y origen; 120 llamadas a herramientas por minuto y agente.
+ * - Cupos (N19, agent-rate-limit.ts): 10 intentos fallidos por minuto y origen, 30 tokens por minuto,
+ *   120 llamadas a herramientas por minuto y 30/300/3000 escrituras por minuto/hora/día por agente,
+ *   más un techo global de escrituras. Contadores en PostgreSQL, comunes a todos los procesos.
  * - Las claves de VirusTotal, AbuseIPDB, Cloudflare y del modelo NUNCA salen del servidor: el agente
  *   usa herramientas, no credenciales.
  * - Contención (aislar, bloquear, deshabilitar, revocar, borrar) fuera del alcance: B89 Respond con
@@ -36,6 +38,13 @@ import { verifyScryptPassword } from '../access/demo-admin-credentials.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { BFF_SCOPES, withoutAgentDeniedCapabilities } from '../runtime/secops-runtime.js';
 import {
+  AgentRateLimiter,
+  rateDetail,
+  sharedAgentRateLimiter,
+  type RateDecision,
+  type RateMeter,
+} from './agent-rate-limit.js';
+import {
   agentOfSubject,
   agentSubjectOf,
   type AgentGatewayConfig,
@@ -44,8 +53,6 @@ import {
 
 export const AGENT_GATEWAY_LIMITS = Object.freeze({
   tokenLifetimeMs: 60 * 60 * 1000,
-  failedAttemptsPerMinute: 10,
-  toolCallsPerMinute: 120,
   secretMaxLength: 256,
 });
 
@@ -92,34 +99,6 @@ export const AGENT_LANES: Readonly<Record<GatewayAgent, AgentLane>> = Object.fre
 
 export { agentOfSubject, agentSubjectOf };
 
-/** Ventana deslizante de 1 minuto por clave. */
-class MinuteWindow {
-  private readonly hits = new Map<string, number[]>();
-
-  public constructor(private readonly max: number) {}
-
-  public take(key: string, nowMs: number): boolean {
-    const recent = (this.hits.get(key) ?? []).filter((at) => nowMs - at < 60_000);
-    if (recent.length >= this.max) {
-      this.hits.set(key, recent);
-      return false;
-    }
-    recent.push(nowMs);
-    this.hits.set(key, recent);
-    return true;
-  }
-
-  public count(key: string, nowMs: number): number {
-    return (this.hits.get(key) ?? []).filter((at) => nowMs - at < 60_000).length;
-  }
-
-  public add(key: string, nowMs: number): void {
-    const recent = (this.hits.get(key) ?? []).filter((at) => nowMs - at < 60_000);
-    recent.push(nowMs);
-    this.hits.set(key, recent);
-  }
-}
-
 export type GatewayDenial =
   | 'GATEWAY_DISABLED'
   | 'NETWORK_NOT_ALLOWED'
@@ -135,8 +114,14 @@ export type TokenIssue =
       readonly accessToken: string;
       readonly expiresInSeconds: number;
       readonly agent: GatewayAgent;
+      readonly rate?: RateDecision;
     }
-  | { readonly ok: false; readonly reason: GatewayDenial };
+  | {
+      readonly ok: false;
+      readonly reason: GatewayDenial;
+      /** Con `RATE_LIMITED`: segundos para reintentar y estado del cupo (cabeceras HTTP). */
+      readonly rate?: Extract<RateDecision, { ok: false }>;
+    };
 
 export type AgentResolution =
   | {
@@ -147,7 +132,11 @@ export type AgentResolution =
       readonly session: Session;
       readonly token: string;
     }
-  | { readonly ok: false; readonly reason: GatewayDenial };
+  | {
+      readonly ok: false;
+      readonly reason: GatewayDenial;
+      readonly rate?: Extract<RateDecision, { ok: false }>;
+    };
 
 type GatewayRuntime = Pick<
   SecOpsRuntime,
@@ -155,16 +144,20 @@ type GatewayRuntime = Pick<
 >;
 
 export class AgentGateway {
-  private readonly failures: MinuteWindow;
-  private readonly calls: MinuteWindow;
+  private readonly limiterSource: () => AgentRateLimiter;
 
+  /** Sin `limiter`, el compartido del proceso (el mismo que usan el triaje y el piloto). */
   public constructor(
     private readonly config: AgentGatewayConfig,
     private readonly runtime: GatewayRuntime,
+    limiter?: AgentRateLimiter,
     private readonly limits = AGENT_GATEWAY_LIMITS,
   ) {
-    this.failures = new MinuteWindow(limits.failedAttemptsPerMinute);
-    this.calls = new MinuteWindow(limits.toolCallsPerMinute);
+    this.limiterSource = limiter ? () => limiter : sharedAgentRateLimiter;
+  }
+
+  public get limiter(): AgentRateLimiter {
+    return this.limiterSource();
   }
 
   public get enabled(): boolean {
@@ -214,9 +207,9 @@ export class AgentGateway {
       });
       return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
     }
-    if (this.failures.count(`ip:${ip}`, nowMs) >= this.limits.failedAttemptsPerMinute) {
-      return { ok: false, reason: 'RATE_LIMITED' };
-    }
+    // Origen bloqueado por intentos fallidos: sin auditoría por intento (no amplificar un ataque).
+    const blocked = await this.limiter.failedAuth(ip, nowMs);
+    if (!blocked.ok) return { ok: false, reason: 'RATE_LIMITED', rate: blocked };
     const clientId = input.clientId.trim().toLowerCase().slice(0, 64);
     const secret = input.clientSecret.slice(0, this.limits.secretMaxLength);
     const client = this.config.clients.find((candidate) => candidate.agent === clientId);
@@ -224,7 +217,7 @@ export class AgentGateway {
     const target = client ?? this.config.clients[0]!;
     const matches = await verifyScryptPassword(secret, target.secretHash);
     if (!client || !matches) {
-      this.failures.add(`ip:${ip}`, nowMs);
+      await this.limiter.recordFailedAuth(ip, nowMs);
       await this.audit('agent.gateway.token', 'denied', correlationId, 'anonymous', {
         reason: 'INVALID_CLIENT',
       });
@@ -240,9 +233,18 @@ export class AgentGateway {
       );
       return { ok: false, reason: 'AGENT_DISABLED' };
     }
+    const subjectId = agentSubjectOf(client.agent);
+    const issuance = await this.limiter.tokens(subjectId, nowMs);
+    if (!issuance.ok) {
+      await this.audit('agent.gateway.token', 'denied', correlationId, subjectId, {
+        reason: 'RATE_LIMITED',
+        bucket: issuance.bucket,
+        retryAfterSeconds: issuance.retryAfterSeconds,
+      });
+      return { ok: false, reason: 'RATE_LIMITED', rate: issuance };
+    }
     const now = this.runtime.now();
     const roles = [AGENT_GATEWAY_ROLE];
-    const subjectId = agentSubjectOf(client.agent);
     const plan = openSession(
       {
         subjectId,
@@ -277,6 +279,7 @@ export class AgentGateway {
       accessToken: session.id,
       expiresInSeconds: Math.floor(this.limits.tokenLifetimeMs / 1000),
       agent: client.agent,
+      rate: issuance,
     };
   }
 
@@ -288,19 +291,26 @@ export class AgentGateway {
     if (!this.config.enabled) return { ok: false, reason: 'GATEWAY_DISABLED' };
     const match = /^Bearer ([A-Za-z0-9_-]{20,200})$/u.exec(authorization?.trim() ?? '');
     if (!match) return { ok: false, reason: 'AUTH_REQUIRED' };
-    if (!this.allowedIp(origin)) return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
+    const ip = this.allowedIp(origin);
+    if (!ip) return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
+    const nowMs = this.runtime.now().getTime();
+    // Un origen que adivina bearers agota el mismo cupo de intentos fallidos que el token.
+    const blocked = await this.limiter.failedAuth(ip, nowMs);
+    if (!blocked.ok) return { ok: false, reason: 'RATE_LIMITED', rate: blocked };
     const token = match[1]!;
     const resolved = await this.runtime.resolveActor(token, origin);
     if (!resolved.ok) {
-      return {
-        ok: false,
-        reason: resolved.reason === 'NETWORK_NOT_ALLOWED' ? 'NETWORK_NOT_ALLOWED' : resolved.reason,
-      };
+      if (resolved.reason === 'NETWORK_NOT_ALLOWED')
+        return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
+      await this.limiter.recordFailedAuth(ip, nowMs);
+      return { ok: false, reason: resolved.reason };
     }
     const agent = agentOfSubject(resolved.actor.subjectId);
     // Una sesión humana nunca entra por la pasarela de agentes, aunque traiga su cookie como bearer.
-    if (!agent || !resolved.session.amr.includes(AGENT_GATEWAY_AMR))
+    if (!agent || !resolved.session.amr.includes(AGENT_GATEWAY_AMR)) {
+      await this.limiter.recordFailedAuth(ip, nowMs);
       return { ok: false, reason: 'AUTH_REQUIRED' };
+    }
     if (this.config.disabled.has(agent)) return { ok: false, reason: 'AGENT_DISABLED' };
     return {
       ok: true,
@@ -314,27 +324,33 @@ export class AgentGateway {
 
   /**
    * Envuelve las herramientas con el cupo por agente y la auditoría de toda escritura. Las
-   * lecturas no se auditan una por una (volumen 24/7); las negaciones por cupo sí.
+   * lecturas no se auditan una por una (volumen 24/7); las negaciones por cupo sí. Cada decisión
+   * de cupo queda en `meter` para las cabeceras `RateLimit` y el 429 de la respuesta.
    */
   public guardTools(
     tools: readonly AssistantTool[],
     agent: GatewayAgent,
     actorId: string,
     correlationId: string,
+    meter?: RateMeter,
   ): AssistantTool[] {
     return tools.map((tool) => ({
       ...tool,
       run: async (input, signal): Promise<ToolOutcome> => {
         const nowMs = this.runtime.now().getTime();
-        if (!this.calls.take(agent, nowMs)) {
+        const call = await this.limiter.reads(actorId, nowMs);
+        meter?.record(call);
+        if (!call.ok) {
           await this.audit('agent.gateway.tool', 'denied', correlationId, actorId, {
             tool: tool.name,
+            agent,
             reason: 'RATE_LIMITED',
+            bucket: call.bucket,
+            retryAfterSeconds: call.retryAfterSeconds,
           });
           return {
             ok: false,
-            error:
-              'RATE_LIMITED: superaste el cupo de llamadas por minuto de esta cuenta; espera y reintenta.',
+            error: `RATE_LIMITED: superaste el cupo de llamadas por minuto de esta cuenta; espera ${call.retryAfterSeconds} s y reintenta. ${rateDetail(call)}`,
           };
         }
         const started = Date.now();

@@ -675,3 +675,20 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   en una hora. Las claves `dlp-secret:`/`dlp-egress:` viajan en `entity_keys` (índice GIN, sin
   migración) y no se muestran como entidades. Agentes anteriores: detector + ruta del archivo.
 - Consola: «Secretos encontrados» por equipo en «DLP · Investigar» y huella en la evidencia.
+
+## 2026-12-20 · Cupos persistentes de la pasarela de agentes (N19, sin despliegue)
+
+- Motivo: tras un reinicio del API un agente hizo más de 1.100 escrituras en ~15 minutos; los cupos
+  vivían en memoria del proceso y se reiniciaban con cada redeploy.
+- Contadores en PostgreSQL (`agent_rate_limit_counters`, migración
+  `20261220140000_agent_rate_limit_counters`): ventana fija con upsert condicional atómico, todo o
+  nada entre ventanas, comunes a todos los procesos del API.
+- Cupos: 120 llamadas/min; escrituras 30/min, 300/h y 3000/día por agente y techo global de 1500/h;
+  30 tokens/min por agente; 10 fallos/min por IP, ahora también para bearers inválidos en el MCP. El
+  piloto autónomo comparte los mismos contadores. `B89_AGENT_GATEWAY_RATE_LIMITS` los ajusta (en la
+  lista de variables conocidas).
+- Respuestas 429 con `Retry-After` y cabeceras `RateLimit-Policy`/`RateLimit`; en MCP,
+  `RATE_LIMITED`/`AGENT_BUDGET_EXCEEDED` con cupo y `retryAfterSeconds`. Modo degradado en memoria
+  sin PostgreSQL; bitácora `agent.rate_limited`, `agent.rate_limit.degraded` y `.recovered`.
+- Manual de los agentes (`agent-playbooks.ts`) y docs [36](soc-learning/36-pasarela-mcp-agentes.md#cupos-n19),
+  [37](soc-learning/37-piloto-autonomo-agentes.md) y [10](10-decisiones.md) (N19) actualizados.

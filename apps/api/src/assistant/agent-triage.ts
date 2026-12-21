@@ -17,7 +17,8 @@
  * - `DUPLICADA` exige la original: misma regla y mismo grupo de huella fina (o misma entidad), y
  *   nunca una duplicada de prioridad más alta que su original.
  * - `EXPIRADA_SIN_ACTIVIDAD` solo P3/P4, con 30 días de antigüedad y 7 sin repeticiones.
- * - Topes por cuenta: 300 cambios por hora y 3000 por día; al superarlos se detiene.
+ * - Cupo de escrituras por cuenta (N19): 30 por minuto, 300 por hora y 3000 por día, más un techo
+ *   global de la pasarela; contadores en PostgreSQL compartidos entre procesos y reinicios.
  * - Auditoría append-only por los casos de uso del SOC; origen `service_other`: jamás alimenta el
  *   motor de aprendizaje (closure.ts).
  */
@@ -32,6 +33,14 @@ import {
   type EvidenceRef,
 } from '@b89/soc';
 
+import {
+  AGENT_RATE_LIMIT_DEFAULTS,
+  AgentRateLimiter,
+  rateDetail,
+  sharedAgentRateLimiter,
+  type RateDecision,
+  type RateMeter,
+} from '../agents/agent-rate-limit.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 
 export const AGENT_CLOSE_REASONS = [
@@ -44,8 +53,9 @@ export const AGENT_CLOSE_REASONS = [
 export type AgentCloseReason = (typeof AGENT_CLOSE_REASONS)[number];
 
 export const AGENT_TRIAGE_LIMITS = Object.freeze({
-  perHour: 300,
-  perDay: 3_000,
+  /** Referencia; los topes efectivos los fija `B89_AGENT_GATEWAY_RATE_LIMITS` (agent-rate-limit). */
+  perHour: AGENT_RATE_LIMIT_DEFAULTS.writes_per_hour,
+  perDay: AGENT_RATE_LIMIT_DEFAULTS.writes_per_day,
   expiredMinAgeDays: 30,
   expiredQuietDays: 7,
   statementMin: 20,
@@ -63,27 +73,73 @@ const EVIDENCE_KINDS = new Set<EvidenceRef['kind']>([
   'ticket',
 ]);
 
-/** Ventanas deslizantes por cuenta de agente (por proceso del API). */
+/**
+ * Cupo de escrituras de los agentes (N19): ráfaga por minuto, hora y día por cuenta y techo global
+ * de la pasarela. Los contadores los lleva `AgentRateLimiter` (PostgreSQL compartido entre procesos
+ * y reinicios; memoria del proceso solo en pruebas o en modo degradado).
+ */
 export class AgentActionBudget {
-  private readonly stamps = new Map<string, number[]>();
+  private readonly source: () => AgentRateLimiter;
 
-  public constructor(private readonly limits = AGENT_TRIAGE_LIMITS) {}
-
-  /** Consume un cambio si hay cupo; `false` al superar el tope de la hora o del día. */
-  public take(subjectId: string, nowMs: number): boolean {
-    const recent = (this.stamps.get(subjectId) ?? []).filter((at) => nowMs - at < DAY_MS);
-    const lastHour = recent.filter((at) => nowMs - at < 3_600_000).length;
-    if (lastHour >= this.limits.perHour || recent.length >= this.limits.perDay) {
-      this.stamps.set(subjectId, recent);
-      return false;
+  /**
+   * `sharedAgentRateLimiter` (o cualquier fuente): el limitador del proceso, resuelto en cada uso.
+   * Un `AgentRateLimiter`: ese. Sin argumento o con topes (`perMinute`, `perHour`, `perDay`,
+   * `gatewayPerHour`): un limitador propio en memoria (pruebas).
+   */
+  public constructor(
+    limits?:
+      | AgentRateLimiter
+      | (() => AgentRateLimiter)
+      | Partial<{
+          readonly perMinute: number;
+          readonly perHour: number;
+          readonly perDay: number;
+          readonly gatewayPerHour: number;
+        }>,
+    private readonly meter?: RateMeter,
+  ) {
+    if (limits instanceof AgentRateLimiter) {
+      this.source = () => limits;
+    } else if (typeof limits === 'function') {
+      this.source = limits;
+    } else {
+      const own = new AgentRateLimiter({
+        limits: {
+          ...AGENT_RATE_LIMIT_DEFAULTS,
+          writes_per_minute: limits?.perMinute ?? AGENT_RATE_LIMIT_DEFAULTS.writes_per_minute,
+          writes_per_hour: limits?.perHour ?? AGENT_RATE_LIMIT_DEFAULTS.writes_per_hour,
+          writes_per_day: limits?.perDay ?? AGENT_RATE_LIMIT_DEFAULTS.writes_per_day,
+          gateway_writes_per_hour:
+            limits?.gatewayPerHour ?? AGENT_RATE_LIMIT_DEFAULTS.gateway_writes_per_hour,
+        },
+        log: () => undefined,
+      });
+      this.source = () => own;
     }
-    recent.push(nowMs);
-    this.stamps.set(subjectId, recent);
-    return true;
+  }
+
+  /** El mismo cupo, anotando cada decisión en `meter` (cabeceras de la respuesta HTTP). */
+  public metered(meter: RateMeter): AgentActionBudget {
+    return new AgentActionBudget(this.source(), meter);
+  }
+
+  /** Consume una escritura si hay cupo en todas las ventanas; si no, dice cuál se agotó. */
+  public async take(subjectId: string, nowMs: number): Promise<RateDecision> {
+    const decision = await this.source().writes(subjectId, nowMs);
+    this.meter?.record(decision);
+    return decision;
   }
 }
 
-const SHARED_BUDGET = new AgentActionBudget();
+/** Negativa estándar al agotar el cupo de escrituras: código, cupo y cuándo reintentar. */
+export function budgetRefusal(decision: Extract<RateDecision, { ok: false }>): ToolOutcome {
+  return {
+    ok: false,
+    error: `AGENT_BUDGET_EXCEEDED: se alcanzó el cupo de cambios de esta cuenta (${decision.bucket}); detente y reintenta después de ${decision.retryAfterSeconds} s. ${rateDetail(decision)}`,
+  };
+}
+
+const SHARED_BUDGET = new AgentActionBudget(sharedAgentRateLimiter);
 
 /** Cupo compartido por todas las escrituras de un agente (cierres, reaperturas, escalamientos). */
 export function sharedAgentBudget(): AgentActionBudget {
@@ -223,7 +279,11 @@ export function agentTriageActions(
         return { ok: true, data: { alertId: alert.id, status: 'closed', changed: false } };
       if (alert.incidentId)
         return refuse('ALERT_LINKED', 'la alerta pertenece a un incidente: se trabaja allí.');
-      if (alert.assigneeId && alert.assigneeId !== actor.subjectId && !isServiceAssignee(alert.assigneeId)) {
+      if (
+        alert.assigneeId &&
+        alert.assigneeId !== actor.subjectId &&
+        !isServiceAssignee(alert.assigneeId)
+      ) {
         return refuse('ALREADY_HANDLED', 'la alerta está asignada a otra persona o agente.');
       }
       if (
@@ -297,12 +357,8 @@ export function agentTriageActions(
       }
       if (refs.length === 0)
         return refuse('EVIDENCE_REQUIRED', 'el cierre exige al menos una referencia a evidencia.');
-      if (!budget.take(actor.subjectId, nowMs)) {
-        return refuse(
-          'AGENT_BUDGET_EXCEEDED',
-          'se alcanzó el tope de cambios por hora o por día de esta cuenta; detente y avisa.',
-        );
-      }
+      const spent = await budget.take(actor.subjectId, nowMs);
+      if (!spent.ok) return budgetRefusal(spent);
 
       let current = alert;
       if (current.assigneeId !== null && current.assigneeId !== actor.subjectId) {
@@ -380,12 +436,8 @@ export function agentTriageActions(
           'explica qué elemento nuevo justifica reabrir (20 a 2000 caracteres).',
         );
       }
-      if (!budget.take(actor.subjectId, runtime.now().getTime())) {
-        return refuse(
-          'AGENT_BUDGET_EXCEEDED',
-          'se alcanzó el tope de cambios de esta cuenta; detente y avisa.',
-        );
-      }
+      const spent = await budget.take(actor.subjectId, runtime.now().getTime());
+      if (!spent.ok) return budgetRefusal(spent);
       const reopened = await run(alert, {
         name: 'reopen',
         expectedRevision: alert.revision,

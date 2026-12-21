@@ -11,6 +11,8 @@
  *
  * `B89_AGENT_GATEWAY_DISABLED` (opcional) apaga agentes concretos sin redeploy de código
  * (`dot@b89.io,grok@b89.io`).
+ *
+ * `B89_AGENT_GATEWAY_RATE_LIMITS` (opcional) ajusta los cupos (N19, agent-rate-limit.ts).
  */
 
 import { createHash } from 'node:crypto';
@@ -27,6 +29,7 @@ export const AGENT_GATEWAY_VARIABLES = [
   'B89_AGENT_GATEWAY_CLIENTS',
   'B89_AGENT_GATEWAY_ALLOWED_CIDRS',
   'B89_AGENT_GATEWAY_DISABLED',
+  'B89_AGENT_GATEWAY_RATE_LIMITS',
 ] as const;
 
 export interface AgentGatewayClient {

@@ -52,6 +52,12 @@ import { abuseIpdbFromEnvironment } from './runtime/abuseipdb.js';
 import { virusTotalIocFromEnvironment } from './runtime/virustotal-ioc.js';
 import { AgentAutopilot, loadAgentAutopilotConfig } from './agents/agent-autopilot.js';
 import { loadAgentGatewayConfig } from './agents/agent-gateway-config.js';
+import {
+  AgentRateLimiter,
+  installAgentRateLimiter,
+  loadAgentRateLimits,
+  type RateCounterStore,
+} from './agents/agent-rate-limit.js';
 import { createCloudflareTrafficSearch } from './runtime/cloudflare-traffic.js';
 import {
   CloudflareBlocksProvider,
@@ -769,6 +775,25 @@ export async function buildApi(
   // Pasarela MCP de agentes (N17): fail-closed, una configuración inválida detiene el arranque.
   const agentGateway = loadAgentGatewayConfig(environment);
   const agentAutopilotConfig = loadAgentAutopilotConfig(environment);
+  // Cupos de los agentes (N19): contadores en PostgreSQL, comunes a todos los procesos y
+  // persistentes entre reinicios; en memoria solo sin PostgreSQL o en modo degradado.
+  const agentRateLimits = loadAgentRateLimits(environment);
+  const agentRateStore: (RateCounterStore & { close(): Promise<void> }) | undefined =
+    persistenceConfig.mode === 'postgres'
+      ? (await import('@b89/database')).PrismaAgentRateLimitStore.connect({
+          connectionString: connectionStringFor(persistenceConfig),
+          connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
+          statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
+          maxConnections: 2,
+        })
+      : undefined;
+  installAgentRateLimiter(
+    new AgentRateLimiter({
+      limits: agentRateLimits,
+      ...(agentRateStore ? { durable: agentRateStore } : {}),
+      ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+    }),
+  );
   // Tráfico de Cloudflare para Bunny/MCP: mismo gateway y token que la ingesta de Wazuh.
   const cloudflareTraffic =
     ingestionConfig.source !== 'wazuh'
@@ -1196,6 +1221,7 @@ export async function buildApi(
       await assistantConversations?.close();
       await assistantArtifacts?.close();
       await analyst.close();
+      await agentRateStore?.close();
     }, API_SHUTDOWN_TIMEOUT_MS);
   return {
     application,

@@ -269,15 +269,7 @@ describe('Piloto autónomo · Dot limpia el atraso', () => {
     for (let index = 0; index < 3; index += 1) {
       putAlert({ priority: 'P4', occurredAt: new Date(old.getTime() + index), createdAt: old });
     }
-    const budget = new AgentActionBudget({
-      perHour: 1,
-      perDay: 10,
-      expiredMinAgeDays: 30,
-      expiredQuietDays: 7,
-      statementMin: 20,
-      statementMax: 2_000,
-      evidenceRefsMax: 8,
-    });
+    const budget = new AgentActionBudget({ perHour: 1, perDay: 10 });
     const report = await autopilot(ON, budget).hygienePass();
     expect(report).toMatchObject({ acted: 1, stopped: 'AGENT_BUDGET_EXCEEDED' });
     const events = await audit.range(T, 0n, 50);
