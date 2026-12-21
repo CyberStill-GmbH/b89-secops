@@ -66,7 +66,7 @@ import {
   parseDisabledAgents,
   type GatewayAgent,
 } from './agent-gateway-config.js';
-import { AGENT_GATEWAY_ROLE, AGENT_LANES, agentSubjectOf } from './agent-gateway.js';
+import { AGENT_GATEWAY_ROLE, AGENT_LANES, managedLane, agentOfSubject, agentSubjectOf } from './agent-gateway.js';
 import {
   activePatterns,
   agentApprovalProblem,
@@ -167,7 +167,7 @@ export function loadAgentAutopilotConfig(environment: Environment): AgentAutopil
 }
 
 /** Actor del agente en el piloto: mismo sujeto, rol y capacidades que su token de la pasarela. */
-export function autopilotActor(agent: GatewayAgent, tenantId: string): Actor {
+export function autopilotActor(agent: string, tenantId: string): Actor {
   const subjectId = agentSubjectOf(agent);
   const roles = [AGENT_GATEWAY_ROLE];
   return {
@@ -185,8 +185,7 @@ export function autopilotActor(agent: GatewayAgent, tenantId: string): Actor {
 export type AutopilotRuntime = Pick<
   SecOpsRuntime,
   'tenantId' | 'soc' | 'analyst' | 'governedAssistant' | 'socDependencies' | 'now' | 'audit'
-> &
-  AgentLearningRuntime;
+> & AgentLearningRuntime & {readonly managedAgents?: SecOpsRuntime['managedAgents']};
 
 export interface AgentAutopilotOptions {
   readonly budget?: AgentActionBudget;
@@ -203,8 +202,7 @@ export interface AgentAutopilotOptions {
 }
 
 export interface AutopilotPassReport {
-  readonly agent: GatewayAgent | 'grok+duet';
-  /** Solo en la pasada de aprendizaje (N20). */
+  readonly agent: GatewayAgent | 'review' | 'grok+duet';
   readonly pass?: 'learning';
   readonly scanned: number;
   readonly acted: number;
@@ -307,6 +305,8 @@ export class AgentAutopilot {
     };
     if (!this.config.enabled || this.config.disabled.has(agent))
       return report(0, 0, 'AGENT_DISABLED');
+    const dot = await this.runtime.managedAgents?.bySubject(this.runtime.tenantId,agentSubjectOf(agent));
+    if (dot && (!dot.enabled || dot.tier !== 'L1')) return report(0,0,'AGENT_DISABLED');
     const actor = autopilotActor(agent, this.runtime.tenantId);
     const correlationId = `autopilot-dot-${randomUUID()}`;
     const raw = agentTriageActions(this.runtime, actor, correlationId, this.budget);
@@ -446,19 +446,20 @@ export class AgentAutopilot {
     const outcomes: Record<string, number> = {};
     const report = (scanned: number, acted: number, stopped?: string): AutopilotPassReport => {
       const value = {
-        agent: 'grok+duet' as const,
+        agent: 'review' as const,
         scanned,
         acted,
         outcomes,
         ...(stopped ? { stopped } : {}),
       };
-      this.lastReports.set('grok+duet', value);
+      this.lastReports.set('review', value);
       return value;
     };
     const host = this.runtime.analyst;
     if (!this.config.enabled) return report(0, 0, 'AUTOPILOT_OFF');
     if (!host || !host.enabled) return report(0, 0, 'ANALYST_OFF');
-    if (!this.reviewerFor(true)) return report(0, 0, 'AGENT_DISABLED');
+    if (this.runtime.governedAssistant) return report(0, 0, 'GOVERNED');
+    if (!this.runtime.managedAgents && !this.reviewerFor(true)) return report(0, 0, 'AGENT_DISABLED');
 
     const tenantId = this.runtime.tenantId;
     const now = this.runtime.now();
@@ -507,14 +508,19 @@ export class AgentAutopilot {
         continue;
       }
       const severe = alert.priority === 'P1' || alert.priority === 'P2';
-      const agent = this.reviewerFor(severe);
-      if (!agent) {
-        count('SKIP_AGENT_DISABLED');
+      if (alert.assigneeId && !isAgentSubject(alert.assigneeId) && !isServiceAssignee(alert.assigneeId)) {
+        count('SKIP_HUMAN_OWNER');
         continue;
       }
+      const reviewer = await this.selectReviewer(alert);
+      if (!reviewer) {
+        count(alert.assigneeId && isAgentSubject(alert.assigneeId) ? 'SKIP_AGENT_OWNER' : 'SKIP_AGENT_DISABLED');
+        continue;
+      }
+      const {agent,lane} = reviewer;
       const actor = autopilotActor(agent, tenantId);
       if (ownedBySomeoneElse(alert, actor.subjectId)) {
-        count(isAgentSubject(alert.assigneeId ?? '') ? 'SKIP_AGENT_OWNER' : 'SKIP_HUMAN_OWNER');
+        count('SKIP_AGENT_OWNER');
         continue;
       }
 
@@ -526,7 +532,7 @@ export class AgentAutopilot {
         const escalation = agentEscalationActions(
           this.runtime,
           actor,
-          AGENT_LANES[agent],
+          lane,
           correlationId,
           this.budget,
         );
@@ -536,7 +542,7 @@ export class AgentAutopilot {
           .trim()
           .slice(0, 2_400);
         const summary = [
-          `${AGENT_LANES[agent].label} escala la alerta ${alert.id} (${alert.priority}): el Analista IA recomienda escalar en el expediente ${job.id}${secondOpinion ? ' (segunda investigación pedida por un agente, que confirma la primera)' : ''}${verified ? '' : ', aunque sus citas no se pudieron verificar del todo'}.`,
+          `${lane.label} escala la alerta ${alert.id} (${alert.priority}): el Analista IA recomienda escalar en el expediente ${job.id}${secondOpinion ? ' (segunda investigación pedida por un agente, que confirma la primera)' : ''}${verified ? '' : ', aunque sus citas no se pudieron verificar del todo'}.`,
           analystSummary
             ? `Resumen del analista${verified ? '' : ' (sin verificar)'}: ${analystSummary}`
             : 'El analista no dejó resumen; revisa el expediente.',
@@ -593,7 +599,7 @@ export class AgentAutopilot {
       }
       count(`HUMAN:${action.reason}`);
     }
-    const auditActor = autopilotActor(this.reviewerFor(true) ?? 'grok@b89.io', tenantId);
+    const auditActor = {subjectId:'svc:b89-agent-autopilot',sessionId:'autopilot:review',tenantId};
     await this.auditPass(auditActor, correlationId, 'review', scanned, acted, outcomes, stopped);
     return report(scanned, acted, stopped);
   }
@@ -797,6 +803,24 @@ export class AgentAutopilot {
   }
 
   /** Grok atiende P1/P2 y Duet P3/P4; si uno está apagado, lo cubre el otro. */
+  private async selectReviewer(alert: Alert) {
+    const store = this.runtime.managedAgents;
+    const tenantId = this.runtime.tenantId;
+    const disabled = this.config.disabled as ReadonlySet<string>;
+    const severe = alert.priority === 'P1' || alert.priority === 'P2';
+    const tier = alert.priority === 'P1' ? 'L3' : severe ? 'L2' : 'L1';
+    const assignee = alert.assigneeId && isAgentSubject(alert.assigneeId) ? alert.assigneeId : undefined;
+    const managed = assignee ? await store?.bySubject(tenantId, assignee)
+      : await store?.reviewer(tenantId,tier,agentSubjectOf(alert.id),[...disabled]);
+    if (managed) return managed.enabled && managed.tier !== 'Lectura' && !disabled.has(managed.email)
+      ? {agent:managed.email,lane:managedLane(managed.name, managed.tier)} : undefined;
+    const legacy = this.reviewerFor(severe);
+    const assigned = assignee && agentOfSubject(assignee);
+    if (assignee && assigned !== legacy) return undefined;
+    if (!legacy || await store?.bySubject(tenantId,agentSubjectOf(legacy))) return undefined;
+    return {agent:legacy,lane:AGENT_LANES[legacy]};
+  }
+
   private reviewerFor(severe: boolean): GatewayAgent | undefined {
     const preferred: GatewayAgent[] = severe
       ? ['grok@b89.io', 'duet@b89.io']
@@ -805,7 +829,7 @@ export class AgentAutopilot {
   }
 
   private async auditPass(
-    actor: Actor,
+    actor: Pick<Actor,'subjectId'|'sessionId'|'tenantId'>,
     correlationId: string,
     pass: 'hygiene' | 'review' | 'learning',
     scanned: number,

@@ -27,6 +27,7 @@ import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { SECOPS_RUNTIME } from '../soc/tokens.js';
 import { agentEscalationActions, agentEscalationTools, laneTriage } from './agent-escalation.js';
 import { agentLearningActions, agentLearningTools } from './agent-learning.js';
+import { agentSkillTools } from './agent-skills.js';
 import { agentPlaybook } from './agent-playbooks.js';
 import type { AgentGateway, GatewayDenial } from './agent-gateway.js';
 import { RateMeter, type RateBucket } from './agent-rate-limit.js';
@@ -185,7 +186,7 @@ export class AgentMcpController {
       return;
     }
     const internalServer = this.runtime.internalServer;
-    if (!this.runtime.assistant || !internalServer) {
+    if (!internalServer) {
       response.status(503).send({ error: 'DEPENDENCY_DEGRADED', correlationId });
       return;
     }
@@ -227,8 +228,10 @@ export class AgentMcpController {
       ...(triage ? { agentTriage: laneTriage(triage, lane) } : {}),
       ...(extraTools.length > 0 ? { extraTools } : {}),
     });
+    const available = governed ? governedTools(tools) : resolved.tier === 'Lectura' ? tools.filter(tool => tool.readOnly !== false) : tools;
+    const skillLevel = resolved.tier ?? (agent === 'dot@b89.io' ? 'Higiene' : agent === 'grok@b89.io' ? 'L3' : 'L2');
     const guarded = this.gateway.guardTools(
-      governed ? governedTools(tools) : tools,
+      [...available, ...agentSkillTools(skillLevel, available)],
       agent,
       actor.subjectId,
       correlationId,
@@ -236,7 +239,7 @@ export class AgentMcpController {
     );
     const result = await dispatchMcpRequest(body, guarded, {
       governed,
-      instructions: agentPlaybook(agent, { learning: learning?.canSign ?? false }),
+      instructions: agentPlaybook(agent, { learning: learning?.canSign ?? false, tier: resolved.tier }),
     });
     applyHeaders(response, meter.headers(this.gateway.limiter.limits, MCP_POLICIES));
     // Un cupo agotado en esta request: 429 con Retry-After; el cuerpo JSON-RPC conserva el

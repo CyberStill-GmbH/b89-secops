@@ -21,6 +21,7 @@ export async function readingActor(runtime: SecOpsRuntime, request: IncomingRequ
 
 export async function mutatingActor(runtime: SecOpsRuntime, request: IncomingRequest) {
   const resolved = await readingActor(runtime, request);
+  if (resolved.session.authenticationMethod === 'agent') throw new ApiError('REQUEST_NOT_VERIFIED', resolved.correlationId);
   if (!csrfAccepted(request, runtime.csrfTokenFor(resolved.session.id))) {
     throw new ApiError('REQUEST_NOT_VERIFIED', resolved.correlationId);
   }

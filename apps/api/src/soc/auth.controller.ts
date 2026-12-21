@@ -281,6 +281,7 @@ export class AuthController {
     const correlationId = correlationIdOf(request);
     const resolved = await this.runtime.resolveActor(sessionIdOf(request), originOf(request));
     if (!resolved.ok) throw new ApiError(resolved.reason, correlationId);
+    if (resolved.session.authenticationMethod === 'agent') throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     await reply
       .status(204)
       .header('cache-control', 'no-store')

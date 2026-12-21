@@ -781,7 +781,7 @@ export async function buildApi(
   // VirusTotal para hash, dominio y URL (ioc_reputation); misma clave que el respaldo de IP.
   const iocReputation = virusTotalIocFromEnvironment(environment);
   // Pasarela MCP de agentes (N17): fail-closed, una configuración inválida detiene el arranque.
-  const agentGateway = loadAgentGatewayConfig(environment);
+  const agentGateway = loadAgentGatewayConfig(environment, persistenceConfig.mode === 'postgres');
   const agentAutopilotConfig = loadAgentAutopilotConfig(environment);
   // Cupos de los agentes (N19): contadores en PostgreSQL, comunes a todos los procesos y
   // persistentes entre reinicios; en memoria solo sin PostgreSQL o en modo degradado.
@@ -795,6 +795,14 @@ export async function buildApi(
           maxConnections: 2,
         })
       : undefined;
+  const managedAgents = agentGateway.enabled && persistenceConfig.mode === 'postgres'
+    ? (await import('@b89/database')).ManagedAgentStore.connect({
+        connectionString: connectionStringFor(persistenceConfig),
+        connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
+        statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
+        maxConnections: 4,
+      })
+    : undefined;
   installAgentRateLimiter(
     new AgentRateLimiter({
       limits: agentRateLimits,
@@ -882,6 +890,7 @@ export async function buildApi(
     ...(ipReputation ? { ipReputation } : {}),
     ...(iocReputation ? { iocReputation } : {}),
     agentGateway,
+    ...(managedAgents ? { managedAgents } : {}),
     ...(cloudflareTraffic ? { cloudflareTraffic } : {}),
     ...(environment['B89_CORRELATOR_SERVICE_TOKEN']
       ? { correlatorServiceToken: environment['B89_CORRELATOR_SERVICE_TOKEN'] }
@@ -1229,6 +1238,7 @@ export async function buildApi(
       await assistantConversations?.close();
       await assistantArtifacts?.close();
       await analyst.close();
+      await managedAgents?.close();
       await agentRateStore?.close();
     }, API_SHUTDOWN_TIMEOUT_MS);
   return {

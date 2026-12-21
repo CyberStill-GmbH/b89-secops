@@ -1,3 +1,4 @@
+import { analystSkillGuidance } from '../agents/agent-skills.js';
 /**
  * Host del Analista IA dentro del proceso API (docs/27, «Implementación 2026-11-14»).
  *
@@ -227,6 +228,7 @@ export class AnalystHost {
     this.settingsStore = options.settings;
     const intervals = { ...ANALYST_HOST_DEFAULTS, ...options.intervals };
     this.runner = new InvestigationRunner({
+      skillGuidance: analystSkillGuidance,
       governed: options.config.governed === true,
       store: options.store,
       evidence: options.evidence,

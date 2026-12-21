@@ -356,6 +356,7 @@ export interface RuntimeOptions {
   /** VirusTotal para hash, dominio y URL (herramienta `ioc_reputation`); ausente sin clave. */
   readonly iocReputation?: IocReputationLookup;
   /** Pasarela MCP de agentes SOC (N17); apagada si falta. */
+  readonly managedAgents?: Pick<import('@b89/database').ManagedAgentStore, 'byEmail' | 'bySubject' | 'list' | 'create' | 'update' | 'reviewer'>;
   readonly agentGateway?: AgentGatewayConfig;
   /** Búsqueda en el tráfico de Cloudflare vía gateway (Bunny/MCP). */
   readonly cloudflareTraffic?: CloudflareTrafficSearch;
@@ -561,6 +562,7 @@ export class SecOpsRuntime {
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
   public readonly ipReputation: IpReputationLookup | undefined;
   public readonly iocReputation: IocReputationLookup | undefined;
+  public get managedAgents() { return this.options.managedAgents; }
   public readonly agentGateway: AgentGatewayConfig;
   public readonly cloudflareTraffic: CloudflareTrafficSearch | undefined;
   public readonly cloudflareBlocks: CloudflareBlocksProvider | undefined;
@@ -2298,7 +2300,7 @@ export class SecOpsRuntime {
     sessionId: string | undefined,
     origin: RequestOrigin,
   ): Promise<
-    | { readonly ok: true; readonly actor: Actor; readonly session: Session }
+    | { readonly ok: true; readonly actor: Actor; readonly session: Session; readonly managedAgent?: {email:string;name:string;tier:string;revision:number} }
     | {
         readonly ok: false;
         readonly reason: 'AUTH_REQUIRED' | 'SESSION_EXPIRED' | 'NETWORK_NOT_ALLOWED';
@@ -2331,13 +2333,20 @@ export class SecOpsRuntime {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
     }
+    const machineSession = evaluation.session.authenticationMethod === 'agent';
+    const managed = machineSession && this.agentGateway.enabled
+      ? await this.managedAgents?.bySubject(this.tenantId, evaluation.session.subjectId) : undefined;
+    const legacyAgent = agentOfSubject(evaluation.session.subjectId);
+    const machine = machineSession && (Boolean(managed) || !legacyAgent || evaluation.session.amr.some(method=>method.startsWith('registry-')));
+    const validManagedSession = managed?.enabled === true && (!legacyAgent || !this.agentGateway.disabled.has(legacyAgent))
+      && evaluation.session.amr.includes(`registry-${managed.revision}`);
     if (
       evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX) &&
-      !this.socAgentAccountSessionAllowed(
+      !(machine ? validManagedSession : this.socAgentAccountSessionAllowed(
         evaluation.session.subjectId,
         evaluation.session.roles,
         evaluation.session.authenticationMethod,
-      )
+      ))
     ) {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
@@ -2350,11 +2359,13 @@ export class SecOpsRuntime {
       evaluation.session.subjectId,
       effectiveCapabilities(evaluation.session.roles, BFF_SCOPES),
     );
-    const session = { ...evaluation.session, capabilities };
+    const session = { ...evaluation.session, capabilities: machine
+      ? new Set([...capabilities].filter(capability => capability.endsWith('.read'))) : capabilities };
     await this.sessions.update(session, stored!.revision);
     return {
       ok: true,
       session,
+      ...(managed ? {managedAgent:managed} : {}),
       actor: {
         subjectId: session.subjectId,
         tenantId: session.tenantId,

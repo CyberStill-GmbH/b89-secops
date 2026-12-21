@@ -134,6 +134,7 @@ export interface InvestigationProgress {
 }
 
 export interface InvestigationRunnerOptions {
+  readonly skillGuidance?: (priority: string) => string;
   readonly governed?: boolean;
   readonly store: InvestigationStore;
   readonly evidence: EvidenceReader;
@@ -602,8 +603,9 @@ export class InvestigationRunner {
     context.bundle = bundle;
     const governed = this.options.governed === true;
     const pseudonymizer = new Pseudonymizer(governed || (this.options.pseudonymize ?? true), governed);
-    const system = governed ? GOVERNED_PROMPT : ANALYST_SYSTEM_PROMPT;
-    let fingerprint = fingerprintOf(job.tenantId, job.alertIds, bundle.watermark, governed ? GOVERNED_POLICY : POLICY_VERSION);
+    const skills = governed ? '' : this.options.skillGuidance?.(job.priority);
+    const system = governed ? GOVERNED_PROMPT : [ANALYST_SYSTEM_PROMPT,skills].filter(Boolean).join('\n');
+    let fingerprint = fingerprintOf(job.tenantId, job.alertIds, bundle.watermark, governed ? GOVERNED_POLICY : skills ? `${POLICY_VERSION}|${skills}` : POLICY_VERSION);
     let evidence: InvestigationEvidenceSummary = {
       ...(bundle.candidate ? { candidateId: bundle.candidate.id } : {}),
       alertCount: bundle.alerts.length,

@@ -1523,3 +1523,18 @@ model AgentRateLimitCounter {
   @@index([expiresAt], map: "agent_rate_limit_counters_expires_idx")
   @@map("agent_rate_limit_counters")
 }
+
+model ManagedSocAgent {
+  tenantId String @map("tenant_id")
+  email String
+  subjectId String @map("subject_id")
+  name String
+  tier String
+  secretHash String @map("secret_hash")
+  enabled Boolean @default(true)
+  revision Int @default(1)
+  @@id([tenantId, email])
+  @@unique([tenantId, subjectId])
+  @@index([tenantId, tier, enabled, subjectId])
+  @@map("managed_soc_agents")
+}

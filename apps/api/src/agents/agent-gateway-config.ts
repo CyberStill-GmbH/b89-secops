@@ -64,7 +64,7 @@ const isAgent = (value: unknown): value is GatewayAgent =>
   typeof value === 'string' && (AGENT_GATEWAY_AGENTS as readonly string[]).includes(value);
 
 /** Mismo sujeto que el login interactivo de N15: una sola identidad por agente en la auditoría. */
-export function agentSubjectOf(agent: GatewayAgent): string {
+export function agentSubjectOf(agent: string): string {
   const key = createHash('sha256')
     .update(`b89-soc-agent:${agent}`, 'utf8')
     .digest('hex')
@@ -89,21 +89,21 @@ export const DISABLED_AGENT_GATEWAY: AgentGatewayConfig = Object.freeze({
   disabled: new Set<GatewayAgent>(),
 });
 
-export function loadAgentGatewayConfig(environment: Environment): AgentGatewayConfig {
+export function loadAgentGatewayConfig(environment: Environment, registryAvailable = false): AgentGatewayConfig {
   const flag = environment['B89_AGENT_GATEWAY_ENABLED']?.trim();
   if (flag === undefined || flag === '' || flag === 'false') return DISABLED_AGENT_GATEWAY;
   if (flag !== 'true') throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_ENABLED');
 
   const rawClients = environment['B89_AGENT_GATEWAY_CLIENTS']?.trim();
-  if (!rawClients) throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_CLIENTS');
+  if (!rawClients && !registryAvailable) throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_CLIENTS');
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawClients);
+    parsed = rawClients ? JSON.parse(rawClients) : {clients:[]};
   } catch {
     throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_CLIENTS');
   }
   const list = (parsed as { clients?: unknown } | null)?.clients;
-  if (!Array.isArray(list) || list.length === 0 || list.length > AGENT_GATEWAY_AGENTS.length) {
+  if (!Array.isArray(list) || (!registryAvailable && list.length === 0) || list.length > AGENT_GATEWAY_AGENTS.length) {
     throw new AgentGatewayConfigError('B89_AGENT_GATEWAY_CLIENTS');
   }
   const clients = list.map((entry): AgentGatewayClient => {

@@ -20,7 +20,7 @@
  *   aprobación humana (N16).
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import {
   effectiveCapabilities,
@@ -34,7 +34,7 @@ import {
 import type { AssistantTool, ToolOutcome } from '@b89/assistant';
 import { recordAudit } from '@b89/audit';
 
-import { verifyScryptPassword } from '../access/demo-admin-credentials.js';
+import { parseScryptHash, verifyScryptPassword } from '../access/demo-admin-credentials.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { BFF_SCOPES, withoutAgentDeniedCapabilities } from '../runtime/secops-runtime.js';
 import {
@@ -122,6 +122,11 @@ export const AGENT_LANES: Readonly<Record<GatewayAgent, AgentLane>> = Object.fre
   },
 });
 
+export function managedLane(name: string, tier: string): AgentLane {
+  return { label: name, closeReasons: tier === 'L1' ? AGENT_LANES['dot@b89.io'].closeReasons : ALL_CLOSE_REASONS,
+    canEscalate: tier !== 'Lectura', canWriteAlerts: tier !== 'Lectura', canApproveLearning: false };
+}
+
 export { agentOfSubject, agentSubjectOf };
 
 export type GatewayDenial =
@@ -138,7 +143,7 @@ export type TokenIssue =
       readonly ok: true;
       readonly accessToken: string;
       readonly expiresInSeconds: number;
-      readonly agent: GatewayAgent;
+      readonly agent: string;
       readonly rate?: RateDecision;
     }
   | {
@@ -151,8 +156,9 @@ export type TokenIssue =
 export type AgentResolution =
   | {
       readonly ok: true;
-      readonly agent: GatewayAgent;
+      readonly agent: string;
       readonly lane: AgentLane;
+      readonly tier?: string;
       readonly actor: Actor;
       readonly session: Session;
       readonly token: string;
@@ -166,9 +172,10 @@ export type AgentResolution =
 type GatewayRuntime = Pick<
   SecOpsRuntime,
   'tenantId' | 'sessions' | 'networkPolicy' | 'audit' | 'now' | 'resolveActor'
->;
+> & {readonly managedAgents?: SecOpsRuntime['managedAgents']};
 
 export class AgentGateway {
+  private readonly unknownHash = {logN:15,r:8,p:1,salt:randomBytes(16),key:randomBytes(32)};
   private readonly limiterSource: () => AgentRateLimiter;
 
   /** Sin `limiter`, el compartido del proceso (el mismo que usan el triaje y el piloto). */
@@ -235,20 +242,23 @@ export class AgentGateway {
     // Origen bloqueado por intentos fallidos: sin auditoría por intento (no amplificar un ataque).
     const blocked = await this.limiter.failedAuth(ip, nowMs);
     if (!blocked.ok) return { ok: false, reason: 'RATE_LIMITED', rate: blocked };
-    const clientId = input.clientId.trim().toLowerCase().slice(0, 64);
+    const clientId = input.clientId.trim().toLowerCase();
     const secret = input.clientSecret.slice(0, this.limits.secretMaxLength);
-    const client = this.config.clients.find((candidate) => candidate.agent === clientId);
+    const legacy = this.config.clients.find((candidate) => candidate.agent === clientId);
+    const stored = clientId.length <= 254 ? await this.runtime.managedAgents?.byEmail(this.runtime.tenantId, clientId) : undefined;
+    const hash = stored && parseScryptHash(stored.secretHash);
+    const client = stored ? (hash ? {agent: stored.email, secretHash: hash} : undefined) : legacy;
     // Siempre se verifica un hash: el tiempo no revela si el cliente existe.
-    const target = client ?? this.config.clients[0]!;
-    const matches = await verifyScryptPassword(secret, target.secretHash);
-    if (!client || !matches) {
+    const target = client?.secretHash ?? this.config.clients[0]?.secretHash ?? this.unknownHash;
+    const matches = await verifyScryptPassword(secret, target);
+    if (!client || !matches || stored?.enabled === false) {
       await this.limiter.recordFailedAuth(ip, nowMs);
       await this.audit('agent.gateway.token', 'denied', correlationId, 'anonymous', {
         reason: 'INVALID_CLIENT',
       });
       return { ok: false, reason: 'INVALID_CLIENT' };
     }
-    if (this.config.disabled.has(client.agent)) {
+    if (legacy && this.config.disabled.has(legacy.agent)) {
       await this.audit(
         'agent.gateway.token',
         'denied',
@@ -270,19 +280,17 @@ export class AgentGateway {
     }
     const now = this.runtime.now();
     const roles = [AGENT_GATEWAY_ROLE];
+    const capabilities = withoutAgentDeniedCapabilities(subjectId,effectiveCapabilities(roles,BFF_SCOPES));
     const plan = openSession(
       {
         subjectId,
-        displayName: AGENT_LANES[client.agent].label,
+        displayName: stored?.name ?? AGENT_LANES[legacy!.agent].label,
         email: client.agent,
         tenantId: this.runtime.tenantId,
         roles,
         scopes: [...BFF_SCOPES],
-        capabilities: withoutAgentDeniedCapabilities(
-          subjectId,
-          effectiveCapabilities(roles, BFF_SCOPES),
-        ),
-        amr: [AGENT_GATEWAY_AMR],
+        capabilities: stored ? new Set([...capabilities].filter(capability=>capability.endsWith('.read'))) : capabilities,
+        amr: stored ? [AGENT_GATEWAY_AMR, `registry-${stored.revision}`] : [AGENT_GATEWAY_AMR],
         authenticationMethod: 'agent',
         clientIp: ip,
       },
@@ -330,18 +338,21 @@ export class AgentGateway {
       await this.limiter.recordFailedAuth(ip, nowMs);
       return { ok: false, reason: resolved.reason };
     }
-    const agent = agentOfSubject(resolved.actor.subjectId);
+    const legacy = agentOfSubject(resolved.actor.subjectId);
+    const managed = resolved.managedAgent;
+    const agent = managed?.email ?? legacy;
     // Una sesión humana nunca entra por la pasarela de agentes, aunque traiga su cookie como bearer.
     if (!agent || !resolved.session.amr.includes(AGENT_GATEWAY_AMR)) {
       await this.limiter.recordFailedAuth(ip, nowMs);
       return { ok: false, reason: 'AUTH_REQUIRED' };
     }
-    if (this.config.disabled.has(agent)) return { ok: false, reason: 'AGENT_DISABLED' };
+    if (legacy && this.config.disabled.has(legacy)) return { ok: false, reason: 'AGENT_DISABLED' };
     return {
       ok: true,
       agent,
-      lane: AGENT_LANES[agent],
-      actor: resolved.actor,
+      lane: managed ? managedLane(managed.name, managed.tier) : AGENT_LANES[legacy!],
+      ...(managed ? {tier: managed.tier} : {}),
+      actor: managed && managed.tier !== 'Lectura' ? {...resolved.actor, capabilities: withoutAgentDeniedCapabilities(resolved.actor.subjectId, effectiveCapabilities([AGENT_GATEWAY_ROLE], BFF_SCOPES))} : resolved.actor,
       session: resolved.session,
       token,
     };
@@ -354,7 +365,7 @@ export class AgentGateway {
    */
   public guardTools(
     tools: readonly AssistantTool[],
-    agent: GatewayAgent,
+    agent: string,
     actorId: string,
     correlationId: string,
     meter?: RateMeter,

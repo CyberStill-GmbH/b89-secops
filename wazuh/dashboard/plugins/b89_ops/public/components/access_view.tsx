@@ -51,6 +51,7 @@ import {
   ROLE_ORIGIN_LABEL,
   userState,
 } from '../../common';
+import { AgentsPanel } from './agents_panel';
 import { B89ApiError } from '../api/client';
 import { B89Page, useChanges, useConsole } from './console_context';
 import { EmptyLine, ErrorCallout, HealthMark, Mono, Timestamp, useAsync } from './primitives';
@@ -121,8 +122,8 @@ export function AccessView() {
   const canReviewRoles = can(CAPABILITIES.rolesApprove) || can(CAPABILITIES.rolesApprovePrivileged);
   const requestedTab =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null;
-  const [tab, setTab] = useState<'users' | 'sessions' | 'role-requests'>(
-    requestedTab === 'role-requests' && (canRoleRequests || canReviewRoles)
+  const [tab, setTab] = useState<'users' | 'agents' | 'sessions' | 'role-requests'>(
+    requestedTab === 'agents' && canUsers ? 'agents' : requestedTab === 'role-requests' && (canRoleRequests || canReviewRoles)
       ? 'role-requests'
       : requestedTab === 'sessions' && canSessions
         ? 'sessions'
@@ -149,6 +150,7 @@ export function AccessView() {
                 Miembros
               </EuiTab>
             )}
+            {canUsers && <EuiTab isSelected={tab === 'agents'} onClick={() => setTab('agents')}>Agentes</EuiTab>}
             {canSessions && (
               <EuiTab isSelected={tab === 'sessions'} onClick={() => setTab('sessions')}>
                 Sesiones
@@ -162,6 +164,7 @@ export function AccessView() {
           </EuiTabs>
           <EuiSpacer size="m" />
           {tab === 'users' && canUsers && <UsersPanel />}
+          {tab === 'agents' && canUsers && <AgentsPanel />}
           {tab === 'sessions' && canSessions && <SessionsPanel />}
           {tab === 'role-requests' && (canRoleRequests || canReviewRoles) && (
             <RoleRequestsPanel canReviewRoles={canReviewRoles} />

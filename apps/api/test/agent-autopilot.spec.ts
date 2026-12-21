@@ -124,6 +124,7 @@ const ON: AgentAutopilotConfig = { enabled: true, disabled: new Set() };
 function autopilot(
   config: AgentAutopilotConfig = ON,
   budget: AgentActionBudget = new AgentActionBudget(),
+  managedAgents?: object,
 ): AgentAutopilot {
   const keys = new Set<string>();
   const runtime = {
@@ -131,6 +132,7 @@ function autopilot(
     soc,
     audit,
     governedAssistant: false,
+    managedAgents,
     now: () => NOW,
     socDependencies: () => ({
       unitOfWork: soc,
@@ -384,6 +386,18 @@ describe('Piloto autónomo · Grok y Duet resuelven la cola de revisión', () =>
     review(alert, 'REVIEW_PARTIAL');
     expect((await autopilot().reviewPass()).outcomes['SKIP_AGENT_OWNER']).toBe(1);
     expect(enqueued).toEqual([]);
+  });
+
+  it('atribuye la segunda investigación de P2 al revisor L2 del registro', async () => {
+    const alert = putAlert({priority:'P2'});
+    review(alert,'REVIEW_PARTIAL');
+    const email = 'reviewer@example.org';
+    const reviewer = vi.fn(async()=>({email,tier:'L2',enabled:true,name:'Revisor'}));
+    const pilot = autopilot(ON,undefined,{reviewer});
+    expect((await pilot.reviewPass()).acted).toBe(1);
+    expect(reviewer).toHaveBeenCalledWith(T,'L2',agentSubjectOf(alert.id),[]);
+    const events = await audit.range(T,0n,50);
+    expect(events.find(event=>event.action === 'agent.autopilot.reinvestigate')?.actor.id).toBe(agentSubjectOf(email));
   });
 
   it('sin Analista IA no hay cola que resolver', async () => {

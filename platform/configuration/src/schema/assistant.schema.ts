@@ -196,7 +196,7 @@ export function validateAssistantEnvironment(
   // El contenido de la pasarela (hashes y CIDR) lo valida loadAgentGatewayConfig al componer el
   // módulo; aquí solo se exige que, encendida, traiga ambas piezas.
   if (value('B89_AGENT_GATEWAY_ENABLED') === 'true') {
-    if (value('B89_AGENT_GATEWAY_CLIENTS') === undefined) fail('B89_AGENT_GATEWAY_CLIENTS');
+    if (value('B89_AGENT_GATEWAY_CLIENTS') === undefined && (value('B89_SOC_PERSISTENCE') ?? profile?.defaults['B89_SOC_PERSISTENCE']) !== 'postgres') fail('B89_AGENT_GATEWAY_CLIENTS');
     // Sin rango propio vale el de las cuentas de agente (N15): una sola red de agentes.
     if (value('B89_AGENT_GATEWAY_ALLOWED_CIDRS') === undefined && value('B89_SOC_AGENT_ALLOWED_CIDRS') === undefined) {
       fail('B89_AGENT_GATEWAY_ALLOWED_CIDRS');

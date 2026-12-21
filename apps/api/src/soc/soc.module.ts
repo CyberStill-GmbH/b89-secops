@@ -39,6 +39,7 @@ import { SocController } from './soc.controller.js';
 import { WazuhPushController } from './wazuh-push.controller.js';
 import { SECOPS_RUNTIME } from './tokens.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
+import { AdminAgentsController } from '../agents/admin-agents.controller.js';
 import { AgentGateway } from '../agents/agent-gateway.js';
 import { AGENT_GATEWAY, AgentMcpController } from '../agents/agent-mcp.controller.js';
 
@@ -63,6 +64,7 @@ export class SocModule {
         CloudflareNightContainmentViewController,
         OperationsController,
         AdminSessionsController,
+        AdminAgentsController,
         IncidentWorkController,
         ChangesController,
         EventsController,

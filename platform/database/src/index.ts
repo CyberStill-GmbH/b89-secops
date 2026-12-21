@@ -115,3 +115,5 @@ export {
   ROLE_REQUEST_QUERY_LIMIT,
   type RoleRequestRow,
 } from './role-request-stores.js';
+
+export { ManagedAgentStore } from './managed-agent-store.js';
