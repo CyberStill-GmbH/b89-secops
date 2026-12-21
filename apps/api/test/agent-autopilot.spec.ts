@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { InvestigationAction, InvestigationJob } from '@b89/assistant';
 import { InMemoryAuditStore } from '@b89/audit';
@@ -369,10 +369,21 @@ describe('Piloto autónomo · Grok y Duet resuelven la cola de revisión', () =>
     review(qa, 'REVIEW_AUTOCLOSE_QA');
     const unclear = putAlert({ priority: 'P1' });
     review(unclear, 'REVIEW_REQUIRES_REVIEW');
+    const loadJob = vi.spyOn(jobs, 'get');
+    const loadAlert = vi.spyOn(soc, 'alertById');
     const report = await autopilot().reviewPass();
+    expect(loadJob).not.toHaveBeenCalled();
+    expect(loadAlert).not.toHaveBeenCalled();
     expect(report.acted).toBe(0);
     expect(enqueued).toEqual([]);
     expect((await soc.alertById(T, unclear.id))?.incidentId).toBeNull();
+  });
+
+  it('respeta la asignación a otro agente antes de pedir una segunda opinión', async () => {
+    const alert = putAlert({ priority: 'P3', assigneeId: agentSubjectOf('dot@b89.io') });
+    review(alert, 'REVIEW_PARTIAL');
+    expect((await autopilot().reviewPass()).outcomes['SKIP_AGENT_OWNER']).toBe(1);
+    expect(enqueued).toEqual([]);
   });
 
   it('sin Analista IA no hay cola que resolver', async () => {

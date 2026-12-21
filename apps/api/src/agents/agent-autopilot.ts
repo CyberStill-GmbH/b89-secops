@@ -399,6 +399,7 @@ export class AgentAutopilot {
     const host = this.runtime.analyst;
     if (!this.config.enabled) return report(0, 0, 'AUTOPILOT_OFF');
     if (!host || !host.enabled) return report(0, 0, 'ANALYST_OFF');
+    if (!this.reviewerFor(true)) return report(0, 0, 'AGENT_DISABLED');
 
     const tenantId = this.runtime.tenantId;
     const now = this.runtime.now();
@@ -409,9 +410,10 @@ export class AgentAutopilot {
     );
     // Un pedido por trabajo, el más reciente primero.
     const reviews = new Map<string, InvestigationAction>();
-    for (const action of [...actions].sort((a, b) => b.at.getTime() - a.at.getTime())) {
-      if (action.kind === 'request_review' && !reviews.has(action.jobId))
-        reviews.set(action.jobId, action);
+    for (const action of actions) {
+      if (action.kind !== 'request_review') continue;
+      const previous = reviews.get(action.jobId);
+      if (!previous || action.at > previous.at) reviews.set(action.jobId, action);
     }
 
     const correlationId = `autopilot-review-${randomUUID()}`;
@@ -421,12 +423,17 @@ export class AgentAutopilot {
     const count = (key: string) => {
       outcomes[key] = (outcomes[key] ?? 0) + 1;
     };
-    for (const action of reviews.values()) {
+    const latest = [...reviews.values()].sort((a, b) => b.at.getTime() - a.at.getTime());
+    for (const action of latest) {
       if (acted >= AGENT_AUTOPILOT_DEFAULTS.reviewItemsPerPass) {
         stopped = 'PASS_LIMIT';
         break;
       }
       scanned += 1;
+      if (!ESCALATION_REVIEWS.has(action.reason) && !REINVESTIGATE_REVIEWS.has(action.reason)) {
+        count(`HUMAN:${action.reason}`);
+        continue;
+      }
       const job = await host.store.byId(tenantId, action.jobId);
       const alertId = job?.subject.kind === 'alert' ? job.subject.id : job?.alertIds[0];
       if (!job || !alertId) continue;
@@ -447,8 +454,8 @@ export class AgentAutopilot {
         continue;
       }
       const actor = autopilotActor(agent, tenantId);
-      if (ownedBySomeoneElse(alert, actor.subjectId) && !isAgentSubject(alert.assigneeId ?? '')) {
-        count('SKIP_HUMAN_OWNER');
+      if (ownedBySomeoneElse(alert, actor.subjectId)) {
+        count(isAgentSubject(alert.assigneeId ?? '') ? 'SKIP_AGENT_OWNER' : 'SKIP_HUMAN_OWNER');
         continue;
       }
 

@@ -1,6 +1,6 @@
 # 36 · Pasarela MCP de agentes SOC
 
-20 dic 2026 · decisión [N17](../10-decisiones.md) · rama `claude/l1-autonomy` · sigue a [35](35-autonomia-l1-agentes.md)
+20 dic 2026 · decisiones [N16–N19](../10-decisiones.md) · sigue a [35](35-autonomia-l1-agentes.md)
 
 ## Propósito
 
@@ -13,6 +13,35 @@ Las claves de VirusTotal, AbuseIPDB, Cloudflare y del modelo **nunca salen del s
 herramientas, no credenciales.
 
 ## Arquitectura
+
+Hay dos puntos de entrada. El cliente MCP recibe en `initialize` el manual de su agente y puede
+responder en la conversación desde la que trabaja. El [piloto interno](37-piloto-autonomo-agentes.md)
+ejecuta pasadas programadas en el API, incluso sin un cliente conectado. El piloto carece de una
+conversación de origen a la que responder.
+
+| Situación | Decisión y comunicación |
+|---|---|
+| P1/P2 con recomendación de escalamiento | Grok abre el incidente. La apertura crítica activa el enrutamiento a las personas de guardia según la configuración. El estado de la notificación permite distinguir envío, fallo y acuse. |
+| P3/P4 con recomendación inicial | Duet solicita una segunda investigación por revisión de alerta. Si vuelve a recomendar escalar, abre el incidente. |
+| Atraso por duplicados o caducidad | Dot aplica las condiciones de higiene de N16. En un chat autorizado, resume los cierres confirmados por motivo y cantidad. |
+| Solicitud de estado por chat | El cliente devuelve prioridad, referencia de alerta o incidente, evidencia, resultado y siguiente paso. Un expediente en cola sigue pendiente. Una nota aporta evidencia al incidente. |
+
+La pasarela permite cerrar **alertas**. La resolución final de un **incidente** queda fuera de su
+catálogo. Los avisos proactivos pasan por el enrutamiento del SOC y sus canales configurados,
+incluido Teams. El mensaje en la conversación depende del cliente MCP.
+
+### Coste de una pasada
+
+Cada cinco minutos Grok y Duet consultan las acciones de las últimas 72 horas. El piloto conserva
+la revisión más reciente por expediente antes de ordenar. Las revisiones reservadas a personas se
+cuentan por motivo sin cargar expediente ni alerta. Con ambos revisores apagados se omite la
+consulta. El límite de 50 corresponde a acciones efectuadas y no acota las filas leídas.
+
+Dos costes quedan por medir con datos del entorno. La lectura de 72 horas puede crecer con el
+histórico reciente. Dot puede consultar hasta 101 miembros por grupo para elegir representante y
+reutiliza el resultado durante esa pasada. Para priorizar un índice de revisiones o una consulta
+agrupada de miembros, comparar filas leídas, consultas y duración p95 por pasada con el mismo
+volumen de alertas. Para comunicación, medir por separado el tiempo entre apertura y entrega.
 
 ```text
 agente (Grok/Duet/Dot)
@@ -55,8 +84,7 @@ y el vencimiento (1 hora absoluta). Al viajar en una cabecera y no en una cookie
 
 ## Cupos (N19)
 
-Con la red de agentes abierta a cualquier origen, el cupo por credencial y por IP es el control
-principal contra abuso. El 2026-12-20, tras un reinicio del API, un agente hizo más de 1.100
+Los cupos por credencial y por IP complementan el filtro de CIDR. El 2026-12-20, tras un reinicio del API, un agente hizo más de 1.100
 escrituras en ~15 minutos: los contadores vivían en memoria del proceso y cada reinicio regalaba un
 cupo nuevo. Desde N19 viven en PostgreSQL.
 
@@ -195,8 +223,9 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
 - **Trabajo sin cliente externo:** resuelto en N18 con el piloto autónomo
   ([37](37-piloto-autonomo-agentes.md)). La pasarela queda para clientes MCP externos opcionales.
 
-- **Evidencia real:** nada de esto está probado contra el SOC desplegado. Las pruebas son unitarias, con
-  adaptadores en memoria (`apps/api/test/agent-gateway.spec.ts`).
+- **Evidencia operativa:** la prueba de humo anterior cubrió autenticación, inicialización y catálogo.
+  La aceptación de extremo a extremo requiere correlacionar una alerta de prueba, la acción, el
+  incidente y la entrega al canal configurado. Las pruebas unitarias ejercitan las decisiones del piloto.
 - **CIDR único con N15:** resuelto. Sin `B89_AGENT_GATEWAY_ALLOWED_CIDRS`, la pasarela usa
   `B89_SOC_AGENT_ALLOWED_CIDRS` y sigue rechazando `/0`. El token se registra como
   `authentication_method = agent`, y cada agente recibe su manual en `initialize` ([37](37-piloto-autonomo-agentes.md)).
