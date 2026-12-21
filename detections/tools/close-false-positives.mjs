@@ -28,6 +28,22 @@ const search = opt('search', '');
 const evidence = opt('evidence');
 const apply = args.includes('--apply');
 const limit = Number(opt('limit', '100000'));
+// Motivo y veredicto (por defecto, regla mal afinada). TP_REAL etiqueta ataques reales ya contenidos
+// (p. ej. bloqueados por el WAF): el motor de aprendizaje los cuenta como verdaderos positivos y
+// nunca forma un patrón de supresión sobre esa huella.
+const closureReason = opt('closure-reason', 'FP_REGLA_MAL_AFINADA');
+const VERDICTS = {
+  FP_REGLA_MAL_AFINADA: 'false_positive',
+  FP_ACTIVIDAD_LEGITIMA_CONOCIDA: 'benign',
+  TP_REAL: 'true_positive',
+};
+const verdict = VERDICTS[closureReason];
+const evidenceType = opt('evidence-type', 'other');
+const legitimacyField = opt('legitimacy-field');
+if (!verdict) {
+  console.error(`--closure-reason admite: ${Object.keys(VERDICTS).join(', ')}`);
+  process.exit(2);
+}
 if (!rule || !reason || reason.length < 20 || !evidence) {
   console.error(
     'uso: --rule <id> --reason "<motivo de al menos 20 caracteres>" --evidence <url o ticket> ' +
@@ -50,8 +66,12 @@ const actor = {
 const correlationId = `close-fp-${rule}-${stamp}`;
 const decisionGroupId = randomUUID();
 const closure = {
-  reason: 'FP_REGLA_MAL_AFINADA',
-  justification: { evidenceType: 'other', statement: reason },
+  reason: closureReason,
+  justification: {
+    evidenceType,
+    statement: reason,
+    ...(legitimacyField ? { legitimacyField } : {}),
+  },
   evidenceRefs: [{ kind: /^https?:\/\//u.test(evidence) ? 'url' : 'ticket', ref: evidence }],
 };
 
@@ -99,7 +119,7 @@ while (examined < limit) {
         await run({ name: 'assign', assigneeId: actor.subjectId });
       }
       if (alert.status === 'acknowledged')
-        await run({ name: 'triage', verdict: 'false_positive', note: reason });
+        await run({ name: 'triage', verdict, note: reason });
       await run({ name: 'close', note: reason, closure });
       closed += 1;
     } catch (error) {
