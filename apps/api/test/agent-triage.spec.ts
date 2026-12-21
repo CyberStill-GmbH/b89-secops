@@ -67,6 +67,7 @@ function actions(
     subjectId?: string;
     budget?: AgentActionBudget;
     analystEnabled?: boolean;
+    agentCrossConfirmation?: boolean;
   } = {},
 ): AgentTriageActions | undefined {
   const runtime = {
@@ -81,7 +82,12 @@ function actions(
     }),
     analyst: {
       enabled: options.analystEnabled ?? true,
-      config: { agentTriage: options.agentTriage ?? true },
+      config: {
+        agentTriage: options.agentTriage ?? true,
+        ...(options.agentCrossConfirmation === undefined
+          ? {}
+          : { agentCrossConfirmation: options.agentCrossConfirmation }),
+      },
       async enqueueAlert(alert: Alert) {
         enqueued.push(alert.id);
         return {
@@ -171,6 +177,19 @@ describe('L1 de agentes · cierre', () => {
         error: expect.stringMatching(/^ALREADY_HANDLED/u),
       });
     }
+  });
+
+  it('sin confirmación cruzada (B89_AGENT_P1P2_CROSS_CONFIRMATION=false) un P2 se cierra con su evidencia', async () => {
+    const alert = putAlert({ priority: 'P2' });
+    const closed = await actions({ agentCrossConfirmation: false })!.closeAlert({
+      alertId: alert.id,
+      reason: 'FP_REGLA_MAL_AFINADA',
+      statement: STATEMENT,
+      evidenceRefs: [{ kind: 'ticket', ref: 'docs/detection-engineering/07-ajuste-falsos-positivos.md' }],
+    } as never);
+    expect(closed).toMatchObject({ ok: true });
+    expect(enqueued).toEqual([]);
+    expect((await soc.alertById(T, alert.id))?.status).toBe('closed');
   });
 
   it('P2 como falso positivo exige confirmación cruzada del Analista IA', async () => {

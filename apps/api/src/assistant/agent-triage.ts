@@ -350,7 +350,11 @@ export function agentTriageActions(
           );
         }
         refs.unshift({ kind: 'alert', ref: alert.id });
-      } else if (fpReason && (alert.priority === 'P1' || alert.priority === 'P2')) {
+      } else if (
+        fpReason &&
+        (alert.priority === 'P1' || alert.priority === 'P2') &&
+        host.config.agentCrossConfirmation !== false
+      ) {
         const confirmation = await crossConfirmation(alert);
         if (!confirmation.ok) return confirmation.outcome;
         refs.unshift({ kind: 'investigation', ref: confirmation.investigationId });

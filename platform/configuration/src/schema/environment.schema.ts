@@ -185,6 +185,7 @@ export const KNOWN_B89_VARIABLES = new Set([
   'B89_ANALYST_BACKLOG_SWEEP',
   'B89_ANALYST_MODEL_VERDICT_CLOSE',
   'B89_AGENT_TRIAGE_ENABLED',
+  'B89_AGENT_P1P2_CROSS_CONFIRMATION',
   // Pasarela MCP de agentes SOC (N17): OAuth client_credentials por agente; apagada por defecto.
   'B89_AGENT_GATEWAY_ENABLED',
   'B89_AGENT_GATEWAY_CLIENTS',
