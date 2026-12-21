@@ -24,12 +24,14 @@
  *   - Muestra de control de calidad, uso sin conciliar, revisión requerida o benigna no cerrable →
  *     se deja a la persona (y, si es P3/P4 y nadie la toca, Dot la caduca después).
  *
- * - **Grok y Duet · firmas de aprendizaje** (decisión N20, determinista, sin modelo). Con
- *   `B89_LEARNING_AGENT_ANALYSTS=true`, cada `learningIntervalMs` revisan los patrones `candidate` y
+ * - **Firmas de aprendizaje** (decisión N20, determinista, sin modelo): Audit (revisor), Grok, Duet
+ *   y Dot. Con `B89_LEARNING_AGENT_ANALYSTS=true`, cada `learningIntervalMs` revisan los patrones `candidate` y
  *   `pending_second_approval` y firman los que cumplen la política: nunca reglas protegidas o de alto
  *   impacto, nunca huellas con TP_REAL (también en vivo), nunca con el kill switch, y con la
  *   separación de funciones del dominio (quien cerró alertas de origen no firma; dos firmantes
  *   distintos). Una firma por patrón y pasada: la segunda llega como pronto en la pasada siguiente.
+ *   Después, la capa 2: piden y aprueban (otro firmante) la habilitación de las reglas con patrones
+ *   activos que cumplen la política.
  *
  * Apagado por defecto (`B89_AGENT_AUTOPILOT_ENABLED`). Requiere además la autonomía L1
  * (`B89_AGENT_TRIAGE_ENABLED`) y el Analista IA. Un agente en `B89_AGENT_GATEWAY_DISABLED` no
@@ -66,15 +68,37 @@ import {
 } from './agent-gateway-config.js';
 import { AGENT_GATEWAY_ROLE, AGENT_LANES, agentSubjectOf } from './agent-gateway.js';
 import {
+  activePatterns,
   agentApprovalProblem,
+  agentEnablementProblem,
   agentLearningActions,
   firstApproverOf,
   liveTruePositives,
   type AgentLearningRuntime,
 } from './agent-learning.js';
 
-/** N20: agentes que pueden firmar patrones en el piloto (Dot nunca). */
-const LEARNING_SIGNERS: readonly GatewayAgent[] = ['grok@b89.io', 'duet@b89.io'];
+/** N20: agentes que pueden firmar en el piloto (si están designados y encendidos). */
+const LEARNING_SIGNERS: readonly GatewayAgent[] = [
+  'audit@b89.io',
+  'grok@b89.io',
+  'duet@b89.io',
+  'dot@b89.io',
+];
+
+/**
+ * Orden de preferencia de firmantes (N20, agente revisor): primero Audit, luego el de Grok/Duet que
+ * corresponde a la prioridad (Grok P1/P2, Duet el resto), luego el otro, y Dot al final. Así el
+ * ciclo queda en Audit + el que no cerró de Grok/Duet; si ambos cerraron, Audit + Dot.
+ */
+export function signerPreference(
+  signers: readonly GatewayAgent[],
+  severe: boolean,
+): GatewayAgent[] {
+  const order: GatewayAgent[] = severe
+    ? ['audit@b89.io', 'grok@b89.io', 'duet@b89.io', 'dot@b89.io']
+    : ['audit@b89.io', 'duet@b89.io', 'grok@b89.io', 'dot@b89.io'];
+  return order.filter((agent) => signers.includes(agent));
+}
 
 export const AGENT_AUTOPILOT_DEFAULTS = Object.freeze({
   hygieneIntervalMs: 10 * 60_000,
@@ -263,6 +287,7 @@ export class AgentAutopilot {
       dot: !this.config.disabled.has('dot@b89.io'),
       grok: !this.config.disabled.has('grok@b89.io'),
       duet: !this.config.disabled.has('duet@b89.io'),
+      audit: !this.config.disabled.has('audit@b89.io'),
     });
   }
 
@@ -622,9 +647,8 @@ export class AgentAutopilot {
     for (const pattern of waiting.slice(0, limit)) {
       scanned += 1;
       const firstApproverId = await firstApproverOf(runtime, pattern);
-      // Grok para patrones de P1/P2, Duet para el resto; si no puede, el otro.
       const severe = pattern.priorityCeiling === 'P1' || pattern.priorityCeiling === 'P2';
-      const ordered = severe ? signers : [...signers].reverse();
+      const ordered = signerPreference(signers, severe);
       let chosen: GatewayAgent | undefined;
       let firstProblem: string | undefined;
       for (const agent of ordered) {
@@ -672,9 +696,104 @@ export class AgentAutopilot {
         break;
       }
     }
+    if (!stopped) {
+      stopped = await this.enablementStep(signers, guards, correlationId, count, () => {
+        acted += 1;
+      });
+    }
     const auditActor = autopilotActor(signers[0]!, tenantId);
     await this.auditPass(auditActor, correlationId, 'learning', scanned, acted, outcomes, stopped);
     return report(scanned, acted, stopped);
+  }
+
+  /**
+   * Capa 2 (N20): para cada regla con patrones activos que cumplen la política, sin habilitación
+   * vigente, un firmante pide la habilitación (`active`; el techo del entorno manda) y, en una
+   * pasada posterior, otro firmante distinto la aprueba. Una firma por regla y pasada.
+   */
+  private async enablementStep(
+    signers: readonly GatewayAgent[],
+    guards: { readonly killSwitch: boolean; readonly protectedRules: ReadonlySet<string> },
+    correlationId: string,
+    count: (key: string) => void,
+    acted: () => void,
+  ): Promise<string | undefined> {
+    const runtime = this.runtime;
+    const tenantId = runtime.tenantId;
+    if (!runtime.soc.listRuleEnablements) return undefined;
+    const actives = await activePatterns(runtime);
+    if (actives.length === 0) return undefined;
+    const enablements = await runtime.soc.listRuleEnablements(tenantId);
+    const truePositives = await liveTruePositives(runtime);
+    const nowMs = runtime.now().getTime();
+    const rules = [...new Set(actives.map((pattern) => pattern.ruleKey))].slice(
+      0,
+      AGENT_AUTOPILOT_DEFAULTS.learningPatternsPerPass,
+    );
+    for (const ruleKey of rules) {
+      const open = enablements.filter(
+        (row) =>
+          row.ruleKey === ruleKey &&
+          row.tenantId === tenantId &&
+          row.status !== 'revoked' &&
+          row.expiresAt.getTime() > nowMs,
+      );
+      if (open.some((row) => row.status === 'approved')) {
+        count('ENABLEMENT:VIGENTE');
+        continue;
+      }
+      const pending = open.find((row) => row.status === 'pending');
+      const severe = actives.some(
+        (pattern) =>
+          pattern.ruleKey === ruleKey &&
+          (pattern.priorityCeiling === 'P1' || pattern.priorityCeiling === 'P2'),
+      );
+      let chosen: GatewayAgent | undefined;
+      let firstProblem: string | undefined;
+      for (const agent of signerPreference(signers, severe)) {
+        const problem = agentEnablementProblem(ruleKey, {
+          subjectId: agentSubjectOf(agent),
+          agentApprovers: runtime.learningAgentApprovers,
+          killSwitch: guards.killSwitch,
+          protectedRules: guards.protectedRules,
+          activePatterns: actives,
+          requestedBy: pending?.requestedBy ?? null,
+          liveTruePositives: truePositives,
+        });
+        if (!problem) {
+          chosen = agent;
+          break;
+        }
+        firstProblem ??= problem;
+      }
+      if (!chosen) {
+        count(`ENABLEMENT_SKIP:${firstProblem ?? 'NO_SIGNER'}`);
+        continue;
+      }
+      const actions = agentLearningActions(
+        runtime,
+        autopilotActor(chosen, tenantId),
+        AGENT_LANES[chosen],
+        correlationId,
+        this.budget,
+      );
+      if (!actions) return 'LEARNING_AGENTS_OFF';
+      const outcome = pending
+        ? await actions.approveEnablement({
+            enablementId: pending.id,
+            expectedRevision: pending.revision,
+          })
+        : await actions.requestEnablement({
+            ruleKey,
+            mode: 'active',
+            reason: `Piloto: la regla tiene patrones activos que cumplen la política, sin TP_REAL, fuera de las reglas protegidas y de alto impacto. ${correlationId}`,
+          });
+      const code = codeOf(outcome);
+      count(`ENABLEMENT_${pending ? 'APPROVE' : 'REQUEST'}:${code}`);
+      if (code === 'DONE') acted();
+      if (code === 'AGENT_BUDGET_EXCEEDED') return code;
+    }
+    return undefined;
   }
 
   /** Grok atiende P1/P2 y Duet P3/P4; si uno está apagado, lo cubre el otro. */

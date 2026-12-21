@@ -37,6 +37,7 @@ const RULE = 'linux-process:100200';
 const GROK = agentSubjectOf('grok@b89.io');
 const DUET = agentSubjectOf('duet@b89.io');
 const DOT = agentSubjectOf('dot@b89.io');
+const AUDIT = agentSubjectOf('audit@b89.io');
 const COMMENT = 'Mismo job de respaldo nocturno en 3 días, sin TP ni IOC malos.';
 
 let soc: InMemorySoc;
@@ -184,7 +185,7 @@ beforeEach(() => {
   settings = {
     learningEnabled: true,
     learningAgentAnalysts: true,
-    learningAgentApprovers: [GROK, DUET],
+    learningAgentApprovers: [GROK, DUET, DOT, AUDIT],
     killSwitch: false,
     protectedRules: new Set(),
   };
@@ -199,7 +200,7 @@ describe('N20 · herramientas MCP de aprendizaje por carril', () => {
     expect(actionsFor('grok@b89.io')).toBeUndefined();
   });
 
-  it('Grok y Duet leen, firman, rechazan y revocan; Dot solo lee', () => {
+  it('los cuatro agentes designados leen y firman patrones y habilitaciones', () => {
     const names = (agent: GatewayAgent) =>
       agentLearningTools(actionsFor(agent)!).map((tool) => tool.name);
     const full = [
@@ -207,11 +208,29 @@ describe('N20 · herramientas MCP de aprendizaje por carril', () => {
       'approve_learning_pattern',
       'reject_learning_pattern',
       'revoke_learning_pattern',
+      'list_rule_enablements',
+      'request_rule_enablement',
+      'approve_rule_enablement',
+      'revoke_rule_enablement',
     ];
-    expect(names('grok@b89.io')).toEqual(full);
-    expect(names('duet@b89.io')).toEqual(full);
-    expect(names('dot@b89.io')).toEqual(['list_learning_patterns']);
-    expect(AGENT_LANES['dot@b89.io'].canApproveLearning).toBe(false);
+    for (const agent of ['grok@b89.io', 'duet@b89.io', 'dot@b89.io', 'audit@b89.io'] as const) {
+      expect(names(agent)).toEqual(full);
+    }
+    settings.learningAgentApprovers = [GROK];
+    expect(names('dot@b89.io')).toEqual(['list_learning_patterns', 'list_rule_enablements']);
+  });
+
+  it('el revisor Audit no escribe en la cola: sin cierres, reaperturas, escaladas ni notas', () => {
+    expect(AGENT_LANES['audit@b89.io']).toMatchObject({
+      closeReasons: [],
+      canEscalate: false,
+      canWriteAlerts: false,
+      canApproveLearning: true,
+    });
+    for (const agent of ['grok@b89.io', 'duet@b89.io', 'dot@b89.io'] as const) {
+      expect(AGENT_LANES[agent].canWriteAlerts).toBe(true);
+    }
+    expect(agentPlaybook('audit@b89.io')).toMatch(/^Rol: Audit/u);
   });
 
   it('un agente fuera de B89_LEARNING_AGENT_APPROVERS solo lee', () => {
@@ -220,8 +239,8 @@ describe('N20 · herramientas MCP de aprendizaje por carril', () => {
     expect(actionsFor('duet@b89.io')!.canSign).toBe(true);
   });
 
-  it('Dot no firma aunque se le pida por la acción', async () => {
-    settings.learningAgentApprovers = [GROK, DUET, DOT];
+  it('un agente fuera de la lista designada no firma aunque se le pida por la acción', async () => {
+    settings.learningAgentApprovers = [GROK, DUET];
     const pattern = putPattern();
     const outcome = await actionsFor('dot@b89.io')!.approve({
       patternId: pattern.id,
@@ -230,6 +249,19 @@ describe('N20 · herramientas MCP de aprendizaje por carril', () => {
     });
     expect(errorOf(outcome)).toBe('LANE_FORBIDDEN');
     expect(soc.approvalRows).toEqual([]);
+  });
+
+  it('N20 revisor: 4 confirmaciones bastan; 3 no', async () => {
+    const ok = putPattern({ confirmations: 4, fingerprint: 'fp-4' });
+    const short = putPattern({ confirmations: 3, fingerprint: 'fp-3' });
+    const sign = async (pattern: LearningPattern) =>
+      actionsFor('audit@b89.io')!.approve({
+        patternId: pattern.id,
+        expectedRevision: 1,
+        comment: COMMENT,
+      });
+    expect(await sign(ok)).toMatchObject({ ok: true });
+    expect(errorOf(await sign(short))).toBe('POLICY_NOT_MET');
   });
 
   it('la lectura muestra por qué no puede firmar', async () => {
@@ -378,26 +410,103 @@ describe('N20 · piloto: firmas automáticas', () => {
       'SKIP:PROTECTED_RULE': 1,
       'SKIP:TRUE_POSITIVE_SEEN': 1,
     });
-    // P4: Duet firma primero.
-    expect(soc.approvalRows.map((row) => row.approverId)).toEqual([DUET]);
+    // El revisor firma primero; luego el de Grok/Duet que corresponde (P4: Duet).
+    expect(soc.approvalRows.map((row) => row.approverId)).toEqual([AUDIT]);
 
     const second = await autopilot.learningPass();
     expect(second.acted).toBe(1);
     expect(soc.patternRows.get(`${T}|${good.id}`)?.status).toBe('approved');
-    expect(soc.approvalRows.map((row) => row.approverId)).toEqual([DUET, GROK]);
+    expect(soc.approvalRows.map((row) => row.approverId)).toEqual([AUDIT, DUET]);
     expect(soc.patternRows.get(`${T}|${scan.id}`)?.status).toBe('candidate');
     expect(soc.patternRows.get(`${T}|${tp.id}`)?.status).toBe('candidate');
     const events = await audit.range(T, 0n, 50);
     expect(events.some((row) => row.action === 'agent.autopilot.learning')).toBe(true);
   });
 
-  it('si Grok y Duet cerraron alertas de origen, nadie firma (separación de funciones)', async () => {
+  it('si Grok y Duet cerraron alertas de origen, firman Audit + Dot', async () => {
+    const both = putPattern({ originClosers: [GROK, DUET] });
+    const autopilot = pilot();
+    await autopilot.learningPass();
+    await autopilot.learningPass();
+    expect(soc.patternRows.get(`${T}|${both.id}`)?.status).toBe('approved');
+    expect(soc.approvalRows.map((row) => row.approverId)).toEqual([AUDIT, DOT]);
+  });
+
+  it('sin firmantes que no hayan cerrado, nadie firma (separación de funciones)', async () => {
+    settings.learningAgentApprovers = [GROK, DUET];
     putPattern({ originClosers: [GROK, DUET, 'ana'] });
     const report = await pilot().learningPass();
     expect(report).toMatchObject({
       acted: 0,
       outcomes: { 'SKIP:APPROVER_CLOSED_ORIGIN_ALERTS': 1 },
     });
+  });
+
+  it('capa 2: Audit pide la habilitación de una regla con patrones activos y otro firmante la aprueba', async () => {
+    putPattern({
+      status: 'active',
+      originClosers: [GROK, DUET],
+      expiresAt: new Date(NOW.getTime() + 30 * DAY),
+    });
+    const autopilot = pilot();
+    const first = await autopilot.learningPass();
+    expect(first.outcomes).toMatchObject({ 'ENABLEMENT_REQUEST:DONE': 1 });
+    let rows = [...soc.enablementRows.values()];
+    expect(rows).toMatchObject([
+      { ruleKey: RULE, mode: 'active', status: 'pending', requestedBy: AUDIT },
+    ]);
+    // Primera habilitación: 30 días.
+    expect(rows[0]!.expiresAt.getTime()).toBe(NOW.getTime() + 30 * DAY);
+    const second = await autopilot.learningPass();
+    expect(second.outcomes).toMatchObject({ 'ENABLEMENT_APPROVE:DONE': 1 });
+    rows = [...soc.enablementRows.values()];
+    // Grok y Duet cerraron: aprueba Dot (nunca quien pidió).
+    expect(rows).toMatchObject([{ status: 'approved', approvedBy: DOT }]);
+    const third = await autopilot.learningPass();
+    expect(third.outcomes).toMatchObject({ 'ENABLEMENT:VIGENTE': 1 });
+  });
+
+  it('capa 2: nunca reglas protegidas, de alto impacto ni con TP', async () => {
+    settings.protectedRules = new Set(['cloudflare:waf-scan']);
+    const active = {
+      status: 'active' as const,
+      expiresAt: new Date(NOW.getTime() + 30 * DAY),
+    };
+    putPattern({ ...active, ruleKey: 'cloudflare:waf-scan', fingerprint: 'fp-cf' });
+    putPattern({ ...active, ruleKey: 'wazuh:100502', fingerprint: 'fp-hi' });
+    putPattern({ ...active, truePositiveSeen: 1 });
+    const report = await pilot().learningPass();
+    expect(report.outcomes).toMatchObject({
+      'ENABLEMENT_SKIP:PROTECTED_RULE': 1,
+      'ENABLEMENT_SKIP:HIGH_IMPACT_RULE': 1,
+      'ENABLEMENT_SKIP:TRUE_POSITIVE_SEEN': 1,
+    });
+    expect(soc.enablementRows.size).toBe(0);
+    // Por MCP también se niega.
+    const outcome = await actionsFor('audit@b89.io')!.requestEnablement({
+      ruleKey: 'cloudflare:waf-scan',
+      mode: 'active',
+      reason: 'Intento de habilitar una regla protegida.',
+    });
+    expect(errorOf(outcome)).toBe('PROTECTED_RULE');
+  });
+
+  it('capa 2: quien pidió no aprueba la misma habilitación', async () => {
+    putPattern({ status: 'active', expiresAt: new Date(NOW.getTime() + 30 * DAY) });
+    const audit = actionsFor('audit@b89.io')!;
+    const asked = await audit.requestEnablement({
+      ruleKey: RULE,
+      mode: 'dry_run',
+      reason: 'Patrones activos que cumplen la política.',
+    });
+    expect(asked).toMatchObject({ ok: true, data: { status: 'pending' } });
+    const id = (asked as { data: { enablementId: string } }).data.enablementId;
+    expect(errorOf(await audit.approveEnablement({ enablementId: id, expectedRevision: 1 }))).toBe(
+      'SAME_APPROVER_TWICE',
+    );
+    expect(
+      await actionsFor('grok@b89.io')!.approveEnablement({ enablementId: id, expectedRevision: 1 }),
+    ).toMatchObject({ ok: true, data: { status: 'approved' } });
   });
 
   it('kill switch detiene la pasada', async () => {

@@ -7,10 +7,12 @@
  *
  * - Sus cierres (origen `agent`) con motivo aprendible cuentan como evidencia (cada agente es un
  *   analista distinto). Eso lo hace el refresco de patrones; aquí no se toca.
- * - Grok y Duet (`B89_LEARNING_AGENT_APPROVERS`) pueden firmar, rechazar y revocar patrones por esta
- *   vía. Dot nunca firma. La capacidad `learning.patterns.approve` NO se concede a la sesión del
- *   agente: solo existe dentro de estas acciones, que aplican antes las guardas propias del agente.
- *   Por la consola (REST) un agente sigue sin poder firmar.
+ * - Los agentes designados (`B89_LEARNING_AGENT_APPROVERS`: Grok, Duet, Dot y el revisor Audit)
+ *   firman, rechazan y revocan patrones y habilitaciones por regla (capa 2) por esta vía, siempre con
+ *   dos firmantes distintos que no cerraron las alertas de origen. La capacidad
+ *   `learning.patterns.approve` NO se concede a la sesión del agente: solo existe dentro de estas
+ *   acciones, que aplican antes las guardas propias del agente. Por la consola (REST) un agente
+ *   sigue sin poder firmar.
  * - Guardas de una firma de agente: kill switch global, regla en «nunca suprimir» o apagada, regla de
  *   alto impacto, cualquier TP_REAL en la huella (también el visto en vivo), política de candidatos
  *   (confirmaciones, alertas, días, analistas distintos) y la separación de funciones del dominio
@@ -22,15 +24,25 @@
 import type { Actor, Capability } from '@b89/access';
 import type { AssistantTool, ToolOutcome } from '@b89/assistant';
 import {
+  AGENT_ANALYST_CANDIDATE_POLICY,
   agentApprovalVeto,
+  agentEnablementVeto,
   approveLearningPattern,
+  approveRuleEnablement,
   DEFAULT_CANDIDATE_POLICY,
+  ENABLEMENT_MODES,
+  FIRST_ACTIVATION_DAYS,
   PATTERN_STATUSES,
   rejectLearningPattern,
+  RENEWAL_DAYS,
+  requestRuleEnablement,
   revokeLearningPattern,
+  revokeRuleEnablement,
+  type EnablementMode,
   type LearningPattern,
   type PatternDecisionRequest,
   type PatternStatus,
+  type RuleEnablement,
   type SocResult,
 } from '@b89/soc';
 
@@ -109,16 +121,90 @@ export function agentApprovalProblem(
     input.protectedRules,
   );
   if (veto) return veto;
-  const policy = DEFAULT_CANDIDATE_POLICY;
-  if (
-    pattern.confirmations < policy.minConfirmations ||
-    pattern.distinctAlerts < policy.minDistinctAlerts ||
-    pattern.distinctDays < policy.minDistinctDays ||
-    pattern.distinctAnalysts < policy.minDistinctAnalysts
-  ) {
-    return 'POLICY_NOT_MET';
-  }
+  if (!meetsAgentPolicy(pattern)) return 'POLICY_NOT_MET';
   return undefined;
+}
+
+/** Política de candidatos con N20 (4 confirmaciones; el resto igual). */
+export function meetsAgentPolicy(pattern: LearningPattern): boolean {
+  const policy = AGENT_ANALYST_CANDIDATE_POLICY;
+  return (
+    pattern.confirmations >= policy.minConfirmations &&
+    pattern.distinctAlerts >= policy.minDistinctAlerts &&
+    pattern.distinctDays >= policy.minDistinctDays &&
+    pattern.distinctAnalysts >= policy.minDistinctAnalysts
+  );
+}
+
+export type AgentEnablementProblem =
+  | 'NOT_A_DESIGNATED_APPROVER'
+  | 'KILL_SWITCH'
+  | 'HIGH_IMPACT_RULE'
+  | 'PROTECTED_RULE'
+  | 'NO_ACTIVE_PATTERN'
+  | 'TRUE_POSITIVE_SEEN'
+  | 'POLICY_NOT_MET'
+  | 'APPROVER_CLOSED_ORIGIN_ALERTS'
+  | 'SAME_APPROVER_TWICE';
+
+/**
+ * Pre-chequeo de una firma de agente sobre la habilitación de una regla (capa 2). La regla debe
+ * tener patrones activos; todos cumplen la política y ninguno tiene TP_REAL. Separación de funciones:
+ * quien cerró alertas de origen de esos patrones no firma, y quien pidió no aprueba.
+ */
+export function agentEnablementProblem(
+  ruleKey: string,
+  input: {
+    readonly subjectId: string;
+    readonly agentApprovers: readonly string[];
+    readonly killSwitch: boolean;
+    readonly protectedRules: ReadonlySet<string>;
+    /** Patrones `active` de la regla. */
+    readonly activePatterns: readonly LearningPattern[];
+    /** Quién pidió la habilitación pendiente (`null` si se va a pedir). */
+    readonly requestedBy: string | null;
+    readonly liveTruePositives: ReadonlyMap<string, number> | undefined;
+  },
+): AgentEnablementProblem | undefined {
+  if (!input.agentApprovers.includes(input.subjectId)) return 'NOT_A_DESIGNATED_APPROVER';
+  if (input.killSwitch) return 'KILL_SWITCH';
+  const veto = agentEnablementVeto(input.subjectId, ruleKey, input.protectedRules);
+  if (veto) return veto;
+  const patterns = input.activePatterns.filter((pattern) => pattern.ruleKey === ruleKey);
+  if (patterns.length === 0) return 'NO_ACTIVE_PATTERN';
+  if (
+    patterns.some(
+      (pattern) =>
+        pattern.truePositiveSeen > 0 ||
+        (input.liveTruePositives?.get(pattern.fingerprint) ?? 0) > 0,
+    )
+  ) {
+    return 'TRUE_POSITIVE_SEEN';
+  }
+  if (!patterns.every(meetsAgentPolicy)) return 'POLICY_NOT_MET';
+  if (patterns.some((pattern) => pattern.originClosers.includes(input.subjectId))) {
+    return 'APPROVER_CLOSED_ORIGIN_ALERTS';
+  }
+  if (input.requestedBy === input.subjectId) return 'SAME_APPROVER_TWICE';
+  return undefined;
+}
+
+/** Patrones activos del tenant (para la capa 2). */
+export async function activePatterns(
+  runtime: Pick<AgentLearningRuntime, 'soc' | 'tenantId'>,
+): Promise<readonly LearningPattern[]> {
+  const page = await runtime.soc.listLearningPatterns?.({
+    tenantId: runtime.tenantId,
+    status: 'active',
+    limit: 500,
+  });
+  return (page?.items ?? []).filter((pattern) => pattern.tenantId === runtime.tenantId);
+}
+
+/** Vigencia de una habilitación pedida por un agente: 30 días la primera vez, 90 al renovar. */
+export function enablementDaysFor(ruleKey: string, enablements: readonly RuleEnablement[]): number {
+  const renewed = enablements.some((row) => row.ruleKey === ruleKey && row.approvedAt !== null);
+  return renewed ? RENEWAL_DAYS : FIRST_ACTIVATION_DAYS;
 }
 
 /** Primera firma del ciclo vigente (misma regla que `approveLearningPattern`). */
@@ -152,12 +238,29 @@ export interface AgentLearningDecision {
   readonly comment: string;
 }
 
+export interface AgentEnablementRequest {
+  readonly ruleKey: string;
+  readonly mode: EnablementMode;
+  readonly reason: string;
+  /** Por defecto 30 días la primera vez y 90 al renovar. */
+  readonly expiresInDays?: number;
+}
+
+export interface AgentEnablementDecision {
+  readonly enablementId: string;
+  readonly expectedRevision: number;
+}
+
 export interface AgentLearningActions {
   readonly canSign: boolean;
   list(input: { readonly status?: PatternStatus }): Promise<ToolOutcome>;
   approve(input: AgentLearningDecision): Promise<ToolOutcome>;
   reject(input: AgentLearningDecision): Promise<ToolOutcome>;
   revoke(input: AgentLearningDecision): Promise<ToolOutcome>;
+  listEnablements(): Promise<ToolOutcome>;
+  requestEnablement(input: AgentEnablementRequest): Promise<ToolOutcome>;
+  approveEnablement(input: AgentEnablementDecision): Promise<ToolOutcome>;
+  revokeEnablement(input: AgentEnablementDecision): Promise<ToolOutcome>;
 }
 
 const refuse = (code: string, error: string): ToolOutcome => ({
@@ -176,6 +279,14 @@ const PROBLEM_TEXT: Readonly<Record<AgentApprovalProblem, string>> = {
   HIGH_IMPACT_RULE: 'regla de alto impacto: un agente no la firma.',
   TRUE_POSITIVE_SEEN: 'la huella tuvo un TP_REAL: no se aprende como falso positivo.',
   POLICY_NOT_MET: 'la evidencia ya no cumple la política de candidatos.',
+};
+
+const ENABLEMENT_TEXT: Readonly<Record<AgentEnablementProblem, string>> = {
+  ...PROBLEM_TEXT,
+  NO_ACTIVE_PATTERN: 'la regla no tiene patrones activos: no hay nada que habilitar.',
+  APPROVER_CLOSED_ORIGIN_ALERTS:
+    'cerraste alertas de origen de los patrones de esta regla: la firma otro analista.',
+  SAME_APPROVER_TWICE: 'pediste esta habilitación: la aprueba otro firmante.',
 };
 
 function view(pattern: LearningPattern, subjectId: string, problem: string | undefined) {
@@ -320,7 +431,125 @@ export function agentLearningActions(
     approve: (input) => decide(input, 'approve'),
     reject: (input) => decide(input, 'reject'),
     revoke: (input) => decide(input, 'revoke'),
+
+    async listEnablements() {
+      const rows = (await runtime.soc.listRuleEnablements?.(tenantId)) ?? [];
+      const now = runtime.now().getTime();
+      const actives = await activePatterns(runtime);
+      const items = rows.slice(0, AGENT_LEARNING_LIMITS.listMax).map((row) => ({
+        id: row.id,
+        revision: row.revision,
+        ruleKey: row.ruleKey,
+        mode: row.mode,
+        status: row.status,
+        expiresAt: row.expiresAt.toISOString(),
+        vigente: row.status === 'approved' && row.expiresAt.getTime() > now,
+        youRequested: row.requestedBy === subjectId,
+      }));
+      const rulesWithActivePatterns = [...new Set(actives.map((pattern) => pattern.ruleKey))];
+      return { ok: true, data: { items, rulesWithActivePatterns, canSign } };
+    },
+
+    async requestEnablement(input) {
+      const blocked = await enablementGate(input.ruleKey, null);
+      if (blocked) return blocked;
+      const reason = input.reason.trim();
+      if (reason.length < AGENT_LEARNING_LIMITS.commentMin) {
+        return refuse('COMMENT_INVALID', 'el motivo debe tener al menos 20 caracteres.');
+      }
+      const enablements = (await runtime.soc.listRuleEnablements?.(tenantId)) ?? [];
+      const spent = await budget.take(subjectId, runtime.now().getTime());
+      if (!spent.ok) return budgetRefusal(spent);
+      const result = await requestRuleEnablement(runtime.socDependencies(), {
+        ...governed(),
+        ruleKey: input.ruleKey,
+        mode: input.mode,
+        reason: `[${lane.label}] ${reason}`,
+        expiresInDays: input.expiresInDays ?? enablementDaysFor(input.ruleKey, enablements),
+      });
+      return enablementOutcome(result);
+    },
+
+    async approveEnablement(input) {
+      const row = await enablementById(input.enablementId);
+      if (!row) return refuse('NOT_FOUND', 'la habilitación no existe en este tenant.');
+      const blocked = await enablementGate(row.ruleKey, row.requestedBy);
+      if (blocked) return blocked;
+      const spent = await budget.take(subjectId, runtime.now().getTime());
+      if (!spent.ok) return budgetRefusal(spent);
+      const result = await approveRuleEnablement(runtime.socDependencies(), {
+        ...governed(),
+        id: row.id,
+        expectedRevision: input.expectedRevision,
+      });
+      return enablementOutcome(result);
+    },
+
+    async revokeEnablement(input) {
+      if (!canSign) {
+        return refuse('LANE_FORBIDDEN', `${lane.label} no revoca habilitaciones: solo las lee.`);
+      }
+      const row = await enablementById(input.enablementId);
+      if (!row) return refuse('NOT_FOUND', 'la habilitación no existe en este tenant.');
+      const spent = await budget.take(subjectId, runtime.now().getTime());
+      if (!spent.ok) return budgetRefusal(spent);
+      const result = await revokeRuleEnablement(runtime.socDependencies(), {
+        ...governed(),
+        id: row.id,
+        expectedRevision: input.expectedRevision,
+      });
+      return enablementOutcome(result);
+    },
   };
+
+  function governed() {
+    return {
+      actor: signer(actor),
+      designatedApprovers: designated,
+      protectedRules: runtime.learningAgentGuards().protectedRules,
+      correlationId,
+    };
+  }
+
+  async function enablementById(id: string): Promise<RuleEnablement | undefined> {
+    const rows = (await runtime.soc.listRuleEnablements?.(tenantId)) ?? [];
+    return rows.find((row) => row.id === id && row.tenantId === tenantId);
+  }
+
+  /** Guardas de agente para pedir (`requestedBy = null`) o aprobar una habilitación. */
+  async function enablementGate(
+    ruleKey: string,
+    requestedBy: string | null,
+  ): Promise<ToolOutcome | undefined> {
+    if (!canSign) {
+      return refuse('LANE_FORBIDDEN', `${lane.label} no firma habilitaciones: solo las lee.`);
+    }
+    const guards = runtime.learningAgentGuards();
+    const problem = agentEnablementProblem(ruleKey, {
+      subjectId,
+      agentApprovers,
+      killSwitch: guards.killSwitch,
+      protectedRules: guards.protectedRules,
+      activePatterns: await activePatterns(runtime),
+      requestedBy,
+      liveTruePositives: await liveTruePositives(runtime),
+    });
+    return problem ? refuse(problem, ENABLEMENT_TEXT[problem]) : undefined;
+  }
+
+  function enablementOutcome(result: SocResult<RuleEnablement>): ToolOutcome {
+    if (!result.ok) return refuse(result.reason, result.detail);
+    return {
+      ok: true,
+      data: {
+        enablementId: result.value.id,
+        ruleKey: result.value.ruleKey,
+        status: result.value.status,
+        revision: result.value.revision,
+        changed: true,
+      },
+    };
+  }
 }
 
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/u;
@@ -355,8 +584,8 @@ const DECISION_SCHEMA = {
 } as const;
 
 /**
- * Herramientas MCP de aprendizaje. Todos los agentes leen; solo los designados (Grok, Duet) firman,
- * rechazan y revocan.
+ * Herramientas MCP de aprendizaje. Todos los agentes leen; solo los designados firman, rechazan y
+ * revocan patrones y habilitaciones por regla.
  */
 export function agentLearningTools(actions: AgentLearningActions): AssistantTool[] {
   const list: AssistantTool = {
@@ -378,7 +607,16 @@ export function agentLearningTools(actions: AgentLearningActions): AssistantTool
       return actions.list(status === undefined ? {} : { status: status as PatternStatus });
     },
   };
-  if (!actions.canSign) return [list];
+  const listEnablements: AssistantTool = {
+    name: 'list_rule_enablements',
+    label: 'Revisando habilitaciones por regla',
+    readOnly: true,
+    description:
+      'Lista las habilitaciones por regla (capa 2: qué reglas pueden salir de sombra, en qué modo y hasta cuándo) y las reglas con patrones activos. El techo global lo fija el entorno (B89_LEARNING_MAX_MODE y B89_LEARNING_ACTIVE_RULES).',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    run: () => actions.listEnablements(),
+  };
+  if (!actions.canSign) return [list, listEnablements];
   const decision = (
     name: string,
     label: string,
@@ -416,5 +654,90 @@ export function agentLearningTools(actions: AgentLearningActions): AssistantTool
       'ACCIÓN: revoca (apaga) UN patrón abierto, también activo. Úsalo apenas veas que el patrón suprime algo real: un TP, un IOC con mala reputación o una alerta que se reabrió con evidencia nueva.',
       actions.revoke,
     ),
+    listEnablements,
+    {
+      name: 'request_rule_enablement',
+      label: 'Pidiendo la habilitación de una regla',
+      readOnly: false,
+      description:
+        'ACCIÓN: pide que UNA regla con patrones activos salga de sombra (primera firma; otro firmante distinto la aprueba). Solo si todos sus patrones activos cumplen la política y no tienen TP_REAL. Nunca reglas protegidas, apagadas o de alto impacto. Vigencia por defecto: 30 días la primera vez, 90 al renovar.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ruleKey: { type: 'string' },
+          mode: { type: 'string', enum: [...ENABLEMENT_MODES] },
+          reason: { type: 'string', description: 'Por qué (20–1000 caracteres).' },
+          expiresInDays: { type: 'integer', description: '1–90; por defecto 30 o 90.' },
+        },
+        required: ['ruleKey', 'mode', 'reason'],
+      },
+      async run(input): Promise<ToolOutcome> {
+        const ruleKey = input['ruleKey'];
+        const mode = input['mode'];
+        const reason = input['reason'];
+        const days = input['expiresInDays'];
+        if (typeof ruleKey !== 'string' || !RULE_KEY.test(ruleKey))
+          return { ok: false, error: 'El parámetro «ruleKey» no es válido.' };
+        if (!(ENABLEMENT_MODES as readonly unknown[]).includes(mode))
+          return { ok: false, error: 'Modo fuera del catálogo.' };
+        if (typeof reason !== 'string' || reason.length > AGENT_LEARNING_LIMITS.commentMax)
+          return { ok: false, error: 'El parámetro «reason» no es válido.' };
+        if (days !== undefined && (typeof days !== 'number' || !Number.isSafeInteger(days)))
+          return { ok: false, error: 'El parámetro «expiresInDays» no es válido.' };
+        return actions.requestEnablement({
+          ruleKey,
+          mode: mode as EnablementMode,
+          reason,
+          ...(typeof days === 'number' ? { expiresInDays: days } : {}),
+        });
+      },
+    },
+    enablementDecision(
+      'approve_rule_enablement',
+      'Aprobando la habilitación de una regla',
+      'ACCIÓN: aprueba (segunda firma) UNA habilitación pendiente que pidió otro firmante. Mismas guardas que al pedir.',
+      actions.approveEnablement,
+    ),
+    enablementDecision(
+      'revoke_rule_enablement',
+      'Revocando la habilitación de una regla',
+      'ACCIÓN: revoca UNA habilitación: la regla vuelve a sombra. Úsalo ante cualquier duda.',
+      actions.revokeEnablement,
+    ),
   ];
+}
+
+const RULE_KEY = /^[a-z][a-z0-9-]*:[A-Za-z0-9._:-]{1,128}$/u;
+
+function enablementDecision(
+  name: string,
+  label: string,
+  description: string,
+  run: (input: AgentEnablementDecision) => Promise<ToolOutcome>,
+): AssistantTool {
+  return {
+    name,
+    label,
+    readOnly: false,
+    description,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        enablementId: { type: 'string' },
+        expectedRevision: { type: 'integer' },
+      },
+      required: ['enablementId', 'expectedRevision'],
+    },
+    async run(input): Promise<ToolOutcome> {
+      const id = input['enablementId'];
+      const revision = input['expectedRevision'];
+      if (typeof id !== 'string' || !ID.test(id))
+        return { ok: false, error: 'El parámetro «enablementId» no es válido.' };
+      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1)
+        return { ok: false, error: 'El parámetro «expectedRevision» no es válido.' };
+      return run({ enablementId: id, expectedRevision: revision });
+    },
+  };
 }

@@ -15,7 +15,9 @@ import { createAlert, type Alert } from '../src/alert.js';
 import type { AlertClosureRecord, ClosureOrigin, ClosureReason } from '../src/closure.js';
 import {
   agentApprovalVeto,
+  candidatePolicyFor,
   checkApproval,
+  DEFAULT_CANDIDATE_POLICY,
   evaluateEligibility,
   readinessSnapshotFrom,
   type LearningPattern,
@@ -26,6 +28,11 @@ import {
   LEARNING_SERVICE_ACTOR,
   refreshLearningPatterns,
 } from '../src/learning-use-cases.js';
+import {
+  agentEnablementVeto,
+  approveRuleEnablement,
+  requestRuleEnablement,
+} from '../src/learning-governance.js';
 import { InMemorySoc } from '../src/memory-unit-of-work.js';
 import type { SocDependencies } from '../src/use-cases.js';
 
@@ -239,9 +246,34 @@ describe('N20 · evidencia de agentes', () => {
     });
   });
 
-  it('el tope por analista sigue vigente: Grok y Duet solos suman 4 < 5 confirmaciones', async () => {
+  it('política por defecto: Grok y Duet solos suman 4 < 5 confirmaciones', async () => {
     seedAgentEvidence(soc);
     expect(await refresh(true)).toMatchObject({ ok: true, value: { candidatesCreated: 0 } });
+  });
+
+  it('N20 revisor: con la política de agentes (4) Grok y Duet solos proponen', async () => {
+    seedAgentEvidence(soc);
+    expect(candidatePolicyFor(false)).toBe(DEFAULT_CANDIDATE_POLICY);
+    expect(candidatePolicyFor(true)).toMatchObject({
+      minConfirmations: 4,
+      maxConfirmationsPerAnalyst: 2,
+      minDistinctDays: 3,
+      minDistinctAnalysts: 2,
+      evidenceWindowDays: 30,
+    });
+    const result = await refreshLearningPatterns(deps, soc, {
+      tenantId: TENANT,
+      readiness: readySnapshot(),
+      agentAnalysts: true,
+      candidatePolicy: candidatePolicyFor(true),
+      correlationId: 'corr',
+    });
+    expect(result).toMatchObject({ ok: true, value: { candidatesCreated: 1 } });
+    expect([...soc.patternRows.values()][0]).toMatchObject({
+      confirmations: 4,
+      distinctAnalysts: 2,
+      originClosers: [GROK, DUET].sort(),
+    });
   });
 
   it('cada agente es un analista distinto; un solo agente no alcanza', () => {
@@ -416,5 +448,68 @@ describe('N20 · firmas de agentes', () => {
       ['first', DUET],
       ['second', 'lead-a'],
     ]);
+  });
+});
+
+describe('N20 · habilitación por regla por agentes', () => {
+  it('vetos de agente en la capa 2; personas sin cambios', () => {
+    const protectedRules = new Set(['cloudflare:waf-scan']);
+    expect(agentEnablementVeto(DUET, 'm365:100502', protectedRules)).toBe('HIGH_IMPACT_RULE');
+    expect(agentEnablementVeto(DUET, 'cloudflare:waf-scan', protectedRules)).toBe('PROTECTED_RULE');
+    expect(agentEnablementVeto(DUET, RULE, protectedRules)).toBeUndefined();
+    expect(agentEnablementVeto('lead-a', 'cloudflare:waf-scan', protectedRules)).toBeUndefined();
+  });
+
+  it('pedir y aprobar: dos firmantes distintos; un agente no pide una regla protegida', async () => {
+    const soc = new InMemorySoc();
+    let sequence = 0;
+    const deps: SocDependencies = {
+      unitOfWork: soc,
+      clock: { now: () => NOW },
+      ids: {
+        next: () => {
+          sequence += 1;
+          return `0199bf22-0000-7000-8000-${sequence.toString().padStart(12, '0')}`;
+        },
+      },
+    };
+    const designated = [GROK, DUET, DOT];
+    const governed = (subject: string) => ({
+      actor: agent(subject),
+      designatedApprovers: designated,
+      protectedRules: new Set(['cloudflare:waf-scan']),
+      correlationId: 'corr',
+    });
+    expect(
+      await requestRuleEnablement(deps, {
+        ...governed(DOT),
+        ruleKey: 'cloudflare:waf-scan',
+        mode: 'active',
+        reason: 'Regla protegida: debe negarse.',
+        expiresInDays: 30,
+      }),
+    ).toMatchObject({ ok: false, reason: 'PROTECTED_RULE' });
+    const asked = await requestRuleEnablement(deps, {
+      ...governed(DOT),
+      ruleKey: RULE,
+      mode: 'active',
+      reason: 'Patrones activos que cumplen la política.',
+      expiresInDays: 30,
+    });
+    if (!asked.ok) throw new Error(asked.reason);
+    expect(
+      await approveRuleEnablement(deps, {
+        ...governed(DOT),
+        id: asked.value.id,
+        expectedRevision: asked.value.revision,
+      }),
+    ).toMatchObject({ ok: false, reason: 'SAME_APPROVER_TWICE' });
+    expect(
+      await approveRuleEnablement(deps, {
+        ...governed(GROK),
+        id: asked.value.id,
+        expectedRevision: asked.value.revision,
+      }),
+    ).toMatchObject({ ok: true, value: { status: 'approved', approvedBy: GROK } });
   });
 });

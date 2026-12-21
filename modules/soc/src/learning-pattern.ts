@@ -109,6 +109,20 @@ export const DEFAULT_CANDIDATE_POLICY: CandidatePolicy = Object.freeze({
   tpLookbackDays: 90,
 });
 
+/**
+ * Decisión N20 (agente revisor, 2026-12-21): con `B89_LEARNING_AGENT_ANALYSTS=true` el mínimo baja a
+ * 4 confirmaciones, para que dos analistas (p. ej. Grok y Duet, 2 + 2 con el tope por analista)
+ * alcancen. El resto de la política no cambia.
+ */
+export const AGENT_ANALYST_CANDIDATE_POLICY: CandidatePolicy = Object.freeze({
+  ...DEFAULT_CANDIDATE_POLICY,
+  minConfirmations: 4,
+});
+
+export function candidatePolicyFor(agentAnalysts: boolean): CandidatePolicy {
+  return agentAnalysts ? AGENT_ANALYST_CANDIDATE_POLICY : DEFAULT_CANDIDATE_POLICY;
+}
+
 export interface Eligibility {
   readonly eligible: boolean;
   readonly confirmations: number;

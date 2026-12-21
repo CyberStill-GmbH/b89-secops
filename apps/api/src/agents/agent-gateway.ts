@@ -72,9 +72,12 @@ export interface AgentLane {
   readonly label: string;
   readonly closeReasons: readonly string[];
   readonly canEscalate: boolean;
+  /** Cierra, reabre y anota alertas/incidentes. El revisor (`auditor`) no escribe en la cola. */
+  readonly canWriteAlerts: boolean;
   /**
-   * N20: firma, rechaza y revoca patrones de aprendizaje (además debe estar en
-   * `B89_LEARNING_AGENT_APPROVERS`). Dot nunca: su carril no cierra falsos positivos.
+   * N20: firma, rechaza y revoca patrones y habilitaciones por regla (además debe estar en
+   * `B89_LEARNING_AGENT_APPROVERS`). Dot puede: sus cierres (duplicadas y caducadas) no enseñan, así
+   * que nunca es autor de los cierres de origen.
    */
   readonly canApproveLearning: boolean;
 }
@@ -92,19 +95,30 @@ export const AGENT_LANES: Readonly<Record<GatewayAgent, AgentLane>> = Object.fre
     label: 'Grok (agente B89)',
     closeReasons: ALL_CLOSE_REASONS,
     canEscalate: true,
+    canWriteAlerts: true,
     canApproveLearning: true,
   },
   'duet@b89.io': {
     label: 'Duet (agente B89)',
     closeReasons: ALL_CLOSE_REASONS,
     canEscalate: true,
+    canWriteAlerts: true,
     canApproveLearning: true,
   },
   'dot@b89.io': {
     label: 'Dot (agente B89)',
     closeReasons: ['DUPLICADA', 'EXPIRADA_SIN_ACTIVIDAD'],
     canEscalate: false,
-    canApproveLearning: false,
+    canWriteAlerts: true,
+    canApproveLearning: true,
+  },
+  // N20 · agente revisor: no cierra, no reabre, no escala ni anota; solo lee y firma aprendizaje.
+  'audit@b89.io': {
+    label: 'Audit (agente revisor B89)',
+    closeReasons: [],
+    canEscalate: false,
+    canWriteAlerts: false,
+    canApproveLearning: true,
   },
 });
 

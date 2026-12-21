@@ -21,7 +21,13 @@ import { AGENT_SUBJECT_PREFIX } from '@b89/soc';
 
 import { parseScryptHash, type ScryptHash } from '../access/demo-admin-credentials.js';
 
-export const AGENT_GATEWAY_AGENTS = ['grok@b89.io', 'duet@b89.io', 'dot@b89.io'] as const;
+/** `audit@b89.io`: agente revisor (N20), no cierra nada; solo firma aprendizaje. */
+export const AGENT_GATEWAY_AGENTS = [
+  'grok@b89.io',
+  'duet@b89.io',
+  'dot@b89.io',
+  'audit@b89.io',
+] as const;
 export type GatewayAgent = (typeof AGENT_GATEWAY_AGENTS)[number];
 
 export const AGENT_GATEWAY_VARIABLES = [

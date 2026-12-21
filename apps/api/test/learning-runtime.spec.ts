@@ -202,7 +202,7 @@ describe('fase 3 · habilitación en dos capas en el API', () => {
 });
 
 describe('N20 · agentes como analistas en el API', () => {
-  it('apagado: sin agentes firmantes; encendido: Grok y Duet cuentan como aprobadores', async () => {
+  it('apagado: sin agentes firmantes; encendido: los cuatro agentes cuentan como aprobadores', async () => {
     const { agentSubjectOf } = await import('../src/agents/agent-gateway-config.js');
     const off = await buildApi({ B89_PROFILE: 'test', B89_LEARNING_ENABLED: 'true' }, () => {});
     expect(off.runtime.learningAgentAnalysts).toBe(false);
@@ -226,8 +226,10 @@ describe('N20 · agentes como analistas en el API', () => {
     expect(runtime.learningAgentApprovers).toEqual([
       agentSubjectOf('grok@b89.io'),
       agentSubjectOf('duet@b89.io'),
+      agentSubjectOf('dot@b89.io'),
+      agentSubjectOf('audit@b89.io'),
     ]);
-    expect((await runtime.learningReadiness()).designatedApprovers).toBe(2);
+    expect((await runtime.learningReadiness()).designatedApprovers).toBe(4);
     expect([...runtime.learningAgentGuards().protectedRules].sort()).toEqual([
       'cloudflare:waf-scan',
       'linux-process:100300',

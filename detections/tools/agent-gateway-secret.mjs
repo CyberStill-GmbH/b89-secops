@@ -2,7 +2,7 @@
 /**
  * Genera los secretos de máquina de la pasarela MCP de agentes (N17, docs/soc-learning/36).
  *
- *   node detections/tools/agent-gateway-secret.mjs --secrets-out ./agent-secrets.json [--agents grok,duet,dot]
+ *   node detections/tools/agent-gateway-secret.mjs --secrets-out ./agent-secrets.json [--agents grok,duet,dot,audit]
  *
  * - Un secreto aleatorio de 256 bits por agente (base64url), escrito SOLO en --secrets-out con
  *   permisos 0600. Ese archivo se carga en AWS Secrets Manager y se borra; nunca se versiona.
@@ -15,7 +15,13 @@
 import { randomBytes, scrypt } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 
-const AGENTS = { grok: 'grok@b89.io', duet: 'duet@b89.io', dot: 'dot@b89.io' };
+const AGENTS = {
+  grok: 'grok@b89.io',
+  duet: 'duet@b89.io',
+  dot: 'dot@b89.io',
+  // N20: agente revisor del aprendizaje (no cierra alertas).
+  audit: 'audit@b89.io',
+};
 const LOG_N = 16;
 const R = 8;
 const P = 1;
@@ -27,7 +33,9 @@ function argument(name) {
 
 const secretsOut = argument('secrets-out');
 if (!secretsOut) {
-  console.error('Uso: agent-gateway-secret.mjs --secrets-out <archivo> [--agents grok,duet,dot]');
+  console.error(
+    'Uso: agent-gateway-secret.mjs --secrets-out <archivo> [--agents grok,duet,dot,audit]',
+  );
   process.exit(2);
 }
 const names = (argument('agents') ?? 'grok,duet,dot').split(',').map((name) => name.trim());

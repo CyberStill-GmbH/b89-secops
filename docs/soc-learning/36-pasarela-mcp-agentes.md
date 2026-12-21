@@ -75,7 +75,7 @@ y el vencimiento (1 hora absoluta). Al viajar en una cabecera y no en una cookie
 | 3 | Red | CIDR obligatorio. `0.0.0.0/0` y `::/0` se rechazan al arrancar |
 | 4 | Identidad | Mismo sujeto que la cuenta N15 (`b89-agent:` + sha256), de modo que hay una sola identidad por agente en la auditoría. Rol `b89.soc.analyst` |
 | 5 | Juicio humano | Ninguna cuenta de agente ejerce `learning.reviews.resolve`. Se quita en cada petición, por cookie o por pasarela |
-| 6 | Carriles | Grok: L1 completo y escala. Duet: L1.5, segundo par de ojos, escala. Dot: higiene (DUPLICADA y EXPIRADA), no escala; propone tuning |
+| 6 | Carriles | Grok: L1 completo y escala. Duet: L1.5, segundo par de ojos, escala. Dot: higiene (DUPLICADA y EXPIRADA), no escala; propone tuning. Audit (`audit@b89.io`, N20b): revisor, no cierra/reabre/escala/anota; solo lee y firma aprendizaje y capa 2 ([38](38-agentes-analistas-aprendizaje.md)) |
 | 7 | Escalamiento | `escalate_alert` abre un incidente (o suma la alerta a uno abierto). Eso avisa a la persona responsable por el enrutamiento existente. La severidad nunca queda bajo la prioridad (P1 critical, P2 high, P3 medium, P4 low) |
 | 8 | Cupos | Ver [Cupos (N19)](#cupos-n19): contadores en PostgreSQL compartidos entre procesos y reinicios. 120 llamadas a herramientas por minuto; 30/300/3000 escrituras por minuto/hora/día por agente (cierres, reaperturas, escalamientos y notas), techo global de 1500 por hora |
 | 9 | VirusTotal | Solo consulta: nunca sube archivos ni envía URLs a analizar. Indicadores internos no salen. Plan gratuito: 4 por minuto y 500 por día; caché de 24 h (hash) y 6 h (dominio, URL) |
@@ -99,7 +99,8 @@ cupo nuevo. Desde N19 viven en PostgreSQL.
 | `failed_auth_per_minute` | 10 | 1 min | Secreto erróneo o bearer inválido, por IP |
 
 - **Escritura** es todo lo que cambia el SOC: `close_alert`, `reopen_alert`, `escalate_alert`,
-  `add_incident_note` y, con N20, `approve_/reject_/revoke_learning_pattern`
+  `add_incident_note` y, con N20, `approve_/reject_/revoke_learning_pattern` y
+  `request_/approve_/revoke_rule_enablement`
   ([38](38-agentes-analistas-aprendizaje.md)). El piloto autónomo ([37](37-piloto-autonomo-agentes.md)) usa los mismos
   contadores que el MCP.
 - **Almacén:** tabla `agent_rate_limit_counters` (migración
@@ -147,13 +148,13 @@ Son las de un analista en `/api/assistant/mcp`, filtradas por capacidades:
 
 Escrituras del carril:
 
-| Herramienta | Grok | Duet | Dot |
-|---|---|---|---|
-| `close_alert` (FP_*) | ✓ | ✓ | — |
-| `close_alert` (DUPLICADA, EXPIRADA) | ✓ | ✓ | ✓ |
-| `reopen_alert` | ✓ | ✓ | ✓ |
-| `escalate_alert` | ✓ | ✓ | — |
-| `add_incident_note` | ✓ | ✓ | ✓ |
+| Herramienta | Grok | Duet | Dot | Audit |
+|---|---|---|---|---|
+| `close_alert` (FP_*) | ✓ | ✓ | — | — |
+| `close_alert` (DUPLICADA, EXPIRADA) | ✓ | ✓ | ✓ | — |
+| `reopen_alert` | ✓ | ✓ | ✓ | — |
+| `escalate_alert` | ✓ | ✓ | — | — |
+| `add_incident_note` | ✓ | ✓ | ✓ | — |
 
 Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que para personas.
 

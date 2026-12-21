@@ -205,7 +205,10 @@ export class AgentMcpController {
     const meter = new RateMeter();
     // El mismo limitador que la pasarela y el piloto autónomo: un solo cupo de escrituras.
     const budget = new AgentActionBudget(this.gateway.limiter).metered(meter);
-    const triage = agentTriageActions(this.runtime, actor, correlationId, budget);
+    // El revisor (N20) no escribe en la cola: sin cierre, reapertura, escalamiento ni notas.
+    const triage = lane.canWriteAlerts
+      ? agentTriageActions(this.runtime, actor, correlationId, budget)
+      : undefined;
     const escalation = agentEscalationActions(this.runtime, actor, lane, correlationId, budget);
     // N20: lectura de patrones para todos; firma/rechazo/revocación solo Grok y Duet designados.
     const learning = agentLearningActions(this.runtime, actor, lane, correlationId, budget);

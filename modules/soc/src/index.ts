@@ -136,7 +136,9 @@ export {
 } from './use-cases.js';
 export {
   APPROVAL_ERROR_CODES,
+  AGENT_ANALYST_CANDIDATE_POLICY,
   agentApprovalVeto,
+  candidatePolicyFor,
   checkApproval,
   DEFAULT_CANDIDATE_POLICY,
   DEFAULT_READINESS_POLICY,
@@ -212,6 +214,7 @@ export {
 } from './learning-engine-use-cases.js';
 export {
   addContextEntry,
+  agentEnablementVeto,
   approveRuleEnablement,
   CONTEXT_KINDS,
   ENABLEMENT_MODES,

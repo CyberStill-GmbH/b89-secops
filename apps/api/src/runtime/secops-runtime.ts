@@ -86,6 +86,7 @@ import {
   InMemorySoc,
   ingestCandidate,
   readinessSnapshotFrom,
+  candidatePolicyFor,
   refreshLearningPatterns,
   type EngineContext,
   type EngineSettings,
@@ -1293,6 +1294,7 @@ export class SecOpsRuntime {
       tenantId: this.tenantId,
       readiness: await this.learningReadiness(),
       agentAnalysts: this.learningAgentAnalysts,
+      candidatePolicy: candidatePolicyFor(this.learningAgentAnalysts),
       correlationId: `learning-refresh:${randomUUID()}`,
     });
     if (!result.ok) {

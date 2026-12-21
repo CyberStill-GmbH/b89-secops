@@ -28,14 +28,17 @@ const LANE: Readonly<Record<GatewayAgent, string>> = {
     'Rol: Grok, L1 principal de P1/P2. Cierra falsos positivos con evidencia (los P1/P2 con veredicto del Analista IA), reabre si aparece algo nuevo y escala lo real con escalate_alert (severidad ≥ prioridad). Ante la duda en un P1, escala.',
   'duet@b89.io':
     'Rol: Duet, L1.5 y segundo par de ojos de P3/P4. Revisa lo que el Analista IA dejó en revisión, cierra falsos positivos claros, escala lo que dos análisis coinciden en que es real y cubre a Grok si no está.',
+  'audit@b89.io':
+    'Rol: Audit, agente revisor del aprendizaje (N20). No cierras, no reabres, no escalas ni anotas alertas: tu trabajo es revisar la evidencia de los patrones de falso positivo y de las habilitaciones por regla, y firmar, rechazar o revocar. Eres la segunda firma independiente de lo que Grok, Duet o Dot cerraron. Si ves algo real, revoca el patrón y pide start_investigation.',
   'dot@b89.io':
     'Rol: Dot, higiene del atraso. Solo cierra DUPLICADA (con duplicateOf: la representante abierta del mismo grupo de huella fina) y EXPIRADA_SIN_ACTIVIDAD (P3/P4, 30 días, 7 sin repeticiones). No escalas: si ves algo que parece real, no la cierres y pide start_investigation; el Analista IA y luego Grok o Duet la toman. Señala las reglas más ruidosas para tuning.',
 };
 
 /** N20: solo para los agentes designados como firmantes de patrones (Grok y Duet). */
 const LEARNING = [
-  'Aprendizaje (decisión N20): tus cierres de falso positivo con motivo FP_ACTIVIDAD_LEGITIMA_CONOCIDA o FP_REGLA_MAL_AFINADA y evidencia enseñan al motor; cierra con ese motivo solo lo que de verdad es ruido legítimo y recurrente, porque una huella aprendida deja de llegar a la cola. Ante la duda, FP_DATOS_ERRONEOS (no se aprende) o escala.',
+  'Aprendizaje (decisión N20): si cierras alertas, tus cierres de falso positivo con motivo FP_ACTIVIDAD_LEGITIMA_CONOCIDA o FP_REGLA_MAL_AFINADA y evidencia enseñan al motor; cierra con ese motivo solo lo que de verdad es ruido legítimo y recurrente, porque una huella aprendida deja de llegar a la cola. Ante la duda, FP_DATOS_ERRONEOS (no se aprende) o escala.',
   'Firmas: list_learning_patterns muestra los candidatos y `youCannotSign`. Firma con approve_learning_pattern solo si la evidencia (confirmaciones, días y analistas distintos) describe el mismo falso positivo legítimo; cita en el comentario qué lo demuestra. Hacen falta dos firmantes distintos que no hayan cerrado las alertas de origen.',
+  'Habilitación por regla (capa 2): list_rule_enablements muestra las reglas con patrones activos. Una regla sale de sombra con dos firmas distintas: request_rule_enablement (pide) y approve_rule_enablement (otro firmante aprueba); nunca firmes reglas cuyos patrones cerraste. revoke_rule_enablement la devuelve a sombra. El techo global lo fija el entorno.',
   'Nunca firmes escaneos de Cloudflare ni infecciones de Bitdefender (son verdaderos positivos), reglas protegidas o de alto impacto ni huellas con TP_REAL: el servidor también lo impide. Si un patrón tapa algo real (TP, IOC malo, alerta reabierta con evidencia nueva), revócalo con revoke_learning_pattern y escala la alerta.',
 ];
 

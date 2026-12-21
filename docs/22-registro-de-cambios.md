@@ -693,6 +693,19 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Manual de los agentes (`agent-playbooks.ts`) y docs [36](soc-learning/36-pasarela-mcp-agentes.md#cupos-n19),
   [37](soc-learning/37-piloto-autonomo-agentes.md) y [10](10-decisiones.md) (N19) actualizados.
 
+## 2026-12-21 · Agente revisor Audit y capa 2 por agentes (N20b, sin despliegue)
+
+- Decisión del dueño: cero humanos en el ciclo de aprendizaje, siempre dos firmantes distintos que no
+  cerraron las alertas de origen.
+- Cuenta `audit@b89.io` (carril `auditor`): sin herramientas de cierre/reapertura/escalamiento/nota;
+  lee y firma. Secreto `b89-secops/agent-gateway/audit` (`agent-gateway-secret.mjs --agents audit`).
+- Dot puede firmar; `B89_LEARNING_AGENT_APPROVERS` por defecto `grok, duet, dot, audit`.
+- Con N20, 4 confirmaciones por candidato (`AGENT_ANALYST_CANDIDATE_POLICY`); sin N20 siguen 5.
+- Capa 2 por agentes: MCP `list_/request_/approve_/revoke_rule_enablement` y paso del piloto, con
+  vetos en el dominio (`agentEnablementVeto`) y en la acción del agente.
+- Docs [38](soc-learning/38-agentes-analistas-aprendizaje.md), [36](soc-learning/36-pasarela-mcp-agentes.md)
+  y [10](10-decisiones.md) (N20b).
+
 ## 2026-12-21 · Agentes SOC como analistas del aprendizaje (N20, sin despliegue)
 
 - Decisión del dueño: sin aprobadores humanos; Grok, Duet y Dot actúan como analistas y el motor

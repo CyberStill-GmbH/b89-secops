@@ -147,12 +147,18 @@ export function parseSocLearningApprovers(
  * - `B89_LEARNING_AGENT_ANALYSTS` (`true`/`false`, por defecto `false`): los cierres de las cuentas
  *   de agente (origen `agent`) con motivo aprendible cuentan como evidencia, cada agente como un
  *   analista distinto. Siguen todas las guardas (TP_REAL, nunca suprimir, alto impacto, cupos).
- * - `B89_LEARNING_AGENT_APPROVERS`: agentes que firman patrones, separados por coma. Solo
- *   `grok@b89.io` y `duet@b89.io` (Dot nunca firma: otro valor es error de configuración). Ausente o
- *   vacío ⇒ ambos; `none` ⇒ ninguno (aprenden de agentes, pero solo personas firman). Con
- *   `B89_LEARNING_AGENT_ANALYSTS` apagado se ignora: ningún agente firma.
+ * - `B89_LEARNING_AGENT_APPROVERS`: agentes que firman patrones y habilitaciones por regla,
+ *   separados por coma, de `grok@b89.io`, `duet@b89.io`, `dot@b89.io` y `audit@b89.io` (agente
+ *   revisor; otro valor es error de configuración). Ausente o vacío ⇒ los cuatro; `none` ⇒ ninguno
+ *   (aprenden de agentes, pero solo personas firman). Con `B89_LEARNING_AGENT_ANALYSTS` apagado se
+ *   ignora: ningún agente firma.
  */
-export const LEARNING_AGENT_APPROVER_ACCOUNTS = ['grok@b89.io', 'duet@b89.io'] as const;
+export const LEARNING_AGENT_APPROVER_ACCOUNTS = [
+  'grok@b89.io',
+  'duet@b89.io',
+  'dot@b89.io',
+  'audit@b89.io',
+] as const;
 export type LearningAgentApprover = (typeof LEARNING_AGENT_APPROVER_ACCOUNTS)[number];
 
 export interface LearningAgentAnalystsConfig {
