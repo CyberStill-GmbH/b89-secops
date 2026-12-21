@@ -33,6 +33,7 @@ export {
   DLP_EXTENSION_NAMESPACE,
   dlpSecretFingerprints,
   isDlpEnvFileName,
+  isDlpCodeFileName,
   projectDlpFinding,
 } from './wazuh-dlp.js';
 export {

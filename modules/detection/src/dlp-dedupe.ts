@@ -54,6 +54,13 @@ export interface DlpDedupePlan {
    * archivo y nivel; una credencial (101111) no se esconde dentro de la alerta de un DNI (101110).
    */
   readonly fileKey?: string;
+  /**
+   * Hallazgo en reposo en código fuente (N22, 2026-12-21): el runtime lo pasa a inventario sin
+   * alerta solo si el equipo `endpoint` pertenece a un grupo DLP de desarrollo.
+   */
+  readonly codeFile?: boolean;
+  /** Identidades del equipo (id de Wazuh, nombre, id RabbitDLP) para buscar su grupo DLP. */
+  readonly endpointIds?: readonly string[];
   readonly horizonMs: number;
   /** `fingerprint` (agente ≥ 1.5.1), `document` (copia exacta) o `file` (agente anterior). */
   readonly basis: 'fingerprint' | 'document' | 'file';
@@ -67,6 +74,9 @@ interface DlpFacts {
   readonly fileSha256?: string;
   readonly channel?: string;
   readonly envFile: boolean;
+  readonly codeFile: boolean;
+  readonly host?: string;
+  readonly dlpEndpoint?: string;
 }
 
 function readFacts(event: SecurityEvent): DlpFacts | undefined {
@@ -91,6 +101,9 @@ function readFacts(event: SecurityEvent): DlpFacts | undefined {
   return {
     endpoint,
     envFile: facts['envFile'] === true,
+    codeFile: facts['codeFile'] === true,
+    ...(text(facts['host']) ? { host: text(facts['host']) as string } : {}),
+    ...(text(facts['dlpEndpoint']) ? { dlpEndpoint: text(facts['dlpEndpoint']) as string } : {}),
     secretFingerprints: fingerprints,
     ...(detector ? { detector } : {}),
     ...(fileKey ? { fileKey } : {}),
@@ -144,6 +157,10 @@ export function dlpDedupePlan(event: SecurityEvent): DlpDedupePlan | undefined {
   }
   // Secreto en un archivo de entorno: inventario, sin alerta (la salida ya se resolvió arriba).
   const mode = facts.envFile ? 'inventory_only' : 'at_rest';
+  const code = mode === 'at_rest' && facts.codeFile ? {
+          codeFile: true,
+          endpointIds: [facts.endpoint, facts.host, facts.dlpEndpoint].filter((id): id is string => !!id),
+        } : {};
   if (facts.secretFingerprints.length > 0) {
     return {
       mode,
@@ -151,6 +168,7 @@ export function dlpDedupePlan(event: SecurityEvent): DlpDedupePlan | undefined {
         (fingerprint) => `dlp-secret:${digest(tenant, facts.endpoint, 'secret', fingerprint)}`,
       ),
       ...fileKey,
+      ...code,
       horizonMs: DLP_AT_REST_DEDUPE_HORIZON_MS,
       basis: 'fingerprint',
     };
@@ -163,6 +181,7 @@ export function dlpDedupePlan(event: SecurityEvent): DlpDedupePlan | undefined {
       `dlp-secret:${digest(tenant, facts.endpoint, 'file', facts.detector ?? '', facts.fileKey)}`,
     ],
     ...fileKey,
+    ...code,
     horizonMs: DLP_AT_REST_DEDUPE_HORIZON_MS,
     basis: 'file',
   };

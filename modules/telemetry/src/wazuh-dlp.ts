@@ -65,6 +65,31 @@ export function isDlpEnvFileName(name: string): boolean {
   return base === '.env' || base.startsWith('.env.') || (base.endsWith('.env') && base.length > 4);
 }
 
+/**
+ * Código fuente (docs/10 · N22, ajuste 2026-12-21): los detectores de credenciales saltan con
+ * literales de ejemplo, pruebas y dependencias. Un hallazgo en reposo en un archivo de código, o
+ * dentro de carpetas de dependencias/compilados, queda solo en el inventario (no alerta) cuando el equipo es
+ * de un grupo DLP de desarrollo (runtime). La
+ * configuración (.yml, .json, .xml, .properties, .ini…) sí alerta. La salida del equipo siempre alerta.
+ */
+const DLP_CODE_EXTENSIONS = new Set([
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'vue', 'svelte', 'go', 'py', 'pyi', 'ipynb',
+  'java', 'kt', 'kts', 'scala', 'groovy', 'gradle', 'rb', 'php', 'cs', 'vb', 'fs', 'c', 'h', 'cc',
+  'cpp', 'cxx', 'hpp', 'rs', 'swift', 'm', 'mm', 'dart', 'lua', 'pl', 'pm', 'r', 'sh', 'bash', 'zsh',
+  'ps1', 'psm1', 'bat', 'cmd', 'sql', 'tf', 'hcl', 'map', 'html', 'htm', 'css', 'scss', 'less',
+]);
+const DLP_CODE_DIRECTORIES = /(^|[\\/])(node_modules|vendor|\.git|site-packages|dist-packages|__pycache__|\.venv|venv|target|bower_components)([\\/]|$)/iu;
+
+export function isDlpCodeFileName(name: string | null | undefined): boolean {
+  const value = (name ?? '').trim();
+  if (!value) return false;
+  if (DLP_CODE_DIRECTORIES.test(value)) return true;
+  const base = value.split(/[\\/]/u).pop()?.toLowerCase() ?? '';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && DLP_CODE_EXTENSIONS.has(base.slice(dot + 1));
+}
+
+
 export function projectDlpFinding(source: RawObject): Record<string, JsonValue> | undefined {
   const data = readObject(source['data']);
   if (!data || data['integration'] !== 'b89_ferrispector') return undefined;
@@ -81,6 +106,8 @@ export function projectDlpFinding(source: RawObject): Record<string, JsonValue> 
   const channel = token(data['egress_zone']) ?? token(data['protect_channel']);
   const name = typeof data['file_name'] === 'string' && data['file_name'].trim() ? data['file_name'] : path;
   const envFile = name ? isDlpEnvFileName(name) : false;
+  // Código fuente: el runtime lo inventaría sin alertar solo si el equipo es de un grupo de desarrollo.
+  const codeFile = !envFile && (isDlpCodeFileName(path) || isDlpCodeFileName(name));
   return {
     version: 1,
     endpoint,
@@ -90,5 +117,8 @@ export function projectDlpFinding(source: RawObject): Record<string, JsonValue> 
     ...(fileSha256 ? { fileSha256 } : {}),
     ...(channel ? { channel: channel.toLowerCase() } : {}),
     ...(envFile ? { envFile: true } : {}),
+    ...(codeFile ? { codeFile: true } : {}),
+    ...(codeFile && token(agent?.['name']) ? { host: token(agent?.['name']) as string } : {}),
+    ...(codeFile && token(data['endpoint']) ? { dlpEndpoint: token(data['endpoint']) as string } : {}),
   };
 }

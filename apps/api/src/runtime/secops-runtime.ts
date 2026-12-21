@@ -878,6 +878,43 @@ export class SecOpsRuntime {
     return this.options.allowlistFeedToken;
   }
 
+  /** Equipos (agentId y hostname en minúsculas) de grupos DLP de desarrollo, por tenant; 60 s. */
+  private readonly dlpDeveloperEndpoints = new Map<string, { at: number; ids: Promise<ReadonlySet<string>> }>();
+
+  /**
+   * `true` si el equipo pertenece a un grupo DLP de desarrollo (docs/10 · N22): su código fuente
+   * se inventaría sin alertar. Sin store o ante un error, `false` (alerta: falla cerrado).
+   */
+  private async isDlpDeveloperEndpoint(tenantId: string, endpointIds: readonly string[]): Promise<boolean> {
+    const store = this.options.dlpPolicyStore;
+    if (!store) return false;
+    const now = Date.now();
+    let entry = this.dlpDeveloperEndpoints.get(tenantId);
+    if (!entry || now - entry.at > 60_000) {
+      const ids = (async (): Promise<ReadonlySet<string>> => {
+        const groups = await store.groups(tenantId);
+        const developer = new Set(groups.filter((group) => isDlpDeveloperGroupName(group.name)).map((group) => group.id));
+        const out = new Set<string>();
+        if (developer.size === 0) return out;
+        for (const record of await store.endpoints(tenantId)) {
+          if (!record.groupId || !developer.has(record.groupId)) continue;
+          if (record.agentId) out.add(record.agentId.toLowerCase());
+          if (record.hostname) out.add(record.hostname.toLowerCase());
+        }
+        return out;
+      })();
+      entry = { at: now, ids };
+      this.dlpDeveloperEndpoints.set(tenantId, entry);
+    }
+    try {
+      const ids = await entry.ids;
+      return endpointIds.some((id) => ids.has(id.toLowerCase()));
+    } catch {
+      this.dlpDeveloperEndpoints.delete(tenantId);
+      return false;
+    }
+  }
+
   public get dlpPolicyStore(): DlpPolicyStore | undefined {
     return this.options.dlpPolicyStore;
   }
@@ -1102,6 +1139,10 @@ export class SecOpsRuntime {
     const knownStore = this.soc.dlpKnownSecrets;
     let dlpNewKeys: readonly string[] = [];
     if (dlpPlan?.mode === 'inventory_only') return 'suppressed';
+    // Código fuente en un equipo de un grupo DLP de desarrollo: inventario, sin alerta (N22).
+    if (dlpPlan?.codeFile && (await this.isDlpDeveloperEndpoint(tenantId, dlpPlan.endpointIds ?? []))) {
+      return 'suppressed';
+    }
     if (dlpPlan?.mode === 'at_rest' && knownStore) {
       const known = new Set(await knownStore.known(tenantId, dlpPlan.keys));
       dlpNewKeys = dlpPlan.keys.filter((key) => !known.has(key));
@@ -2471,4 +2512,13 @@ export class SecOpsRuntime {
   public static get localPrincipals(): typeof LOCAL_PRINCIPALS {
     return LOCAL_PRINCIPALS;
   }
+}
+
+/**
+ * Grupo DLP cuyos equipos escriben código (N22): desarrollo/developers/devs, los grupos de TI
+ * (TI, IT, Tecnología, Sistemas, Infraestructura, Soporte, DevOps, QA) y, por decisión del dueño SOC
+ * del 2026-12-21, «Seguridad y Riesgos».
+ */
+export function isDlpDeveloperGroupName(name: string): boolean {
+  return /desarroll|developer|\bdevs?\b|devops|\bti\b|\bit\b|tecnolog|sistemas|infraestructura|soporte|\bqa\b|seguridad y riesgos/iu.test(name);
 }
