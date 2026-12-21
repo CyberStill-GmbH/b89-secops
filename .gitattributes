@@ -8,3 +8,5 @@ wazuh/provider-ingestion/sophos/upstream/** text eol=lf
 *.tsv text eol=lf
 # Scripts del .pkg de RabbitDLP sin extensión: los ejecuta /bin/sh en macOS.
 infra/wazuh/endpoint/ferrispector/installers/macos/postinstall text eol=lf
+# Vectores de huella text-v1 (Ferrispector): bytes exactos, sin conversión de fin de línea.
+infra/wazuh/endpoint/ferrispector/document_fingerprint/vectors/** -text
