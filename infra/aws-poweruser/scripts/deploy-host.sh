@@ -571,7 +571,18 @@ log 'arrancando dashboard, API y edge'
 log 'preparando volumen compartido de logs del edge'
 "${COMPOSE[@]}" exec -T wazuh.manager sh -c \
   'install -d -o wazuh -g wazuh -m 0750 /var/ossec/logs/b89-collectors/edge && touch /var/ossec/logs/b89-collectors/edge/access.json /var/ossec/logs/b89-collectors/edge/error.log && chown wazuh:wazuh /var/ossec/logs/b89-collectors/edge/access.json /var/ossec/logs/b89-collectors/edge/error.log'
-"${COMPOSE[@]}" up -d --force-recreate wazuh.dashboard api edge
+# Docker puede tardar en liberar la IP fija de un contenedor recién forzado a terminar
+# («failed to set up container networking: Address already in use», 2026-12-21: dejó API,
+# dashboard y edge creados sin arrancar). Reintentar arranca lo ya creado sin recrearlo.
+if ! "${COMPOSE[@]}" up -d --force-recreate wazuh.dashboard api edge; then
+  started=0
+  for attempt in 1 2 3; do
+    log "dashboard/API/edge no arrancaron; reintento ${attempt}/3 en 15 s (sin recrear)"
+    sleep 15
+    if "${COMPOSE[@]}" up -d --no-recreate wazuh.dashboard api edge; then started=1; break; fi
+  done
+  [[ $started == 1 ]] || { log 'dashboard/API/edge no arrancaron tras los reintentos'; exit 1; }
+fi
 if [[ ${SKIP_API_BUILD:-0} != 1 ]]; then
   log 'arrancando correlador privado (emisión controlada por correlator.env)'
   "${COMPOSE[@]}" up -d --force-recreate --wait correlator
