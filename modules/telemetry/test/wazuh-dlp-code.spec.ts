@@ -3,7 +3,7 @@ import { isDlpCodeFileName, projectDlpFinding } from '../src/index.js';
 
 describe('isDlpCodeFileName (N22, código fuente solo inventario)', () => {
   it('marca código fuente y carpetas de dependencias', () => {
-    for (const name of ['app.js', 'main.go', 'C:\\repo\\src\\db.TS', 'x/script.py', 'Program.cs', 'deploy.sh', 'C:\\r\\node_modules\\pkg\\README.md', '/home/u/.venv/lib/a.txt']) {
+    for (const name of ['app.js', 'main.go', 'C:\\repo\\src\\db.TS', 'x/script.py', 'Program.cs', 'deploy.sh', 'C:\\r\\node_modules\\pkg\\README.md', '/home/u/.venv/lib/a.txt', 'C:\\p\\web\\.next\\dev\\cache\\turbopack\\d1\\00006583.sst', 'C:\\p\\api\\bin\\Debug\\app.dll.config']) {
       expect(isDlpCodeFileName(name), name).toBe(true);
     }
   });

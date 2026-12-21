@@ -78,7 +78,7 @@ const DLP_CODE_EXTENSIONS = new Set([
   'cpp', 'cxx', 'hpp', 'rs', 'swift', 'm', 'mm', 'dart', 'lua', 'pl', 'pm', 'r', 'sh', 'bash', 'zsh',
   'ps1', 'psm1', 'bat', 'cmd', 'sql', 'tf', 'hcl', 'map', 'html', 'htm', 'css', 'scss', 'less',
 ]);
-const DLP_CODE_DIRECTORIES = /(^|[\\/])(node_modules|vendor|\.git|site-packages|dist-packages|__pycache__|\.venv|venv|target|bower_components)([\\/]|$)/iu;
+const DLP_CODE_DIRECTORIES = /(^|[\\/])(node_modules|vendor|\.git|site-packages|dist-packages|__pycache__|\.venv|venv|target|bower_components|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.angular|\.svelte-kit|\.gradle|\.m2|\.idea|\.vs|\.vscode|\.terraform|dist|build|out|bin|obj|coverage|\.pytest_cache|\.mypy_cache|\.tox)([\\/]|$)/iu;
 
 export function isDlpCodeFileName(name: string | null | undefined): boolean {
   const value = (name ?? '').trim();
