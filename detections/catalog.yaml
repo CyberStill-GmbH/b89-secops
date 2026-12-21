@@ -228,6 +228,12 @@ lists:
     source: detections/lists/b89-m365-shared-mailboxes
     used_by: [100534]
     purpose: "Buzones compartidos declarados (MailboxOwnerUPN exacto): el acceso de sus miembros baja a 3"
+  # Administradores aprobados por TI (detections/m365/trusted-admin-activity, 2026-12-21).
+  - name: b89-trusted-admins
+    path: etc/lists/b89-trusted-admins
+    source: detections/lists/b89-trusted-admins
+    used_by: [100545]
+    purpose: "UPN de administradores aprobados por TI (CISO/admin de Entra): sus acciones administrativas bajan a 3"
 
 # Refinamientos esperados: con las reglas del programa cargadas, estos casos de suites existentes bajan
 # a una regla hija más específica. Es comportamiento buscado (más contexto), no una regresión.

@@ -1,0 +1,18 @@
+<!--
+  B89 SOC · reducción de falsos positivos · detections/m365/trusted-admin-activity (metadata.yaml, doc 07).
+  Las acciones administrativas de las cuentas de administración aprobadas por TI (CISO/admin de Entra y M365,
+  lista CDB b89-trusted-admins) son actividad legítima conocida: abrían alertas P2/P3 por cada cambio de
+  política, consentimiento, eDiscovery o acceso a buzón. Se degradan a nivel 3 (indexadas y consultables,
+  sin promoción). No cubre señales de compromiso de la cuenta (inicios de sesión riesgosos, ataques de
+  credenciales, cadenas de compromiso): esas reglas no están en el if_sid y siguen alertando.
+  Rango B89 M365 100500–100549 (100545). Se instala como b89_soc_m365_trusted_admin_activity.xml.
+-->
+<group name="office365,b89_m365,b89_tuning,">
+  <rule id="100545" level="3">
+    <if_sid>91548,91554,91557,91578,91585,91593,91703,91707,91708,91710,91713,91725,100515,100522,100525,100532,100533</if_sid>
+    <list field="office365.UserId" lookup="match_key">etc/lists/b89-trusted-admins</list>
+    <description>B89 M365: acción administrativa de $(office365.UserId), administrador aprobado por TI (auditoría).</description>
+    <options>no_full_log</options>
+    <mitre><id>T1098</id></mitre>
+  </rule>
+</group>
