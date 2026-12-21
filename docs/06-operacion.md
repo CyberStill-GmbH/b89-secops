@@ -123,7 +123,7 @@ quitando CRLF si viene de Windows) y reiniciar solo ese servicio.
 
 | Componente | Cómo | Impacto |
 | --- | --- | --- |
-| Dashboard (b89_ops, b89_i18n, marca) | `build-plugins.sh` en la estación → copiar `plugins-dist/` → `$COMPOSE build wazuh.dashboard && $COMPOSE up -d --no-deps --force-recreate wazuh.dashboard` → `bash infra/aws-poweruser/scripts/bootstrap-wazuh-app.sh` | UI ~1–2 min; el `build.number` deriva del contenido para invalidar la caché de bundles |
+| Dashboard (b89_ops, b89_i18n, marca) | `build-plugins.sh` en la estación → copiar `plugins-dist/` → `$COMPOSE build wazuh.dashboard && $COMPOSE up -d --no-deps --force-recreate wazuh.dashboard` → `bash infra/aws-poweruser/scripts/bootstrap-wazuh-app.sh` | UI ~1–2 min; el `build.number` deriva del contenido para invalidar la caché de bundles. Copia `plugins-dist/` completo: `deploy-host.sh` descarta los zips cuya huella `b89-plugins.source-sha256` no coincide con las fuentes de la release y los recompila en el nodo |
 | API | `$COMPOSE --profile tools build api migrator && $COMPOSE --profile tools run --rm migrator migrate && $COMPOSE up -d --no-deps --force-recreate api` | Sesiones en PostgreSQL se conservan; el estado en memoria (tope de intentos, códigos) se pierde |
 | Edge | Renderizar `edge.conf.template` con `envsubst '${SOC_HOSTNAME}'` a `/opt/b89/config/edge.conf.new`, probar con `nginx -t` en un contenedor desechable (como hace `deploy-respond.sh`), instalarlo y `docker exec b89-edge-1 nginx -s reload` | Sin corte si `nginx -t` pasa |
 | B89 Respond | `deploy-respond.sh` (solo toca Respond, el puente SSO y el edge) | Respond ~1 min |

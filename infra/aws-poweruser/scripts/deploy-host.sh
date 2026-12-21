@@ -130,15 +130,31 @@ chown 1000:1000 config/wazuh_dashboard/wazuh.yml; chmod 0600 config/wazuh_dashbo
 # formulario del Security plugin.
 # Si el envío no trae los zips (estación sin Docker), se compilan aquí con el Docker del nodo; el árbol
 # de OSD queda en caché en el volumen b89-osd-build, así que solo la primera vez es lenta.
-if ! compgen -G "$SRC/infra/local/wazuh-dashboard/plugins-dist/b89Ops-*.zip" >/dev/null; then
-  log 'compilando los plugins B89 en el nodo (build-plugins.sh)'
+# Un zip enviado solo se usa si su huella (b89-plugins.source-sha256, la escribe build-plugins.sh)
+# coincide con las fuentes de esta release. El 2026-12-20 un zip viejo olvidado en plugins-dist de la
+# estación (ignorado por git pero incluido en el tar) publicó la consola DLP antigua sobre `main`.
+PLUGINS_DIST=$SRC/infra/local/wazuh-dashboard/plugins-dist
+plugins_hash="$(bash "$SRC/infra/local/wazuh-dashboard/plugins-source-hash.sh")"
+if ! compgen -G "$PLUGINS_DIST/b89Ops-*.zip" >/dev/null; then
+  plugins_rebuild='no vienen zips'
+elif [[ "$(cat "$PLUGINS_DIST/b89-plugins.source-sha256" 2>/dev/null)" != "$plugins_hash" ]]; then
+  plugins_rebuild='los zips enviados no corresponden a las fuentes de esta release'
+  rm -f "$PLUGINS_DIST"/*.zip "$PLUGINS_DIST/b89-plugins.source-sha256"
+else
+  plugins_rebuild=''
+  log 'plugins B89: zips enviados verificados contra las fuentes'
+fi
+if [[ -n $plugins_rebuild ]]; then
+  log "compilando los plugins B89 en el nodo (build-plugins.sh): $plugins_rebuild"
   # El contenedor de compilación corre como 1000:1000 y copia los zips a /out (plugins-dist).
-  install -d -o 1000 -g 1000 "$SRC/infra/local/wazuh-dashboard/plugins-dist"
-  chown 1000:1000 "$SRC/infra/local/wazuh-dashboard/plugins-dist"
+  install -d -o 1000 -g 1000 "$PLUGINS_DIST"
+  chown 1000:1000 "$PLUGINS_DIST"
   bash "$SRC/infra/local/wazuh-dashboard/build-plugins.sh"
 fi
-compgen -G "$SRC/infra/local/wazuh-dashboard/plugins-dist/b89Ops-*.zip" >/dev/null \
+compgen -G "$PLUGINS_DIST/b89Ops-*.zip" >/dev/null \
   || { echo 'faltan los plugins B89 en infra/local/wazuh-dashboard/plugins-dist (build-plugins.sh)' >&2; exit 1; }
+[[ "$(cat "$PLUGINS_DIST/b89-plugins.source-sha256" 2>/dev/null)" == "$plugins_hash" ]] \
+  || { echo 'los zips de plugins B89 no corresponden a las fuentes de esta release' >&2; exit 1; }
 cp "$HOST_DIR/opensearch_dashboards.yml" "$ROOT/config/opensearch_dashboards.yml"
 chmod 0644 "$ROOT/config/opensearch_dashboards.yml"
 

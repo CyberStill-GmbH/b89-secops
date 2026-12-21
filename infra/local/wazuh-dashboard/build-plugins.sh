@@ -45,3 +45,5 @@ MSYS_NO_PATHCONV=1 docker run --rm --user 1000:1000 -e HOME=/home/node \
       echo "OK $id-$OSD_VERSION.zip"
     done
   '
+# Huella de las fuentes compiladas: deploy-host.sh descarta los zips cuya huella no coincide.
+bash "$HERE/plugins-source-hash.sh" >"$HERE/plugins-dist/b89-plugins.source-sha256"
