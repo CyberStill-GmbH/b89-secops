@@ -772,3 +772,23 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   copiar, confirmación escrita, cambio de carril y datos de conexión MCP. Docs
   [36](soc-learning/36-pasarela-mcp-agentes.md#registro-de-agentes-n21), [04](04-identidad-y-acceso.md)
   y [10](10-decisiones.md) (N21).
+
+## 2026-12-21 · RabbitDLP 1.5.2: sincronización con Ferrispector `e9e36907` (sin despliegue)
+
+- Origen: `origin/rabbitdlp/consolidate` de CyberStill-GmbH/ferrispector en `e9e36907`. Ancestro común:
+  la instantánea `bc37718f` de b89-secops, que Ferrispector importó en `2ba0ba40`. Merge a tres vías por
+  archivo; no se tomaron los PR abiertos (#4 conexión text-v1 con el agente, #7–#23).
+- Tomado: PR #2 `6905d56e` (reglas validadas `policy/validated-identifiers.yar`: `B89_PII_PAYMENT_CARD_LUHN`,
+  `B89_PII_PERU_RUC_VALID`, `B89_CRED_AWS_ACCESS_KEY_ID`, compiladas solo con Ferrispector CLI; manifiesto con
+  `policySources`/`compiledRuleIds` aditivos; el agente informa `unavailableRuleIds` en vez de rechazar la
+  política), con su requisito del commit `2ba0ba40` (contrato que acepta YARA-X CLI 1.24.0 y Ferrispector CLI
+  1.24.0-b89.1, `RABBITDLP_ENGINE_DIR`). PR #3 `ad9c49e5` (`rabbitdlp-protect fingerprint`, text-v1 con
+  vectores compartidos). PR #6 `e9e36907` (EDM, shingling y OCR apagados por defecto, sin conexión al agente).
+  Corrección `cd8e0b8f` (`Set-PrivateAcl` con DACL nueva, sin `icacls` ni `Set-Acl`). PR #1 (ADR y
+  requisitos) queda en Ferrispector: se citan, no se copian.
+- Conservado de B89: marca e instaladores RabbitDLP, huella HMAC del secreto y campos de evento, IDs de
+  detector, `scope`/`exclude_paths`, salida (USB/nube/portapapeles), cuarentena, contención y reglas Wazuh
+  `b89_endpoint_rules.xml` (101111 suma `B89_CRED_AWS_ACCESS_KEY_ID`). `dlp_secrets.ts` describe los tres
+  detectores nuevos.
+- Versión 1.5.2: los agentes 1.5.1 la reciben por la autoactualización. La imagen de la API sigue
+  construyendo con YARA-X CLI, así que las reglas validadas no viajan en los paquetes.

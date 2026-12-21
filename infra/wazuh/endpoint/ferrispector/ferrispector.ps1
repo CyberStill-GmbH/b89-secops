@@ -1394,6 +1394,35 @@ function Invoke-FerrispectorRetries {
   }
 }
 
+function Get-FerrispectorCompiledRuleIds {
+  # manifest.json compiledRuleIds is authoritative. Without it, this is a package from
+  # before validator rules: the starter policy is present and import-"dlp" rules are not.
+  if ($script:CompiledRuleIds) { return $script:CompiledRuleIds }
+  $ids = @{}
+  $fromManifest = $false
+  try {
+    $installed = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($null -ne $installed.compiledRuleIds) {
+      $fromManifest = $true
+      foreach ($id in @($installed.compiledRuleIds)) {
+        if ($id) { $ids[[string]$id] = $true }
+      }
+    }
+  }
+  catch { }
+  if (-not $fromManifest) {
+    foreach ($id in @(
+        'B89_CRED_PRIVATE_KEY_PEM', 'B89_CRED_GITHUB_TOKEN', 'B89_CRED_SLACK_TOKEN',
+        'B89_CRED_GOOGLE_API_KEY', 'B89_CRED_AZURE_STORAGE_KEY', 'B89_CRED_OPENAI_API_KEY',
+        'B89_CRED_AWS_ACCESS_KEY_PAIR', 'B89_SECRET_DATABASE_CONNECTION',
+        'B89_SECRET_CREDENTIAL_ASSIGNMENT', 'B89_PII_PERU_DNI_CONTEXTUAL',
+        'B89_PII_PERU_RUC_CONTEXTUAL', 'B89_PII_EIGHT_DIGITS', 'B89_SECRET_SHORT_PASSWORD'
+      )) { $ids[$id] = $true }
+  }
+  $script:CompiledRuleIds = $ids
+  return $ids
+}
+
 function Set-FerrispectorPolicyState {
   param(
     # AllowEmptyCollection: the default policy has no fingerprints (and may have no content rules).
@@ -1413,7 +1442,8 @@ function Set-FerrispectorPolicyState {
     'B89_CRED_GOOGLE_API_KEY', 'B89_CRED_AZURE_STORAGE_KEY', 'B89_CRED_OPENAI_API_KEY',
     'B89_CRED_AWS_ACCESS_KEY_PAIR', 'B89_SECRET_DATABASE_CONNECTION',
     'B89_SECRET_CREDENTIAL_ASSIGNMENT', 'B89_PII_PERU_DNI_CONTEXTUAL',
-    'B89_PII_PERU_RUC_CONTEXTUAL', 'B89_PII_EIGHT_DIGITS', 'B89_SECRET_SHORT_PASSWORD'
+    'B89_PII_PERU_RUC_CONTEXTUAL', 'B89_PII_EIGHT_DIGITS', 'B89_SECRET_SHORT_PASSWORD',
+    'B89_CRED_AWS_ACCESS_KEY_ID', 'B89_PII_PAYMENT_CARD_LUHN', 'B89_PII_PERU_RUC_VALID'
   )
   if ($EnabledRuleIds.Count -gt $knownRules.Count -or @($EnabledRuleIds | Where-Object { $_ -notin $knownRules }).Count -gt 0) {
     throw 'The DLP policy contains an unsupported rule ID.'
@@ -1507,10 +1537,23 @@ function Sync-FerrispectorPolicy {
     }
     $policyChanged = $revision -ne $script:PolicyRevision
     $extended = @($policy.extendedEnabledRuleIds | Where-Object { $null -ne $_ })
-    if (@($extended | Where-Object { $_ -ne 'B89_PII_EIGHT_DIGITS' }).Count) { throw 'Unsupported extended policy rule.' }
+    $script:RabbitDlpValidatedRules = @('B89_CRED_AWS_ACCESS_KEY_ID', 'B89_PII_PAYMENT_CARD_LUHN', 'B89_PII_PERU_RUC_VALID')
+    $allowedExtended = @('B89_PII_EIGHT_DIGITS') + $script:RabbitDlpValidatedRules
+    if (@($extended | Where-Object { $_ -notin $allowedExtended }).Count) { throw 'Unsupported extended policy rule.' }
     $detectOnly = @($policy.detectOnlyRuleIds | Where-Object { $null -ne $_ })
     if (@($detectOnly | Where-Object { $_ -notin $script:RabbitDlpDetectOnlyRules }).Count) { throw 'Unsupported detect-only policy rule.' }
-    Set-FerrispectorPolicyState -EnabledRuleIds (@($policy.enabledRuleIds) + $extended + $detectOnly) -Fingerprints $policy.fingerprintsSha256 `
+    $compiled = Get-FerrispectorCompiledRuleIds
+    $requested = @(@($policy.enabledRuleIds) + $extended + $detectOnly)
+    # Enabled in the console but not compiled into this package: keep the rest of the policy.
+    $applied = @($requested | Where-Object { $compiled.ContainsKey([string]$_) } | Select-Object -Unique)
+    $absent = @($requested | Where-Object { -not $compiled.ContainsKey([string]$_) } | Sort-Object -Unique)
+    $absentKey = $absent -join ','
+    if ($absentKey -and $absentKey -ne $script:LastUnavailableRules) {
+      Write-FerrispectorDiagnostic -Code 'RULE_NOT_COMPILED'
+    }
+    $script:LastUnavailableRules = $absentKey
+    $script:UnavailableRuleIds = $absent
+    Set-FerrispectorPolicyState -EnabledRuleIds $applied -Fingerprints $policy.fingerprintsSha256 `
       -QuarantineExactFingerprints $policy.quarantineExactFingerprints -UsbControl $policy.usbControl `
       -Revision $revision -Version $policy.policyVersion
     # Contención en zonas de salida (una API anterior no envía el campo: apagada).
@@ -1579,7 +1622,7 @@ function Sync-FerrispectorPolicy {
       # without detection or encryption until the console is reachable again.
       $cached = @{
         revision = $revision; policyVersion = $policy.policyVersion
-        enabledRuleIds = @(@($policy.enabledRuleIds) + $extended + $detectOnly)
+        enabledRuleIds = @($applied)
         quarantineExactFingerprints = $policy.quarantineExactFingerprints
         usbControl = $policy.usbControl; egressProtection = $policy.egressProtection
       } | ConvertTo-Json -Compress -Depth 8
@@ -1597,7 +1640,14 @@ function Sync-FerrispectorPolicy {
     }
     # Optional, backward compatible: an API that does not know it ignores it, and an invalid
     # summary is dropped by the API without blocking the policy acknowledgement.
-    if ($extended.Count) { $ackBody['extendedAppliedRuleIds'] = $extended }
+    # The eight-digit acknowledgement stays a one-element list: the API confirms that
+    # rule only when the field is exactly that id. Validator rules use their own field.
+    # An enabled id missing from the package is unavailable, not applied.
+    $appliedExtended = @($extended | Where-Object { $_ -eq 'B89_PII_EIGHT_DIGITS' -and $compiled.ContainsKey([string]$_) })
+    if ($appliedExtended.Count) { $ackBody['extendedAppliedRuleIds'] = @($appliedExtended) }
+    $appliedValidated = @($requested | Where-Object { $_ -in $script:RabbitDlpValidatedRules -and $compiled.ContainsKey([string]$_) } | Sort-Object -Unique)
+    if ($appliedValidated.Count) { $ackBody['validatedAppliedRuleIds'] = @($appliedValidated) }
+    if ($absent.Count) { $ackBody['unavailableRuleIds'] = @($absent) }
     if ($detectOnly.Count) { $ackBody['detectOnlyAppliedRuleIds'] = $detectOnly }
     $ackBody['egressProtection'] = $script:ProtectionStatus
     if ($script:LastScanSummary) { $ackBody['scanSummary'] = $script:LastScanSummary }
@@ -1879,6 +1929,9 @@ $script:AgentToken = [string]$config.agent_credential
 $script:LastPolicySyncAt = [DateTime]::MinValue
 $script:PolicyPollSeconds = 5
 $script:LastPolicyAttemptAt = [DateTime]::MinValue
+$script:LastUnavailableRules = ''
+$script:UnavailableRuleIds = @()
+$script:CompiledRuleIds = $null
 $script:RemotePolicyReady = -not [bool]$script:ControlPlaneUrl
 $script:QuarantineExactFingerprints = $false
 $script:UsbControlPolicy = @{ enabled = $false; supportedPlanConfirmed = $false; allowedGroups = @() }

@@ -212,6 +212,8 @@ class ReleaseTraceabilityTests(unittest.TestCase):
         self.assertEqual(6, len(engines))
         self.assertTrue(all(c["licenses"][0]["license"]["id"] == "BSD-3-Clause" for c in engines))
         self.assertEqual(release["sbom"]["sha256"], contract.sha256_bytes((output / builder.SBOM_FILE).read_bytes()))
+        self.assertEqual([contract.STARTER_POLICY_SOURCE], [item["name"] for item in release["policy"]["policySources"]])
+        self.assertFalse(set(contract.VALIDATED_RULE_IDS) & set(release["policy"]["compiledRuleIds"]))
 
         again = self.release(self.directory / "again")
         self.assertEqual([p["sha256"] for p in release["packages"]], [p["sha256"] for p in again["packages"]])
@@ -262,6 +264,65 @@ class ReleaseTraceabilityTests(unittest.TestCase):
         failing.write_text("raise SystemExit(3)\n", encoding="utf-8")
         with self.assertRaises(subprocess.CalledProcessError):
             self.release(self.directory / "failed", signing_hook=str(failing))
+
+    def test_fork_engine_release_pins_ferrispector_cli_and_its_commit(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        sources = {platform: builder.fork_engine(self.engines[platform], commit) for platform in PLATFORMS}
+        starter = (FERRISPECTOR / "policy" / contract.STARTER_POLICY_SOURCE).read_text(encoding="utf-8")
+        validated = (FERRISPECTOR / "policy" / contract.VALIDATED_POLICY_SOURCE).read_text(encoding="utf-8")
+        described = [
+            {"name": contract.STARTER_POLICY_SOURCE, "sha256": POLICY_SHA},
+            {"name": contract.VALIDATED_POLICY_SOURCE, "sha256": "a" * 64},
+        ]
+        compiled = sorted(set(contract.rule_identifiers(starter)) | set(contract.VALIDATED_RULE_IDS))
+        self.assertEqual(list(contract.VALIDATED_RULE_IDS), sorted(contract.rule_identifiers(validated)))
+        output = self.directory / "fork"
+        release = self.release(output, engine_sources=sources, policy_sources=described, compiled_rule_ids=compiled)
+        self.assertEqual({"name": contract.FORK_ENGINE, "version": contract.FORK_ENGINE_VERSION}, release["engine"])
+        for item in release["packages"]:
+            self.assertTrue(item["accepted"], item["contractErrors"])
+            with zipfile.ZipFile(output / item["file"]) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(contract.FORK_ENGINE, manifest["engine"])
+            self.assertEqual(described, manifest["policySources"])
+            self.assertEqual(compiled, manifest["compiledRuleIds"])
+            self.assertEqual(f"{builder.FORK_REPOSITORY}/tree/{commit}", manifest["sourceUrl"])
+            self.assertEqual(manifest["engineBinarySha256"], manifest["sourceArchiveSha256"])
+        sbom = json.loads((output / builder.SBOM_FILE).read_text(encoding="utf-8"))
+        engines = [c for c in sbom["components"] if c["name"] == "ferrispector-cli"]
+        self.assertEqual(6, len(engines))
+        self.assertTrue(all(c["purl"].endswith("@" + commit) for c in engines))
+
+
+class EngineIdentityTests(unittest.TestCase):
+    def test_contract_rejects_an_engine_it_does_not_pin(self):
+        with self.assertRaises(contract.ContractError):
+            contract.package_manifest(
+                os_name="linux", architecture="x64", policy_name="p", policy_version="1", policy_source_sha256="1" * 64,
+                fingerprint_catalog_sha256="2" * 64, source_url="u", source_archive_sha256="3" * 64,
+                engine_binary_sha256="4" * 64, rules_sha256="5" * 64, engine="YARA-X CLI", engine_version="9.9.9")
+
+    def test_fork_engine_version_matches_the_cargo_workspace(self):
+        # Only in the Ferrispector repository: b89-secops vendors the agent, not the engine workspace.
+        workspace_toml = FERRISPECTOR.parents[1] / "Cargo.toml"
+        if not workspace_toml.is_file() or "[workspace.package]" not in workspace_toml.read_text(encoding="utf-8"):
+            self.skipTest("Ferrispector engine workspace not vendored in this repository")
+        cargo = workspace_toml.read_text(encoding="utf-8")
+        workspace = cargo.split("[workspace.package]", 1)[1].split("\n[", 1)[0]
+        version = next(line.split("=", 1)[1].strip().strip('"') for line in workspace.splitlines()
+                       if line.startswith("version"))
+        self.assertEqual(version, contract.FORK_ENGINE_VERSION)
+        bindings = (FERRISPECTOR.parents[1] / "py" / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn(f'version = "{version.replace("-", "+", 1)}"', bindings)
+
+    def test_windows_contract_pins_the_same_engines(self):
+        script = (FERRISPECTOR / "rabbitdlp-package-contract.ps1").read_text(encoding="utf-8-sig")
+        for name, version in contract.ACCEPTED_ENGINES:
+            self.assertIn(f"'{name} {version}'", script)
+        self.assertIn(f"'{contract.STARTER_POLICY_SOURCE}'", script)
+        self.assertIn(f"'{contract.VALIDATED_POLICY_SOURCE}'", script)
+        for rule_id in contract.VALIDATED_RULE_IDS:
+            self.assertIn(f"'{rule_id}'", script)
 
 
 if __name__ == "__main__":

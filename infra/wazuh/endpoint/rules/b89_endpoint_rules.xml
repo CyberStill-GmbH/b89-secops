@@ -33,7 +33,7 @@
   </rule>
   <rule id="101111" level="8">
     <if_sid>101110</if_sid>
-    <field name="yara_rule_id" type="pcre2">^(B89_CRED_PRIVATE_KEY_PEM|B89_CRED_GITHUB_TOKEN|B89_CRED_SLACK_TOKEN|B89_CRED_GOOGLE_API_KEY|B89_CRED_AZURE_STORAGE_KEY|B89_CRED_OPENAI_API_KEY|B89_CRED_AWS_ACCESS_KEY_PAIR|B89_SECRET_DATABASE_CONNECTION)$</field>
+    <field name="yara_rule_id" type="pcre2">^(B89_CRED_PRIVATE_KEY_PEM|B89_CRED_GITHUB_TOKEN|B89_CRED_SLACK_TOKEN|B89_CRED_GOOGLE_API_KEY|B89_CRED_AZURE_STORAGE_KEY|B89_CRED_OPENAI_API_KEY|B89_CRED_AWS_ACCESS_KEY_PAIR|B89_CRED_AWS_ACCESS_KEY_ID|B89_SECRET_DATABASE_CONNECTION)$</field>
     <description>B89 DLP: Ferrispector encontró una credencial guardada en un archivo del equipo $(endpoint) (regla $(yara_rule_id)).</description>
     <options>no_full_log</options>
     <mitre>

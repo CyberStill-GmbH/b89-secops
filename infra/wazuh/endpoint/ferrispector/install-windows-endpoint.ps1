@@ -274,13 +274,28 @@ function Assert-Administrator {
 function Set-PrivateAcl {
   param([Parameter(Mandatory = $true)][string] $Path)
   $item = Get-Item -LiteralPath $Path -Force
+  # DACL nueva, no icacls /inheritance:r (que conserva las ACE explícitas que ya tenía el elemento).
   # SIDs, nunca nombres: «Administrators» se llama «Administradores», «Administrateurs»… según el
-  # idioma de Windows, e icacls falla con un nombre que no existe (S-1-5-18 SYSTEM, S-1-5-32-544
-  # Administradores, iguales en todos los idiomas).
-  $systemAcl = if ($item.PSIsContainer) { '*S-1-5-18:(OI)(CI)F' } else { '*S-1-5-18:F' }
-  $adminAcl = if ($item.PSIsContainer) { '*S-1-5-32-544:(OI)(CI)F' } else { '*S-1-5-32-544:F' }
-  & icacls.exe $Path /inheritance:r /grant:r $systemAcl $adminAcl | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "Windows no pudo restringir los permisos de $Path (icacls $LASTEXITCODE)." }
+  # idioma de Windows (S-1-5-18 SYSTEM, S-1-5-32-544 Administradores). Tampoco Set-Acl: resuelve nombres
+  # de cuenta y falla en un equipo del dominio que perdió la relación de confianza (Ferrispector cd8e0b8f).
+  if ($item.PSIsContainer) {
+    $security = New-Object Security.AccessControl.DirectorySecurity
+    $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+  }
+  else {
+    $security = New-Object Security.AccessControl.FileSecurity
+    $inheritance = [Security.AccessControl.InheritanceFlags]::None
+  }
+  $security.SetAccessRuleProtection($true, $false)
+  foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+    $identity = New-Object Security.Principal.SecurityIdentifier $sid
+    $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $identity, 'FullControl', $inheritance, 'None', 'Allow'))
+  }
+  try {
+    if ($item.PSObject.Methods['SetAccessControl']) { $item.SetAccessControl($security) }
+    else { [IO.FileSystemAclExtensions]::SetAccessControl($item, $security) }
+  }
+  catch { throw "Windows no pudo restringir los permisos de $Path ($($_.Exception.Message))." }
 }
 
 function Test-RabbitDlpTcpPort {

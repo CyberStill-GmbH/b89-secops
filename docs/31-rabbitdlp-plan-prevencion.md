@@ -80,6 +80,19 @@ Referencias del proveedor: [actividades Endpoint DLP](https://learn.microsoft.co
 - Preparar hosts gestionados Windows x64 y ARM64 y una cuenta con rol de líder SOC y otra de admin, USB de prueba, recurso SMB y tenant de M365 de laboratorio autorizado. Utilizar solo información sintética. Registrar por caso la versión, canal, decisión, evento y resultado observado en el destino.
 - Pasar primero las pruebas automatizadas de política/contrato, UI y extracción. La salida a producción requiere pruebas reales de cada canal y matriz de excepciones, aceptación de Privacidad, resultados del piloto y rollback verificado.
 
+## Sincronización con Ferrispector `e9e36907` (1.5.2, 2026-12-21)
+
+- Tomado de `origin/rabbitdlp/consolidate`: PR #2 (reglas validadas Luhn, RUC y ID de clave AWS en
+  `policy/validated-identifiers.yar`, solo con Ferrispector CLI), PR #3 (`rabbitdlp-protect fingerprint`
+  text-v1), PR #6 (EDM, shingling y negativa de OCR, apagados por defecto y sin conexión al agente) y la
+  corrección `cd8e0b8f` de `Set-PrivateAcl`. PR #1 (ADR y requisitos) se cita desde Ferrispector.
+- Pendiente: los paquetes que construye `apps/api/Dockerfile` usan YARA-X CLI 1.24.0, así que no compilan
+  las reglas validadas. Para ofrecerlas hay que compilar `yr` del fork y pasarlo con `RABBITDLP_ENGINE_DIR`,
+  y que la API las ofrezca en `extendedEnabledRuleIds` con aprobación de Privacidad. Si la consola activa
+  una regla que el paquete no trae, el agente sigue con el resto y la informa en `unavailableRuleIds`.
+- Sin cambios para B89: IDs de detector, huella HMAC, deduplicación por archivo, `.env` sin alerta,
+  alcance, salida, cuarentena y contención.
+
 ## Una alerta por archivo con secretos nuevos (N22, 2026-12-21)
 
 Sustituye la regla «una alerta por secreto» de abajo en lo que dice de alertas en reposo:

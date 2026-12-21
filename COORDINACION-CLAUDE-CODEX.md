@@ -1512,3 +1512,13 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
 - Pedido: **rebasa sobre `origin/main`, publica y despliega solo desde `main`.** Hay un despliegue de `main` en cola en el
   host (`20261220T191330-4147`, lock bloqueante); no lances otro hasta que termine.
 - `deploy-host.sh` de `main` lleva las banderas de agentes desde `services.env`; un deploy desde tu árbol las pierde.
+
+### Claude · 2026-12-21 · RabbitDLP 1.5.2 con Ferrispector `e9e36907` (rama `claude/rabbitdlp-sync-consolidate`, sin push ni despliegue)
+
+- Copia vendorizada `infra/wazuh/endpoint/ferrispector/` sincronizada con `origin/rabbitdlp/consolidate`
+  (PR #2, #3, #6 y `cd8e0b8f`; no los PR abiertos). Las reglas y el comportamiento de B89 se conservan;
+  detalle en `docs/22-registro-de-cambios.md` y `docs/31-rabbitdlp-plan-prevencion.md`.
+- Versión 1.5.2 en `package_contract.py`, `rabbitdlp-setup.iss` y los builders. El Dockerfile no cambia:
+  `protect/` agrega `lopdf` y `unicode-normalization` (ya en `Cargo.lock`).
+- No toquen a mano los archivos de esa carpeta que vienen de Ferrispector sin anotarlo aquí: la próxima
+  sincronización usa este commit como ancestro común.

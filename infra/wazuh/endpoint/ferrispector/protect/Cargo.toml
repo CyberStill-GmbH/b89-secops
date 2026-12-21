@@ -7,10 +7,12 @@ description = "Cifra en el equipo los archivos sensibles que RabbitDLP detecta a
 
 [dependencies]
 age = { version = "0.11", default-features = false }
+lopdf = { version = "=0.36.0", default-features = false }
 pdf-extract = "0.9"
 quick-xml = "0.38"
 serde_json = "1"
 sha2 = "0.10"
+unicode-normalization = "=0.1.26"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

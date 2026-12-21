@@ -41,6 +41,7 @@ YR="$(find "$TMP/unpacked" -type f -name yr -perm -u+x -print -quit)"
 STAGE="$TMP/package"
 mkdir -p "$STAGE/bin" "$STAGE/policy"
 install -m 0755 "$YR" "$STAGE/bin/yr"
+# Este builder descarga YARA-X upstream: no puede compilar validated-identifiers.yar (import "dlp").
 install -m 0644 "$ROOT/policy/starter-credentials.yar" "$STAGE/policy/approved-dlp-rules.yar"
 install -m 0644 "$ROOT/policy/fingerprints.sha256" "$STAGE/policy/fingerprints.sha256"
 "$STAGE/bin/yr" compile "$STAGE/policy/approved-dlp-rules.yar" --output "$STAGE/policy/dlp-rules.yarc"
@@ -64,10 +65,13 @@ import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import package_contract as contract
 path, os_name, arch, url, archive_sha, engine_sha, rules_sha, policy_sha, catalog_sha = sys.argv[2:]
+starter = pathlib.Path(sys.argv[1]) / "policy" / contract.STARTER_POLICY_SOURCE
+sources, rule_ids = [{"name": starter.name, "sha256": policy_sha}], sorted(contract.rule_identifiers(starter.read_text(encoding="utf-8")))
 manifest = contract.package_manifest(
     os_name=os_name, architecture=arch, policy_name="approved-dlp-rules", policy_version="1.0.0",
     policy_source_sha256=policy_sha, fingerprint_catalog_sha256=catalog_sha, source_url=url,
-    source_archive_sha256=archive_sha, engine_binary_sha256=engine_sha, rules_sha256=rules_sha)
+    source_archive_sha256=archive_sha, engine_binary_sha256=engine_sha, rules_sha256=rules_sha,
+    policy_sources=sources, compiled_rule_ids=rule_ids)
 protect = pathlib.Path(path).parent / "bin/rabbitdlp-protect"
 if protect.is_file():
     manifest["protectBinarySha256"] = contract.sha256_bytes(protect.read_bytes())

@@ -2,6 +2,10 @@
 
 El extractor compara un PDF textual y un DOCX cuando conservan la misma secuencia de texto. Identifica el contenedor por su firma, extrae el cuerpo en orden, compone caracteres Unicode con NFKC, normaliza mayúsculas y espacios, y calcula SHA-256 con el prefijo de versión `text-v1`. Conserva signos y números. El resultado puede variar si la conversión altera el texto extraído, por ejemplo al reordenar columnas o insertar números de página.
 
+**Estado:** biblioteca con pruebas y el mismo algoritmo que `rabbitdlp-protect fingerprint --in ARCHIVO`
+(`../protect`). Ni el agente ni la consola llaman todavía al comando. Los vectores compartidos están en
+[`vectors/manifest.json`](vectors/manifest.json); los comprueban esta suite y `cargo test --locked` en `../protect`.
+
 El ejecutable de prueba requiere Python 3.10 o posterior y la versión fijada de pypdf. Ejecuta estos comandos desde este directorio con un entorno Python dedicado.
 
 ```sh

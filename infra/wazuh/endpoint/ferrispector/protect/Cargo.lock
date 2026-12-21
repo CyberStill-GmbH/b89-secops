@@ -1108,11 +1108,13 @@ name = "rabbitdlp-protect"
 version = "0.1.0"
 dependencies = [
  "age",
+ "lopdf",
  "pdf-extract",
  "quick-xml",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "unicode-normalization",
  "zip",
 ]
 

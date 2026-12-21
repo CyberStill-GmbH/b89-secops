@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "description": "Synthetic exact-data-match, shingle, and OCR-refusal cases. Identifiers are fictional. No case is a real customer record.",
+  "salt": "1111111111111111111111111111111111111111111111111111111111111111",
+  "cases": [
+    {
+      "id": "edm-account-pos",
+      "detector": "edm",
+      "enabled": true,
+      "identifiers": ["CUST-9f3a"],
+      "text": "Pedido interno CUST-9f3a listo para archivo.\n",
+      "expect": "matched"
+    },
+    {
+      "id": "edm-hyphen-digits-pos",
+      "detector": "edm",
+      "enabled": true,
+      "identifiers": ["10012002"],
+      "text": "Referencia 1001-2002 en el anexo.\n",
+      "expect": "matched"
+    },
+    {
+      "id": "edm-absent-neg",
+      "detector": "edm",
+      "enabled": true,
+      "identifiers": ["CUST-9f3a"],
+      "text": "Notas de reunion sin identificador de cliente.\n",
+      "expect": "clean"
+    },
+    {
+      "id": "edm-disabled-neg",
+      "detector": "edm",
+      "enabled": false,
+      "identifiers": ["CUST-9f3a"],
+      "text": "Pedido interno CUST-9f3a listo para archivo.\n",
+      "expect": "disabled"
+    },
+    {
+      "id": "shingle-edited-pos",
+      "detector": "shingle",
+      "enabled": true,
+      "registered": "termino000 termino001 termino002 termino003 termino004 termino005 termino006 termino007 termino008 termino009 termino010 termino011 termino012 termino013 termino014 termino015 termino016 termino017 termino018 termino019 termino020 termino021 termino022 termino023 termino024 termino025 termino026 termino027 termino028 termino029 termino030 termino031 termino032 termino033 termino034 termino035 termino036 termino037 termino038 termino039 termino040 termino041 termino042 termino043 termino044 termino045 termino046 termino047 termino048 termino049 termino050 termino051 termino052 termino053 termino054 termino055 termino056 termino057 termino058 termino059",
+      "text": "termino000 termino001 termino002 termino003 termino004 termino005 termino006 termino007 termino008 termino009 termino010 termino011 termino012 termino013 termino014 termino015 termino016 termino017 termino018 termino019 termino020 termino021 termino022 termino023 termino024 termino025 termino026 termino027 termino028 termino029 termino030 termino031 termino032 termino033 termino034 termino035 termino036 termino037 termino038 termino039 cambiado termino041 termino042 termino043 termino044 termino045 termino046 termino047 termino048 termino049 termino050 termino051 termino052 termino053 termino054 termino055 termino056 termino057 termino058 termino059",
+      "expect": "similar"
+    },
+    {
+      "id": "shingle-unrelated-neg",
+      "detector": "shingle",
+      "enabled": true,
+      "registered": "termino000 termino001 termino002 termino003 termino004 termino005 termino006 termino007 termino008 termino009 termino010 termino011 termino012 termino013 termino014 termino015 termino016 termino017 termino018 termino019 termino020 termino021 termino022 termino023 termino024 termino025 termino026 termino027 termino028 termino029 termino030 termino031 termino032 termino033 termino034 termino035 termino036 termino037 termino038 termino039 termino040 termino041 termino042 termino043 termino044 termino045 termino046 termino047 termino048 termino049 termino050 termino051 termino052 termino053 termino054 termino055 termino056 termino057 termino058 termino059",
+      "text": "otro000 otro001 otro002 otro003 otro004 otro005 otro006 otro007 otro008 otro009 otro010 otro011 otro012 otro013 otro014 otro015 otro016 otro017 otro018 otro019 otro020 otro021 otro022 otro023 otro024 otro025 otro026 otro027 otro028 otro029 otro030 otro031 otro032 otro033 otro034 otro035 otro036 otro037 otro038 otro039 otro040 otro041 otro042 otro043 otro044 otro045 otro046 otro047 otro048 otro049 otro050 otro051 otro052 otro053 otro054 otro055 otro056 otro057 otro058 otro059",
+      "expect": "different"
+    },
+    {
+      "id": "shingle-flag-off",
+      "detector": "shingle",
+      "enabled": false,
+      "registered": "termino000 termino001 termino002 termino003 termino004 termino005 termino006 termino007 termino008 termino009 termino010 termino011 termino012 termino013 termino014 termino015 termino016 termino017 termino018 termino019 termino020 termino021 termino022 termino023 termino024 termino025 termino026 termino027 termino028 termino029 termino030 termino031 termino032 termino033 termino034 termino035 termino036 termino037 termino038 termino039 termino040 termino041 termino042 termino043 termino044 termino045 termino046 termino047 termino048 termino049 termino050 termino051 termino052 termino053 termino054 termino055 termino056 termino057 termino058 termino059",
+      "text": "termino000 termino001 termino002 termino003 termino004 termino005 termino006 termino007 termino008 termino009 termino010 termino011 termino012 termino013 termino014 termino015 termino016 termino017 termino018 termino019 termino020 termino021 termino022 termino023 termino024 termino025 termino026 termino027 termino028 termino029 termino030 termino031 termino032 termino033 termino034 termino035 termino036 termino037 termino038 termino039 termino040 termino041 termino042 termino043 termino044 termino045 termino046 termino047 termino048 termino049 termino050 termino051 termino052 termino053 termino054 termino055 termino056 termino057 termino058 termino059",
+      "expect": "feature_disabled"
+    },
+    {
+      "id": "ocr-flag-off",
+      "detector": "ocr",
+      "enabled": false,
+      "expect": "ocr_disabled"
+    },
+    {
+      "id": "ocr-engine-unwired",
+      "detector": "ocr",
+      "enabled": true,
+      "expect": "ocr_unavailable"
+    }
+  ]
+}

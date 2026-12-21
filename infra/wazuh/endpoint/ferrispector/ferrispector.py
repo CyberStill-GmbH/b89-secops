@@ -34,11 +34,21 @@ POLICY_POLL_SECONDS = 5
 EXTENDED_RULE = "B89_PII_EIGHT_DIGITS"
 # Sent in its own field so that agents that do not know it keep working.
 DETECT_ONLY_RULE = "B89_SECRET_SHORT_PASSWORD"
+# Opt-in rules that import "dlp". Compiled only into Ferrispector CLI packages.
+VALIDATED_RULES = {
+    "B89_CRED_AWS_ACCESS_KEY_ID",
+    "B89_PII_PAYMENT_CARD_LUHN",
+    "B89_PII_PERU_RUC_VALID",
+}
+EXTENDED_RULES = {EXTENDED_RULE} | VALIDATED_RULES
 ALLOWED_RULES = DEFAULT_RULES | {
     "B89_CRED_AWS_ACCESS_KEY_PAIR", "B89_SECRET_DATABASE_CONNECTION",
     "B89_SECRET_CREDENTIAL_ASSIGNMENT", "B89_PII_PERU_DNI_CONTEXTUAL",
     "B89_PII_PERU_RUC_CONTEXTUAL",
 }
+# Packages built before policySources recorded compiled ids. They contain the starter
+# policy only, so validator rules are absent until a manifest says otherwise.
+LEGACY_COMPILED_RULES = ALLOWED_RULES | {EXTENDED_RULE, DETECT_ONLY_RULE}
 
 # Local storage limits (config.json keys, all optional). Values outside [min, max] are clamped.
 LIMITS = {
@@ -348,6 +358,29 @@ def atomic_json(path, value):
 def load_json(path):
     with open(path, "r", encoding="utf-8") as stream:
         return json.load(stream)
+
+
+def read_compiled_rule_ids(manifest_path=None):
+    """Rule ids this package can scan.
+
+    ``compiledRuleIds`` in manifest.json is authoritative. A manifest without it is a
+    package from before validator rules: every starter rule is present and the
+    ``dlp``-module rules are not. An enabled id that is missing here is unavailable,
+    not a reason to reject the rest of the policy.
+    """
+    path = Path(manifest_path) if manifest_path else Path(__file__).resolve().with_name("manifest.json")
+    try:
+        manifest = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        manifest = None
+    compiled = manifest.get("compiledRuleIds") if isinstance(manifest, dict) else None
+    if isinstance(compiled, list) and compiled and all(isinstance(item, str) and item for item in compiled):
+        return set(compiled)
+    return set(LEGACY_COMPILED_RULES)
+
+
+def compiled_rule_ids():
+    return read_compiled_rule_ids()
 
 
 _AGENT_IDENTITY = None
@@ -1052,12 +1085,19 @@ def sync_policy(config, state, known_revision=None):
                 or len(fingerprints) > 100000 or any(not isinstance(item, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", item) for item in fingerprints)):
             raise ValueError("policy invalid")
         extended = policy.get("extendedEnabledRuleIds", [])
-        if not isinstance(extended, list) or any(rule != EXTENDED_RULE for rule in extended):
+        if not isinstance(extended, list) or any(rule not in EXTENDED_RULES for rule in extended):
             raise ValueError("unsupported extended rule")
         detect_only = policy.get("detectOnlyRuleIds", [])
         if not isinstance(detect_only, list) or any(rule != DETECT_ONLY_RULE for rule in detect_only):
             raise ValueError("unsupported detect-only rule")
-        enabled = sorted(set(enabled + extended + detect_only))
+        requested = sorted(set(enabled + extended + detect_only))
+        compiled = compiled_rule_ids()
+        # A rule enabled in the console but missing from this package (upstream engine,
+        # or a manifest that predates validator rules) must not fail the sync.
+        absent = [rule for rule in requested if rule not in compiled]
+        enabled = [rule for rule in requested if rule in compiled]
+        if absent and absent != state.get("unavailable_rule_ids"):
+            diagnostic(config, "RULE_NOT_COMPILED")
         fingerprints = sorted(set(item.lower() for item in fingerprints))
         egress = parse_egress_control(policy.get("egressControl"))
         changed = (revision != state.get("revision") or version != state.get("policy_version")
@@ -1069,6 +1109,7 @@ def sync_policy(config, state, known_revision=None):
         os.chmod(temp_path, 0o600)
         os.replace(temp_path, fingerprint_file)
         state.update({"revision": revision, "policy_version": version, "enabled_rule_ids": enabled,
+                      "unavailable_rule_ids": absent,
                       "quarantine_exact_fingerprints": quarantine, "egress_control": egress,
                       "egress_protection": policy.get("egressProtection")
                       if isinstance(policy.get("egressProtection"), dict) else {},
@@ -1126,11 +1167,21 @@ def heartbeat_loop(config, stop):
 def ack_body(state, revision, version):
     body = {"revision": revision, "policyVersion": version,
             "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"}}
-    # Optional and backward compatible: older APIs ignore it, invalid summaries never block the ack.
-    if EXTENDED_RULE in state.get("enabled_rule_ids", []):
+    # Optional and backward compatible: older APIs ignore unknown fields, and the
+    # eight-digit acknowledgement stays a one-element list so the current API still
+    # confirms it. Validator rules use their own field. Ids that were enabled but are
+    # not in this package are reported as unavailable instead of applied.
+    enabled_now = set(state.get("enabled_rule_ids") or [])
+    if EXTENDED_RULE in enabled_now:
         body["extendedAppliedRuleIds"] = [EXTENDED_RULE]
-    if DETECT_ONLY_RULE in state.get("enabled_rule_ids", []):
+    if DETECT_ONLY_RULE in enabled_now:
         body["detectOnlyAppliedRuleIds"] = [DETECT_ONLY_RULE]
+    validated = sorted(VALIDATED_RULES & enabled_now)
+    if validated:
+        body["validatedAppliedRuleIds"] = validated
+    unavailable = state.get("unavailable_rule_ids") or []
+    if unavailable:
+        body["unavailableRuleIds"] = list(unavailable)
     if (state.get("egress_protection") or {}).get("mode") == "egress":
         body["egressProtection"] = dict(EGRESS)
     if isinstance(state.get("last_scan_summary"), dict):

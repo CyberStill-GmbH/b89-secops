@@ -1,0 +1,209 @@
+{
+  "scheme": "text-v1",
+  "limits": {
+    "max_file_bytes": 8388608,
+    "max_xml_bytes": 2097152,
+    "max_pdf_pages": 100,
+    "max_text_chars": 512000,
+    "max_zip_entries": 2000,
+    "timeout_seconds": 10
+  },
+  "text": [
+    {
+      "name": "letter",
+      "text": "a",
+      "fingerprint": "text-v1:12bb25228f4db9172f30b791482bd1591062a7d6ca13fad51d90f7649c7f8033"
+    },
+    {
+      "name": "whitespace-and-accent",
+      "text": "  POLÍTICA   salarial\n",
+      "fingerprint": "text-v1:bd322bab4dde775658b2990d004acd1eba4b5994ec22afb74650194539a68a79"
+    },
+    {
+      "name": "sharp-s",
+      "text": "Straße",
+      "fingerprint": "text-v1:1e70377c3ee204d208ffd9f44b8a36ccffa5b417067c18ce00a79e3df7231a7d"
+    },
+    {
+      "name": "final-sigma",
+      "text": "Σς",
+      "fingerprint": "text-v1:cd87940c6bfac1d2e675b63e43c92a25ea5700b5661350ed944d2152410a9cff"
+    },
+    {
+      "name": "dotted-capital-i",
+      "text": "İ",
+      "fingerprint": "text-v1:961913b7581a3bb5b43a44219f7b306fee93ce45d8a275bf8d605c22f3d8b28d"
+    },
+    {
+      "name": "ligature",
+      "text": "ﬁle",
+      "fingerprint": "text-v1:5da778a3b4f646605d515f896381d5e7121e359b1e60b060c6a2d366d16d3b11"
+    },
+    {
+      "name": "nbsp",
+      "text": "a b",
+      "fingerprint": "text-v1:765abd5aa7226cfb12e106da88350bbace0b4f7d76deab621dfb243ac9079153"
+    },
+    {
+      "name": "nul",
+      "text": "a\u0000b",
+      "fingerprint": "text-v1:f96de6fa6613e3944b22793334d84bd924d672f412a0076d51210ec34ab36954"
+    },
+    {
+      "name": "micro-and-angstrom",
+      "text": "µÅ",
+      "fingerprint": "text-v1:0a0882380cb601d3cb5c6d534d54d6ea8ebd0615d353b8e554acab6adc991e3a"
+    },
+    {
+      "name": "blank",
+      "text": " \n\t",
+      "error": "no_text"
+    }
+  ],
+  "files": [
+    {
+      "name": "politica.pdf",
+      "file": "politica.pdf",
+      "fingerprint": "text-v1:90e8eff6f419b2f73339e773e94130a44071192d26adbac782bce4e25f38b85f",
+      "normalized": "política salarial revisión anual por área."
+    },
+    {
+      "name": "politica.docx",
+      "file": "politica.docx",
+      "fingerprint": "text-v1:90e8eff6f419b2f73339e773e94130a44071192d26adbac782bce4e25f38b85f",
+      "normalized": "política salarial revisión anual por área."
+    },
+    {
+      "name": "blank.pdf",
+      "file": "blank.pdf",
+      "error": "no_text"
+    },
+    {
+      "name": "encrypted.pdf",
+      "file": "encrypted.pdf",
+      "error": "encrypted_document"
+    },
+    {
+      "name": "invalid.pdf",
+      "file": "invalid.pdf",
+      "error": "invalid_document"
+    },
+    {
+      "name": "two-page.pdf",
+      "file": "two-page.pdf",
+      "fingerprint": "text-v1:7beeee29915f004119ee18558d868dd2ffab011e6adb2efe3b0aa6bd8a3ad18b",
+      "normalized": "pageone pagetwo"
+    },
+    {
+      "name": "blank-middle.pdf",
+      "file": "blank-middle.pdf",
+      "fingerprint": "text-v1:d614fc1cb014aaa81135d4007c35ce744d66aeec76bf378f3402043cc8c0ad6a",
+      "normalized": "alpha beta"
+    },
+    {
+      "name": "gap-none.pdf",
+      "file": "gap-none.pdf",
+      "fingerprint": "text-v1:04ff577ba73dde901cb7ef788b01adc1564ee7bc5980a482cbbe8056eb8f41b2",
+      "normalized": "helloworld"
+    },
+    {
+      "name": "gap-word.pdf",
+      "file": "gap-word.pdf",
+      "fingerprint": "text-v1:728171e8a19e5deee3f543547fccf53a1a39a5229f69a018c6b215eefd2a780f",
+      "normalized": "hello world"
+    },
+    {
+      "name": "chars.pdf",
+      "file": "chars.pdf",
+      "fingerprint": "text-v1:ce376dd2cdddc1f7a69783f83a9c82b8c4dfc259b4caf4111321ca3457b9e7d0",
+      "normalized": "hello"
+    },
+    {
+      "name": "entity.docx",
+      "file": "entity.docx",
+      "fingerprint": "text-v1:8c4185bf6350f51dcb80a1f8b2731e1a539681db907436ebd97f3618dc853d2b",
+      "normalized": "a&b!"
+    },
+    {
+      "name": "tail.docx",
+      "file": "tail.docx",
+      "fingerprint": "text-v1:12bb25228f4db9172f30b791482bd1591062a7d6ca13fad51d90f7649c7f8033",
+      "normalized": "a"
+    },
+    {
+      "name": "comment.docx",
+      "file": "comment.docx",
+      "fingerprint": "text-v1:37c4cab4a20cc3fdaae412865c56d9064c6e29cf007e0fcad097d4acb4de6e48",
+      "normalized": "ab"
+    },
+    {
+      "name": "header.docx",
+      "file": "header.docx",
+      "error": "no_text"
+    },
+    {
+      "name": "spaces.docx",
+      "file": "spaces.docx",
+      "error": "no_text"
+    },
+    {
+      "name": "doctype.docx",
+      "file": "doctype.docx",
+      "error": "invalid_document"
+    },
+    {
+      "name": "purl.docx",
+      "file": "purl.docx",
+      "fingerprint": "text-v1:43d79c9941913e9cbfaa27e2b6fc3d2d187bc6a259852a294a203f13c7a4f127",
+      "normalized": "purl"
+    },
+    {
+      "name": "breaks.docx",
+      "file": "breaks.docx",
+      "fingerprint": "text-v1:bd7f2da9e18dae16b8add9958e6f645a1d1e7d7d2bc2c99e465bc4697a365225",
+      "normalized": "uno dos tres cuatro"
+    },
+    {
+      "name": "stored.docx",
+      "file": "stored.docx",
+      "fingerprint": "text-v1:d56f017cc528d0de1a3d417d59d42ae32f477e2db21fc2c178fe5f9975823825",
+      "normalized": "plano"
+    },
+    {
+      "name": "default-ns.docx",
+      "file": "default-ns.docx",
+      "fingerprint": "text-v1:ef83d496a668475f2a1c5b21163ac85cbfa83439a24fd2621cd671aa921603c8",
+      "normalized": "defecto"
+    },
+    {
+      "name": "plain.zip",
+      "file": "plain.zip",
+      "error": "unsupported_format"
+    },
+    {
+      "name": "no-content-types.zip",
+      "file": "no-content-types.zip",
+      "error": "unsupported_format"
+    },
+    {
+      "name": "nota.txt",
+      "file": "nota.txt",
+      "error": "unsupported_format"
+    },
+    {
+      "name": "empty.bin",
+      "file": "empty.bin",
+      "error": "unsupported_format"
+    },
+    {
+      "name": "encrypted.docx",
+      "file": "encrypted.docx",
+      "error": "encrypted_document"
+    },
+    {
+      "name": "too-many-pages.pdf",
+      "file": "too-many-pages.pdf",
+      "error": "limit_exceeded"
+    }
+  ]
+}

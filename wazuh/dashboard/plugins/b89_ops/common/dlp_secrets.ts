@@ -165,6 +165,26 @@ export const DLP_SECRET_TYPES: Readonly<Record<string, DlpSecretType>> = {
     provider: 'Dato de contribuyente',
     category: 'dato personal',
   },
+  // Reglas validadas (policy/validated-identifiers.yar, Ferrispector PR #2): solo existen en paquetes
+  // compilados con Ferrispector CLI; los que construye hoy la imagen de la API (YARA-X CLI) no las traen.
+  B89_CRED_AWS_ACCESS_KEY_ID: {
+    type: 'ID de clave de acceso de AWS',
+    format: 'AKIA, ASIA u otro prefijo conocido + 16 caracteres base32, validado por el módulo dlp',
+    provider: 'Amazon Web Services',
+    category: 'credencial',
+  },
+  B89_PII_PAYMENT_CARD_LUHN: {
+    type: 'Número de tarjeta de pago',
+    format: '13–19 dígitos que pasan el algoritmo de Luhn',
+    provider: 'Dato financiero',
+    category: 'dato personal',
+  },
+  B89_PII_PERU_RUC_VALID: {
+    type: 'RUC válido (Perú)',
+    format: '11 dígitos con prefijo 10, 15, 17 o 20 y dígito verificador correcto',
+    provider: 'Dato de contribuyente',
+    category: 'dato personal',
+  },
   B89_DLP_EXACT_FILE_FINGERPRINT: {
     type: 'Copia de un documento protegido',
     format: 'SHA-256 del archivo completo igual al de un documento registrado',

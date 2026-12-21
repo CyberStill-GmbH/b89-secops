@@ -26,6 +26,16 @@ it is called as ``HOOK authenticode FILE`` for each B89 Windows script and each 
 installer counts as signed only if its PE image then carries a certificate table. The hook reads its own
 certificate configuration (for example ``RABBITDLP_SIGNING_CERT``) from the environment.
 Without a hook the release manifest records ``"signed": false``; a failing hook fails the build.
+
+Engine: by default each package pins the upstream YARA-X CLI release asset (downloaded and
+checked against ``ASSETS``). With ``RABBITDLP_ENGINE_DIR`` holding ``<platform>/yr[.exe]`` built
+from this repository, packages pin the Ferrispector CLI instead (``contract.FORK_ENGINE``) and
+record the build commit as their source. The policy is then compiled with the engine for the
+build host, so the host platform must be present in that directory.
+
+``starter-credentials.yar`` is always compiled. ``validated-identifiers.yar`` (``import "dlp"``)
+is compiled only with the Ferrispector CLI; upstream YARA-X cannot load that module. The
+manifest records ``policySources`` and ``compiledRuleIds`` for whichever set was compiled.
 """
 
 from __future__ import annotations
@@ -89,8 +99,43 @@ UNIX_FILES = ("README.md", "policy/README.md", "ferrispector.py", "install-unix-
 EXECUTABLE_ENTRIES = {"bin/yr", "bin/rabbitdlp-protect", "install-unix-endpoint.sh", "diagnose-unix-endpoint.py"}
 
 
+FORK_REPOSITORY = "https://github.com/CyberStill-GmbH/ferrispector"
+
+
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def upstream_engine(platform: str) -> dict[str, str]:
+    name, archive_sha, _ = ASSETS[platform]
+    return {
+        "name": contract.ENGINE,
+        "version": VERSION,
+        "component": "yara-x-cli",
+        "supplier": "The YARA-X Authors (VirusTotal)",
+        "purl": f"pkg:github/VirusTotal/yara-x@v{VERSION}",
+        "sourceUrl": f"https://github.com/VirusTotal/yara-x/releases/download/v{VERSION}/{name}",
+        "sourceSha256": archive_sha,
+    }
+
+
+def fork_engine(binary: pathlib.Path, commit: str) -> dict[str, str]:
+    return {
+        "name": contract.FORK_ENGINE,
+        "version": contract.FORK_ENGINE_VERSION,
+        "component": "ferrispector-cli",
+        "supplier": "Ferrispector (fork of YARA-X by VirusTotal)",
+        "purl": f"pkg:github/CyberStill-GmbH/ferrispector@{commit}",
+        "sourceUrl": f"{FORK_REPOSITORY}/tree/{commit}",
+        "sourceSha256": sha256(binary.read_bytes()),
+    }
+
+
+def host_platform_id() -> str:
+    system = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}.get(host_platform.system(), "")
+    machine = host_platform.machine().lower()
+    architecture = "arm64" if machine in ("arm64", "aarch64") else "x64" if machine in ("x86_64", "amd64") else ""
+    return contract.platform_id(system, architecture)
 
 
 def fetch_verified(name: str, expected: str, directory: pathlib.Path) -> bytes:
@@ -126,8 +171,39 @@ def binary_from_archive(name: str, data: bytes, platform: str, target: pathlib.P
         target.chmod(0o755)
 
 
-def compile_policy(source: pathlib.Path, compiler: pathlib.Path, output: pathlib.Path) -> None:
-    subprocess.run([str(compiler), "compile", str(source), "--output", str(output)], check=True)
+def policy_sources_for(engine_name: str) -> list[pathlib.Path]:
+    """Starter rules always; validator rules only when the package engine can compile them."""
+    sources = [ROOT / "policy" / contract.STARTER_POLICY_SOURCE]
+    if engine_name == contract.FORK_ENGINE:
+        sources.append(ROOT / "policy" / contract.VALIDATED_POLICY_SOURCE)
+    return sources
+
+
+def describe_policy(sources: list[pathlib.Path]) -> tuple[list[dict[str, str]], list[str]]:
+    """Manifest records for the files that will be compiled, plus their sorted rule ids."""
+    described: list[dict[str, str]] = []
+    rule_ids: list[str] = []
+    for path in sources:
+        data = path.read_bytes()
+        described.append({"name": path.name, "sha256": sha256(data)})
+        rule_ids.extend(contract.rule_identifiers(data.decode("utf-8")))
+    if len(rule_ids) != len(set(rule_ids)):
+        raise RuntimeError("Duplicate YARA rule identifiers across policy sources.")
+    return described, sorted(rule_ids)
+
+
+def implicit_policy(policy_sha: str) -> tuple[list[dict[str, str]], list[str]]:
+    """Starter-only record used by tests and any caller that does not pass sources.
+
+    The SHA-256 is the one the caller already pinned (``policySourceSha256``), not a
+    re-read of the file, so synthetic manifests stay internally consistent.
+    """
+    text = (ROOT / "policy" / contract.STARTER_POLICY_SOURCE).read_text(encoding="utf-8")
+    return [{"name": contract.STARTER_POLICY_SOURCE, "sha256": policy_sha}], sorted(contract.rule_identifiers(text))
+
+
+def compile_policy(sources: list[pathlib.Path], compiler: pathlib.Path, output: pathlib.Path) -> None:
+    subprocess.run([str(compiler), "compile", *(str(path) for path in sources), "--output", str(output)], check=True)
 
 
 def windows_scripts() -> tuple[str, ...]:
@@ -164,13 +240,19 @@ def build_package(platform: str, expected: str, kind: str,
                   binary: pathlib.Path, compiled_policy: pathlib.Path,
                   policy_sha: str, catalog_sha: str, output: pathlib.Path, *,
                   product_version: str = contract.PRODUCT_VERSION,
-                  sources: Mapping[str, pathlib.Path] | None = None) -> dict[str, Any]:
+                  sources: Mapping[str, pathlib.Path] | None = None,
+                  engine: Mapping[str, str] | None = None,
+                  policy_sources: list[Mapping[str, str]] | None = None,
+                  compiled_rule_ids: list[str] | None = None) -> dict[str, Any]:
     """Write one deterministic ZIP (fixed timestamps and modes) and return its manifest."""
     os_name, architecture = contract.split_platform(platform)
     files = package_files(kind, binary, compiled_policy, sources)
     protect = protect_binary(platform)
     if protect:
         files["bin/" + protect.name] = protect
+    engine = engine or {**upstream_engine(platform), "sourceSha256": expected}
+    if policy_sources is None or compiled_rule_ids is None:
+        policy_sources, compiled_rule_ids = implicit_policy(policy_sha)
     manifest = contract.package_manifest(
         os_name=os_name,
         architecture=architecture,
@@ -178,11 +260,15 @@ def build_package(platform: str, expected: str, kind: str,
         policy_version=POLICY_VERSION,
         policy_source_sha256=policy_sha,
         fingerprint_catalog_sha256=catalog_sha,
-        source_url=f"https://github.com/VirusTotal/yara-x/releases/download/v{VERSION}/{ASSETS[platform][0]}",
-        source_archive_sha256=expected,
+        source_url=engine["sourceUrl"],
+        source_archive_sha256=engine["sourceSha256"],
         engine_binary_sha256=sha256(binary.read_bytes()),
         rules_sha256=sha256(compiled_policy.read_bytes()),
         product_version=product_version,
+        engine=engine["name"],
+        engine_version=engine["version"],
+        policy_sources=policy_sources,
+        compiled_rule_ids=compiled_rule_ids,
     )
     if protect:
         manifest["protectBinarySha256"] = sha256(protect.read_bytes())
@@ -263,17 +349,17 @@ def sign_windows_scripts(hook: str | None, directory: pathlib.Path) -> dict[str,
 def build_sbom(product_version: str, release_digest: str, packages: list[dict[str, Any]]) -> dict[str, Any]:
     components: list[dict[str, Any]] = []
     for package in packages:
-        name, archive_sha, _ = ASSETS[package["platform"]]
+        engine = package["engine"]
         components.append({
             "type": "application",
-            "bom-ref": f"yara-x-cli@{VERSION}:{package['platform']}",
-            "name": "yara-x-cli",
-            "version": VERSION,
-            "supplier": {"name": "The YARA-X Authors (VirusTotal)"},
+            "bom-ref": f"{engine['component']}@{engine['version']}:{package['platform']}",
+            "name": engine["component"],
+            "version": engine["version"],
+            "supplier": {"name": engine["supplier"]},
             "licenses": [{"license": {"id": "BSD-3-Clause"}}],
-            "purl": f"pkg:github/VirusTotal/yara-x@v{VERSION}",
-            "hashes": [{"alg": "SHA-256", "content": archive_sha}],
-            "externalReferences": [{"type": "distribution", "url": f"https://github.com/VirusTotal/yara-x/releases/download/v{VERSION}/{name}"}],
+            "purl": engine["purl"],
+            "hashes": [{"alg": "SHA-256", "content": engine["sourceSha256"]}],
+            "externalReferences": [{"type": "distribution", "url": engine["sourceUrl"]}],
             "properties": [
                 {"name": "b89:platform", "value": package["platform"]},
                 {"name": "b89:engineBinarySha256", "value": package["manifest"]["engineBinarySha256"]},
@@ -381,8 +467,13 @@ def build_bootstrappers(output: pathlib.Path, packages: list[dict[str, Any]], pr
 
 def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], compiled_policy: pathlib.Path,
                   policy_sha: str, catalog_sha: str, *, product_version: str = contract.PRODUCT_VERSION,
-                  signing_hook: str | None = None) -> dict[str, Any]:
-    """Build every platform in ``engines`` and write the release manifest and SBOM."""
+                  signing_hook: str | None = None,
+                  engine_sources: Mapping[str, Mapping[str, str]] | None = None,
+                  policy_sources: list[Mapping[str, str]] | None = None,
+                  compiled_rule_ids: list[str] | None = None) -> dict[str, Any]:
+    """Build every platform in ``engines`` and write the release manifest and SBOM.
+
+    ``engine_sources`` maps a platform to the engine it pins; upstream YARA-X by default."""
     output.mkdir(parents=True, exist_ok=True)
     packages: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="b89-rabbitdlp-release-") as temporary:
@@ -392,9 +483,11 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
             if platform not in engines:
                 continue
             staging = scratch / f"RabbitDLP-{platform}.zip"
+            engine = dict((engine_sources or {}).get(platform) or upstream_engine(platform))
             manifest = build_package(platform, expected, kind, engines[platform], compiled_policy,
                                      policy_sha, catalog_sha, staging, product_version=product_version,
-                                     sources=signed_scripts if kind == "windows" else None)
+                                     sources=signed_scripts if kind == "windows" else None, engine=engine,
+                                     policy_sources=policy_sources, compiled_rule_ids=compiled_rule_ids)
             digest = sha256(staging.read_bytes())
             versioned = output / f"RabbitDLP-{product_version}-{platform}-{digest[:12]}.zip"
             shutil.copyfile(staging, versioned)
@@ -454,6 +547,7 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
                 "installerUnavailableReason": installer_reason,
                 "components": components,
                 "manifest": manifest,
+                "engine": engine,
             })
             print(f"Built {versioned.name} sha256={digest} accepted={not errors}")
 
@@ -477,16 +571,20 @@ def build_release(output: pathlib.Path, engines: Mapping[str, pathlib.Path], com
             "python": host_platform.python_version(),
             "host": f"{host_platform.system()}-{host_platform.machine()}",
         },
-        "engine": {"name": contract.ENGINE, "version": VERSION},
+        "engine": ({"name": packages[0]["engine"]["name"], "version": packages[0]["engine"]["version"]}
+                   if packages else {"name": contract.ENGINE, "version": VERSION}),
         "policy": {
             "name": POLICY_NAME,
             "version": POLICY_VERSION,
             "sourceSha256": policy_sha,
             "fingerprintCatalogSha256": catalog_sha,
             "rulesSha256": sha256(compiled_policy.read_bytes()),
+            "policySources": (packages[0]["manifest"].get("policySources") if packages else None),
+            "compiledRuleIds": (packages[0]["manifest"].get("compiledRuleIds") if packages else None),
         },
         "sbom": {"file": SBOM_FILE, "format": "CycloneDX 1.5", "sha256": sha256(sbom_path.read_bytes())},
-        "packages": [{key: value for key, value in item.items() if key != "manifest"} for item in packages],
+        "packages": [{key: value for key, value in item.items() if key not in ("manifest", "engine")}
+                     for item in packages],
         "bootstrappers": bootstrappers,
         "signing": {
             "signed": bool(signing_hook),
@@ -515,31 +613,48 @@ def main() -> None:
         raise SystemExit("usage: build-release-packages.py OUTPUT_DIRECTORY")
     output = pathlib.Path(sys.argv[1]).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    source_policy = ROOT / "policy" / "starter-credentials.yar"
     fingerprints = ROOT / "policy" / "fingerprints.sha256"
-    policy_sha = sha256(source_policy.read_bytes())
     catalog_sha = sha256(fingerprints.read_bytes())
     product_version = os.environ.get("RABBITDLP_VERSION", "").strip() or contract.PRODUCT_VERSION
     signing_hook = os.environ.get("RABBITDLP_SIGNING_HOOK", "").strip() or None
+    engine_dir = os.environ.get("RABBITDLP_ENGINE_DIR", "").strip()
+    selected = policy_sources_for(contract.FORK_ENGINE if engine_dir else contract.ENGINE)
+    described, compiled_ids = describe_policy(selected)
+    policy_sha = described[0]["sha256"]
     with tempfile.TemporaryDirectory(prefix="b89-ferrispector-") as temporary:
         work = pathlib.Path(temporary)
-        downloaded: dict[str, bytes] = {}
-        for platform, (name, expected, _) in ASSETS.items():
-            downloaded[platform] = fetch_verified(name, expected, work)
-
-        compiler = work / "yr-compile"
-        binary_from_archive(ASSETS["linux-x64"][0], downloaded["linux-x64"], "unix", compiler)
-        compiled_policy = work / "dlp-rules.yarc"
-        compile_policy(source_policy, compiler, compiled_policy)
-
         engines: dict[str, pathlib.Path] = {}
-        for platform, (name, _, kind) in ASSETS.items():
-            suffix = ".exe" if kind == "windows" else ""
-            binary = work / f"{platform}-yr{suffix}"
-            binary_from_archive(name, downloaded[platform], kind, binary)
-            engines[platform] = binary
+        engine_sources: dict[str, dict[str, str]] = {}
+        compiled_policy = work / "dlp-rules.yarc"
+        if engine_dir:
+            commit = source_commit()
+            for platform, (_, _, kind) in ASSETS.items():
+                binary = pathlib.Path(engine_dir) / platform / ("yr.exe" if kind == "windows" else "yr")
+                if binary.is_file():
+                    engines[platform] = binary
+                    engine_sources[platform] = fork_engine(binary, commit)
+            host = host_platform_id()
+            if host not in engines:
+                raise SystemExit(f"RABBITDLP_ENGINE_DIR has no engine for the build host ({host}) to compile the policy.")
+            compile_policy(selected, engines[host], compiled_policy)
+        else:
+            downloaded: dict[str, bytes] = {}
+            for platform, (name, expected, _) in ASSETS.items():
+                downloaded[platform] = fetch_verified(name, expected, work)
+
+            compiler = work / "yr-compile"
+            binary_from_archive(ASSETS["linux-x64"][0], downloaded["linux-x64"], "unix", compiler)
+            compile_policy(selected, compiler, compiled_policy)
+
+            for platform, (name, _, kind) in ASSETS.items():
+                suffix = ".exe" if kind == "windows" else ""
+                binary = work / f"{platform}-yr{suffix}"
+                binary_from_archive(name, downloaded[platform], kind, binary)
+                engines[platform] = binary
         release = build_release(output, engines, compiled_policy, policy_sha, catalog_sha,
-                                product_version=product_version, signing_hook=signing_hook)
+                                product_version=product_version, signing_hook=signing_hook,
+                                engine_sources=engine_sources or None,
+                                policy_sources=described, compiled_rule_ids=compiled_ids)
     accepted = [item["platform"] for item in release["packages"] if item["accepted"]]
     rejected = [item["platform"] for item in release["packages"] if not item["accepted"]]
     print(f"Release {release['releaseId']}: accepted={','.join(accepted) or '-'} "

@@ -21,6 +21,8 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
   $secret = Join-Path $work 'authd.pass'
   [IO.File]::WriteAllText($secret, 'x')
+  # An explicit entry for the current user must not survive (icacls /inheritance:r kept it).
+  & icacls.exe $secret /grant ('*{0}:F' -f [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) | Out-Null
   Assert-Match 'ACL by SID' (Get-Failure { Set-PrivateAcl -Path $secret }) '^no error$'
   $sids = @((Get-Acl -LiteralPath $secret).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object)
   Assert-Match 'ACL only SYSTEM and Administrators' ($sids -join ',') '^S-1-5-18,S-1-5-32-544$'

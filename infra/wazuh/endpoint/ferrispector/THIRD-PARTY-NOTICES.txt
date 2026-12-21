@@ -1,4 +1,6 @@
-Ferrispector bundles the YARA-X command-line engine.
+RabbitDLP bundles a YARA-X command-line engine: either the upstream YARA-X release, or the
+Ferrispector CLI built from https://github.com/CyberStill-GmbH/ferrispector, a fork of YARA-X
+distributed under the same license. manifest.json names the engine in this package.
 
 YARA-X
 Copyright (c) 2024. The YARA-X Authors. All Rights Reserved.
@@ -31,7 +33,7 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Ferrispector is a B89 wrapper. It is not an official VirusTotal or Google product.
 
-rabbitdlp-protect (Windows packages that include bin\rabbitdlp-protect.exe)
+rabbitdlp-protect (Windows and Linux packages that include bin/rabbitdlp-protect)
 Statically links these Rust crates, each under MIT or Apache-2.0 unless noted:
-age, sha2, serde_json, quick-xml (MIT), zip (MIT), curve25519-dalek and
+age, sha2, serde_json, pdf-extract, quick-xml (MIT), zip (MIT), curve25519-dalek and
 x25519-dalek (BSD-3-Clause), and their dependencies. Exact versions: protect/Cargo.lock.

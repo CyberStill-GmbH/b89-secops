@@ -233,9 +233,11 @@ class UnixInstallerScriptTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "needs Windows PowerShell")
     def test_windows_installer_functions(self):
+        # A PSModulePath inherited from PowerShell 7 makes Windows PowerShell 5.1 fail to autoload Get-Acl.
+        environment = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
         result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                                  str(pathlib.Path(__file__).with_name("test-windows-installer-connectivity.ps1"))],
-                                capture_output=True)
+                                capture_output=True, env=environment)
         self.assertEqual(0, result.returncode, result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace"))
 
     def test_windows_heartbeat_sends_a_user_agent(self):

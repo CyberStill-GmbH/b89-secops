@@ -10,7 +10,7 @@ param(
   [string] $PolicyVersion = '1.0.0',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $ProductVersion = '1.5.1',
+  [string] $ProductVersion = '1.5.2',
 
   # rabbitdlp-protect.exe ya compilado para $Architecture (carpeta protect). Opcional.
   [string] $ProtectBinaryPath,
@@ -91,6 +91,7 @@ try {
   if ($ProtectBinaryPath) { Copy-Item -LiteralPath $ProtectBinaryPath -Destination (Join-Path $binPath 'rabbitdlp-protect.exe') }
   $sourcePolicyPath = Join-Path $policyPath 'approved-dlp-rules.yar'
   $compiledPolicyPath = Join-Path $policyPath 'dlp-rules.yarc'
+  # This builder downloads upstream YARA-X, which cannot compile validated-identifiers.yar.
   Copy-Item -LiteralPath $RulesPath -Destination $sourcePolicyPath
   $fingerprintSourcePath = Join-Path $policyPath 'fingerprints.sha256'
   $fingerprintCatalogPath = Join-Path $PSScriptRoot 'policy\fingerprints.sha256'
@@ -153,6 +154,11 @@ try {
     if ($parseErrors.Count -gt 0) { throw "$($script.Name) does not parse: $($parseErrors[0].Message)" }
   }
 
+  $compiledIds = [string[]]@(
+    [regex]::Matches([IO.File]::ReadAllText($RulesPath), '(?m)^rule\s+([A-Za-z0-9_]+)') |
+      ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
+  )
+  [Array]::Sort($compiledIds, [StringComparer]::Ordinal)
   $manifest = [ordered]@{
     # Schema b89.rabbitdlp.package-manifest/1 (package_contract.py): same fields as the central builder.
     manifestSchema = 'b89.rabbitdlp.package-manifest/1'
@@ -167,6 +173,8 @@ try {
     policyName = [IO.Path]::GetFileNameWithoutExtension($RulesPath)
     policyVersion = $PolicyVersion
     policySourceSha256 = $policySourceSha256
+    policySources = @(@{ name = [IO.Path]::GetFileName($RulesPath); sha256 = $policySourceSha256 })
+    compiledRuleIds = $compiledIds
     fingerprintCatalogSha256 = $fingerprintCatalogSha256
     sourceUrl = $releaseUrl
     sourceArchiveSha256 = $asset.Sha256
@@ -178,7 +186,11 @@ try {
   if ($ProtectBinaryPath) {
     $manifest.protectBinarySha256 = (Get-FileHash -LiteralPath (Join-Path $binPath 'rabbitdlp-protect.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
   }
-  $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stagePath 'manifest.json') -Encoding utf8
+  $json = $manifest | ConvertTo-Json -Depth 4
+  # Windows PowerShell 5.1 writes a one-element array as a bare object. policySources is always an array.
+  $sourceJson = '[{"name":"' + [IO.Path]::GetFileName($RulesPath) + '","sha256":"' + $policySourceSha256 + '"}]'
+  $json = [regex]::Replace($json, '"policySources"\s*:\s*\{[^{}]*\}', '"policySources": ' + $sourceJson, 1)
+  [IO.File]::WriteAllText((Join-Path $stagePath 'manifest.json'), $json.TrimEnd() + "`n", [Text.UTF8Encoding]::new($true))
 
   $parent = Split-Path -Parent $outputFullPath
   if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }

@@ -6,6 +6,18 @@ RabbitDLP es el producto de endpoints de B89; Ferrispector es su motor local YAR
 
 El paquete usa la política `policy/starter-credentials.yar`: seis detectores de credenciales activos por defecto y cinco reglas avanzadas optativas. DNI/RUC requieren aprobación de privacidad; las reglas avanzadas pueden elevar falsos positivos. `policy/fingerprints.sha256` es un catálogo inicialmente vacío con una huella SHA-256 aprobada por línea. El administrador gestiona reglas activas y fingerprints desde **DLP de endpoints** en la consola. Desde la versión 1.3.1 los cambios del servidor se consultan cada 5 segundos: con la revisión ya confirmada, la API responde «sin cambios» sin reenviar el catálogo, y cada 30 segundos el agente pide la política completa (que trae también el permiso temporal y la oferta de actualización). Esa consulta es también el latido: sin ella durante 2 minutos, el equipo aparece «Sin conexión». El endpoint informa la revisión como aplicada solo después de confirmar el acuse. La regla optativa de ocho dígitos llega en `extendedEnabledRuleIds` y el agente la confirma en `extendedAppliedRuleIds`.
 
+## Motores y reglas validadas (1.5.2)
+
+Desde 1.5.2 (sincronizado con Ferrispector `e9e36907`) el contrato de paquete acepta dos motores:
+YARA-X CLI 1.24.0 (el que descarga el Dockerfile de la API) y Ferrispector CLI 1.24.0-b89.1 (el
+`yr` compilado del fork, con el módulo `dlp`, vía `RABBITDLP_ENGINE_DIR`). `policy/validated-identifiers.yar`
+(tarjeta con Luhn, RUC con dígito verificador, ID de clave AWS) solo se compila con Ferrispector CLI;
+el manifiesto registra `policySources` y `compiledRuleIds`. Si la consola activa una regla que el
+paquete no compiló, el agente no la escanea, sigue con el resto de la política y la informa en
+`unavailableRuleIds` del acuse. `document_fingerprint/` (también `rabbitdlp-protect fingerprint --in`),
+`exact_data_match/`, `shingle/` y `ocr/` son bibliotecas con pruebas, apagadas por defecto y aún sin
+conexión con el agente ni la consola.
+
 ## Instalación de un clic (1.4.0)
 
 En **DLP de endpoints → Instalar RabbitDLP**, **Descargar RabbitDLP** entrega un instalador ya
