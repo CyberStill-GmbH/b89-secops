@@ -40,6 +40,8 @@ const VERDICTS = {
 const verdict = VERDICTS[closureReason];
 const evidenceType = opt('evidence-type', 'other');
 const legitimacyField = opt('legitimacy-field');
+// --ids a,b,c: cierra esas alertas (deben ser de la regla indicada y seguir abiertas).
+const ids = (opt('ids', '') ?? '').split(',').map((v) => v.trim()).filter(Boolean);
 if (!verdict) {
   console.error(`--closure-reason admite: ${Object.keys(VERDICTS).join(', ')}`);
   process.exit(2);
@@ -82,13 +84,22 @@ const failures = {};
 let firstPage = true;
 let after;
 while (examined < limit) {
-  const page = await runtime.soc.listAlerts({
-    tenantId,
-    status: 'open',
-    ruleId: rule,
-    ...(after ? { after } : {}),
-    ...(search ? { search } : {}),
-  });
+  const page = ids.length
+    ? await (async () => {
+        if (after) return { items: [], total: 0 };
+        const found = await Promise.all(ids.map((id) => runtime.soc.alertById(tenantId, id)));
+        const items = found.filter(
+          (a) => a && a.ruleId === rule && !String(a.status).startsWith('closed'),
+        );
+        return { items, total: items.length };
+      })()
+    : await runtime.soc.listAlerts({
+        tenantId,
+        status: 'open',
+        ruleId: rule,
+        ...(after ? { after } : {}),
+        ...(search ? { search } : {}),
+      });
   if (firstPage) {
     initialMatching = page.total;
     console.log(JSON.stringify({
