@@ -6,6 +6,7 @@ import {
   loadAccessConfig,
   loadApiConfig,
   loadDetectionContextConfig,
+  loadLearningAgentAnalysts,
   loadLearningEngine,
   loadSocClosurePolicy,
   loadSocGrouping,
@@ -34,6 +35,7 @@ import {
   type AttemptStore,
   type ChannelStore,
 } from '@b89/soar';
+import { agentSubjectOf } from './agents/agent-gateway-config.js';
 import { SOC_KNOWLEDGE } from './assistant/soc-knowledge.generated.js';
 import { deriveChannelKey, NotificationChannelRegistry } from './runtime/notification-channels.js';
 import { notificationEnricher } from './runtime/notification-enricher.js';
@@ -367,6 +369,8 @@ async function durableStoresFor(
  */
 function learningFrom(environment: Readonly<Record<string, string | undefined>>) {
   const engine = loadLearningEngine(environment);
+  // Decisión N20: agentes SOC como analistas (evidencia) y, si se designan, como firmantes.
+  const agents = loadLearningAgentAnalysts(environment);
   // Piso de impacto inconfigurable (fase 3): una regla de alto impacto no se habilita nunca.
   const forbidden = engine.activeRules.filter((ruleKey) => isHighImpactRuleKey(ruleKey));
   if (forbidden.length > 0) {
@@ -393,6 +397,8 @@ function learningFrom(environment: Readonly<Record<string, string | undefined>>)
         caps: [engine.samplingPercent, engine.hourlyCap, engine.dailyCap, engine.forcedReviewAfter],
         samplingKeyVersion,
         promotionRef: engine.promotionRef ?? null,
+        // Solo con N20 encendido: con la opción apagada la huella no cambia respecto de antes.
+        ...(agents.enabled ? { agentAnalysts: true, agentApprovers: [...agents.approvers] } : {}),
       }),
       'utf8',
     )
@@ -429,6 +435,8 @@ function learningFrom(environment: Readonly<Record<string, string | undefined>>)
       changeCalendarAckUntil: engine.changeCalendarAckUntil,
       refreshMs: engine.refreshMinutes * 60_000,
       approvers: loadSocLearningApprovers(environment).approvers,
+      agentAnalysts: agents.enabled,
+      agentApprovers: agents.approvers.map((agent) => agentSubjectOf(agent)),
       channelMissing,
     },
   };

@@ -156,7 +156,9 @@ Son las mismas guardas de [35](35-autonomia-l1-agentes.md) y [36](36-pasarela-mc
   PostgreSQL y sobreviven a reinicios ([36 · Cupos](36-pasarela-mcp-agentes.md#cupos-n19)). Al
   agotarse, el piloto se detiene en esa pasada y lo deja en la auditoría.
 - **Confirmación cruzada:** un falso positivo P1/P2 exige un veredicto propio del Analista IA.
-- **Origen del cierre:** `service_other`. Jamás alimenta el motor de aprendizaje.
+- **Origen del cierre:** `agent` (antes `service_other`). Alimenta el motor de aprendizaje solo con
+  `B89_LEARNING_AGENT_ANALYSTS=true` (decisión N20, [38](38-agentes-analistas-aprendizaje.md)); con N20
+  Grok y Duet además firman patrones en una pasada cada 30 min (`agent.autopilot.learning`).
 - **Capacidades del agente:** el rol `b89.soc.analyst` sin `learning.reviews.resolve`.
 - **Contención:** aislar, bloquear o deshabilitar sigue en B89 Respond con aprobación humana.
 - **Modo gobernado:** con `B89_ASSISTANT_GOVERNED=true` el triaje de agentes no existe, y el piloto no actúa.
@@ -207,7 +209,8 @@ conectar un cliente externo a los agentes.
 
 **Revisión semanal:**
 
-- Precisión: tasa de reaperturas de cierres de agentes (`closureOrigin = service_other`).
+- Precisión: tasa de reaperturas de cierres de agentes (`closureOrigin = agent`; antes de N20, `service_other`).
+- Con N20: patrones firmados por agentes y revocados después (`learning.pattern.revoked` con sujeto `b89-agent:`).
 - Muestras de QA sin resolver.
 - Reglas con más `DUPLICADA` o `EXPIRADA`: son candidatas a tuning (ver
   [07](../detection-engineering/07-ajuste-falsos-positivos.md)).

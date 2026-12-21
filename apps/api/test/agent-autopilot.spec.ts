@@ -219,7 +219,7 @@ describe('Piloto autónomo · Dot limpia el atraso', () => {
       expect(await soc.alertById(T, alert.id)).toMatchObject({
         status: 'closed',
         closureReason: 'EXPIRADA_SIN_ACTIVIDAD',
-        closureOrigin: 'service_other',
+        closureOrigin: 'agent',
         assigneeId: agentSubjectOf('dot@b89.io'),
       });
     }

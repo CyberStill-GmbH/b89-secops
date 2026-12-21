@@ -24,6 +24,13 @@
  *   - Muestra de control de calidad, uso sin conciliar, revisión requerida o benigna no cerrable →
  *     se deja a la persona (y, si es P3/P4 y nadie la toca, Dot la caduca después).
  *
+ * - **Grok y Duet · firmas de aprendizaje** (decisión N20, determinista, sin modelo). Con
+ *   `B89_LEARNING_AGENT_ANALYSTS=true`, cada `learningIntervalMs` revisan los patrones `candidate` y
+ *   `pending_second_approval` y firman los que cumplen la política: nunca reglas protegidas o de alto
+ *   impacto, nunca huellas con TP_REAL (también en vivo), nunca con el kill switch, y con la
+ *   separación de funciones del dominio (quien cerró alertas de origen no firma; dos firmantes
+ *   distintos). Una firma por patrón y pasada: la segunda llega como pronto en la pasada siguiente.
+ *
  * Apagado por defecto (`B89_AGENT_AUTOPILOT_ENABLED`). Requiere además la autonomía L1
  * (`B89_AGENT_TRIAGE_ENABLED`) y el Analista IA. Un agente en `B89_AGENT_GATEWAY_DISABLED` no
  * trabaja aquí ni en la pasarela.
@@ -39,7 +46,7 @@ import {
   type ToolOutcome,
 } from '@b89/assistant';
 import { recordAudit } from '@b89/audit';
-import { isAgentSubject, type Alert, type AlertGroup } from '@b89/soc';
+import { isAgentSubject, type Alert, type AlertGroup, type LearningPattern } from '@b89/soc';
 
 import {
   AGENT_TRIAGE_LIMITS,
@@ -58,6 +65,16 @@ import {
   type GatewayAgent,
 } from './agent-gateway-config.js';
 import { AGENT_GATEWAY_ROLE, AGENT_LANES, agentSubjectOf } from './agent-gateway.js';
+import {
+  agentApprovalProblem,
+  agentLearningActions,
+  firstApproverOf,
+  liveTruePositives,
+  type AgentLearningRuntime,
+} from './agent-learning.js';
+
+/** N20: agentes que pueden firmar patrones en el piloto (Dot nunca). */
+const LEARNING_SIGNERS: readonly GatewayAgent[] = ['grok@b89.io', 'duet@b89.io'];
 
 export const AGENT_AUTOPILOT_DEFAULTS = Object.freeze({
   hygieneIntervalMs: 10 * 60_000,
@@ -72,6 +89,9 @@ export const AGENT_AUTOPILOT_DEFAULTS = Object.freeze({
   reviewItemsPerPass: 50,
   /** Miembros leídos para elegir la representante de un grupo. */
   groupMembersScan: 101,
+  /** N20: cada cuánto Grok y Duet revisan patrones de aprendizaje, y cuántos por pasada. */
+  learningIntervalMs: 30 * 60_000,
+  learningPatternsPerPass: 20,
 });
 
 const DAY_MS = 86_400_000;
@@ -141,7 +161,8 @@ export function autopilotActor(agent: GatewayAgent, tenantId: string): Actor {
 export type AutopilotRuntime = Pick<
   SecOpsRuntime,
   'tenantId' | 'soc' | 'analyst' | 'governedAssistant' | 'socDependencies' | 'now' | 'audit'
->;
+> &
+  AgentLearningRuntime;
 
 export interface AgentAutopilotOptions {
   readonly budget?: AgentActionBudget;
@@ -150,12 +171,17 @@ export interface AgentAutopilotOptions {
     detail: Readonly<Record<string, string | number | boolean>>,
   ) => void;
   readonly intervals?: Partial<
-    Pick<typeof AGENT_AUTOPILOT_DEFAULTS, 'hygieneIntervalMs' | 'reviewIntervalMs'>
+    Pick<
+      typeof AGENT_AUTOPILOT_DEFAULTS,
+      'hygieneIntervalMs' | 'reviewIntervalMs' | 'learningIntervalMs'
+    >
   >;
 }
 
 export interface AutopilotPassReport {
   readonly agent: GatewayAgent | 'grok+duet';
+  /** Solo en la pasada de aprendizaje (N20). */
+  readonly pass?: 'learning';
   readonly scanned: number;
   readonly acted: number;
   readonly outcomes: Readonly<Record<string, number>>;
@@ -187,6 +213,7 @@ export class AgentAutopilot {
   private readonly budget: AgentActionBudget;
   private readonly hygiene: NotificationDispatcher | undefined;
   private readonly review: NotificationDispatcher | undefined;
+  private readonly learning: NotificationDispatcher | undefined;
   private cursor: { readonly occurredAt: Date; readonly id: string } | undefined;
   private readonly lastReports = new Map<string, AutopilotPassReport>();
 
@@ -210,6 +237,12 @@ export class AgentAutopilot {
       errorIntervalMs: AGENT_AUTOPILOT_DEFAULTS.errorIntervalMs,
       onError: () => this.log('agent.autopilot.review.failed', { code: 'REVIEW_FAILED' }),
     });
+    this.learning = new NotificationDispatcher({
+      drain: async () => (await this.learningPass()).acted,
+      intervalMs: intervals.learningIntervalMs,
+      errorIntervalMs: AGENT_AUTOPILOT_DEFAULTS.errorIntervalMs,
+      onError: () => this.log('agent.autopilot.learning.failed', { code: 'LEARNING_FAILED' }),
+    });
   }
 
   public get enabled(): boolean {
@@ -225,6 +258,7 @@ export class AgentAutopilot {
     if (!this.config.enabled) return;
     this.hygiene?.start();
     this.review?.start();
+    this.learning?.start();
     this.log('agent.autopilot.started', {
       dot: !this.config.disabled.has('dot@b89.io'),
       grok: !this.config.disabled.has('grok@b89.io'),
@@ -233,7 +267,7 @@ export class AgentAutopilot {
   }
 
   public async stop(): Promise<void> {
-    await Promise.all([this.hygiene?.stop(), this.review?.stop()]);
+    await Promise.all([this.hygiene?.stop(), this.review?.stop(), this.learning?.stop()]);
   }
 
   // ── Dot · higiene del atraso ─────────────────────────────────────────────────────────────
@@ -539,6 +573,110 @@ export class AgentAutopilot {
     return report(scanned, acted, stopped);
   }
 
+  // ── Grok y Duet · firmas de patrones de aprendizaje (N20) ──────────────────────────────────
+
+  public async learningPass(): Promise<AutopilotPassReport> {
+    const outcomes: Record<string, number> = {};
+    const report = (scanned: number, acted: number, stopped?: string): AutopilotPassReport => {
+      const value = {
+        agent: 'grok+duet' as const,
+        pass: 'learning' as const,
+        scanned,
+        acted,
+        outcomes,
+        ...(stopped ? { stopped } : {}),
+      };
+      this.lastReports.set('learning', value);
+      return value;
+    };
+    const runtime = this.runtime;
+    if (!this.config.enabled) return report(0, 0, 'AUTOPILOT_OFF');
+    if (runtime.learningEnabled !== true || runtime.learningAgentAnalysts !== true) {
+      return report(0, 0, 'LEARNING_AGENTS_OFF');
+    }
+    const tenantId = runtime.tenantId;
+    const signers = LEARNING_SIGNERS.filter(
+      (agent) =>
+        !this.config.disabled.has(agent) &&
+        runtime.learningAgentApprovers.includes(agentSubjectOf(agent)),
+    );
+    if (signers.length === 0) return report(0, 0, 'NO_AGENT_APPROVERS');
+    const guards = runtime.learningAgentGuards();
+    if (guards.killSwitch) return report(0, 0, 'KILL_SWITCH');
+    if (!runtime.soc.listLearningPatterns) return report(0, 0, 'PATTERNS_UNAVAILABLE');
+
+    const limit = AGENT_AUTOPILOT_DEFAULTS.learningPatternsPerPass;
+    const waiting: LearningPattern[] = [];
+    for (const status of ['pending_second_approval', 'candidate'] as const) {
+      const page = await runtime.soc.listLearningPatterns({ tenantId, status, limit });
+      waiting.push(...page.items.filter((pattern) => pattern.tenantId === tenantId));
+    }
+    const truePositives = await liveTruePositives(runtime);
+    const correlationId = `autopilot-learning-${randomUUID()}`;
+    let scanned = 0;
+    let acted = 0;
+    let stopped: string | undefined;
+    const count = (key: string) => {
+      outcomes[key] = (outcomes[key] ?? 0) + 1;
+    };
+    for (const pattern of waiting.slice(0, limit)) {
+      scanned += 1;
+      const firstApproverId = await firstApproverOf(runtime, pattern);
+      // Grok para patrones de P1/P2, Duet para el resto; si no puede, el otro.
+      const severe = pattern.priorityCeiling === 'P1' || pattern.priorityCeiling === 'P2';
+      const ordered = severe ? signers : [...signers].reverse();
+      let chosen: GatewayAgent | undefined;
+      let firstProblem: string | undefined;
+      for (const agent of ordered) {
+        const problem = agentApprovalProblem(pattern, {
+          subjectId: agentSubjectOf(agent),
+          agentApprovers: runtime.learningAgentApprovers,
+          killSwitch: guards.killSwitch,
+          protectedRules: guards.protectedRules,
+          firstApproverId,
+          liveTruePositives: truePositives?.get(pattern.fingerprint) ?? 0,
+        });
+        if (!problem) {
+          chosen = agent;
+          break;
+        }
+        firstProblem ??= problem;
+      }
+      if (!chosen) {
+        count(`SKIP:${firstProblem ?? 'NO_SIGNER'}`);
+        continue;
+      }
+      const actor = autopilotActor(chosen, tenantId);
+      const actions = agentLearningActions(
+        runtime,
+        actor,
+        AGENT_LANES[chosen],
+        correlationId,
+        this.budget,
+      );
+      if (!actions) {
+        stopped = 'LEARNING_AGENTS_OFF';
+        break;
+      }
+      const stage = pattern.status === 'candidate' ? 'primera' : 'segunda';
+      const outcome = await actions.approve({
+        patternId: pattern.id,
+        expectedRevision: pattern.revision,
+        comment: `Firma automática (${stage}) del piloto: ${pattern.confirmations} confirmaciones, ${pattern.distinctAlerts} alertas, ${pattern.distinctDays} días y ${pattern.distinctAnalysts} analistas distintos con motivo ${pattern.closureReason}; sin TP_REAL en la huella; regla ${pattern.ruleKey} fuera de las protegidas y de alto impacto. ${correlationId}`,
+      });
+      const code = codeOf(outcome);
+      count(`APPROVE:${code}`);
+      if (code === 'DONE') acted += 1;
+      if (code === 'AGENT_BUDGET_EXCEEDED') {
+        stopped = code;
+        break;
+      }
+    }
+    const auditActor = autopilotActor(signers[0]!, tenantId);
+    await this.auditPass(auditActor, correlationId, 'learning', scanned, acted, outcomes, stopped);
+    return report(scanned, acted, stopped);
+  }
+
   /** Grok atiende P1/P2 y Duet P3/P4; si uno está apagado, lo cubre el otro. */
   private reviewerFor(severe: boolean): GatewayAgent | undefined {
     const preferred: GatewayAgent[] = severe
@@ -550,7 +688,7 @@ export class AgentAutopilot {
   private async auditPass(
     actor: Actor,
     correlationId: string,
-    pass: 'hygiene' | 'review',
+    pass: 'hygiene' | 'review' | 'learning',
     scanned: number,
     acted: number,
     outcomes: Readonly<Record<string, number>>,

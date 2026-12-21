@@ -19,8 +19,8 @@
  * - `EXPIRADA_SIN_ACTIVIDAD` solo P3/P4, con 30 días de antigüedad y 7 sin repeticiones.
  * - Cupo de escrituras por cuenta (N19): 30 por minuto, 300 por hora y 3000 por día, más un techo
  *   global de la pasarela; contadores en PostgreSQL compartidos entre procesos y reinicios.
- * - Auditoría append-only por los casos de uso del SOC; origen `service_other`: jamás alimenta el
- *   motor de aprendizaje (closure.ts).
+ * - Auditoría append-only por los casos de uso del SOC; origen `agent` (closure.ts): alimenta el
+ *   motor de aprendizaje solo con `B89_LEARNING_AGENT_ANALYSTS=true` (decisión N20).
  */
 
 import type { Actor } from '@b89/access';

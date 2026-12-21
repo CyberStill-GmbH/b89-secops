@@ -8,7 +8,8 @@
  * El origen del cierre (`ClosureOrigin`) no lo declara el cliente: se deriva del actor
  * autenticado. Solo los cierres `human` con un motivo de `LEARNABLE_CLOSURE_REASONS` podrán
  * alimentar patrones; los del Analista IA, de scripts o del propio motor no cuentan, para que
- * un patrón no pueda sostenerse solo.
+ * un patrón no pueda sostenerse solo. Decisión N20: los cierres de los agentes SOC (`agent`)
+ * cuentan como los humanos solo con `B89_LEARNING_AGENT_ANALYSTS=true` (`learnableOrigins`).
  */
 
 import type { TriageVerdict } from './alert.js';
@@ -50,7 +51,7 @@ export const UNTRIAGED_CLOSURE_REASONS: readonly ClosureReason[] = Object.freeze
   'EXPIRADA_SIN_ACTIVIDAD',
 ]);
 
-/** Motivos que podrán alimentar patrones de falso positivo (siempre que el origen sea humano). */
+/** Motivos que podrán alimentar patrones de falso positivo (si el origen es aprendible). */
 export const LEARNABLE_CLOSURE_REASONS: readonly ClosureReason[] = Object.freeze([
   'FP_ACTIVIDAD_LEGITIMA_CONOCIDA',
   'FP_REGLA_MAL_AFINADA',
@@ -63,8 +64,19 @@ export const CLOSURE_ORIGINS = [
   'learning_engine',
   'service_other',
   'legacy_unknown',
+  /** Cuentas de agente SOC (N15–N20). Antes de N20 quedaban como `service_other`. */
+  'agent',
 ] as const;
 export type ClosureOrigin = (typeof CLOSURE_ORIGINS)[number];
+
+/**
+ * Orígenes cuyos cierres alimentan patrones. Siempre `human`; `agent` solo si el despliegue lo
+ * habilita (decisión N20, `B89_LEARNING_AGENT_ANALYSTS`). Nunca `bulk_script` (anti-envenenamiento),
+ * `ai_analyst`, `learning_engine`, `service_other` ni `legacy_unknown`.
+ */
+export function learnableOrigins(agentAnalysts: boolean): readonly ClosureOrigin[] {
+  return agentAnalysts ? ['human', 'agent'] : ['human'];
+}
 
 /** Identidades de servicio conocidas. Cualquier otra `svc:` es `service_other`: nunca humana. */
 const SERVICE_ORIGINS: Readonly<Record<string, ClosureOrigin>> = Object.freeze({
@@ -75,7 +87,8 @@ const SERVICE_ORIGINS: Readonly<Record<string, ClosureOrigin>> = Object.freeze({
 
 /**
  * Cuentas persistentes de agentes SOC (decisión N15: Grok, Duet; N16: Dot). Inician sesión como
- * una persona, pero NO son personas: sus cierres jamás cuentan como humanos ni alimentan patrones.
+ * una persona, pero NO son personas: sus cierres jamás cuentan como humanos. Llevan origen
+ * `agent` y solo alimentan patrones si el despliegue lo habilita (N20).
  */
 export const AGENT_SUBJECT_PREFIX = 'b89-agent:';
 
@@ -84,7 +97,7 @@ export function isAgentSubject(subjectId: string): boolean {
 }
 
 export function closureOriginFor(subjectId: string): ClosureOrigin {
-  if (isAgentSubject(subjectId)) return 'service_other';
+  if (isAgentSubject(subjectId)) return 'agent';
   if (!subjectId.startsWith('svc:')) return 'human';
   return SERVICE_ORIGINS[subjectId] ?? 'service_other';
 }

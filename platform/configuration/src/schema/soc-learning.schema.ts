@@ -142,6 +142,55 @@ export function parseSocLearningApprovers(
 }
 
 /**
+ * Decisión N20 — los agentes SOC actúan como analistas del motor de aprendizaje.
+ *
+ * - `B89_LEARNING_AGENT_ANALYSTS` (`true`/`false`, por defecto `false`): los cierres de las cuentas
+ *   de agente (origen `agent`) con motivo aprendible cuentan como evidencia, cada agente como un
+ *   analista distinto. Siguen todas las guardas (TP_REAL, nunca suprimir, alto impacto, cupos).
+ * - `B89_LEARNING_AGENT_APPROVERS`: agentes que firman patrones, separados por coma. Solo
+ *   `grok@b89.io` y `duet@b89.io` (Dot nunca firma: otro valor es error de configuración). Ausente o
+ *   vacío ⇒ ambos; `none` ⇒ ninguno (aprenden de agentes, pero solo personas firman). Con
+ *   `B89_LEARNING_AGENT_ANALYSTS` apagado se ignora: ningún agente firma.
+ */
+export const LEARNING_AGENT_APPROVER_ACCOUNTS = ['grok@b89.io', 'duet@b89.io'] as const;
+export type LearningAgentApprover = (typeof LEARNING_AGENT_APPROVER_ACCOUNTS)[number];
+
+export interface LearningAgentAnalystsConfig {
+  readonly enabled: boolean;
+  readonly approvers: readonly LearningAgentApprover[];
+}
+
+export function parseLearningAgentAnalysts(
+  environment: EnvironmentInput,
+  profile: ConfigurationProfile,
+): LearningAgentAnalystsConfig {
+  const flagName = 'B89_LEARNING_AGENT_ANALYSTS';
+  const flagRaw = optionalString(environment, profile, flagName)?.trim();
+  if (flagRaw !== undefined && flagRaw !== '' && flagRaw !== 'true' && flagRaw !== 'false') {
+    throw configurationError('CONFIG_VALUE_INVALID', flagName, profile.name);
+  }
+  const listName = 'B89_LEARNING_AGENT_APPROVERS';
+  const listRaw = optionalString(environment, profile, listName)?.trim().toLowerCase();
+  let approvers: readonly LearningAgentApprover[];
+  if (listRaw === undefined || listRaw === '') approvers = LEARNING_AGENT_APPROVER_ACCOUNTS;
+  else if (listRaw === 'none') approvers = [];
+  else {
+    const entries = listRaw.split(',').map((entry) => entry.trim());
+    if (
+      entries.some(
+        (entry) => !(LEARNING_AGENT_APPROVER_ACCOUNTS as readonly string[]).includes(entry),
+      ) ||
+      new Set(entries).size !== entries.length
+    ) {
+      throw configurationError('CONFIG_VALUE_INVALID', listName, profile.name);
+    }
+    approvers = entries as LearningAgentApprover[];
+  }
+  const enabled = flagRaw === 'true';
+  return { enabled, approvers: enabled ? approvers : [] };
+}
+
+/**
  * Aprendizaje SOC · etapa E — motor de decisión (docs/soc-learning/01-diseno.md §6.1, §8).
  *
  * Todo apagado por defecto. `B89_LEARNING_ENABLED=true` enciende el refresco de patrones y la

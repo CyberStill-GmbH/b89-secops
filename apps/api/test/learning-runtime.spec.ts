@@ -200,3 +200,38 @@ describe('fase 3 · habilitación en dos capas en el API', () => {
     expect((await decide(11))?.mode).toBe('dry_run');
   });
 });
+
+describe('N20 · agentes como analistas en el API', () => {
+  it('apagado: sin agentes firmantes; encendido: Grok y Duet cuentan como aprobadores', async () => {
+    const { agentSubjectOf } = await import('../src/agents/agent-gateway-config.js');
+    const off = await buildApi({ B89_PROFILE: 'test', B89_LEARNING_ENABLED: 'true' }, () => {});
+    expect(off.runtime.learningAgentAnalysts).toBe(false);
+    expect(off.runtime.learningAgentApprovers).toEqual([]);
+    expect((await off.runtime.learningReadiness()).designatedApprovers).toBe(0);
+    await off.stop();
+
+    const built = await buildApi(
+      {
+        B89_PROFILE: 'test',
+        B89_LEARNING_ENABLED: 'true',
+        B89_LEARNING_AGENT_ANALYSTS: 'true',
+        B89_LEARNING_NEVER_SUPPRESS_RULES: 'cloudflare:waf-scan',
+        B89_LEARNING_KILLED_RULES: 'linux-process:100300',
+      },
+      () => {},
+    );
+    stop = built.stop;
+    const { runtime } = built;
+    expect(runtime.learningAgentAnalysts).toBe(true);
+    expect(runtime.learningAgentApprovers).toEqual([
+      agentSubjectOf('grok@b89.io'),
+      agentSubjectOf('duet@b89.io'),
+    ]);
+    expect((await runtime.learningReadiness()).designatedApprovers).toBe(2);
+    expect([...runtime.learningAgentGuards().protectedRules].sort()).toEqual([
+      'cloudflare:waf-scan',
+      'linux-process:100300',
+    ]);
+    expect(runtime.learningAgentGuards().killSwitch).toBe(false);
+  });
+});

@@ -440,6 +440,63 @@ describe.skipIf(!databaseUrl)('Aprendizaje SOC D/E · PostgreSQL real', () => {
     });
   });
 
+  it('N20: un agente cierra con origen agent (CHECK de la base) y cuenta solo con la opción', async () => {
+    const fp = fingerprintOf('9');
+    const alert = await ingest(fp);
+    const grok: Actor = { ...actor('b89-agent:0123456789abcdef', 'b89.soc.analyst') };
+    const ack = await executeAlertCommand(deps, {
+      actor: grok,
+      alertId: alert.id,
+      correlationId: 'c',
+      command: { name: 'acknowledge', expectedRevision: alert.revision },
+    });
+    if (!ack.ok) throw new Error(ack.reason);
+    const triaged = await executeAlertCommand(deps, {
+      actor: grok,
+      alertId: alert.id,
+      correlationId: 'c',
+      command: {
+        name: 'triage',
+        expectedRevision: ack.value.revision,
+        verdict: 'false_positive',
+        note: 'Regla mal afinada.',
+      },
+    });
+    if (!triaged.ok) throw new Error(triaged.reason);
+    const closed = await executeAlertCommand(deps, {
+      actor: grok,
+      alertId: alert.id,
+      correlationId: 'c',
+      command: {
+        name: 'close',
+        expectedRevision: triaged.value.revision,
+        closure: {
+          reason: 'FP_REGLA_MAL_AFINADA',
+          justification: {
+            evidenceType: 'log_correlation',
+            statement: 'La regla dispara con el respaldo nocturno documentado.',
+          },
+          evidenceRefs: [{ kind: 'investigation', ref: 'inv-1' }],
+        },
+      },
+    });
+    if (!closed.ok) throw new Error(closed.reason);
+    expect(closed.value.closureOrigin).toBe('agent');
+    expect(
+      await count(`SELECT 1 FROM soc_alert_closures WHERE alert_id = $1 AND origin = 'agent'`, [
+        alert.id,
+      ]),
+    ).toBe(1);
+    const since = new Date(NOW.getTime() - 90 * DAY);
+    const off = await persistence.learningEvidence(TENANT, since);
+    expect(off.closures.some((row) => row.alertId === alert.id)).toBe(false);
+    const on = await persistence.learningEvidence(TENANT, since, { agentAnalysts: true });
+    expect(on.closures.find((row) => row.alertId === alert.id)).toMatchObject({
+      actorId: 'b89-agent:0123456789abcdef',
+      closureReason: 'FP_REGLA_MAL_AFINADA',
+    });
+  });
+
   it('dos firmantes a la vez: una sola firma por etapa y un solo cambio de estado', async () => {
     const fp = fingerprintOf('d');
     const candidateRow = await insertPattern(

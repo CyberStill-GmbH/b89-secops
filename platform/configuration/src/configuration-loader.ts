@@ -20,6 +20,8 @@ import {
   parseSocGrouping,
   parseSocLearningApprovers,
   parseLearningEngine,
+  parseLearningAgentAnalysts,
+  type LearningAgentAnalystsConfig,
   type LearningEngineConfig,
   type SocClosurePolicyConfig,
   type SocGroupingConfig,
@@ -211,6 +213,14 @@ export function loadSocLearningApprovers(
 ): SocLearningApproversConfig {
   const profile = profileFrom(environment);
   return deepFreeze(parseSocLearningApprovers(environment, profile));
+}
+
+/** Decisión N20 — agentes SOC como analistas del aprendizaje (apagado por defecto). */
+export function loadLearningAgentAnalysts(
+  environment: EnvironmentInput,
+): LearningAgentAnalystsConfig {
+  const profile = profileFrom(environment);
+  return deepFreeze(parseLearningAgentAnalysts(environment, profile));
 }
 
 /** Aprendizaje SOC · etapa E — motor de decisión (apagado por defecto). */

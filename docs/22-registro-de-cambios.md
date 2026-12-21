@@ -692,3 +692,21 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   sin PostgreSQL; bitácora `agent.rate_limited`, `agent.rate_limit.degraded` y `.recovered`.
 - Manual de los agentes (`agent-playbooks.ts`) y docs [36](soc-learning/36-pasarela-mcp-agentes.md#cupos-n19),
   [37](soc-learning/37-piloto-autonomo-agentes.md) y [10](10-decisiones.md) (N19) actualizados.
+
+## 2026-12-21 · Agentes SOC como analistas del aprendizaje (N20, sin despliegue)
+
+- Decisión del dueño: sin aprobadores humanos; Grok, Duet y Dot actúan como analistas y el motor
+  aprende de ellos. Escaneos de Cloudflare e infecciones de Bitdefender siguen siendo TP y nunca se
+  suprimen.
+- Origen de cierre `agent` para cuentas `b89-agent:` (migración aditiva
+  `20261221090000_closure_origin_agent`; lo histórico queda `service_other`).
+- `B89_LEARNING_AGENT_ANALYSTS` (por defecto `false`): los cierres de agentes con motivo aprendible
+  cuentan como evidencia. `B89_LEARNING_AGENT_APPROVERS` (por defecto `grok@b89.io,duet@b89.io`;
+  `none`; Dot rechazado): agentes que firman. Ambas en la lista de variables conocidas.
+- Firma de agentes con vetos propios (`PROTECTED_RULE`, `HIGH_IMPACT_RULE`, `TRUE_POSITIVE_SEEN`) y
+  la separación de funciones de siempre. MCP: `list_learning_patterns` (todos),
+  `approve_/reject_/revoke_learning_pattern` (Grok y Duet), con cupo N19 y auditoría. Piloto: pasada
+  de firmas cada 30 min (`agent.autopilot.learning`).
+- Docs [38](soc-learning/38-agentes-analistas-aprendizaje.md), [35](soc-learning/35-autonomia-l1-agentes.md),
+  [37](soc-learning/37-piloto-autonomo-agentes.md), [01](soc-learning/01-diseno.md) y
+  [10](10-decisiones.md) (N20).

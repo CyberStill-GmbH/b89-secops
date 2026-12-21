@@ -259,11 +259,16 @@ export type LearningHealthCounts = Omit<
   'enabled' | 'maxMode' | 'killSwitch' | 'sourceState'
 >;
 
-/** Evidencia para refrescar patrones: último cierre humano vigente por alerta, con su huella. */
+/** Evidencia para refrescar patrones: último cierre aprendible vigente por alerta, con su huella. */
 export interface LearningEvidence {
   readonly closures: readonly ClosureEvidence[];
   /** Cierres TP_REAL vigentes por huella (cualquier origen: un TP siempre cuenta en contra). */
   readonly truePositivesByFingerprint: ReadonlyMap<string, number>;
+}
+
+/** Decisión N20: con `agentAnalysts`, los cierres de agentes SOC cuentan como los humanos. */
+export interface LearningEvidenceOptions {
+  readonly agentAnalysts?: boolean;
 }
 
 /** Métricas para las compuertas de preparación. */
@@ -469,8 +474,15 @@ export interface SocReadModel {
   listAlertGroups?(query: AlertGroupQuery): Promise<QueryResult<AlertGroup>>;
   /** IDs de las alertas del grupo, más recientes primero, como máximo `limit`. */
   alertGroupMembers?(tenantId: string, groupId: string, limit: number): Promise<readonly string[]>;
-  /** Etapa D. Cierres desde `since` (último vigente por alerta) y TP por huella. */
-  learningEvidence?(tenantId: string, since: Date): Promise<LearningEvidence>;
+  /**
+   * Etapa D. Cierres desde `since` (último vigente por alerta) y TP por huella. TP_REAL de
+   * cualquier origen; el resto solo humano, o humano y de agente con `agentAnalysts` (N20).
+   */
+  learningEvidence?(
+    tenantId: string,
+    since: Date,
+    options?: LearningEvidenceOptions,
+  ): Promise<LearningEvidence>;
   /** Etapa D. Alertas cerradas sin origen y cobertura de huella fina por fuente desde `since`. */
   readinessMetrics?(tenantId: string, since: Date): Promise<ReadinessMetrics>;
   /** Fase 2 · agregados de salud del motor (sin PII). */

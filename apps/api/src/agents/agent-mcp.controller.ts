@@ -26,6 +26,7 @@ import { correlationIdOf, originOf, SESSION_COOKIE } from '../http/request-conte
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { SECOPS_RUNTIME } from '../soc/tokens.js';
 import { agentEscalationActions, agentEscalationTools, laneTriage } from './agent-escalation.js';
+import { agentLearningActions, agentLearningTools } from './agent-learning.js';
 import { agentPlaybook } from './agent-playbooks.js';
 import type { AgentGateway, GatewayDenial } from './agent-gateway.js';
 import { RateMeter, type RateBucket } from './agent-rate-limit.js';
@@ -206,6 +207,12 @@ export class AgentMcpController {
     const budget = new AgentActionBudget(this.gateway.limiter).metered(meter);
     const triage = agentTriageActions(this.runtime, actor, correlationId, budget);
     const escalation = agentEscalationActions(this.runtime, actor, lane, correlationId, budget);
+    // N20: lectura de patrones para todos; firma/rechazo/revocación solo Grok y Duet designados.
+    const learning = agentLearningActions(this.runtime, actor, lane, correlationId, budget);
+    const extraTools = [
+      ...(triage ? agentEscalationTools(escalation, lane) : []),
+      ...(learning ? agentLearningTools(learning) : []),
+    ];
     const governed = this.runtime.governedAssistant;
     const tools = buildMcpToolset(this.runtime, {
       actor,
@@ -215,7 +222,7 @@ export class AgentMcpController {
       via: 'agent-gateway',
       internalServer,
       ...(triage ? { agentTriage: laneTriage(triage, lane) } : {}),
-      ...(triage ? { extraTools: agentEscalationTools(escalation, lane) } : {}),
+      ...(extraTools.length > 0 ? { extraTools } : {}),
     });
     const guarded = this.gateway.guardTools(
       governed ? governedTools(tools) : tools,
@@ -226,7 +233,7 @@ export class AgentMcpController {
     );
     const result = await dispatchMcpRequest(body, guarded, {
       governed,
-      instructions: agentPlaybook(agent),
+      instructions: agentPlaybook(agent, { learning: learning?.canSign ?? false }),
     });
     applyHeaders(response, meter.headers(this.gateway.limiter.limits, MCP_POLICIES));
     // Un cupo agotado en esta request: 429 con Retry-After; el cuerpo JSON-RPC conserva el

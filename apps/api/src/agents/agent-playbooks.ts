@@ -18,7 +18,7 @@ const COMMON = [
   'Comunicación: documenta los hallazgos nuevos con add_incident_note. En el chat autorizado que inició la consulta, resume la prioridad, la alerta o incidente, la evidencia decisiva, el resultado confirmado por la herramienta y el siguiente responsable o paso. Si la investigación sigue en cola, indica que está pendiente. Agrupa la higiene de Dot por motivo y cantidad.',
   'Un incidente crítico recién abierto activa el enrutamiento de avisos. Vincular una alerta a un incidente existente es una operación distinta. Confirma la entrega al destinatario solo cuando conste en el estado de la notificación.',
   'Límites del servidor: P1/P2 como falso positivo exigen confirmación cruzada del Analista IA; reglas protegidas y contención (aislar, bloquear, deshabilitar) son siempre humanas.',
-  'Cupos de tu cuenta (los lleva el servidor y no se reinician con un redeploy): 120 llamadas a herramientas por minuto; 30 cambios por minuto, 300 por hora y 3000 por día (cierres, reaperturas, escaladas y notas); 30 tokens por minuto; además hay un techo global de cambios para todos los agentes. Las respuestas traen las cabeceras RateLimit-Policy y RateLimit: si te quedan pocos, baja el ritmo.',
+  'Cupos de tu cuenta (los lleva el servidor y no se reinician con un redeploy): 120 llamadas a herramientas por minuto; 30 cambios por minuto, 300 por hora y 3000 por día (cierres, reaperturas, escaladas, notas y firmas de patrones); 30 tokens por minuto; además hay un techo global de cambios para todos los agentes. Las respuestas traen las cabeceras RateLimit-Policy y RateLimit: si te quedan pocos, baja el ritmo.',
   'Errores: RATE_LIMITED (HTTP 429) espera retryAfterSeconds (o la cabecera Retry-After) y reintenta una sola vez; AGENT_BUDGET_EXCEEDED detente, no reintentes antes de retryAfterSeconds y avisa si el cupo es writes_per_day o gateway_writes_per_hour; LANE_FORBIDDEN deja la alerta al agente que corresponde; CROSS_CONFIRMATION_PENDING reintenta cuando termine el expediente.',
   'Nunca pidas ni muestres claves: las herramientas ya usan las credenciales del servidor.',
 ];
@@ -32,6 +32,16 @@ const LANE: Readonly<Record<GatewayAgent, string>> = {
     'Rol: Dot, higiene del atraso. Solo cierra DUPLICADA (con duplicateOf: la representante abierta del mismo grupo de huella fina) y EXPIRADA_SIN_ACTIVIDAD (P3/P4, 30 días, 7 sin repeticiones). No escalas: si ves algo que parece real, no la cierres y pide start_investigation; el Analista IA y luego Grok o Duet la toman. Señala las reglas más ruidosas para tuning.',
 };
 
-export function agentPlaybook(agent: GatewayAgent): string {
-  return [LANE[agent], ...COMMON].join('\n');
+/** N20: solo para los agentes designados como firmantes de patrones (Grok y Duet). */
+const LEARNING = [
+  'Aprendizaje (decisión N20): tus cierres de falso positivo con motivo FP_ACTIVIDAD_LEGITIMA_CONOCIDA o FP_REGLA_MAL_AFINADA y evidencia enseñan al motor; cierra con ese motivo solo lo que de verdad es ruido legítimo y recurrente, porque una huella aprendida deja de llegar a la cola. Ante la duda, FP_DATOS_ERRONEOS (no se aprende) o escala.',
+  'Firmas: list_learning_patterns muestra los candidatos y `youCannotSign`. Firma con approve_learning_pattern solo si la evidencia (confirmaciones, días y analistas distintos) describe el mismo falso positivo legítimo; cita en el comentario qué lo demuestra. Hacen falta dos firmantes distintos que no hayan cerrado las alertas de origen.',
+  'Nunca firmes escaneos de Cloudflare ni infecciones de Bitdefender (son verdaderos positivos), reglas protegidas o de alto impacto ni huellas con TP_REAL: el servidor también lo impide. Si un patrón tapa algo real (TP, IOC malo, alerta reabierta con evidencia nueva), revócalo con revoke_learning_pattern y escala la alerta.',
+];
+
+export function agentPlaybook(
+  agent: GatewayAgent,
+  options: { readonly learning?: boolean } = {},
+): string {
+  return [LANE[agent], ...COMMON, ...(options.learning ? LEARNING : [])].join('\n');
 }

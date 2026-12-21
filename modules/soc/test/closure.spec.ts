@@ -8,6 +8,7 @@ import {
   CLOSURE_REASON_VERDICTS,
   CLOSURE_REASONS,
   closureOriginFor,
+  learnableOrigins,
   validateClosure,
   type ClosureInput,
 } from '../src/closure.js';
@@ -72,6 +73,20 @@ describe('Aprendizaje SOC · etapa A · catálogo de cierre', () => {
     expect(closureOriginFor('svc:b89-detection-engineering')).toBe('bulk_script');
     expect(closureOriginFor('svc:b89-soc-learning')).toBe('learning_engine');
     expect(closureOriginFor('svc:otro')).toBe('service_other');
+    expect(closureOriginFor('b89-agent:0123456789abcdef')).toBe('agent');
+  });
+
+  it('N20: el origen agent solo es aprendible con la opción del despliegue', () => {
+    expect(learnableOrigins(false)).toEqual(['human']);
+    expect(learnableOrigins(true)).toEqual(['human', 'agent']);
+    for (const origin of [
+      'bulk_script',
+      'ai_analyst',
+      'learning_engine',
+      'service_other',
+    ] as const) {
+      expect(learnableOrigins(true)).not.toContain(origin);
+    }
   });
 
   it('acepta un cierre completo y lo normaliza', () => {
@@ -144,13 +159,13 @@ describe('Aprendizaje SOC · etapa A · cierre de la alerta', () => {
     });
   });
 
-  it('una cuenta de agente SOC (Grok, Duet, Dot) nunca cierra como humana', () => {
+  it('una cuenta de agente SOC (Grok, Duet, Dot) nunca cierra como humana: origen agent (N20)', () => {
     const result = close(
       triaged('false_positive'),
       { closure: LEGIT },
       'b89-agent:0123456789abcdef',
     );
-    expect(result.ok && result.alert.closureOrigin).toBe('service_other');
+    expect(result.ok && result.alert.closureOrigin).toBe('agent');
   });
 
   it('marca como ai_analyst el cierre del Analista IA', () => {

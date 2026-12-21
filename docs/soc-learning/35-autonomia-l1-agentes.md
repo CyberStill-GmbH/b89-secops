@@ -82,7 +82,7 @@ interrumpen a nadie.
 | Cierre de la representante más sus repetidas de huella fina como `DUPLICADA` (hasta 100) | `apps/api/src/assistant/analyst-actions.ts` |
 | Barrido por grupo: una representante por grupo, los grupos más grandes primero, lote de 100 | `apps/api/src/runtime/analyst-host.ts` |
 | Motivo `EXPIRADA_SIN_ACTIVIDAD` (sin triaje, el veredicto queda vacío) y migración aditiva | `modules/soc/src/closure.ts`, `20261220120000_closure_reason_expired` |
-| Las cuentas `b89-agent:` cierran con origen `service_other`, nunca `human` (no alimentan patrones) | `modules/soc/src/closure.ts` |
+| Las cuentas `b89-agent:` cierran con origen `agent`, nunca `human`. Desde N20 alimentan patrones solo con `B89_LEARNING_AGENT_ANALYSTS=true` ([38](38-agentes-analistas-aprendizaje.md)); antes quedaban como `service_other` | `modules/soc/src/closure.ts` |
 | Herramientas MCP `close_alert` y `reopen_alert` para cuentas de agente, con confirmación cruzada, topes y guardas | `apps/api/src/assistant/agent-triage.ts`, `soc-tools.ts`, `mcp.controller.ts` |
 | Listado más antiguas primero con cursor (el listado normal solo ve las 2.000 más recientes) | `modules/soc/src/ports.ts`, `platform/database/src/soc-stores.ts` |
 | Limpieza única del atraso (dry-run por defecto) | `detections/tools/backlog-cleanup.mjs` |

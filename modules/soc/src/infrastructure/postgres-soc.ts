@@ -64,7 +64,12 @@ import {
 
 import { ALERT_STATUSES, TRIAGE_VERDICTS, type Alert } from '../alert.js';
 import { ALERT_GROUP_STATUSES, type AlertGroup } from '../alert-group.js';
-import { CLOSURE_ORIGINS, CLOSURE_REASONS, LEARNABLE_CLOSURE_REASONS } from '../closure.js';
+import {
+  CLOSURE_ORIGINS,
+  CLOSURE_REASONS,
+  LEARNABLE_CLOSURE_REASONS,
+  learnableOrigins,
+} from '../closure.js';
 import {
   PATTERN_STATUSES,
   READINESS_BLOCKERS,
@@ -128,6 +133,7 @@ import type {
   IncidentTaskStore,
   LearningDecisionRecord,
   LearningEvidence,
+  LearningEvidenceOptions,
   LearningHealthCounts,
   LearningJob,
   LearningJobQueue,
@@ -887,8 +893,16 @@ export class PostgresSocPersistence implements SocPersistence {
     return { items: result.items.map(toReview), total: result.total };
   }
 
-  /** Etapa D. Último cierre vigente por alerta; TP_REAL de cualquier origen, el resto solo humano. */
-  public async learningEvidence(tenantId: string, since: Date): Promise<LearningEvidence> {
+  /**
+   * Etapa D. Último cierre vigente por alerta; TP_REAL de cualquier origen, el resto solo humano
+   * (y de agente con `agentAnalysts`, decisión N20). Nunca `bulk_script` (anti-envenenamiento).
+   */
+  public async learningEvidence(
+    tenantId: string,
+    since: Date,
+    options: LearningEvidenceOptions = {},
+  ): Promise<LearningEvidence> {
+    const learnable: readonly string[] = learnableOrigins(options.agentAnalysts === true);
     const rows = await this.queries.learningClosures(tenantId, since);
     const closures: ClosureEvidence[] = [];
     const truePositivesByFingerprint = new Map<string, number>();
@@ -899,7 +913,7 @@ export class PostgresSocPersistence implements SocPersistence {
           (truePositivesByFingerprint.get(row.fingerprint) ?? 0) + 1,
         );
       }
-      if (row.origin === 'human') closures.push(toClosureEvidence(row));
+      if (learnable.includes(row.origin)) closures.push(toClosureEvidence(row));
     }
     return { closures, truePositivesByFingerprint };
   }

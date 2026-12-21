@@ -98,8 +98,9 @@ cupo nuevo. Desde N19 viven en PostgreSQL.
 | `tokens_per_minute` | 30 | 1 min | Emisión de token, por agente |
 | `failed_auth_per_minute` | 10 | 1 min | Secreto erróneo o bearer inválido, por IP |
 
-- **Escritura** es todo lo que cambia el SOC: `close_alert`, `reopen_alert`, `escalate_alert` y
-  `add_incident_note`. El piloto autónomo ([37](37-piloto-autonomo-agentes.md)) usa los mismos
+- **Escritura** es todo lo que cambia el SOC: `close_alert`, `reopen_alert`, `escalate_alert`,
+  `add_incident_note` y, con N20, `approve_/reject_/revoke_learning_pattern`
+  ([38](38-agentes-analistas-aprendizaje.md)). El piloto autónomo ([37](37-piloto-autonomo-agentes.md)) usa los mismos
   contadores que el MCP.
 - **Almacén:** tabla `agent_rate_limit_counters` (migración
   `20261220140000_agent_rate_limit_counters`), una fila por clave y ventana fija. Cada escritura hace,

@@ -56,7 +56,10 @@ export const AGENT_GATEWAY_LIMITS = Object.freeze({
   secretMaxLength: 256,
 });
 
-/** Rol único de las cuentas de agente (N15): analista, sin administración ni aprobaciones. */
+/**
+ * Rol único de las cuentas de agente (N15): analista, sin administración ni aprobaciones. La firma
+ * de patrones de aprendizaje (N20) no viene del rol: solo existe dentro de `agent-learning.ts`.
+ */
 export const AGENT_GATEWAY_ROLE = 'b89.soc.analyst';
 export const AGENT_GATEWAY_AMR = 'agent_client_credentials';
 
@@ -69,6 +72,11 @@ export interface AgentLane {
   readonly label: string;
   readonly closeReasons: readonly string[];
   readonly canEscalate: boolean;
+  /**
+   * N20: firma, rechaza y revoca patrones de aprendizaje (además debe estar en
+   * `B89_LEARNING_AGENT_APPROVERS`). Dot nunca: su carril no cierra falsos positivos.
+   */
+  readonly canApproveLearning: boolean;
 }
 
 const ALL_CLOSE_REASONS = [
@@ -84,16 +92,19 @@ export const AGENT_LANES: Readonly<Record<GatewayAgent, AgentLane>> = Object.fre
     label: 'Grok (agente B89)',
     closeReasons: ALL_CLOSE_REASONS,
     canEscalate: true,
+    canApproveLearning: true,
   },
   'duet@b89.io': {
     label: 'Duet (agente B89)',
     closeReasons: ALL_CLOSE_REASONS,
     canEscalate: true,
+    canApproveLearning: true,
   },
   'dot@b89.io': {
     label: 'Dot (agente B89)',
     closeReasons: ['DUPLICADA', 'EXPIRADA_SIN_ACTIVIDAD'],
     canEscalate: false,
+    canApproveLearning: false,
   },
 });
 

@@ -42,6 +42,7 @@ export {
   EVIDENCE_TYPES,
   isAgentSubject,
   LEARNABLE_CLOSURE_REASONS,
+  learnableOrigins,
   UNTRIAGED_CLOSURE_REASONS,
   validateClosure,
   type AlertClosureRecord,
@@ -135,6 +136,7 @@ export {
 } from './use-cases.js';
 export {
   APPROVAL_ERROR_CODES,
+  agentApprovalVeto,
   checkApproval,
   DEFAULT_CANDIDATE_POLICY,
   DEFAULT_READINESS_POLICY,
@@ -320,6 +322,7 @@ export type {
   LearningDecisionRecord,
   LearningHealthCounts,
   LearningEvidence,
+  LearningEvidenceOptions,
   LearningJob,
   LearningJobQueue,
   LearningJobStatus,

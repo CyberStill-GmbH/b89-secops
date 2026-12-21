@@ -296,6 +296,10 @@ export interface LearningRuntimeOptions {
   readonly refreshMs: number;
   /** Aprobadores designados (`B89_SOC_LEARNING_APPROVERS`). */
   readonly approvers: readonly string[];
+  /** Decisión N20 (`B89_LEARNING_AGENT_ANALYSTS`): los cierres de agentes alimentan patrones. */
+  readonly agentAnalysts?: boolean;
+  /** Sujetos `b89-agent:` que firman patrones (`B89_LEARNING_AGENT_APPROVERS`; nunca Dot). */
+  readonly agentApprovers?: readonly string[];
   /** Worker de la cola del motor (fase 2); por defecto `DEFAULT_LEARNING_WORKER_POLICY`. */
   readonly worker?: LearningWorkerPolicy;
   readonly workerIntervalMs?: number;
@@ -515,7 +519,8 @@ export interface SignInSuccess {
 /**
  * Capacidades que una cuenta de agente (N15/N17) nunca ejerce aunque su rol las tenga: resolver
  * revisiones del motor de aprendizaje es juicio humano, y una aprobación de agente no debe entrenar
- * al motor (N16). Se aplica en cada petición, por cookie o por la pasarela.
+ * al motor (N16). Se aplica en cada petición, por cookie o por la pasarela. La firma de patrones de
+ * N20 tampoco vive en la sesión: solo dentro de las acciones de `agents/agent-learning.ts`.
  */
 export const AGENT_DENIED_CAPABILITIES = Object.freeze(['learning.reviews.resolve'] as const);
 
@@ -1204,6 +1209,36 @@ export class SecOpsRuntime {
     return this.options.learning?.approvers ?? [];
   }
 
+  /** N20: los cierres de los agentes SOC cuentan como evidencia de aprendizaje. */
+  public get learningAgentAnalysts(): boolean {
+    return this.options.learning?.agentAnalysts === true;
+  }
+
+  /** N20: agentes designados para firmar patrones (vacío si N20 está apagado). */
+  public get learningAgentApprovers(): readonly string[] {
+    const learning = this.options.learning;
+    return learning?.agentAnalysts === true ? (learning.agentApprovers ?? []) : [];
+  }
+
+  /**
+   * N20: lo que un agente nunca firma. Kill switch global y reglas protegidas: nunca suprimir
+   * (entorno y contexto vigente en base) y apagadas por regla.
+   */
+  public learningAgentGuards(): {
+    readonly killSwitch: boolean;
+    readonly protectedRules: ReadonlySet<string>;
+  } {
+    const settings = this.options.learning?.settings;
+    return {
+      killSwitch: settings?.killSwitch ?? true,
+      protectedRules: new Set([
+        ...(settings?.neverSuppressRules ?? []),
+        ...(settings?.killedRules ?? []),
+        ...(this.learningLiveContext?.neverSuppressRules ?? []),
+      ]),
+    };
+  }
+
   /** Contexto vigente del motor (§6.2). El estado de la fuente vence a los dos refrescos. */
   public learningEngineContext(): EngineContext {
     const learning = this.options.learning;
@@ -1237,7 +1272,7 @@ export class SecOpsRuntime {
       : { closedAlertsWithoutOrigin: Number.MAX_SAFE_INTEGER, sourceCoverage: new Map() };
     return readinessSnapshotFrom({
       closureReasonRequired: this.options.closureReasonRequired === true,
-      approvers: this.learningApprovers,
+      approvers: [...this.learningApprovers, ...this.learningAgentApprovers],
       closedAlertsWithoutOrigin: metrics.closedAlertsWithoutOrigin,
       sourceCoverage: metrics.sourceCoverage,
       collidingRuleKeys: collidingRuleKeys(),
@@ -1257,6 +1292,7 @@ export class SecOpsRuntime {
     const result = await refreshLearningPatterns(this.socDependencies(), this.soc, {
       tenantId: this.tenantId,
       readiness: await this.learningReadiness(),
+      agentAnalysts: this.learningAgentAnalysts,
       correlationId: `learning-refresh:${randomUUID()}`,
     });
     if (!result.ok) {
@@ -1753,7 +1789,11 @@ export class SecOpsRuntime {
       clientIp,
       'soc_agent_password_login',
     );
-    return { ok: true, value: { session: plan.session, supersededSessions: plan.supersedes }, flow };
+    return {
+      ok: true,
+      value: { session: plan.session, supersededSessions: plan.supersedes },
+      flow,
+    };
   }
 
   private readonly pendingNonces = new Map<string, { nonce: string; expiresAt: Date }>();

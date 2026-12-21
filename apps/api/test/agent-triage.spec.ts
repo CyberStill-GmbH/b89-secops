@@ -136,7 +136,7 @@ describe('L1 de agentes · cierre', () => {
       status: 'closed',
       verdict: 'false_positive',
       closureReason: 'FP_REGLA_MAL_AFINADA',
-      closureOrigin: 'service_other',
+      closureOrigin: 'agent',
     });
   });
 
