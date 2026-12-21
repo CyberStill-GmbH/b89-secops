@@ -14,6 +14,7 @@ import {
 } from '@b89/contracts';
 
 import { deterministicUuid7 } from './deterministic-id.js';
+import { DLP_EXTENSION_NAMESPACE, projectDlpFinding } from './wazuh-dlp.js';
 import { projectWazuhObservables } from './wazuh-observables.js';
 import type { TelemetryProviderRecord } from './admission.js';
 import {
@@ -56,6 +57,9 @@ import {
  * - 1.5.0: origen Atlassian por grupo de regla y metadatos acotados de auditoría de Jira.
  * - 1.6.0: grupos `remittance` y `b89_remittance_*` se clasifican como API; los rechazos
  *   `b89_remittance_failed_call` normalizan el resultado como fallo. Aditivo al contrato.
+ * - Extensión `b89.dlp` v1 (`wazuh-dlp.ts`): equipo, detector, huellas HMAC del secreto,
+ *   hash de la ruta y canal de salida de los hallazgos RabbitDLP, para deduplicar por secreto.
+ *   Sin contenido ni ruta en claro. Aditivo al contrato.
  */
 
 export const WAZUH_MAPPING_ID = 'wazuh.alerts' as const;
@@ -583,6 +587,7 @@ export function normalizeWazuhAlert(
   const origin = originHop(groups);
   const office365 = projectOffice365(readObject(source['data']));
   const observables = projectWazuhObservables(source);
+  const dlp = projectDlpFinding(source);
   const extensions: Record<string, JsonValue> = {
     ...(office365 && Object.keys(office365.extension).length > 0
       ? { [OFFICE365_EXTENSION_NAMESPACE]: office365.extension as JsonValue }
@@ -590,6 +595,7 @@ export function normalizeWazuhAlert(
     ...(observables
       ? { [OBSERVABLES_EXTENSION_NAMESPACE]: observables as unknown as JsonValue }
       : {}),
+    ...(dlp ? { [DLP_EXTENSION_NAMESPACE]: dlp } : {}),
   };
   const occurredAt = providerOccurredAt(readObject(source['data']), timestamp);
   const observedAt = new Date(record.collectedAt).toISOString();

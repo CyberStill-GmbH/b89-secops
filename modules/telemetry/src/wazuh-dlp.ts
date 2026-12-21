@@ -1,0 +1,79 @@
+import { createHash } from 'node:crypto';
+
+import type { JsonValue } from '@b89/contracts';
+
+/**
+ * Hallazgos RabbitDLP (integración `b89_ferrispector`, reglas 101110–101136) → extensión
+ * `b89.dlp` v1. Solo lleva lo que la deduplicación por secreto necesita
+ * (`@b89/detection` · dlp-dedupe.ts), nunca contenido ni ruta en claro:
+ *
+ * - `endpoint`: id del agente Wazuh (estable) o, si falta, el nombre que envía RabbitDLP.
+ * - `detector`: detector YARA (`B89_CRED_GITHUB_TOKEN`…).
+ * - `secretFingerprints`: huellas HMAC del valor encontrado (agentes ≥ 1.5.1), hex validado.
+ *   La clave HMAC es propia de cada instalación: la huella no sirve fuera del equipo.
+ * - `fileKey`: SHA-256 de la ruta en minúsculas (o el SHA-256 del archivo si no hay ruta). Es
+ *   el respaldo de agentes anteriores, que no envían huella.
+ * - `fileSha256`, `channel`: zona o canal de salida (`usb`, `cloud`, `clipboard`…).
+ */
+export const DLP_EXTENSION_NAMESPACE = 'b89.dlp' as const;
+
+const FINGERPRINT = /^[0-9a-f]{16,64}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+const SAFE_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/u;
+const MAX_FINGERPRINTS = 16;
+
+type RawObject = Readonly<Record<string, unknown>>;
+
+function readObject(value: unknown): RawObject | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return value as RawObject;
+}
+
+function token(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  if (typeof value !== 'string') return undefined;
+  const clean = value.trim();
+  return SAFE_TOKEN.test(clean) ? clean : undefined;
+}
+
+/** `secret_fingerprint` + `secret_fingerprints` (texto separado por comas o arreglo). */
+export function dlpSecretFingerprints(data: RawObject): readonly string[] {
+  const listed = data['secret_fingerprints'];
+  const items = [
+    data['secret_fingerprint'],
+    ...(Array.isArray(listed) ? listed : typeof listed === 'string' ? listed.split(',') : []),
+  ];
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const value = item.trim().toLowerCase();
+    if (FINGERPRINT.test(value) && !out.includes(value)) out.push(value);
+    if (out.length >= MAX_FINGERPRINTS) break;
+  }
+  return out;
+}
+
+export function projectDlpFinding(source: RawObject): Record<string, JsonValue> | undefined {
+  const data = readObject(source['data']);
+  if (!data || data['integration'] !== 'b89_ferrispector') return undefined;
+  const agent = readObject(source['agent']);
+  const endpoint = token(agent?.['id']) ?? token(data['endpoint']) ?? token(agent?.['name']);
+  if (!endpoint) return undefined;
+  const sha = typeof data['file_sha256'] === 'string' ? data['file_sha256'].trim().toLowerCase() : '';
+  const path = typeof data['file_path'] === 'string' ? data['file_path'].trim() : '';
+  const fileSha256 = SHA256.test(sha) ? sha : undefined;
+  const fileKey = path
+    ? createHash('sha256').update(path.toLowerCase(), 'utf8').digest('hex')
+    : fileSha256;
+  const detector = token(data['yara_rule_id']);
+  const channel = token(data['egress_zone']) ?? token(data['protect_channel']);
+  return {
+    version: 1,
+    endpoint,
+    ...(detector ? { detector } : {}),
+    secretFingerprints: [...dlpSecretFingerprints(data)],
+    ...(fileKey ? { fileKey } : {}),
+    ...(fileSha256 ? { fileSha256 } : {}),
+    ...(channel ? { channel: channel.toLowerCase() } : {}),
+  };
+}

@@ -661,3 +661,17 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - API recreada solo con configuración; `B89_LEARNING_ENABLED=true`, `B89_LEARNING_MAX_MODE=shadow`, refresco 15 min, cero reglas con permiso de actuar. API `healthy`; heartbeat del worker observado con 4 s de antigüedad.
 - La ingesta Wazuh Indexer respondió `success` con 657 registros y 0 promovidos en la última pasada. No se observaron trabajos ni decisiones del motor; no se acredita aún una evaluación de extremo a extremo.
 - No se activó autocierre ni respuesta activa Wazuh. La cola existente tenía 246.729 alertas abiertas P1–P3, fuera del alcance de esta activación en sombra. Detalle y rollback: [estado operativo](soc-learning/34-estado-operativo-2026-12-19.md).
+## 2026-12-20 · DLP: una alerta por secreto y equipo (sin commit ni despliegue)
+
+- Agente RabbitDLP 1.5.1 (`ferrispector.py` y `.ps1`): cada hallazgo YARA lleva `secret_fingerprint`,
+  `secret_fingerprints` (hasta 16, separadas por comas) y `secret_count`. Huella = HMAC-SHA256 del
+  valor normalizado, 32 hex, con clave propia de la instalación (`secret-fingerprint.key` junto al
+  estado). Nunca viaja el valor en claro.
+- Telemetría: extensión `b89.dlp` v1 (`modules/telemetry/src/wazuh-dlp.ts`) con equipo, detector,
+  huellas, hash de la ruta y canal de salida; sin ruta ni contenido en claro.
+- Promoción (`modules/detection/src/dlp-dedupe.ts`, `SecOpsRuntime.promoteEvent`): en reposo
+  (101110–101112, 101128) una alerta por secreto distinto y equipo durante un año; la salida
+  (101132–101136) siempre alerta y solo descarta la repetición del mismo secreto por el mismo canal
+  en una hora. Las claves `dlp-secret:`/`dlp-egress:` viajan en `entity_keys` (índice GIN, sin
+  migración) y no se muestran como entidades. Agentes anteriores: detector + ruta del archivo.
+- Consola: «Secretos encontrados» por equipo en «DLP · Investigar» y huella en la evidencia.

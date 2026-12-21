@@ -80,3 +80,13 @@ Referencias del proveedor: [actividades Endpoint DLP](https://learn.microsoft.co
 - Preparar hosts gestionados Windows x64 y ARM64 y una cuenta con rol de líder SOC y otra de admin, USB de prueba, recurso SMB y tenant de M365 de laboratorio autorizado. Utilizar solo información sintética. Registrar por caso la versión, canal, decisión, evento y resultado observado en el destino.
 - Pasar primero las pruebas automatizadas de política/contrato, UI y extracción. La salida a producción requiere pruebas reales de cada canal y matriz de excepciones, aceptación de Privacidad, resultados del piloto y rollback verificado.
 
+## Una alerta por secreto (1.5.1)
+
+- El agente envía la huella HMAC de cada valor encontrado (`secret_fingerprints`); la clave HMAC es
+  de la instalación, así que la huella no permite recuperar el valor ni compararlo entre equipos.
+- B89 crea una sola alerta por secreto distinto y equipo, aunque aparezca en otros archivos o en
+  cada reescaneo; un archivo con un secreto nuevo sí alerta. Los repetidos siguen en Wazuh y en
+  «Secretos encontrados» (nombre, ruta, detector, extracto enmascarado, primera y última vez).
+- La salida del equipo (USB, nube, portapapeles, cifrado al salir) alerta siempre; solo se descarta
+  la repetición exacta del mismo secreto por el mismo canal dentro de una hora.
+- Agentes < 1.5.1 sin huella: una alerta por detector y archivo.

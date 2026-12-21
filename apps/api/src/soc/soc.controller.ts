@@ -91,14 +91,17 @@ export function alertView(alert: Alert, capabilities: ReadonlySet<string>) {
       reasons: alert.reasons.map((reason) => ({ code: reason.code, detail: reason.detail })),
       // Correlación de C-16. `entities[].ref` es lo único apto para URLs y filtros (D-10b);
       // `label` (UPN o IP) solo viaja en este cuerpo. Las claves internas no se exponen.
-      entities: alert.entityKeys.map((key, index) => {
-        const separator = key.indexOf(':');
-        return {
-          ref: alert.entityRefs[index] ?? null,
-          kind: key.slice(0, separator),
-          label: key.slice(separator + 1),
-        };
-      }),
+      // Las claves `dlp-secret:`/`dlp-egress:` solo deduplican hallazgos DLP: no son entidades.
+      entities: alert.entityKeys
+        .map((key, index) => {
+          const separator = key.indexOf(':');
+          return {
+            ref: alert.entityRefs[index] ?? null,
+            kind: key.slice(0, separator),
+            label: key.slice(separator + 1),
+          };
+        })
+        .filter((entity) => !entity.kind.startsWith('dlp-')),
       signal: alert.signal,
       relatedAlertIds: alert.relatedAlertIds,
       // `rawRef` solo se proyecta a quien tiene events.read_raw (C-18).

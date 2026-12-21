@@ -12,6 +12,7 @@
  */
 
 import { DLP_EGRESS_RULES, DLP_FINDING_RULES } from './dlp_findings';
+import { dlpSecretFingerprints } from './dlp_secrets';
 
 export type DlpEvidenceKind = 'sensitive' | 'credential' | 'fingerprint' | 'encrypted' | 'plaintext' | 'unreadable';
 
@@ -41,6 +42,11 @@ export interface DlpEvidence {
   readonly egressZone: string | null;
   readonly egressAction: string | null;
   readonly fileOwner: string | null;
+  /**
+   * RabbitDLP ≥ 1.5.1: huellas NO reversibles de los valores encontrados (la primera corresponde al
+   * extracto). El mismo secreto en otro archivo del equipo comparte huella; nunca es el valor.
+   */
+  readonly secretFingerprints: readonly string[];
 }
 
 /**
@@ -162,6 +168,7 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
     egressZone: text(data.egress_zone, 16),
     egressAction: text(data.egress_action, 24),
     fileOwner: text(data.file_owner, 256),
+    secretFingerprints: dlpSecretFingerprints(data),
   };
 }
 

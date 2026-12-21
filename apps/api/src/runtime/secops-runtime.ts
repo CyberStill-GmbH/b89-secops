@@ -67,6 +67,8 @@ import {
   PRIORITIZATION_RULESET_VERSION,
   collidingRuleKeys,
   promotionKey,
+  dlpDedupePlan,
+  isDlpRepeat,
   type CorrelationPolicy,
   type DetectionCandidate,
   type PrioritizationContext,
@@ -452,6 +454,8 @@ export interface RuntimeOptions {
 
 /** Tope de alertas que la correlación lee por evento; protege frente a entidades ruidosas. */
 const CORRELATION_READ_LIMIT = 500;
+/** Alertas previas que se leen para decidir si un hallazgo DLP repite secretos ya alertados. */
+const DLP_DEDUPE_READ_LIMIT = 200;
 /**
  * Lote que el despacho reclama por pasada. Los envíos del lote son secuenciales: el peor caso
  * de una pasada es `DISPATCH_BATCH × timeout del transporte` (5 × 10 s = 50 s).
@@ -1045,6 +1049,18 @@ export class SecOpsRuntime {
           relatedAlertIds: existingAlert.relatedAlertIds,
         }
       : undefined;
+    // Hallazgo RabbitDLP: una alerta por secreto y equipo; la salida, una por secreto y canal
+    // en la ventana corta (@b89/detection · dlp-dedupe.ts). El evento repetido sigue en Wazuh.
+    const dlpPlan = existing ? undefined : dlpDedupePlan(event);
+    if (dlpPlan) {
+      const previous = await this.soc.recentByEntities(
+        tenantId,
+        dlpPlan.keys,
+        new Date(new Date(event.occurredAt).getTime() - dlpPlan.horizonMs),
+        DLP_DEDUPE_READ_LIMIT,
+      );
+      if (isDlpRepeat(dlpPlan, previous)) return 'duplicate';
+    }
     const recent = existing
       ? []
       : await this.soc.recentByEntities(
@@ -1065,7 +1081,13 @@ export class SecOpsRuntime {
     if (decision.outcome === 'not_promoted') {
       return decision.reasonCode === 'SUPPRESSED' ? 'suppressed' : 'below_threshold';
     }
-    const ingested = await ingestCandidate(this.socDependencies(), decision.candidate);
+    const candidate = dlpPlan
+      ? {
+          ...decision.candidate,
+          entityKeys: [...new Set([...decision.candidate.entityKeys, ...dlpPlan.keys])].sort(),
+        }
+      : decision.candidate;
+    const ingested = await ingestCandidate(this.socDependencies(), candidate);
     if (!ingested.ok) {
       // Do not let the pull cursor advance as if an alert/outbox row had been created.
       // The poller records a retryable error and the next pass replays this event.

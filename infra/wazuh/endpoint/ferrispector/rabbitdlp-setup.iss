@@ -6,7 +6,7 @@
 ; La autorización de un solo uso de la descarga de un clic viaja en el nombre del archivo
 ; (RabbitDLP-Setup_<servidor>[~puerto]_<64 hex>.exe): el binario firmado no cambia.
 #ifndef AppVersion
-  #define AppVersion "1.5.0"
+  #define AppVersion "1.5.1"
 #endif
 #ifdef PayloadX64Path
   #define Universal

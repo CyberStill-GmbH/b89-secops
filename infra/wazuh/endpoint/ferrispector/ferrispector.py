@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import getpass
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -1188,6 +1189,72 @@ def match_evidence(path, strings):
     return evidence
 
 
+# Huella del secreto (1.5.1): HMAC-SHA256 con una clave aleatoria propia de la instalación sobre el
+# valor coincidente normalizado, truncada a 32 hex. Estable en el equipo (el mismo secreto en otro
+# archivo da la misma huella) y no reversible fuera de él (un DNI no se recupera probando valores).
+# B89 la usa para avisar una sola vez por secreto y equipo. Ni la clave ni el valor se emiten.
+SECRET_KEY_FILE = "secret-fingerprint.key"
+MAX_SECRET_FINGERPRINTS = 16
+_SECRET_KEYS = {}
+
+
+def secret_fingerprint_key(config):
+    # Junto al estado; sin state_path (configuraciones antiguas o de prueba), junto al catálogo.
+    path = Path(config.get("state_path") or config["fingerprints_path"]).parent / SECRET_KEY_FILE
+    cached = _SECRET_KEYS.get(str(path))
+    if cached:
+        return cached
+    try:
+        value = path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("invalid key")
+    except (OSError, ValueError):
+        value = secrets.token_hex(32)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, temp = tempfile.mkstemp(prefix=".ferrispector-", dir=str(path.parent))
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                stream.write(value + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+            os.chmod(path, 0o600)
+        finally:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+    key = bytes.fromhex(value)
+    _SECRET_KEYS[str(path)] = key
+    return key
+
+
+def normalize_secret(text):
+    clean = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", text or "")).strip()
+    return clean.strip("\"'`")
+
+
+def secret_fingerprint(key, text):
+    return hmac.new(key, normalize_secret(text).encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def secret_evidence(key, strings):
+    """Huellas distintas de todas las coincidencias de una regla, en orden de aparición."""
+    seen = []
+    for item in strings:
+        if not isinstance(item, dict) or not normalize_secret(str(item.get("match") or "")):
+            continue
+        value = secret_fingerprint(key, str(item.get("match")))
+        if value not in seen:
+            seen.append(value)
+    if not seen:
+        return {}
+    return {"secret_fingerprint": seen[0], "secret_fingerprints": ",".join(seen[:MAX_SECRET_FINGERPRINTS]),
+            "secret_count": len(seen)}
+
+
 def file_facts(path, info):
     return {"file_path": str(path), "file_name": path.name, "file_directory": str(path.parent),
             "file_modified_at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")}
@@ -1248,7 +1315,9 @@ def process_file(config, path, state):
                                          "yara_rule_id": rule_id, "file_sha256": file_hash,
                                          "file_extension": extension, "file_size_bytes": info.st_size,
                                          "policy_sha256": state["policy_sha256"], **file_facts(path, info),
-                                         **match_evidence(path, rules[rule_id].get("strings") or [])})
+                                         **match_evidence(path, rules[rule_id].get("strings") or []),
+                                         **secret_evidence(secret_fingerprint_key(config),
+                                                           rules[rule_id].get("strings") or [])})
                 except (ValueError, TypeError, AttributeError):
                     outcome = "failed"
                     emit(config, {"event_type": "scan_error", "file_sha256": file_hash,

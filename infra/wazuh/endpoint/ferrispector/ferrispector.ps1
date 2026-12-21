@@ -432,6 +432,62 @@ function Get-FerrispectorEvidence {
   return $evidence
 }
 
+# Huella del secreto (1.5.1): HMAC-SHA256 con una clave aleatoria propia de la instalación sobre el
+# valor coincidente normalizado, truncada a 32 hex. El mismo secreto en otro archivo del equipo da la
+# misma huella y B89 avisa una sola vez por secreto y equipo; fuera del equipo no es reversible (un
+# DNI no se recupera probando valores). Ni la clave ni el valor se emiten.
+$script:SecretKey = $null
+
+function Get-FerrispectorSecretKey([string] $Root) {
+  if ($script:SecretKey) { return $script:SecretKey }
+  $path = Join-Path $Root 'secret-fingerprint.key'
+  $value = $null
+  try { $value = ([IO.File]::ReadAllText($path)).Trim() } catch { }
+  if (-not ($value -cmatch '^[0-9a-f]{64}$')) {
+    $bytes = New-Object byte[] 32
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $value = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+    New-Item -ItemType Directory -Path $Root -Force | Out-Null
+    $temp = $path + '.tmp'
+    [IO.File]::WriteAllText($temp, $value + "`n", (New-Object Text.UTF8Encoding($false)))
+    # Hereda el ACL privado de la carpeta de datos (solo SYSTEM y Administradores, lo fija el instalador).
+    Move-Item -LiteralPath $temp -Destination $path -Force
+  }
+  $key = New-Object byte[] 32
+  for ($index = 0; $index -lt 32; $index++) { $key[$index] = [Convert]::ToByte($value.Substring($index * 2, 2), 16) }
+  $script:SecretKey = $key
+  return $key
+}
+
+function ConvertTo-FerrispectorSecretText([string] $Text) {
+  $clean = (($Text -replace '[\x00-\x1F\x7F]', ' ') -replace '\s+', ' ').Trim()
+  return $clean.Trim([char[]]@('"', "'", '`'))
+}
+
+function Get-FerrispectorSecretFingerprint([byte[]] $Key, [string] $Text) {
+  $hmac = New-Object Security.Cryptography.HMACSHA256 (,$Key)
+  try { $hash = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes((ConvertTo-FerrispectorSecretText $Text))) }
+  finally { $hmac.Dispose() }
+  return (-join ($hash | ForEach-Object { $_.ToString('x2') })).Substring(0, 32)
+}
+
+function Get-FerrispectorSecretEvidence([byte[]] $Key, $Strings) {
+  $seen = New-Object 'Collections.Generic.List[string]'
+  foreach ($item in @($Strings | Where-Object { $_ })) {
+    $match = [string]$item.match
+    if (-not (ConvertTo-FerrispectorSecretText $match)) { continue }
+    $value = Get-FerrispectorSecretFingerprint $Key $match
+    if (-not $seen.Contains($value)) { $seen.Add($value) }
+  }
+  if ($seen.Count -eq 0) { return @{} }
+  return [ordered]@{
+    secret_fingerprint = $seen[0]
+    secret_fingerprints = ($seen | Select-Object -First 16) -join ','
+    secret_count = $seen.Count
+  }
+}
+
 function Add-FerrispectorFileFacts([hashtable] $Event, [IO.FileInfo] $Item) {
   $Event['file_path'] = $Item.FullName
   $Event['file_name'] = $Item.Name
@@ -861,6 +917,8 @@ function Invoke-FerrispectorScan {
       $strings = @($result.rules | Where-Object { [string]$_.identifier -eq [string]$ruleId } | ForEach-Object { $_.strings })
       $evidence = Get-FerrispectorEvidence -Path $fullPath -Strings $strings
       foreach ($key in @($evidence.Keys)) { $ruleEvent[$key] = $evidence[$key] }
+      $secretFacts = Get-FerrispectorSecretEvidence (Get-FerrispectorSecretKey $script:DataRoot) $strings
+      foreach ($key in @($secretFacts.Keys)) { $ruleEvent[$key] = $secretFacts[$key] }
       $ruleEvents.Add($ruleEvent)
     }
   } }

@@ -6,6 +6,8 @@ import type { B89ApiClient } from './client';
 import { DLP_FINDINGS_ROUTE, emptyDlpFindings, normalizeDlpScope } from '../../common/dlp_findings';
 import { DLP_INVESTIGATE_ROUTE, emptyDlpInvestigation } from '../../common/dlp_investigate';
 import type { DlpInvestigateFilters, DlpInvestigation } from '../../common/dlp_investigate';
+import { DLP_SECRETS_ROUTE, emptyDlpSecretInventory } from '../../common/dlp_secrets';
+import type { DlpSecretInventory, DlpSecretsFilters } from '../../common/dlp_secrets';
 import type { DlpFindings, DlpWindow } from '../../common/dlp_findings';
 
 export interface DlpPolicy {
@@ -610,4 +612,27 @@ export async function getDlpInstallerArtifacts(
     provisioning?: readonly DlpInstallerArtifact[];
   }>('/dlp/packages');
   return { version: catalog.release?.productVersion ?? null, items: catalog.provisioning ?? [] };
+}
+
+/** Secretos distintos de un equipo (huella del agente, nunca el valor). Nunca lanza. */
+export async function getDlpSecretInventory(
+  basePath: string,
+  filters: DlpSecretsFilters,
+  fetchImpl: typeof fetch = (...args) => window_fetch(...args),
+): Promise<DlpSecretInventory> {
+  if (!filters.host) return emptyDlpSecretInventory(filters, 'ok');
+  const params = new URLSearchParams({ window: filters.window, host: filters.host });
+  try {
+    const response = await fetchImpl(`${basePath}${DLP_SECRETS_ROUTE}?${params.toString()}`, {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
+      return emptyDlpSecretInventory(filters, 'error');
+    }
+    return (await response.json()) as DlpSecretInventory;
+  } catch {
+    return emptyDlpSecretInventory(filters, 'error');
+  }
 }

@@ -69,3 +69,12 @@ export {
   ruleKeyOf,
   type RuleSourceRange,
 } from './rule-key.js';
+export {
+  DLP_AT_REST_DEDUPE_HORIZON_MS,
+  DLP_AT_REST_RULE_IDS,
+  DLP_EGRESS_DEDUPE_HORIZON_MS,
+  DLP_EGRESS_RULE_IDS,
+  dlpDedupePlan,
+  isDlpRepeat,
+  type DlpDedupePlan,
+} from './dlp-dedupe.js';

@@ -130,6 +130,21 @@ export function DlpEvidencePanel({
             </dd>
           </>
         )}
+        {evidence.secretFingerprints.length > 0 && (
+          <>
+            <dt>Huella del secreto</dt>
+            <dd>
+              <Mono>{evidence.secretFingerprints[0]}</Mono>
+              {evidence.secretFingerprints.length > 1 && (
+                <span className="b89Muted"> y {evidence.secretFingerprints.length - 1} más en el mismo archivo</span>
+              )}
+              <br />
+              <span className="b89Muted">
+                No revela el valor: el mismo secreto en otro archivo del equipo tiene la misma huella.
+              </span>
+            </dd>
+          </>
+        )}
         {evidence.observedAt && (
           <>
             <dt>Visto en el equipo</dt>
