@@ -192,6 +192,31 @@ describe('L1 de agentes · cierre', () => {
     expect((await soc.alertById(T, alert.id))?.status).toBe('closed');
   });
 
+  it('cierra como verdadero positivo: TP_REAL (true_positive) y TP_RIESGO_ACEPTADO con ticket (benign)', async () => {
+    const real = putAlert({ priority: 'P1' });
+    const closed = await actions()!.closeAlert({
+      alertId: real.id,
+      reason: 'TP_REAL',
+      statement: STATEMENT,
+      evidenceRefs: [{ kind: 'ticket', ref: 'INC-1' }],
+    } as never);
+    expect(closed).toMatchObject({ ok: true });
+    expect(enqueued).toEqual([]);
+    const after = await soc.alertById(T, real.id);
+    expect(after?.status).toBe('closed');
+    expect(after?.verdict).toBe('true_positive');
+
+    const accepted = putAlert({ priority: 'P3' });
+    const ok = await actions()!.closeAlert({
+      alertId: accepted.id,
+      reason: 'TP_RIESGO_ACEPTADO',
+      statement: STATEMENT,
+      evidenceRefs: [{ kind: 'ticket', ref: 'RISK-7' }],
+    } as never);
+    expect(ok).toMatchObject({ ok: true });
+    expect((await soc.alertById(T, accepted.id))?.verdict).toBe('benign');
+  });
+
   it('P2 como falso positivo exige confirmación cruzada del Analista IA', async () => {
     const alert = putAlert({ priority: 'P2' });
     const close = () =>

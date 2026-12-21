@@ -242,7 +242,7 @@ describe('Pasarela de agentes · identidad', () => {
         canWriteAlerts: true,
         sessionRole: 'b89.agent.full',
       });
-      expect(AGENT_LANES[agent].closeReasons).toHaveLength(5);
+      expect(AGENT_LANES[agent].closeReasons).toHaveLength(8);
     }
     expect(AGENT_LANES['audit@b89.io']).toMatchObject({
       kind: 'auditor',

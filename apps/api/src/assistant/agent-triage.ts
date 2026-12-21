@@ -49,6 +49,9 @@ export const AGENT_CLOSE_REASONS = [
   'FP_DATOS_ERRONEOS',
   'DUPLICADA',
   'EXPIRADA_SIN_ACTIVIDAD',
+  'TP_REAL',
+  'TP_BENIGNO_PRUEBA_O_PENTEST',
+  'TP_RIESGO_ACEPTADO',
 ] as const satisfies readonly ClosureReason[];
 export type AgentCloseReason = (typeof AGENT_CLOSE_REASONS)[number];
 
@@ -382,6 +385,24 @@ export function agentTriageActions(
         });
         if (!acknowledged.ok) return refuse(acknowledged.reason, 'no se pudo tomar la alerta.');
         current = acknowledged.value;
+      }
+      // Verdadero positivo (N21, dueño SOC 2026-12-21): TP_REAL con veredicto true_positive; prueba
+      // autorizada o riesgo aceptado con benign (exigen ticket o URL que lo autorice).
+      const tpVerdict =
+        input.reason === 'TP_REAL'
+          ? ('true_positive' as const)
+          : input.reason === 'TP_BENIGNO_PRUEBA_O_PENTEST' || input.reason === 'TP_RIESGO_ACEPTADO'
+            ? ('benign' as const)
+            : undefined;
+      if (tpVerdict && current.status === 'acknowledged') {
+        const triaged = await run(current, {
+          name: 'triage',
+          verdict: tpVerdict,
+          note: statement,
+          expectedRevision: current.revision,
+        });
+        if (!triaged.ok) return refuse(triaged.reason, 'no se pudo clasificar la alerta.');
+        current = triaged.value;
       }
       if (fpReason && current.status === 'acknowledged') {
         const triaged = await run(current, {

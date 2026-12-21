@@ -51,6 +51,9 @@ export const ALL_CLOSE_REASONS = [
   'FP_DATOS_ERRONEOS',
   'DUPLICADA',
   'EXPIRADA_SIN_ACTIVIDAD',
+  'TP_REAL',
+  'TP_BENIGNO_PRUEBA_O_PENTEST',
+  'TP_RIESGO_ACEPTADO',
 ] as const;
 
 /** Lo que el servidor permite a un agente de cada carril (las reglas duras, no el manual). */
