@@ -304,6 +304,8 @@ export const CAPABILITY_LABEL: Record<string, string> = {
   'roles.approve.privileged': 'aprobar roles privilegiados (etapa Seguridad)',
   'sessions.read': 'ver sesiones',
   'sessions.revoke': 'revocar sesiones',
+  'agents.read': 'ver las cuentas de agente',
+  'agents.manage': 'crear, rotar y administrar cuentas de agente',
   'notifications.read': 'ver notificaciones',
   'notifications.manage': 'configurar canales de aviso',
   'observability.read_soc': 'ver la salud operativa del SOC',

@@ -54,6 +54,13 @@ export const CAPABILITIES = [
   'sessions.read',
   /** Revocar una sesión ajena: acción administrativa auditada. */
   'sessions.revoke',
+  /** Ver las cuentas de agente de la pasarela MCP (N21): carril, estado, rotación. Sin secretos. */
+  'agents.read',
+  /**
+   * Crear, rotar, habilitar/deshabilitar, cambiar carril y borrar cuentas de agente (N21). Emite
+   * credenciales de máquina: solo administración de plataforma.
+   */
+  'agents.manage',
   'audit.read',
   'audit.read_sensitive',
   'audit.verify',
@@ -186,6 +193,8 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
     'roles.request',
     'sessions.read',
     'sessions.revoke',
+    'agents.read',
+    'agents.manage',
     'audit.read',
     'audit.read_sensitive',
     'audit.verify',
@@ -209,6 +218,108 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   [SECURITY_APPROVER_ROLE]: ['users.read', 'roles.approve.privileged'],
 });
 
+/**
+ * Frontera fija de las cuentas de agente (N21): lo que un agente NUNCA ejerce, ni en el carril
+ * «Analista completo». Administrar agentes (emitir o rotar credenciales de máquina), pedir o
+ * aprobar roles, revocar sesiones ajenas y cambiar la configuración de la plataforma (avisos,
+ * autonomía del Analista IA, secretos). Así un agente no puede elevar sus propios privilegios ni
+ * crear o rotar credenciales.
+ */
+export const AGENT_EXCLUDED_CAPABILITIES: readonly Capability[] = Object.freeze([
+  'agents.read',
+  'agents.manage',
+  'roles.request',
+  'roles.approve',
+  'roles.approve.privileged',
+  'sessions.revoke',
+  'notifications.manage',
+  'investigations.configure',
+  'secrets.write',
+]);
+
+/** Rol de sesión del carril «Analista completo» (N21). Solo lo emite la pasarela de agentes. */
+export const AGENT_FULL_ROLE = 'b89.agent.full';
+/** Rol de sesión del carril «Lectura» (N21): solo consulta. */
+export const AGENT_READ_ROLE = 'b89.agent.read';
+/** Rol de sesión del revisor de aprendizaje (N21): solo lee aprendizaje. */
+export const AGENT_LEARNING_REVIEWER_ROLE = 'b89.agent.learning_reviewer';
+
+/**
+ * Capacidades de los roles de agente (N21). Viven FUERA de `ROLE_CAPABILITIES` a propósito: un app
+ * role de Entra, un binding del deploy o un grant de la consola con ese nombre no aporta nada a una
+ * persona (deny por defecto). Solo `effectiveAgentCapabilities`, para sujetos `b89-agent:`, las lee.
+ *
+ * `b89.agent.full` es la lista explícita de todo lo operativo (una capability nueva no llega sola
+ * a los agentes: la prueba de la frontera obliga a decidir).
+ */
+export const AGENT_ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> =
+  Object.freeze({
+    [AGENT_FULL_ROLE]: [
+      'events.read',
+      'events.read_raw',
+      'alerts.read',
+      'alerts.triage',
+      'alerts.assign',
+      'incidents.read',
+      'incidents.write',
+      'incidents.close',
+      'incidents.tasks.write',
+      'incidents.notes.write',
+      'notifications.read',
+      'notifications.dispatch',
+      'observability.read_soc',
+      'sources.health.read',
+      'observability.read_platform',
+      'users.read',
+      'sessions.read',
+      'audit.read',
+      'audit.read_sensitive',
+      'audit.verify',
+      'investigations.read',
+      'investigations.run',
+      'dlp.read',
+      'dlp.configure',
+      'allowlist.read',
+      'allowlist.manage',
+      'cloudflare.block.read',
+      'cloudflare.block.manage',
+      'learning.read',
+      'learning.patterns.approve',
+      'learning.reviews.resolve',
+    ],
+    [AGENT_READ_ROLE]: [
+      'events.read',
+      'alerts.read',
+      'incidents.read',
+      'notifications.read',
+      'investigations.read',
+      'dlp.read',
+      'allowlist.read',
+      'cloudflare.block.read',
+      'learning.read',
+    ],
+    [AGENT_LEARNING_REVIEWER_ROLE]: ['learning.read'],
+  });
+
+/**
+ * Capacidades efectivas de una sesión de agente: los roles de agente (N21) o, para los carriles
+ * acotados, los roles normales; siempre sin la frontera fija y acotadas por los scopes.
+ */
+export function effectiveAgentCapabilities(
+  roles: readonly string[],
+  scopes: readonly string[],
+): ReadonlySet<Capability> {
+  const byScope = capabilitiesForScopes(scopes);
+  const excluded = new Set<Capability>(AGENT_EXCLUDED_CAPABILITIES);
+  const granted = new Set<Capability>();
+  for (const role of roles) {
+    for (const capability of AGENT_ROLE_CAPABILITIES[role] ?? ROLE_CAPABILITIES[role] ?? []) {
+      if (byScope.has(capability) && !excluded.has(capability)) granted.add(capability);
+    }
+  }
+  return granted;
+}
+
 /** Scopes OAuth del BFF. El scope acota al cliente; la capability acota a la persona. */
 export const SCOPES = ['soc.read', 'soc.write', 'audit.read'] as const;
 export type Scope = (typeof SCOPES)[number];
@@ -225,6 +336,7 @@ const SCOPE_CAPABILITIES: Readonly<Record<Scope, readonly Capability[]>> = Objec
     'observability.read_platform',
     'users.read',
     'sessions.read',
+    'agents.read',
     'investigations.read',
     'dlp.read',
     'allowlist.read',
@@ -241,6 +353,7 @@ const SCOPE_CAPABILITIES: Readonly<Record<Scope, readonly Capability[]>> = Objec
     'notifications.dispatch',
     'notifications.manage',
     'sessions.revoke',
+    'agents.manage',
     'roles.request',
     'roles.approve',
     'roles.approve.privileged',

@@ -27,8 +27,9 @@ import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
 import { SECOPS_RUNTIME } from '../soc/tokens.js';
 import { agentEscalationActions, agentEscalationTools, laneTriage } from './agent-escalation.js';
 import { agentLearningActions, agentLearningTools } from './agent-learning.js';
-import { agentSkillTools } from './agent-skills.js';
+import { AGENT_LANE_SKILL_LEVEL, LEARNING_REVIEWER_TOOLS } from './agent-lanes.js';
 import { agentPlaybook } from './agent-playbooks.js';
+import { agentSkillTools } from './agent-skills.js';
 import type { AgentGateway, GatewayDenial } from './agent-gateway.js';
 import { RateMeter, type RateBucket } from './agent-rate-limit.js';
 
@@ -228,10 +229,20 @@ export class AgentMcpController {
       ...(triage ? { agentTriage: laneTriage(triage, lane) } : {}),
       ...(extraTools.length > 0 ? { extraTools } : {}),
     });
-    const available = governed ? governedTools(tools) : resolved.tier === 'Lectura' ? tools.filter(tool => tool.readOnly !== false) : tools;
-    const skillLevel = resolved.tier ?? (agent === 'dot@b89.io' ? 'Higiene' : agent === 'grok@b89.io' ? 'L3' : 'L2');
+    // N21 · revisor (`learning_reviewer`): solo `whoami` y las herramientas de aprendizaje. Nada
+    // de lectura general de la cola, eventos, reputación, informes ni DLP. «Lectura»: solo
+    // herramientas de lectura.
+    const offered =
+      lane.profile === 'learning_reviewer'
+        ? tools.filter((tool) => LEARNING_REVIEWER_TOOLS.includes(tool.name))
+        : lane.profile === 'read_only'
+          ? tools.filter((tool) => tool.readOnly !== false)
+          : tools;
+    const available = governed ? governedTools(offered) : offered;
+    // Skills de investigación (agent-skills.ts) del nivel del carril; ninguna para el revisor.
+    const skillLevel = AGENT_LANE_SKILL_LEVEL[lane.kind];
     const guarded = this.gateway.guardTools(
-      [...available, ...agentSkillTools(skillLevel, available)],
+      [...available, ...(skillLevel ? agentSkillTools(skillLevel, available) : [])],
       agent,
       actor.subjectId,
       correlationId,
@@ -239,7 +250,7 @@ export class AgentMcpController {
     );
     const result = await dispatchMcpRequest(body, guarded, {
       governed,
-      instructions: agentPlaybook(agent, { learning: learning?.canSign ?? false, tier: resolved.tier }),
+      instructions: agentPlaybook(agent, { learning: learning?.canSign ?? false, lane: lane.kind }),
     });
     applyHeaders(response, meter.headers(this.gateway.limiter.limits, MCP_POLICIES));
     // Un cupo agotado en esta request: 429 con Retry-After; el cuerpo JSON-RPC conserva el

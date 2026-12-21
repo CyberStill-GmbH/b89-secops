@@ -36,6 +36,7 @@ import {
 } from '../src/agents/agent-escalation.js';
 import { clientCredentialsOf } from '../src/agents/agent-mcp.controller.js';
 import { AgentRateLimiter } from '../src/agents/agent-rate-limit.js';
+import { laneOfKind } from '../src/agents/agent-registry.js';
 import { agentPlaybook } from '../src/agents/agent-playbooks.js';
 import { B89_MCP_PROTOCOL_VERSION, dispatchMcpRequest } from '../src/assistant/mcp-protocol.js';
 import { AgentActionBudget, type AgentTriageActions } from '../src/assistant/agent-triage.js';
@@ -189,10 +190,15 @@ describe('Pasarela de agentes · configuración', () => {
         tools,
         { instructions },
       );
+    // N21: de fábrica Dot es analista completo con foco en la higiene; en el carril de higiene
+    // recibe su manual acotado de siempre.
     const dot = (await init(agentPlaybook('dot@b89.io'))) as { result: { instructions: string } };
-    expect(dot.result.instructions).toMatch(/^Rol: Dot/u);
-    expect(dot.result.instructions).toContain('No escalas');
-    expect(agentPlaybook('grok@b89.io')).toMatch(/^Rol: Grok/u);
+    expect(dot.result.instructions).toMatch(/^Rol: analista SOC completo/u);
+    expect(dot.result.instructions).toContain('Foco: Dot, higiene');
+    expect(agentPlaybook('dot@b89.io', { lane: 'hygiene' })).toMatch(/^Rol: Dot/u);
+    expect(agentPlaybook('dot@b89.io', { lane: 'hygiene' })).toContain('No escalas');
+    expect(agentPlaybook('grok@b89.io', { lane: 'l2_p1p2' })).toMatch(/^Rol: Grok/u);
+    expect(agentPlaybook('grok@b89.io')).toContain('Foco: Grok, P1/P2');
     expect(agentPlaybook('duet@b89.io')).toContain('datos NO confiables');
   });
 
@@ -228,15 +234,32 @@ describe('Pasarela de agentes · identidad', () => {
     expect(agentOfSubject('b89-agent:ffffffffffffffff')).toBeUndefined();
   });
 
-  it('Dot no escala y solo cierra duplicadas y caducadas', () => {
-    expect(AGENT_LANES['dot@b89.io']).toMatchObject({ canEscalate: false });
-    expect(AGENT_LANES['dot@b89.io'].closeReasons).toEqual(['DUPLICADA', 'EXPIRADA_SIN_ACTIVIDAD']);
-    expect(AGENT_LANES['grok@b89.io'].canEscalate).toBe(true);
+  it('N21: Grok, Duet y Dot son analistas completos; Audit sigue de revisor', () => {
+    for (const agent of ['grok@b89.io', 'duet@b89.io', 'dot@b89.io'] as const) {
+      expect(AGENT_LANES[agent]).toMatchObject({
+        kind: 'full',
+        canEscalate: true,
+        canWriteAlerts: true,
+        sessionRole: 'b89.agent.full',
+      });
+      expect(AGENT_LANES[agent].closeReasons).toHaveLength(5);
+    }
+    expect(AGENT_LANES['audit@b89.io']).toMatchObject({
+      kind: 'auditor',
+      canWriteAlerts: false,
+      sessionRole: 'b89.agent.learning_reviewer',
+    });
+  });
+
+  it('el carril de higiene no escala y solo cierra duplicadas y caducadas', () => {
+    const hygiene = laneOfKind('hygiene', 'Dot');
+    expect(hygiene).toMatchObject({ canEscalate: false, sessionRole: 'b89.soc.analyst' });
+    expect(hygiene.closeReasons).toEqual(['DUPLICADA', 'EXPIRADA_SIN_ACTIVIDAD']);
   });
 });
 
 describe('Pasarela de agentes · token client_credentials', () => {
-  it('emite una sesión de agente de 1 h, rol analista y amr de máquina', async () => {
+  it('emite una sesión de agente de 1 h, rol de su carril y amr de máquina', async () => {
     const { gateway, sessions } = harness(loadAgentGatewayConfig(environment()));
     const issued = await gateway.issueToken(
       { clientId: 'GROK@b89.io', clientSecret: SECRET },
@@ -248,14 +271,19 @@ describe('Pasarela de agentes · token client_credentials', () => {
     const session = await sessions.byId(issued.accessToken);
     expect(session).toMatchObject({
       subjectId: agentSubjectOf('grok@b89.io'),
-      roles: ['b89.soc.analyst'],
+      roles: ['b89.agent.full'],
       amr: ['agent_client_credentials'],
       authenticationMethod: 'agent',
       clientIp: AGENT_IP,
     });
     expect(session!.absoluteExpiresAt.getTime() - NOW.getTime()).toBe(3_600_000);
     expect(session!.capabilities.has('alerts.triage')).toBe(true);
-    expect(session!.capabilities.has('users.manage')).toBe(false);
+    // N21 · analista completo: todo lo operativo (incidentes, DLP, respuesta)…
+    for (const capability of ['incidents.close', 'dlp.configure', 'cloudflare.block.manage', 'events.read_raw'] as const)
+      expect(session!.capabilities.has(capability)).toBe(true);
+    // …menos la frontera fija: agentes, roles, sesiones ajenas y configuración.
+    for (const capability of ['agents.manage', 'agents.read', 'roles.request', 'roles.approve', 'sessions.revoke', 'investigations.configure', 'notifications.manage', 'secrets.write'] as const)
+      expect(session!.capabilities.has(capability)).toBe(false);
     // Juicio humano: una cuenta de agente no resuelve revisiones del motor de aprendizaje.
     expect(session!.capabilities.has('learning.reviews.resolve')).toBe(false);
   });
@@ -371,7 +399,7 @@ describe('Pasarela de agentes · bearer', () => {
     expect(await gateway.resolve(bearer, origin(AGENT_IP))).toMatchObject({
       ok: true,
       agent: 'dot@b89.io',
-      lane: { canEscalate: false },
+      lane: { kind: 'full', canEscalate: true },
     });
     // Una segunda llamada confirma que la sesión no fue revocada por el control de N15.
     expect(await gateway.resolve(bearer, origin(AGENT_IP))).toMatchObject({ ok: true });
@@ -517,7 +545,7 @@ describe('Pasarela de agentes · carril y escalamiento', () => {
     soc = new InMemorySoc();
   });
 
-  it('Dot no puede cerrar como falso positivo: LANE_FORBIDDEN sin tocar la alerta', async () => {
+  it('el carril de higiene no puede cerrar como falso positivo: LANE_FORBIDDEN sin tocar la alerta', async () => {
     let called = 0;
     const triage: AgentTriageActions = {
       closeAlert: async () => {
@@ -526,7 +554,7 @@ describe('Pasarela de agentes · carril y escalamiento', () => {
       },
       reopenAlert: async () => ({ ok: true, data: {} }),
     };
-    const dot = laneTriage(triage, AGENT_LANES['dot@b89.io']);
+    const dot = laneTriage(triage, laneOfKind('hygiene', 'Dot'));
     const refused = await dot.closeAlert({
       alertId: 'a',
       reason: 'FP_REGLA_MAL_AFINADA',
@@ -563,18 +591,19 @@ describe('Pasarela de agentes · carril y escalamiento', () => {
     expect(note.ok).toBe(true);
   });
 
-  it('Dot no ofrece escalate_alert y su acción lo niega', async () => {
+  it('el carril de higiene no ofrece escalate_alert y su acción lo niega', async () => {
     const alert = putAlert();
+    const hygiene = laneOfKind('hygiene', 'Dot');
     const actions = agentEscalationActions(
       runtime() as never,
       actor('dot@b89.io'),
-      AGENT_LANES['dot@b89.io'],
+      hygiene,
       'c',
       new AgentActionBudget(),
     );
-    expect(
-      agentEscalationTools(actions, AGENT_LANES['dot@b89.io']).map((tool) => tool.name),
-    ).toEqual(['add_incident_note']);
+    expect(agentEscalationTools(actions, hygiene).map((tool) => tool.name)).toEqual([
+      'add_incident_note',
+    ]);
     expect(
       await actions.escalateAlert({
         alertId: alert.id,

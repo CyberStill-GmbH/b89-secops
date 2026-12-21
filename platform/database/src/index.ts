@@ -96,6 +96,7 @@ export {
   type RateCounterCharge,
   type RateCounterResult,
 } from './agent-rate-limit-store.js';
+export { PrismaAgentAccountStore, type AgentAccountRow } from './agent-account-store.js';
 export { PrismaCloudflareIpReviewStore, type CloudflareIpReviewRow } from './cloudflare-ip-review-store.js';
 export {
   DIRECTORY_QUERY_LIMIT,
@@ -116,4 +117,3 @@ export {
   type RoleRequestRow,
 } from './role-request-stores.js';
 
-export { ManagedAgentStore } from './managed-agent-store.js';

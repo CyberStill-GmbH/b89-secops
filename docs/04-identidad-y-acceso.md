@@ -110,6 +110,27 @@ sesión: Microsoft Entra (`entra`), usuario y contraseña (`password`), emisor l
 dato histórico (`unknown`). Las sesiones antiguas pueden no tener método registrado; las nuevas
 sesiones Entra y password lo guardan en el contrato de persistencia.
 
+### Agentes en «Usuarios y sesiones» (N21)
+
+La pestaña «Agentes» (solo con `agents.read`; acciones con `agents.manage`, que hoy tiene únicamente
+`b89.platform.admin`) lista las cuentas de máquina de la pasarela MCP: nombre, id de cliente, carril,
+estado (activo, deshabilitado, apagado en el host o pasarela apagada), último uso, última rotación y
+el nombre/ARN de su secreto en AWS Secrets Manager. Desde ahí se crean agentes, se rota su secreto
+(«Rotar ahora»), se habilitan o deshabilitan, se cambia su carril y periodo de rotación y se borran.
+Las acciones peligrosas piden escribir el id del agente, como en DLP. El secreto se ve una sola vez,
+al crear o rotar, con botón de copiar; B89 solo guarda su hash. Deshabilitar o borrar revoca sus
+sesiones al instante, también las de consola de N15. Detalle en
+[soc-learning/36](soc-learning/36-pasarela-mcp-agentes.md#registro-de-agentes-n21). Las sesiones de
+agente aparecen en «Sesiones» con acceso «Agente (MCP)».
+
+El carril por defecto es **«Analista completo»** (`full`, rol de sesión `b89.agent.full`): todo lo que
+hace un analista o líder SOC en la consola menos la frontera fija de los agentes: administrar agentes,
+pedir o aprobar roles, revocar sesiones ajenas y cambiar la configuración de la plataforma. Grok, Duet
+y Dot están en ese carril; Audit (`auditor`, rol `b89.agent.learning_reviewer`) solo aprueba el
+aprendizaje. Los roles `b89.agent.*` no aportan nada a una persona aunque lleguen por Entra, un
+binding o un grant.
+
+
 ## Modelo
 
 - **Entra ID decide quién es la persona y si puede entrar** (grupo SOC, app roles y MFA).

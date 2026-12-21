@@ -25,6 +25,7 @@ import {
   constantTimeEquals,
   capabilitiesForRoles,
   decideSignIn,
+  effectiveAgentCapabilities,
   effectiveCapabilities,
   emptyCounter,
   evaluateLockout,
@@ -200,10 +201,11 @@ import { ANOMALY_DETECTION_PROVIDER } from './opensearch-anomaly-ingestion.js';
 import type { IpReputationLookup } from './abuseipdb.js';
 import type { IocReputationLookup } from './virustotal-ioc.js';
 import {
-  agentOfSubject,
   DISABLED_AGENT_GATEWAY,
   type AgentGatewayConfig,
 } from '../agents/agent-gateway-config.js';
+import { environmentAgentRegistry, type AgentRegistry } from '../agents/agent-registry.js';
+import type { AgentAccountAdministration } from '../agents/agent-accounts.js';
 
 /** C-23: el vocabulario de proveedor entra a la promoción por el borde, no desde el dominio. */
 const PROMOTION_OPTIONS = Object.freeze({
@@ -356,8 +358,11 @@ export interface RuntimeOptions {
   /** VirusTotal para hash, dominio y URL (herramienta `ioc_reputation`); ausente sin clave. */
   readonly iocReputation?: IocReputationLookup;
   /** Pasarela MCP de agentes SOC (N17); apagada si falta. */
-  readonly managedAgents?: Pick<import('@b89/database').ManagedAgentStore, 'byEmail' | 'bySubject' | 'list' | 'create' | 'update' | 'reviewer'>;
   readonly agentGateway?: AgentGatewayConfig;
+  /** Registro de cuentas de agente (N21). Sin él, solo los agentes del entorno, en memoria. */
+  readonly agentRegistry?: AgentRegistry;
+  /** Administración de cuentas de agente desde la consola (N21). Sin ella, solo lectura. */
+  readonly agentAccounts?: AgentAccountAdministration;
   /** Búsqueda en el tráfico de Cloudflare vía gateway (Bunny/MCP). */
   readonly cloudflareTraffic?: CloudflareTrafficSearch;
   readonly teamsWorkflowUrl?: string;
@@ -535,6 +540,19 @@ export function withoutAgentDeniedCapabilities<T extends string>(
   return new Set([...capabilities].filter((capability) => !denied.includes(capability)));
 }
 
+/**
+ * Capacidades de una sesión a partir de sus roles (N21): un sujeto `b89-agent:` lee los roles de
+ * agente (`b89.agent.full`, `b89.agent.learning_reviewer`) y nunca la frontera fija
+ * (`AGENT_EXCLUDED_CAPABILITIES`); una persona, solo `ROLE_CAPABILITIES`.
+ */
+export function sessionCapabilities(
+  subjectId: string,
+  roles: readonly string[],
+): ReadonlySet<Capability> {
+  if (!isAgentSubject(subjectId)) return effectiveCapabilities(roles, BFF_SCOPES);
+  return withoutAgentDeniedCapabilities(subjectId, effectiveAgentCapabilities(roles, BFF_SCOPES));
+}
+
 export class SecOpsRuntime {
   public readonly handshakes = new InMemoryHandshakeStore();
   public readonly sessions: SessionStore;
@@ -562,8 +580,10 @@ export class SecOpsRuntime {
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
   public readonly ipReputation: IpReputationLookup | undefined;
   public readonly iocReputation: IocReputationLookup | undefined;
-  public get managedAgents() { return this.options.managedAgents; }
   public readonly agentGateway: AgentGatewayConfig;
+  public readonly agentRegistry: AgentRegistry;
+  /** Se asigna al componer (bootstrap), cuando ya existe el runtime del que depende. */
+  public agentAccounts: AgentAccountAdministration | undefined;
   public readonly cloudflareTraffic: CloudflareTrafficSearch | undefined;
   public readonly cloudflareBlocks: CloudflareBlocksProvider | undefined;
   public readonly cloudflareBlockStore: CloudflareBlockStore | undefined;
@@ -625,6 +645,9 @@ export class SecOpsRuntime {
     this.ipReputation = options.ipReputation;
     this.iocReputation = options.iocReputation;
     this.agentGateway = options.agentGateway ?? DISABLED_AGENT_GATEWAY;
+    this.agentRegistry =
+      options.agentRegistry ?? environmentAgentRegistry(this.agentGateway, () => this.now());
+    this.agentAccounts = options.agentAccounts;
     this.cloudflareTraffic = options.cloudflareTraffic;
     this.clock = options.clock ?? (() => new Date());
     this.csrfKey = options.csrfKey ?? randomBytes(32);
@@ -896,15 +919,21 @@ export class SecOpsRuntime {
     // Sesión emitida por la pasarela MCP (N17): la valida la configuración de la pasarela, no las
     // cuentas de consola de N15 (Dot no tiene login de consola por diseño).
     if (authenticationMethod === 'agent') {
-      const agent = agentOfSubject(subjectId);
+      // N21: el registro decide si el agente existe y está habilitado (cambia sin redeploy), y su
+      // carril fija el único rol admitido: cambiar el carril invalida los tokens ya emitidos.
+      const agent = this.agentRegistry.agentOfSubject(subjectId);
+      const lane = agent === undefined ? undefined : this.agentRegistry.laneOf(agent);
       return (
         this.agentGateway.enabled &&
         agent !== undefined &&
-        !this.agentGateway.disabled.has(agent) &&
+        lane !== undefined &&
+        this.agentRegistry.isActive(agent) &&
         roles.length === 1 &&
-        roles[0] === 'b89.soc.analyst'
+        roles[0] === lane.sessionRole
       );
     }
+    // Un agente deshabilitado o borrado en el registro tampoco entra por la consola (N15).
+    if (this.agentRegistry.subjectBlocked(subjectId)) return false;
     const account = this.options.socAgentAccountLogin?.accountForSubject(subjectId);
     return account !== undefined && roles.length === 1 && roles[0] === account.role;
   }
@@ -2300,7 +2329,7 @@ export class SecOpsRuntime {
     sessionId: string | undefined,
     origin: RequestOrigin,
   ): Promise<
-    | { readonly ok: true; readonly actor: Actor; readonly session: Session; readonly managedAgent?: {email:string;name:string;tier:string;revision:number} }
+    | { readonly ok: true; readonly actor: Actor; readonly session: Session }
     | {
         readonly ok: false;
         readonly reason: 'AUTH_REQUIRED' | 'SESSION_EXPIRED' | 'NETWORK_NOT_ALLOWED';
@@ -2333,20 +2362,16 @@ export class SecOpsRuntime {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
     }
-    const machineSession = evaluation.session.authenticationMethod === 'agent';
-    const managed = machineSession && this.agentGateway.enabled
-      ? await this.managedAgents?.bySubject(this.tenantId, evaluation.session.subjectId) : undefined;
-    const legacyAgent = agentOfSubject(evaluation.session.subjectId);
-    const machine = machineSession && (Boolean(managed) || !legacyAgent || evaluation.session.amr.some(method=>method.startsWith('registry-')));
-    const validManagedSession = managed?.enabled === true && (!legacyAgent || !this.agentGateway.disabled.has(legacyAgent))
-      && evaluation.session.amr.includes(`registry-${managed.revision}`);
+    if (evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX)) {
+      await this.agentRegistry.ensureFresh();
+    }
     if (
       evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX) &&
-      !(machine ? validManagedSession : this.socAgentAccountSessionAllowed(
+      !this.socAgentAccountSessionAllowed(
         evaluation.session.subjectId,
         evaluation.session.roles,
         evaluation.session.authenticationMethod,
-      ))
+      )
     ) {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
@@ -2355,17 +2380,15 @@ export class SecOpsRuntime {
     // fixed scope ceiling. Recompute that projection on each request so newly deployed
     // capability mappings (for example, DLP read access for SOC analysts) take effect
     // without asking every active user to sign out. This does not add roles or scopes.
-    const capabilities = withoutAgentDeniedCapabilities(
+    const capabilities = sessionCapabilities(
       evaluation.session.subjectId,
-      effectiveCapabilities(evaluation.session.roles, BFF_SCOPES),
+      evaluation.session.roles,
     );
-    const session = { ...evaluation.session, capabilities: machine
-      ? new Set([...capabilities].filter(capability => capability.endsWith('.read'))) : capabilities };
+    const session = { ...evaluation.session, capabilities };
     await this.sessions.update(session, stored!.revision);
     return {
       ok: true,
       session,
-      ...(managed ? {managedAgent:managed} : {}),
       actor: {
         subjectId: session.subjectId,
         tenantId: session.tenantId,

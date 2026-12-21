@@ -21,14 +21,22 @@ import { AGENT_SUBJECT_PREFIX } from '@b89/soc';
 
 import { parseScryptHash, type ScryptHash } from '../access/demo-admin-credentials.js';
 
-/** `audit@b89.io`: agente revisor (N20), no cierra nada; solo firma aprendizaje. */
+/**
+ * Agentes que puede sembrar el entorno (`B89_AGENT_GATEWAY_CLIENTS`). `audit@b89.io`: agente
+ * revisor (N20), no cierra nada; solo firma aprendizaje.
+ */
 export const AGENT_GATEWAY_AGENTS = [
   'grok@b89.io',
   'duet@b89.io',
   'dot@b89.io',
   'audit@b89.io',
 ] as const;
-export type GatewayAgent = (typeof AGENT_GATEWAY_AGENTS)[number];
+export type BuiltinGatewayAgent = (typeof AGENT_GATEWAY_AGENTS)[number];
+/**
+ * Id de cliente de un agente (`nombre@b89.io`). Desde N21 los agentes viven en el registro
+ * (agent-registry.ts): la consola crea más, así que el tipo ya no es la lista fija de fábrica.
+ */
+export type GatewayAgent = string;
 
 export const AGENT_GATEWAY_VARIABLES = [
   'B89_AGENT_GATEWAY_ENABLED',
@@ -36,10 +44,13 @@ export const AGENT_GATEWAY_VARIABLES = [
   'B89_AGENT_GATEWAY_ALLOWED_CIDRS',
   'B89_AGENT_GATEWAY_DISABLED',
   'B89_AGENT_GATEWAY_RATE_LIMITS',
+  'B89_AGENT_SECRET_ROTATION_DAYS',
+  'B89_AGENT_SECRET_GRACE_MINUTES',
+  'B89_AGENT_SECRETS_REGION',
 ] as const;
 
 export interface AgentGatewayClient {
-  readonly agent: GatewayAgent;
+  readonly agent: BuiltinGatewayAgent;
   readonly secretHash: ScryptHash;
 }
 
@@ -60,7 +71,7 @@ export class AgentGatewayConfigError extends Error {
 const CIDR =
   /^(?:\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])|[0-9a-f:]+\/(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))$/iu;
 
-const isAgent = (value: unknown): value is GatewayAgent =>
+const isAgent = (value: unknown): value is BuiltinGatewayAgent =>
   typeof value === 'string' && (AGENT_GATEWAY_AGENTS as readonly string[]).includes(value);
 
 /** Mismo sujeto que el login interactivo de N15: una sola identidad por agente en la auditoría. */
@@ -72,11 +83,12 @@ export function agentSubjectOf(agent: string): string {
   return `${AGENT_SUBJECT_PREFIX}${key}`;
 }
 
-const SUBJECT_TO_AGENT: ReadonlyMap<string, GatewayAgent> = new Map(
+const SUBJECT_TO_AGENT: ReadonlyMap<string, BuiltinGatewayAgent> = new Map(
   AGENT_GATEWAY_AGENTS.map((agent) => [agentSubjectOf(agent), agent]),
 );
 
-export function agentOfSubject(subjectId: string): GatewayAgent | undefined {
+/** Solo agentes de fábrica; los del registro se resuelven con `AgentRegistry.agentOfSubject`. */
+export function agentOfSubject(subjectId: string): BuiltinGatewayAgent | undefined {
   return SUBJECT_TO_AGENT.get(subjectId);
 }
 

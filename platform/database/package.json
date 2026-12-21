@@ -59,6 +59,11 @@
       "development": "./src/allowlist-store.ts",
       "default": "./dist/src/allowlist-store.js"
     },
+    "./agent-account-store": {
+      "types": "./src/agent-account-store.ts",
+      "development": "./src/agent-account-store.ts",
+      "default": "./dist/src/agent-account-store.js"
+    },
     "./agent-rate-limit-store": {
       "types": "./src/agent-rate-limit-store.ts",
       "development": "./src/agent-rate-limit-store.ts",

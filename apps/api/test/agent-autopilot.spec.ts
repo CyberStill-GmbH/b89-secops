@@ -16,9 +16,11 @@ import {
   autopilotActor,
   loadAgentAutopilotConfig,
   type AgentAutopilotConfig,
+  type AutopilotRoster,
 } from '../src/agents/agent-autopilot.js';
 import { AgentGatewayConfigError } from '../src/agents/agent-gateway-config.js';
 import { agentSubjectOf } from '../src/agents/agent-gateway.js';
+import { laneOfKind } from '../src/agents/agent-registry.js';
 import { AgentActionBudget } from '../src/assistant/agent-triage.js';
 
 const T = 't1';
@@ -124,7 +126,7 @@ const ON: AgentAutopilotConfig = { enabled: true, disabled: new Set() };
 function autopilot(
   config: AgentAutopilotConfig = ON,
   budget: AgentActionBudget = new AgentActionBudget(),
-  managedAgents?: object,
+  roster?: AutopilotRoster,
 ): AgentAutopilot {
   const keys = new Set<string>();
   const runtime = {
@@ -132,7 +134,6 @@ function autopilot(
     soc,
     audit,
     governedAssistant: false,
-    managedAgents,
     now: () => NOW,
     socDependencies: () => ({
       unitOfWork: soc,
@@ -160,7 +161,7 @@ function autopilot(
       },
     },
   };
-  return new AgentAutopilot(runtime as never, config, { budget });
+  return new AgentAutopilot(runtime as never, config, { budget, ...(roster ? { roster } : {}) });
 }
 
 beforeEach(() => {
@@ -389,13 +390,18 @@ describe('Piloto autónomo · Grok y Duet resuelven la cola de revisión', () =>
   });
 
   it('atribuye la segunda investigación de P2 al revisor L2 del registro', async () => {
-    const alert = putAlert({priority:'P2'});
-    review(alert,'REVIEW_PARTIAL');
-    const email = 'reviewer@example.org';
-    const reviewer = vi.fn(async()=>({email,tier:'L2',enabled:true,name:'Revisor'}));
-    const pilot = autopilot(ON,undefined,{reviewer});
+    const alert = putAlert({ priority: 'P2' });
+    review(alert, 'REVIEW_PARTIAL');
+    const email = 'reviewer@b89.io';
+    const pick = vi.fn((kinds: readonly string[]) => (kinds.includes('l2_p1p2') ? email : undefined));
+    const roster: AutopilotRoster = {
+      pick,
+      laneOf: (agent) => (agent === email ? laneOfKind('l2_p1p2', 'Revisor') : undefined),
+      isActive: (agent) => agent === email,
+    };
+    const pilot = autopilot(ON, undefined, roster);
     expect((await pilot.reviewPass()).acted).toBe(1);
-    expect(reviewer).toHaveBeenCalledWith(T,'L2',agentSubjectOf(alert.id),[]);
+    expect(pick).toHaveBeenCalledWith(['l2_p1p2', 'l1_p3p4']);
     const events = await audit.range(T,0n,50);
     expect(events.find(event=>event.action === 'agent.autopilot.reinvestigate')?.actor.id).toBe(agentSubjectOf(email));
   });

@@ -195,8 +195,134 @@ Con `B89_ASSISTANT_GOVERNED=true`, la pasarela solo expone lecturas, igual que p
 - `B89_AGENT_GATEWAY_DISABLED=dot@b89.io`: apaga un agente.
 - Revocar la sesión en «Sesiones».
 
-**Rotación:** `--agents dot` regenera solo ese secreto. Se reemplaza su entrada en
-`B89_AGENT_GATEWAY_CLIENTS`.
+**Rotación:** desde N21, «Usuarios y sesiones» → «Agentes» → «Rotar ahora» (y la rotación
+automática). `--agents dot` y reemplazar su entrada en `B89_AGENT_GATEWAY_CLIENTS` solo sirve para
+un agente que aún no está en el registro: una vez importado, manda el registro.
+
+## Registro de agentes (N21)
+
+Desde N21 los agentes no son una lista fija: viven en el registro `agent_accounts` (migración
+`20261221100000_agent_accounts`) y se administran en la consola, «Usuarios y sesiones» → «Agentes».
+
+**De dónde salen los agentes.** Entorno + base, la base manda:
+
+- Al arrancar, el API importa al registro los agentes de `B89_AGENT_GATEWAY_CLIENTS` que falten
+  (Grok, Duet y Dot, con su hash y su carril de fábrica: `full`; Audit, `auditor`). No pisa filas
+  existentes.
+- Una vez importado, manda el registro: una rotación o un cambio de carril desde la consola no se
+  pierde en el siguiente deploy aunque el `api.env` siga con el hash viejo.
+- Si PostgreSQL no responde, la pasarela sigue con la última lista leída y, sin ninguna, con los
+  agentes del entorno. Nunca se pierde un agente por un deploy.
+- `B89_AGENT_GATEWAY_DISABLED` sigue siendo el interruptor de emergencia del host: apaga un agente
+  aunque el registro diga habilitado.
+- Caché de 5 s por proceso; el proceso que hace el cambio lo aplica al instante. Un secreto que no
+  coincide fuerza una relectura (otro proceso pudo rotar).
+
+**Carriles** (`apps/api/src/agents/agent-lanes.ts`, catálogo extensible; la base solo valida la forma):
+
+| Carril | En la consola | Cierra | Escala | Piloto autónomo |
+|---|---|---|---|---|
+| `full` (por defecto) | Analista completo — puede hacer todo menos administrar agentes y roles | todos los motivos, P1–P4 | sí | Grok revisiones P1/P2, Duet P3/P4, Dot higiene (su foco de fábrica) |
+| `l2_p1p2` | Analista L2 · P1/P2 (como Grok) | todos los motivos | sí | revisiones P1/P2 (y P3/P4 si no hay L1) |
+| `l1_p3p4` | Analista L1 · P3/P4 (como Duet) | todos los motivos | sí | revisiones P3/P4 (y P1/P2 si no hay L2) |
+| `hygiene` | Higiene del atraso (como Dot) | `DUPLICADA`, `EXPIRADA_SIN_ACTIVIDAD` | no | pasada de higiene |
+| `lectura` | Lectura — solo consulta | nada | no | — |
+| `auditor` | Auditor — solo aprueba el aprendizaje | nada | no | firmas de aprendizaje |
+
+El carril rige desde la próxima llamada del agente. Si el cambio pasa a otro perfil de sesión
+(abajo), los tokens ya emitidos dejan de valer y el agente pide uno nuevo. Entre varios agentes
+activos del mismo carril, el piloto usa el más antiguo. El manual MCP (`initialize`) sigue al carril:
+texto de fábrica si el agente sigue en el suyo, el genérico del carril si la consola lo cambió.
+
+**Perfil de sesión por carril (N21).** El token del agente lleva un solo rol, que sale del carril, y
+el runtime solo acepta la sesión si ese rol coincide con el carril vigente:
+
+| Perfil | Carriles | Rol del token | Qué puede |
+|---|---|---|---|
+| Analista completo | `full` | `b89.agent.full` | Todo lo operativo del SOC: alertas (triage, asignar, cerrar con cualquier motivo en P1–P4, reabrir), incidentes (crear, escribir, tareas, notas, cerrar), investigaciones e informes, eventos y raw, salud, auditoría, DLP (política, grupos, equipos), lista blanca, bloqueos Cloudflare y aprendizaje (lectura y firma de patrones y capa 2) |
+| Analista acotado | `l2_p1p2`, `l1_p3p4`, `hygiene` | `b89.soc.analyst` | El rol analista de N15 y las reglas del carril |
+| Solo consulta | `lectura` | `b89.agent.read` | Las capacidades `*.read` del analista; su MCP ofrece solo herramientas de lectura |
+| Revisor | `auditor` | `b89.agent.learning_reviewer` | Solo `learning.read`. Su MCP expone únicamente `whoami`, `list_learning_patterns`, `approve_/reject_/revoke_learning_pattern`, `list_rule_enablements`, `request_/approve_/revoke_rule_enablement`. `list_learning_patterns` trae la evidencia (cerradores distintos, motivo, TP vistos y vivos, resumen de hasta 3 alertas de origen) para firmar sin leer la cola |
+
+**Un solo registro (unificación con `ee6c0fbd`).** El registro anterior de Codex
+(`managed_soc_agents`, niveles L1/L2/L3/Lectura, `/api/admin/agents` propio) se retiró del API: la
+migración `20261221100000_agent_accounts` importa sus filas a `agent_accounts` (L3 → `full`, L2 →
+`l2_p1p2`, L1 → `l1_p3p4`, Lectura → `lectura`) con el mismo hash scrypt (ambos usan
+`hashDemoAdminPassword`, así que el secreto ya entregado sigue valiendo) y sin secreto en Secrets
+Manager hasta la primera rotación. Se omiten, y quedan en la tabla anterior, los ids fuera de
+`nombre@b89.io` o con un hash no scrypt; la tabla se conserva sin uso. Se mantienen sus skills de
+investigación (`agent-skills.ts`): `list_investigation_skills`/`get_investigation_skill` por nivel
+del carril (`full` L3, `l2_p1p2` L2, `l1_p3p4` L1, `hygiene` Higiene, `lectura` Lectura; el revisor
+no recibe skills) y la guía de skills del Analista IA por prioridad. También se mantiene que una
+sesión de agente no muta por las rutas de la consola (`mutatingActor` responde
+`REQUEST_NOT_VERIFIED`): los agentes actúan solo por las herramientas MCP.
+
+**Frontera fija** (`AGENT_EXCLUDED_CAPABILITIES` en `modules/access/src/capabilities.ts`), que ningún
+agente ejerce, ni en `full`: `agents.read`/`agents.manage` (ver y administrar agentes, emitir o rotar
+credenciales), `roles.request`/`roles.approve`/`roles.approve.privileged` (pedir o aprobar roles y
+SoD), `sessions.revoke` (sesiones ajenas), `notifications.manage`, `investigations.configure` y
+`secrets.write` (configuración de la plataforma). Motivo: un agente no puede elevar sus propios
+privilegios ni crear o rotar credenciales. Tampoco `learning.reviews.resolve` (N16: un agente no
+entrena al motor). Los roles `b89.agent.*` viven fuera de `ROLE_CAPABILITIES`: una persona con ese
+nombre de rol en Entra, en un binding o en un grant no recibe nada, y `rolesFromIdToken` los descarta.
+La lista de `b89.agent.full` es explícita y una prueba exige que sea el catálogo completo menos la
+frontera: una capability nueva obliga a decidir si la tiene un agente.
+
+**Lo que se mantiene para todos los agentes, también `full`:** la confirmación cruzada del Analista
+IA para cerrar un P1/P2 como falso positivo (vive en `agent-triage.ts` para toda cuenta de agente,
+no por carril), las reglas protegidas, nunca cerrar alertas de un incidente o asignadas a otro, los
+cupos de N19, la auditoría append-only, «nunca suprimir» y la separación de funciones del
+aprendizaje (quien cerró las alertas de origen no firma su patrón; por eso Audit sigue en
+`auditor`). La contención en B89 Respond sigue con aprobación humana. El MCP aún no tiene
+herramientas de escritura para DLP, lista blanca o bloqueos Cloudflare: el perfil `full` lleva las
+capacidades, y las rutas de la consola las exigen igual que a una persona.
+
+**API** (`apps/api/src/agents/agent-accounts.controller.ts`). Lectura con `agents.read`; cambios con
+`agents.manage` (solo `b89.platform.admin`), CSRF y sesión de menos de 30 min (`STEP_UP_REQUIRED`):
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /api/admin/agents` | Lista sin material secreto: carril, estado, último uso, última y próxima rotación, nombre/ARN del secreto; URL del token y del MCP, redes, política y catálogo de carriles |
+| `POST /api/admin/agents` | Crea (`agentId`, `displayName`, `lane`, `rotationDays?`). Devuelve el secreto **una vez** |
+| `POST /api/admin/agents/:id/rotate` | `mode: graceful` (el anterior vale 15 min) o `immediate` (corta ya y revoca sesiones). Devuelve el secreto **una vez** |
+| `POST /api/admin/agents/:id/enable` · `/disable` | Con `reason`; deshabilitar revoca sus sesiones (token y consola) |
+| `POST /api/admin/agents/:id/settings` | `lane`, `displayName`, `rotationDays` (`null` = la del despliegue, `0` = sin rotación) |
+| `POST /api/admin/agents/:id/delete` | Baja lógica con `reason`; el id no se reutiliza |
+
+Todas llevan `expectedRevision` (CAS). Tope: 20 agentes activos. Respuestas con secreto:
+`Cache-Control: no-store`. Auditoría `agent.account.{created,rotated,rotation_failed,enabled,disabled,updated,deleted}`
+sin el secreto ni su hash.
+
+**Secrets Manager.** Mismo almacén y formato de siempre: `b89-secops/agent-gateway/<nombre>` con
+`{"client_id":"…","client_secret":"…"}` (región `B89_AGENT_SECRETS_REGION`, `us-east-1`). El API usa el
+SDK v3 con la cadena de credenciales por defecto (rol de la instancia, sin claves estáticas) y nunca
+lee el valor:
+
+1. Crear o rotar genera 32 bytes aleatorios (`b89ag_…`), escribe **primero** en Secrets Manager
+   (`CreateSecret` si no existe, `PutSecretValue` → AWSCURRENT si existe) y después guarda el hash.
+2. Si Secrets Manager falla (sin permiso, caído): no se crea el agente ni cambia el hash. La consola
+   dice que no se cambió nada.
+3. Si B89 no puede guardar el hash (conflicto o base caída): AWSCURRENT vuelve a la versión anterior
+   (`UpdateSecretVersionStage`); un secreto recién creado se agenda para borrar.
+4. Deshabilitar no toca el secreto. Borrar lo etiqueta `b89:status=retired` y agenda su eliminación
+   con 30 días de recuperación (`DeleteSecret RecoveryWindowInDays=30`); si eso falla, la baja sigue y
+   queda auditado para completarla a mano.
+
+Permisos del rol de la instancia: `infra/aws-poweruser/iam/agent-gateway-secrets-policy.json`
+(`CreateSecret`, `PutSecretValue`, `DescribeSecret`, `TagResource`, `UpdateSecretVersionStage`,
+`DeleteSecret` sobre `arn:aws:secretsmanager:us-east-1:<cuenta>:secret:b89-secops/agent-gateway/*`;
+sin `GetSecretValue`). Si los secretos usan una CMK propia, agregar `kms:GenerateDataKey` y
+`kms:Encrypt` sobre esa clave. El nodo PowerUser hoy no tiene perfil de instancia y su IMDSv2 tiene
+`http_put_response_hop_limit = 1`, que no alcanza desde un contenedor: hasta que un administrador de
+la cuenta asocie el rol y suba el límite a 2, crear y rotar fallan cerrados (la lectura, habilitar,
+deshabilitar y cambiar carril funcionan).
+
+**Rotación automática** (`agent-secret-rotation.ts`). Cada hora, por agente habilitado: si su secreto
+tiene más de `rotationDays` (propio) o `B89_AGENT_SECRET_ROTATION_DAYS` (30; `0` apaga), toma un
+arriendo en su fila (10 min, un solo proceso), escribe el secreto nuevo en Secrets Manager y cambia el
+hash. El anterior vale `B89_AGENT_SECRET_GRACE_MINUTES` (15) más: el agente que relee Secrets Manager
+no falla a mitad de la rotación. Los agentes importados del entorno cuentan su periodo desde la
+importación. Auditado como `agent.account.rotated` con `automatic: true`.
 
 ## Estado en dev (2026-12-20)
 

@@ -27,9 +27,15 @@ export {
 } from './id-token.js';
 export {
   ACCESS_APPROVER_ROLE,
+  AGENT_EXCLUDED_CAPABILITIES,
+  AGENT_FULL_ROLE,
+  AGENT_LEARNING_REVIEWER_ROLE,
+  AGENT_READ_ROLE,
+  AGENT_ROLE_CAPABILITIES,
   CAPABILITIES,
   capabilitiesForRoles,
   capabilitiesForScopes,
+  effectiveAgentCapabilities,
   effectiveCapabilities,
   PRIVILEGED_ROLES,
   REQUESTABLE_ROLES,

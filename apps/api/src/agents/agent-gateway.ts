@@ -20,10 +20,9 @@
  *   aprobación humana (N16).
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
-  effectiveCapabilities,
   evaluateNetwork,
   matchesCidr,
   openSession,
@@ -34,9 +33,8 @@ import {
 import type { AssistantTool, ToolOutcome } from '@b89/assistant';
 import { recordAudit } from '@b89/audit';
 
-import { parseScryptHash, verifyScryptPassword } from '../access/demo-admin-credentials.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
-import { BFF_SCOPES, withoutAgentDeniedCapabilities } from '../runtime/secops-runtime.js';
+import { BFF_SCOPES, sessionCapabilities } from '../runtime/secops-runtime.js';
 import {
   AgentRateLimiter,
   rateDetail,
@@ -48,8 +46,15 @@ import {
   agentOfSubject,
   agentSubjectOf,
   type AgentGatewayConfig,
-  type GatewayAgent,
+  type BuiltinGatewayAgent,
 } from './agent-gateway-config.js';
+import { BUILTIN_AGENT_LANES, BUILTIN_AGENT_NAMES } from './agent-lanes.js';
+import {
+  environmentAgentRegistry,
+  laneOfKind,
+  type AgentRegistry,
+  type ResolvedAgentLane,
+} from './agent-registry.js';
 
 export const AGENT_GATEWAY_LIMITS = Object.freeze({
   tokenLifetimeMs: 60 * 60 * 1000,
@@ -57,75 +62,36 @@ export const AGENT_GATEWAY_LIMITS = Object.freeze({
 });
 
 /**
- * Rol único de las cuentas de agente (N15): analista, sin administración ni aprobaciones. La firma
- * de patrones de aprendizaje (N20) no viene del rol: solo existe dentro de `agent-learning.ts`.
+ * Rol de las cuentas de agente de N15 (carriles acotados `l2_p1p2`, `l1_p3p4`, `hygiene`). Desde
+ * N21 el rol del token sale del carril (`AgentLane.sessionRole`): `b89.agent.full` para el analista
+ * completo y `b89.agent.learning_reviewer` para el revisor. La firma de patrones de aprendizaje
+ * (N20) no viene del rol: solo existe dentro de `agent-learning.ts`.
  */
 export const AGENT_GATEWAY_ROLE = 'b89.soc.analyst';
 export const AGENT_GATEWAY_AMR = 'agent_client_credentials';
 
 /**
- * Carril de cada agente: qué motivos de cierre y qué acciones de escritura le corresponden.
- * Grok: triage L1. Duet: L1.5, casos dudosos y segundo par de ojos. Dot: higiene y tuning
- * (caducadas y duplicados; no escala, propone).
+ * Carril de cada agente: qué motivos de cierre y qué acciones de escritura le corresponden. Desde
+ * N21 es un dato del registro (agent-registry.ts, catálogo en agent-lanes.ts) que la consola
+ * cambia; `AGENT_LANES` conserva el carril de fábrica de Grok, Duet y Dot.
  */
-export interface AgentLane {
-  readonly label: string;
-  readonly closeReasons: readonly string[];
-  readonly canEscalate: boolean;
-  /** Cierra, reabre y anota alertas/incidentes. El revisor (`auditor`) no escribe en la cola. */
-  readonly canWriteAlerts: boolean;
-  /**
-   * N20: firma, rechaza y revoca patrones y habilitaciones por regla (además debe estar en
-   * `B89_LEARNING_AGENT_APPROVERS`). Dot puede: sus cierres (duplicadas y caducadas) no enseñan, así
-   * que nunca es autor de los cierres de origen.
-   */
-  readonly canApproveLearning: boolean;
-}
+/**
+ * Carril efectivo: motivos de cierre, escalamiento, si escribe en la cola (`canWriteAlerts`; el
+ * revisor `auditor` no) y si firma aprendizaje (`canApproveLearning`, N20; además debe estar en
+ * `B89_LEARNING_AGENT_APPROVERS`). Lo define el catálogo de agent-lanes.ts.
+ */
+export type AgentLane = ResolvedAgentLane;
 
-const ALL_CLOSE_REASONS = [
-  'FP_ACTIVIDAD_LEGITIMA_CONOCIDA',
-  'FP_REGLA_MAL_AFINADA',
-  'FP_DATOS_ERRONEOS',
-  'DUPLICADA',
-  'EXPIRADA_SIN_ACTIVIDAD',
-] as const;
+const builtinLane = (agent: BuiltinGatewayAgent): AgentLane =>
+  laneOfKind(BUILTIN_AGENT_LANES[agent]!, BUILTIN_AGENT_NAMES[agent]!);
 
-export const AGENT_LANES: Readonly<Record<GatewayAgent, AgentLane>> = Object.freeze({
-  'grok@b89.io': {
-    label: 'Grok (agente B89)',
-    closeReasons: ALL_CLOSE_REASONS,
-    canEscalate: true,
-    canWriteAlerts: true,
-    canApproveLearning: true,
-  },
-  'duet@b89.io': {
-    label: 'Duet (agente B89)',
-    closeReasons: ALL_CLOSE_REASONS,
-    canEscalate: true,
-    canWriteAlerts: true,
-    canApproveLearning: true,
-  },
-  'dot@b89.io': {
-    label: 'Dot (agente B89)',
-    closeReasons: ['DUPLICADA', 'EXPIRADA_SIN_ACTIVIDAD'],
-    canEscalate: false,
-    canWriteAlerts: true,
-    canApproveLearning: true,
-  },
+export const AGENT_LANES: Readonly<Record<BuiltinGatewayAgent, AgentLane>> = Object.freeze({
+  'grok@b89.io': builtinLane('grok@b89.io'),
+  'duet@b89.io': builtinLane('duet@b89.io'),
+  'dot@b89.io': builtinLane('dot@b89.io'),
   // N20 · agente revisor: no cierra, no reabre, no escala ni anota; solo lee y firma aprendizaje.
-  'audit@b89.io': {
-    label: 'Audit (agente revisor B89)',
-    closeReasons: [],
-    canEscalate: false,
-    canWriteAlerts: false,
-    canApproveLearning: true,
-  },
+  'audit@b89.io': builtinLane('audit@b89.io'),
 });
-
-export function managedLane(name: string, tier: string): AgentLane {
-  return { label: name, closeReasons: tier === 'L1' ? AGENT_LANES['dot@b89.io'].closeReasons : ALL_CLOSE_REASONS,
-    canEscalate: tier !== 'Lectura', canWriteAlerts: tier !== 'Lectura', canApproveLearning: false };
-}
 
 export { agentOfSubject, agentSubjectOf };
 
@@ -172,11 +138,13 @@ export type AgentResolution =
 type GatewayRuntime = Pick<
   SecOpsRuntime,
   'tenantId' | 'sessions' | 'networkPolicy' | 'audit' | 'now' | 'resolveActor'
-> & {readonly managedAgents?: SecOpsRuntime['managedAgents']};
+> &
+  Partial<Pick<SecOpsRuntime, 'agentRegistry'>>;
 
 export class AgentGateway {
-  private readonly unknownHash = {logN:15,r:8,p:1,salt:randomBytes(16),key:randomBytes(32)};
   private readonly limiterSource: () => AgentRateLimiter;
+  /** Registro de agentes (N21); sin él (pruebas), solo los agentes del entorno. */
+  public readonly registry: AgentRegistry;
 
   /** Sin `limiter`, el compartido del proceso (el mismo que usan el triaje y el piloto). */
   public constructor(
@@ -186,6 +154,7 @@ export class AgentGateway {
     private readonly limits = AGENT_GATEWAY_LIMITS,
   ) {
     this.limiterSource = limiter ? () => limiter : sharedAgentRateLimiter;
+    this.registry = runtime.agentRegistry ?? environmentAgentRegistry(config, () => runtime.now());
   }
 
   public get limiter(): AgentRateLimiter {
@@ -244,31 +213,29 @@ export class AgentGateway {
     if (!blocked.ok) return { ok: false, reason: 'RATE_LIMITED', rate: blocked };
     const clientId = input.clientId.trim().toLowerCase();
     const secret = input.clientSecret.slice(0, this.limits.secretMaxLength);
-    const legacy = this.config.clients.find((candidate) => candidate.agent === clientId);
-    const stored = clientId.length <= 254 ? await this.runtime.managedAgents?.byEmail(this.runtime.tenantId, clientId) : undefined;
-    const hash = stored && parseScryptHash(stored.secretHash);
-    const client = stored ? (hash ? {agent: stored.email, secretHash: hash} : undefined) : legacy;
-    // Siempre se verifica un hash: el tiempo no revela si el cliente existe.
-    const target = client?.secretHash ?? this.config.clients[0]?.secretHash ?? this.unknownHash;
-    const matches = await verifyScryptPassword(secret, target);
-    if (!client || !matches || stored?.enabled === false) {
+    await this.registry.ensureFresh();
+    // Siempre se verifica un hash (el registro usa uno señuelo): el tiempo no revela si existe.
+    const matches = await this.registry.verify(clientId, secret);
+    const client = this.registry.find(clientId);
+    if (!client || !matches) {
       await this.limiter.recordFailedAuth(ip, nowMs);
       await this.audit('agent.gateway.token', 'denied', correlationId, 'anonymous', {
         reason: 'INVALID_CLIENT',
       });
       return { ok: false, reason: 'INVALID_CLIENT' };
     }
-    if (legacy && this.config.disabled.has(legacy.agent)) {
+    const lane = this.registry.laneOf(client.agentId);
+    if (!this.registry.isActive(client.agentId) || !lane) {
       await this.audit(
         'agent.gateway.token',
         'denied',
         correlationId,
-        agentSubjectOf(client.agent),
+        agentSubjectOf(client.agentId),
         { reason: 'AGENT_DISABLED' },
       );
       return { ok: false, reason: 'AGENT_DISABLED' };
     }
-    const subjectId = agentSubjectOf(client.agent);
+    const subjectId = agentSubjectOf(client.agentId);
     const issuance = await this.limiter.tokens(subjectId, nowMs);
     if (!issuance.ok) {
       await this.audit('agent.gateway.token', 'denied', correlationId, subjectId, {
@@ -279,18 +246,18 @@ export class AgentGateway {
       return { ok: false, reason: 'RATE_LIMITED', rate: issuance };
     }
     const now = this.runtime.now();
-    const roles = [AGENT_GATEWAY_ROLE];
-    const capabilities = withoutAgentDeniedCapabilities(subjectId,effectiveCapabilities(roles,BFF_SCOPES));
+    // N21: el rol del token sale del carril (analista completo, analista o revisor).
+    const roles = [lane.sessionRole];
     const plan = openSession(
       {
         subjectId,
-        displayName: stored?.name ?? AGENT_LANES[legacy!.agent].label,
-        email: client.agent,
+        displayName: lane.label,
+        email: client.agentId,
         tenantId: this.runtime.tenantId,
         roles,
         scopes: [...BFF_SCOPES],
-        capabilities: stored ? new Set([...capabilities].filter(capability=>capability.endsWith('.read'))) : capabilities,
-        amr: stored ? [AGENT_GATEWAY_AMR, `registry-${stored.revision}`] : [AGENT_GATEWAY_AMR],
+        capabilities: sessionCapabilities(subjectId, roles),
+        amr: [AGENT_GATEWAY_AMR],
         authenticationMethod: 'agent',
         clientIp: ip,
       },
@@ -303,15 +270,16 @@ export class AgentGateway {
       absoluteExpiresAt: new Date(now.getTime() + this.limits.tokenLifetimeMs),
     };
     await this.runtime.sessions.create(session);
+    await this.registry.touch(client.agentId);
     await this.audit('agent.gateway.token', 'succeeded', correlationId, session.subjectId, {
-      agent: client.agent,
+      agent: client.agentId,
       expiresInSeconds: Math.floor(this.limits.tokenLifetimeMs / 1000),
     });
     return {
       ok: true,
       accessToken: session.id,
       expiresInSeconds: Math.floor(this.limits.tokenLifetimeMs / 1000),
-      agent: client.agent,
+      agent: client.agentId,
       rate: issuance,
     };
   }
@@ -331,6 +299,7 @@ export class AgentGateway {
     const blocked = await this.limiter.failedAuth(ip, nowMs);
     if (!blocked.ok) return { ok: false, reason: 'RATE_LIMITED', rate: blocked };
     const token = match[1]!;
+    await this.registry.ensureFresh();
     const resolved = await this.runtime.resolveActor(token, origin);
     if (!resolved.ok) {
       if (resolved.reason === 'NETWORK_NOT_ALLOWED')
@@ -338,21 +307,19 @@ export class AgentGateway {
       await this.limiter.recordFailedAuth(ip, nowMs);
       return { ok: false, reason: resolved.reason };
     }
-    const legacy = agentOfSubject(resolved.actor.subjectId);
-    const managed = resolved.managedAgent;
-    const agent = managed?.email ?? legacy;
+    const agent = this.registry.agentOfSubject(resolved.actor.subjectId);
     // Una sesión humana nunca entra por la pasarela de agentes, aunque traiga su cookie como bearer.
     if (!agent || !resolved.session.amr.includes(AGENT_GATEWAY_AMR)) {
       await this.limiter.recordFailedAuth(ip, nowMs);
       return { ok: false, reason: 'AUTH_REQUIRED' };
     }
-    if (legacy && this.config.disabled.has(legacy)) return { ok: false, reason: 'AGENT_DISABLED' };
+    const lane = this.registry.laneOf(agent);
+    if (!this.registry.isActive(agent) || !lane) return { ok: false, reason: 'AGENT_DISABLED' };
     return {
       ok: true,
       agent,
-      lane: managed ? managedLane(managed.name, managed.tier) : AGENT_LANES[legacy!],
-      ...(managed ? {tier: managed.tier} : {}),
-      actor: managed && managed.tier !== 'Lectura' ? {...resolved.actor, capabilities: withoutAgentDeniedCapabilities(resolved.actor.subjectId, effectiveCapabilities([AGENT_GATEWAY_ROLE], BFF_SCOPES))} : resolved.actor,
+      lane,
+      actor: resolved.actor,
       session: resolved.session,
       token,
     };

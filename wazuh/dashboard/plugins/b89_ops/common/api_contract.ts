@@ -261,7 +261,7 @@ export interface AdminSession {
   readonly state: SessionState;
   readonly roles: readonly string[];
   readonly amr: readonly string[];
-  readonly authenticationMethod: 'entra' | 'password' | 'local' | 'unknown';
+  readonly authenticationMethod: 'entra' | 'password' | 'local' | 'agent' | 'unknown';
   readonly clientIp: string | null;
   readonly createdAt: string;
   readonly lastSeenAt: string;
@@ -756,6 +756,9 @@ export const CAPABILITIES = {
   rolesApprovePrivileged: 'roles.approve.privileged',
   sessionsRead: 'sessions.read',
   sessionsRevoke: 'sessions.revoke',
+  /** Cuentas de agente de la pasarela MCP (N21): ver / crear, rotar y administrar. */
+  agentsRead: 'agents.read',
+  agentsManage: 'agents.manage',
   notificationsRead: 'notifications.read',
   notificationsManage: 'notifications.manage',
   observabilitySoc: 'observability.read_soc',

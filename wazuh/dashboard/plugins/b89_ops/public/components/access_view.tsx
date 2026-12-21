@@ -51,8 +51,8 @@ import {
   ROLE_ORIGIN_LABEL,
   userState,
 } from '../../common';
-import { AgentsPanel } from './agents_panel';
 import { B89ApiError } from '../api/client';
+import { AgentsPanel } from './agents_panel';
 import { B89Page, useChanges, useConsole } from './console_context';
 import { EmptyLine, ErrorCallout, HealthMark, Mono, Timestamp, useAsync } from './primitives';
 
@@ -120,10 +120,13 @@ export function AccessView() {
   const canSessions = can(CAPABILITIES.sessionsRead);
   const canRoleRequests = can(CAPABILITIES.rolesRequest);
   const canReviewRoles = can(CAPABILITIES.rolesApprove) || can(CAPABILITIES.rolesApprovePrivileged);
+  const canAgents = can(CAPABILITIES.agentsRead);
   const requestedTab =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null;
-  const [tab, setTab] = useState<'users' | 'agents' | 'sessions' | 'role-requests'>(
-    requestedTab === 'agents' && canUsers ? 'agents' : requestedTab === 'role-requests' && (canRoleRequests || canReviewRoles)
+  const [tab, setTab] = useState<'users' | 'sessions' | 'role-requests' | 'agents'>(
+    requestedTab === 'agents' && canAgents
+      ? 'agents'
+      : requestedTab === 'role-requests' && (canRoleRequests || canReviewRoles)
       ? 'role-requests'
       : requestedTab === 'sessions' && canSessions
         ? 'sessions'
@@ -131,7 +134,9 @@ export function AccessView() {
           ? 'users'
           : canSessions
             ? 'sessions'
-            : 'role-requests',
+            : canAgents && !canRoleRequests && !canReviewRoles
+              ? 'agents'
+              : 'role-requests',
   );
 
   return (
@@ -140,7 +145,7 @@ export function AccessView() {
       description="Entra quien está en el grupo Accesos_SOC de Microsoft Entra ID. Salir del grupo cierra sus sesiones abiertas."
     >
       <div lang="es-PE" translate="no">
-      {!canUsers && !canSessions && !canRoleRequests && !canReviewRoles ? (
+      {!canUsers && !canSessions && !canRoleRequests && !canReviewRoles && !canAgents ? (
         <EmptyLine>Tu rol no incluye la administración de accesos.</EmptyLine>
       ) : (
         <>
@@ -150,7 +155,6 @@ export function AccessView() {
                 Miembros
               </EuiTab>
             )}
-            {canUsers && <EuiTab isSelected={tab === 'agents'} onClick={() => setTab('agents')}>Agentes</EuiTab>}
             {canSessions && (
               <EuiTab isSelected={tab === 'sessions'} onClick={() => setTab('sessions')}>
                 Sesiones
@@ -161,14 +165,19 @@ export function AccessView() {
                 Solicitudes de rol
               </EuiTab>
             )}
+            {canAgents && (
+              <EuiTab isSelected={tab === 'agents'} onClick={() => setTab('agents')}>
+                Agentes
+              </EuiTab>
+            )}
           </EuiTabs>
           <EuiSpacer size="m" />
           {tab === 'users' && canUsers && <UsersPanel />}
-          {tab === 'agents' && canUsers && <AgentsPanel />}
           {tab === 'sessions' && canSessions && <SessionsPanel />}
           {tab === 'role-requests' && (canRoleRequests || canReviewRoles) && (
             <RoleRequestsPanel canReviewRoles={canReviewRoles} />
           )}
+          {tab === 'agents' && canAgents && <AgentsPanel />}
         </>
       )}
       </div>
@@ -1230,7 +1239,9 @@ function SessionsPanel() {
               ? 'Usuario y contraseña'
               : value === 'local'
                 ? 'Emisor local'
-                : 'Método sin dato'}
+                : value === 'agent'
+                  ? 'Agente (MCP)'
+                  : 'Método sin dato'}
         </EuiBadge>
       ),
     },

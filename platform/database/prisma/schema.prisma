@@ -1524,6 +1524,8 @@ model AgentRateLimitCounter {
   @@map("agent_rate_limit_counters")
 }
 
+/// Registro anterior de agentes (Codex, ee6c0fbd). Sin uso desde N21: la migración
+/// 20261221100000_agent_accounts importa sus filas a `agent_accounts`. La tabla se conserva.
 model ManagedSocAgent {
   tenantId String @map("tenant_id")
   email String
@@ -1537,4 +1539,33 @@ model ManagedSocAgent {
   @@unique([tenantId, subjectId])
   @@index([tenantId, tier, enabled, subjectId])
   @@map("managed_soc_agents")
+}
+
+/// Registro de cuentas de agente de la pasarela MCP (N21, docs/soc-learning/36 §Registro). Solo
+/// el hash scrypt del secreto; el valor vive en AWS Secrets Manager. Lo escribe
+/// `PrismaAgentAccountStore` con SQL y CAS por `revision`.
+model AgentAccount {
+  agentId                  String    @id(map: "agent_accounts_pkey") @map("agent_id") @db.Text
+  displayName              String    @map("display_name") @db.Text
+  lane                     String    @db.Text
+  enabled                  Boolean
+  source                   String    @db.Text
+  secretHash               String    @map("secret_hash") @db.Text
+  previousSecretHash       String?   @map("previous_secret_hash") @db.Text
+  previousSecretValidUntil DateTime? @map("previous_secret_valid_until") @db.Timestamptz(3)
+  secretCreatedAt          DateTime  @map("secret_created_at") @db.Timestamptz(3)
+  secretRotatedAt          DateTime  @map("secret_rotated_at") @db.Timestamptz(3)
+  secretName               String?   @map("secret_name") @db.Text
+  secretArn                String?   @map("secret_arn") @db.Text
+  rotationDays             Int?      @map("rotation_days")
+  lastUsedAt               DateTime? @map("last_used_at") @db.Timestamptz(3)
+  createdBy                String    @map("created_by") @db.Text
+  createdAt                DateTime  @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime  @map("updated_at") @db.Timestamptz(3)
+  deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(3)
+  revision                 Int       @default(0)
+  rotationLeaseOwner       String?   @map("rotation_lease_owner") @db.Text
+  rotationLeaseUntil       DateTime? @map("rotation_lease_until") @db.Timestamptz(3)
+
+  @@map("agent_accounts")
 }

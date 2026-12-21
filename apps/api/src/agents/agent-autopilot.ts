@@ -40,7 +40,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { effectiveCapabilities, type Actor } from '@b89/access';
+import type { Actor } from '@b89/access';
 import {
   ACTION_HARD_GUARDS,
   utcDayStart,
@@ -59,14 +59,21 @@ import {
 } from '../assistant/agent-triage.js';
 import { NotificationDispatcher } from '../runtime/notification-dispatcher.js';
 import type { SecOpsRuntime } from '../runtime/secops-runtime.js';
-import { BFF_SCOPES, withoutAgentDeniedCapabilities } from '../runtime/secops-runtime.js';
+import { sessionCapabilities } from '../runtime/secops-runtime.js';
 import { agentEscalationActions, laneTriage } from './agent-escalation.js';
 import {
   AgentGatewayConfigError,
   parseDisabledAgents,
   type GatewayAgent,
 } from './agent-gateway-config.js';
-import { AGENT_GATEWAY_ROLE, AGENT_LANES, managedLane, agentOfSubject, agentSubjectOf } from './agent-gateway.js';
+import {
+  AGENT_GATEWAY_ROLE,
+  AGENT_LANES,
+  agentSubjectOf,
+  type AgentLane,
+} from './agent-gateway.js';
+import { BUILTIN_AGENT_FOCUS, BUILTIN_AGENT_LANES, type AgentLaneKind } from './agent-lanes.js';
+
 import {
   activePatterns,
   agentApprovalProblem,
@@ -98,6 +105,39 @@ export function signerPreference(
     ? ['audit@b89.io', 'grok@b89.io', 'duet@b89.io', 'dot@b89.io']
     : ['audit@b89.io', 'duet@b89.io', 'grok@b89.io', 'dot@b89.io'];
   return order.filter((agent) => signers.includes(agent));
+}
+
+/**
+ * Quién trabaja en el piloto (N21): el primer agente activo del carril pedido. En producción es el
+ * registro de agentes (`AgentRegistry`); sin él, los tres agentes de fábrica con su carril fijo.
+ */
+export interface AutopilotRoster {
+  pick(kinds: readonly AgentLaneKind[]): GatewayAgent | undefined;
+  laneOf(agent: GatewayAgent): AgentLane | undefined;
+  /** Habilitado (registro) y sin el interruptor del host. */
+  isActive(agent: GatewayAgent): boolean;
+}
+
+export function builtinAutopilotRoster(disabled: ReadonlySet<GatewayAgent>): AutopilotRoster {
+  const agents = Object.keys(AGENT_LANES) as (keyof typeof AGENT_LANES)[];
+  return {
+    pick: (kinds) => {
+      for (const kind of kinds) {
+        const found =
+          agents.find((agent) => BUILTIN_AGENT_LANES[agent] === kind && !disabled.has(agent)) ??
+          agents.find(
+            (agent) =>
+              BUILTIN_AGENT_LANES[agent] === 'full' &&
+              BUILTIN_AGENT_FOCUS[agent] === kind &&
+              !disabled.has(agent),
+          );
+        if (found) return found;
+      }
+      return undefined;
+    },
+    laneOf: (agent) => (agent in AGENT_LANES ? AGENT_LANES[agent as keyof typeof AGENT_LANES] : undefined),
+    isActive: (agent) => agent in AGENT_LANES && !disabled.has(agent),
+  };
 }
 
 export const AGENT_AUTOPILOT_DEFAULTS = Object.freeze({
@@ -167,28 +207,33 @@ export function loadAgentAutopilotConfig(environment: Environment): AgentAutopil
 }
 
 /** Actor del agente en el piloto: mismo sujeto, rol y capacidades que su token de la pasarela. */
-export function autopilotActor(agent: string, tenantId: string): Actor {
+export function autopilotActor(
+  agent: GatewayAgent,
+  tenantId: string,
+  lane?: Pick<AgentLane, 'sessionRole'>,
+): Actor {
   const subjectId = agentSubjectOf(agent);
-  const roles = [AGENT_GATEWAY_ROLE];
+  // N21: el rol sale del carril (analista completo, analista o revisor), igual que en el token.
+  const roles = [lane?.sessionRole ?? AGENT_GATEWAY_ROLE];
   return {
     subjectId,
     tenantId,
     sessionId: `autopilot:${agent}`,
     roles,
-    capabilities: withoutAgentDeniedCapabilities(
-      subjectId,
-      effectiveCapabilities(roles, BFF_SCOPES),
-    ),
+    capabilities: sessionCapabilities(subjectId, roles),
   };
 }
 
 export type AutopilotRuntime = Pick<
   SecOpsRuntime,
   'tenantId' | 'soc' | 'analyst' | 'governedAssistant' | 'socDependencies' | 'now' | 'audit'
-> & AgentLearningRuntime & {readonly managedAgents?: SecOpsRuntime['managedAgents']};
+> &
+  AgentLearningRuntime;
 
 export interface AgentAutopilotOptions {
   readonly budget?: AgentActionBudget;
+  /** Registro de agentes (N21); sin él, Grok, Duet y Dot con su carril de fábrica. */
+  readonly roster?: AutopilotRoster;
   readonly log?: (
     event: string,
     detail: Readonly<Record<string, string | number | boolean>>,
@@ -238,6 +283,7 @@ export class AgentAutopilot {
   private readonly learning: NotificationDispatcher | undefined;
   private cursor: { readonly occurredAt: Date; readonly id: string } | undefined;
   private readonly lastReports = new Map<string, AutopilotPassReport>();
+  private readonly roster: AutopilotRoster;
 
   public constructor(
     private readonly runtime: AutopilotRuntime,
@@ -245,6 +291,7 @@ export class AgentAutopilot {
     private readonly options: AgentAutopilotOptions = {},
   ) {
     this.budget = options.budget ?? sharedAgentBudget();
+    this.roster = options.roster ?? builtinAutopilotRoster(config.disabled);
     const intervals = { ...AGENT_AUTOPILOT_DEFAULTS, ...options.intervals };
     if (!config.enabled) return;
     this.hygiene = new NotificationDispatcher({
@@ -296,22 +343,23 @@ export class AgentAutopilot {
   // ── Dot · higiene del atraso ─────────────────────────────────────────────────────────────
 
   public async hygienePass(): Promise<AutopilotPassReport> {
-    const agent: GatewayAgent = 'dot@b89.io';
+    // Carril de higiene: Dot de fábrica, o el agente que la consola puso en ese carril.
+    const picked = this.config.enabled ? this.roster.pick(['hygiene']) : undefined;
+    const agent: GatewayAgent = picked ?? 'dot@b89.io';
+    const lane = picked ? this.roster.laneOf(picked) : undefined;
     const outcomes: Record<string, number> = {};
     const report = (scanned: number, acted: number, stopped?: string): AutopilotPassReport => {
       const value = { agent, scanned, acted, outcomes, ...(stopped ? { stopped } : {}) };
       this.lastReports.set(agent, value);
       return value;
     };
-    if (!this.config.enabled || this.config.disabled.has(agent))
+    if (!this.config.enabled || !lane || this.config.disabled.has(agent))
       return report(0, 0, 'AGENT_DISABLED');
-    const dot = await this.runtime.managedAgents?.bySubject(this.runtime.tenantId,agentSubjectOf(agent));
-    if (dot && (!dot.enabled || dot.tier !== 'L1')) return report(0,0,'AGENT_DISABLED');
-    const actor = autopilotActor(agent, this.runtime.tenantId);
+    const actor = this.actorOf(agent);
     const correlationId = `autopilot-dot-${randomUUID()}`;
     const raw = agentTriageActions(this.runtime, actor, correlationId, this.budget);
     if (!raw) return report(0, 0, 'AGENT_TRIAGE_OFF');
-    const triage = laneTriage(raw, AGENT_LANES[agent]);
+    const triage = laneTriage(raw, lane);
 
     const tenantId = this.runtime.tenantId;
     const nowMs = this.runtime.now().getTime();
@@ -459,7 +507,7 @@ export class AgentAutopilot {
     if (!this.config.enabled) return report(0, 0, 'AUTOPILOT_OFF');
     if (!host || !host.enabled) return report(0, 0, 'ANALYST_OFF');
     if (this.runtime.governedAssistant) return report(0, 0, 'GOVERNED');
-    if (!this.runtime.managedAgents && !this.reviewerFor(true)) return report(0, 0, 'AGENT_DISABLED');
+    if (!this.reviewerFor(true)) return report(0, 0, 'AGENT_DISABLED');
 
     const tenantId = this.runtime.tenantId;
     const now = this.runtime.now();
@@ -512,13 +560,13 @@ export class AgentAutopilot {
         count('SKIP_HUMAN_OWNER');
         continue;
       }
-      const reviewer = await this.selectReviewer(alert);
-      if (!reviewer) {
-        count(alert.assigneeId && isAgentSubject(alert.assigneeId) ? 'SKIP_AGENT_OWNER' : 'SKIP_AGENT_DISABLED');
+      const agent = this.reviewerFor(severe);
+      const agentLane = agent ? this.roster.laneOf(agent) : undefined;
+      if (!agent || !agentLane) {
+        count('SKIP_AGENT_DISABLED');
         continue;
       }
-      const {agent,lane} = reviewer;
-      const actor = autopilotActor(agent, tenantId);
+      const actor = this.actorOf(agent);
       if (ownedBySomeoneElse(alert, actor.subjectId)) {
         count('SKIP_AGENT_OWNER');
         continue;
@@ -532,7 +580,7 @@ export class AgentAutopilot {
         const escalation = agentEscalationActions(
           this.runtime,
           actor,
-          lane,
+          agentLane,
           correlationId,
           this.budget,
         );
@@ -542,7 +590,7 @@ export class AgentAutopilot {
           .trim()
           .slice(0, 2_400);
         const summary = [
-          `${lane.label} escala la alerta ${alert.id} (${alert.priority}): el Analista IA recomienda escalar en el expediente ${job.id}${secondOpinion ? ' (segunda investigación pedida por un agente, que confirma la primera)' : ''}${verified ? '' : ', aunque sus citas no se pudieron verificar del todo'}.`,
+          `${agentLane.label} escala la alerta ${alert.id} (${alert.priority}): el Analista IA recomienda escalar en el expediente ${job.id}${secondOpinion ? ' (segunda investigación pedida por un agente, que confirma la primera)' : ''}${verified ? '' : ', aunque sus citas no se pudieron verificar del todo'}.`,
           analystSummary
             ? `Resumen del analista${verified ? '' : ' (sin verificar)'}: ${analystSummary}`
             : 'El analista no dejó resumen; revisa el expediente.',
@@ -599,7 +647,7 @@ export class AgentAutopilot {
       }
       count(`HUMAN:${action.reason}`);
     }
-    const auditActor = {subjectId:'svc:b89-agent-autopilot',sessionId:'autopilot:review',tenantId};
+    const auditActor = this.actorOf(this.reviewerFor(true) ?? 'grok@b89.io');
     await this.auditPass(auditActor, correlationId, 'review', scanned, acted, outcomes, stopped);
     return report(scanned, acted, stopped);
   }
@@ -629,6 +677,8 @@ export class AgentAutopilot {
     const signers = LEARNING_SIGNERS.filter(
       (agent) =>
         !this.config.disabled.has(agent) &&
+        this.roster.isActive(agent) &&
+        this.roster.laneOf(agent)?.canApproveLearning === true &&
         runtime.learningAgentApprovers.includes(agentSubjectOf(agent)),
     );
     if (signers.length === 0) return report(0, 0, 'NO_AGENT_APPROVERS');
@@ -676,11 +726,11 @@ export class AgentAutopilot {
         count(`SKIP:${firstProblem ?? 'NO_SIGNER'}`);
         continue;
       }
-      const actor = autopilotActor(chosen, tenantId);
+      const actor = this.actorOf(chosen);
       const actions = agentLearningActions(
         runtime,
         actor,
-        AGENT_LANES[chosen],
+        this.roster.laneOf(chosen)!,
         correlationId,
         this.budget,
       );
@@ -707,7 +757,7 @@ export class AgentAutopilot {
         acted += 1;
       });
     }
-    const auditActor = autopilotActor(signers[0]!, tenantId);
+    const auditActor = this.actorOf(signers[0]!);
     await this.auditPass(auditActor, correlationId, 'learning', scanned, acted, outcomes, stopped);
     return report(scanned, acted, stopped);
   }
@@ -778,8 +828,8 @@ export class AgentAutopilot {
       }
       const actions = agentLearningActions(
         runtime,
-        autopilotActor(chosen, tenantId),
-        AGENT_LANES[chosen],
+        this.actorOf(chosen),
+        this.roster.laneOf(chosen)!,
         correlationId,
         this.budget,
       );
@@ -802,30 +852,16 @@ export class AgentAutopilot {
     return undefined;
   }
 
-  /** Grok atiende P1/P2 y Duet P3/P4; si uno está apagado, lo cubre el otro. */
-  private async selectReviewer(alert: Alert) {
-    const store = this.runtime.managedAgents;
-    const tenantId = this.runtime.tenantId;
-    const disabled = this.config.disabled as ReadonlySet<string>;
-    const severe = alert.priority === 'P1' || alert.priority === 'P2';
-    const tier = alert.priority === 'P1' ? 'L3' : severe ? 'L2' : 'L1';
-    const assignee = alert.assigneeId && isAgentSubject(alert.assigneeId) ? alert.assigneeId : undefined;
-    const managed = assignee ? await store?.bySubject(tenantId, assignee)
-      : await store?.reviewer(tenantId,tier,agentSubjectOf(alert.id),[...disabled]);
-    if (managed) return managed.enabled && managed.tier !== 'Lectura' && !disabled.has(managed.email)
-      ? {agent:managed.email,lane:managedLane(managed.name, managed.tier)} : undefined;
-    const legacy = this.reviewerFor(severe);
-    const assigned = assignee && agentOfSubject(assignee);
-    if (assignee && assigned !== legacy) return undefined;
-    if (!legacy || await store?.bySubject(tenantId,agentSubjectOf(legacy))) return undefined;
-    return {agent:legacy,lane:AGENT_LANES[legacy]};
+  /** Actor del piloto con el rol de sesión de su carril (N21). */
+  private actorOf(agent: GatewayAgent): Actor {
+    return autopilotActor(agent, this.runtime.tenantId, this.roster.laneOf(agent));
   }
 
+  /** Grok atiende P1/P2 y Duet P3/P4; si uno está apagado, lo cubre el otro. */
   private reviewerFor(severe: boolean): GatewayAgent | undefined {
-    const preferred: GatewayAgent[] = severe
-      ? ['grok@b89.io', 'duet@b89.io']
-      : ['duet@b89.io', 'grok@b89.io'];
-    return preferred.find((agent) => !this.config.disabled.has(agent));
+    const kinds: AgentLaneKind[] = severe ? ['l2_p1p2', 'l1_p3p4'] : ['l1_p3p4', 'l2_p1p2'];
+    const agent = this.roster.pick(kinds);
+    return agent && !this.config.disabled.has(agent) ? agent : undefined;
   }
 
   private async auditPass(

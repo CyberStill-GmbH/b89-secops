@@ -54,6 +54,17 @@ import { abuseIpdbFromEnvironment } from './runtime/abuseipdb.js';
 import { virusTotalIocFromEnvironment } from './runtime/virustotal-ioc.js';
 import { AgentAutopilot, loadAgentAutopilotConfig } from './agents/agent-autopilot.js';
 import { loadAgentGatewayConfig } from './agents/agent-gateway-config.js';
+import { AGENT_ACCOUNT_POLICY, AgentAccountAdministration } from './agents/agent-accounts.js';
+import {
+  AgentRegistry,
+  InMemoryAgentAccountStore,
+  type AgentAccountStore,
+} from './agents/agent-registry.js';
+import {
+  AgentSecretRotator,
+  loadAgentSecretRotationConfig,
+} from './agents/agent-secret-rotation.js';
+import { AwsAgentSecretVault } from './agents/agent-secret-vault.js';
 import {
   AgentRateLimiter,
   installAgentRateLimiter,
@@ -783,6 +794,27 @@ export async function buildApi(
   // Pasarela MCP de agentes (N17): fail-closed, una configuración inválida detiene el arranque.
   const agentGateway = loadAgentGatewayConfig(environment, persistenceConfig.mode === 'postgres');
   const agentAutopilotConfig = loadAgentAutopilotConfig(environment);
+  // Registro de cuentas de agente (N21): la base manda; el entorno siembra a Grok, Duet y Dot.
+  const agentSecretRotation = loadAgentSecretRotationConfig(environment);
+  const agentAccountStore: AgentAccountStore =
+    persistenceConfig.mode === 'postgres'
+      ? (await import('@b89/database')).PrismaAgentAccountStore.connect({
+          connectionString: connectionStringFor(persistenceConfig),
+          connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
+          statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
+          maxConnections: 2,
+        })
+      : new InMemoryAgentAccountStore();
+  const agentRegistry = new AgentRegistry({
+    config: agentGateway,
+    store: agentAccountStore,
+    now: () => new Date(),
+    ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+  });
+  // Sin base, el entorno sigue sirviendo (nunca se pierde un agente por un deploy).
+  await agentRegistry.seed().catch(() =>
+    onAnalystEvent?.('agent.registry.seed_failed', { code: 'AGENT_REGISTRY_UNAVAILABLE' }),
+  );
   // Cupos de los agentes (N19): contadores en PostgreSQL, comunes a todos los procesos y
   // persistentes entre reinicios; en memoria solo sin PostgreSQL o en modo degradado.
   const agentRateLimits = loadAgentRateLimits(environment);
@@ -795,14 +827,6 @@ export async function buildApi(
           maxConnections: 2,
         })
       : undefined;
-  const managedAgents = agentGateway.enabled && persistenceConfig.mode === 'postgres'
-    ? (await import('@b89/database')).ManagedAgentStore.connect({
-        connectionString: connectionStringFor(persistenceConfig),
-        connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
-        statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
-        maxConnections: 4,
-      })
-    : undefined;
   installAgentRateLimiter(
     new AgentRateLimiter({
       limits: agentRateLimits,
@@ -890,7 +914,7 @@ export async function buildApi(
     ...(ipReputation ? { ipReputation } : {}),
     ...(iocReputation ? { iocReputation } : {}),
     agentGateway,
-    ...(managedAgents ? { managedAgents } : {}),
+    agentRegistry,
     ...(cloudflareTraffic ? { cloudflareTraffic } : {}),
     ...(environment['B89_CORRELATOR_SERVICE_TOKEN']
       ? { correlatorServiceToken: environment['B89_CORRELATOR_SERVICE_TOKEN'] }
@@ -1096,13 +1120,34 @@ export async function buildApi(
     ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
   });
   runtime.analyst = analyst.host;
-  // Piloto autónomo de Grok, Duet y Dot (docs/soc-learning/37, N18). Apagado por defecto.
-  const agentAutopilot = agentAutopilotConfig.enabled
-    ? new AgentAutopilot(
-        runtime,
-        agentAutopilotConfig,
+  // Administración de cuentas de agente (N21): Secrets Manager con el rol de instancia, fail-closed.
+  const agentAccounts = new AgentAccountAdministration(
+    agentRegistry,
+    new AwsAgentSecretVault(agentSecretRotation.region),
+    runtime,
+    {
+      ...AGENT_ACCOUNT_POLICY,
+      defaultRotationDays: agentSecretRotation.defaultRotationDays,
+      graceMinutes: agentSecretRotation.graceMinutes,
+    },
+  );
+  runtime.agentAccounts = agentAccounts;
+  const agentSecretRotator = agentGateway.enabled
+    ? new AgentSecretRotator(
+        agentRegistry,
+        agentAccounts,
+        access.tenantId,
+        () => runtime.now(),
         onAnalystEvent ? { log: onAnalystEvent } : {},
       )
+    : undefined;
+  // Piloto autónomo de Grok, Duet y Dot (docs/soc-learning/37, N18). Apagado por defecto. Con la
+  // pasarela encendida, el carril de cada agente sale del registro (N21).
+  const agentAutopilot = agentAutopilotConfig.enabled
+    ? new AgentAutopilot(runtime, agentAutopilotConfig, {
+        ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+        ...(agentGateway.enabled ? { roster: agentRegistry } : {}),
+      })
     : undefined;
   const ingestion =
     eventProvider && ingestionConfig.source === 'wazuh'
@@ -1219,6 +1264,7 @@ export async function buildApi(
       // El analista se drena antes que el despacho: sus acciones pueden encolar avisos.
       // Los agentes se detienen antes que el analista: encolan investigaciones y abren incidentes.
       await agentAutopilot?.stop();
+      await agentSecretRotator?.stop();
       await analyst.host?.stop();
       await runtime.stopDispatcher();
       await application.close();
@@ -1238,8 +1284,8 @@ export async function buildApi(
       await assistantConversations?.close();
       await assistantArtifacts?.close();
       await analyst.close();
-      await managedAgents?.close();
       await agentRateStore?.close();
+      await agentAccountStore.close?.();
     }, API_SHUTDOWN_TIMEOUT_MS);
   return {
     application,
@@ -1288,6 +1334,7 @@ export async function buildApi(
           cloudflareNightDispatcher?.start();
           analyst.host?.start();
           agentAutopilot?.start();
+          agentSecretRotator?.start();
           ingestion?.start();
           anomalyIngestion?.start();
           directorySync?.start();

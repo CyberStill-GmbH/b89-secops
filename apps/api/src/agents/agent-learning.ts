@@ -55,6 +55,8 @@ const APPROVE: Capability = 'learning.patterns.approve';
 
 export const AGENT_LEARNING_LIMITS = Object.freeze({
   listMax: 50,
+  /** Alertas de origen resumidas por patrón en espera de firma (N21, revisor). */
+  evidenceAlerts: 3,
   commentMin: 20,
   commentMax: 1_000,
   /** Ventana de TP en vivo: la misma que la política de candidatos. */
@@ -313,6 +315,43 @@ function view(pattern: LearningPattern, subjectId: string, problem: string | und
   };
 }
 
+/**
+ * Evidencia de un patrón para quien firma sin leer la cola (N21, revisor): cerradores distintos,
+ * verdaderos positivos vistos (también los vivos) y un resumen de las primeras alertas de origen.
+ * Solo para patrones que esperan firma; los demás no se firman.
+ */
+async function evidenceOf(
+  runtime: AgentLearningRuntime,
+  pattern: LearningPattern,
+  truePositives: ReadonlyMap<string, number> | undefined,
+) {
+  const awaiting = pattern.status === 'candidate' || pattern.status === 'pending_second_approval';
+  const originAlerts = [];
+  if (awaiting) {
+    for (const alertId of pattern.originAlertIds.slice(0, AGENT_LEARNING_LIMITS.evidenceAlerts)) {
+      const alert = await runtime.soc.alertById(runtime.tenantId, alertId);
+      if (!alert || alert.tenantId !== runtime.tenantId) continue;
+      originAlerts.push({
+        id: alert.id,
+        title: alert.title.slice(0, 200),
+        priority: alert.priority,
+        status: alert.status,
+        ruleId: alert.ruleId,
+        closureReason: alert.closureReason,
+        closureOrigin: alert.closureOrigin,
+        closedAt: alert.closedAt?.toISOString() ?? null,
+      });
+    }
+  }
+  return {
+    distinctClosers: pattern.originClosers.length,
+    closureReason: pattern.closureReason,
+    truePositiveSeen: pattern.truePositiveSeen,
+    liveTruePositives: truePositives?.get(pattern.fingerprint) ?? null,
+    originAlerts,
+  };
+}
+
 /** La capacidad de firmar existe solo dentro de estas acciones, nunca en la sesión del agente. */
 function signer(actor: Actor): Actor {
   return { ...actor, capabilities: new Set<Capability>([...actor.capabilities, APPROVE]) };
@@ -424,7 +463,10 @@ export function agentLearningActions(
         const problem = canSign
           ? await problemFor(pattern, truePositives)
           : 'NOT_A_DESIGNATED_APPROVER';
-        items.push(view(pattern, subjectId, problem));
+        items.push({
+          ...view(pattern, subjectId, problem),
+          evidence: await evidenceOf(runtime, pattern, truePositives),
+        });
       }
       return { ok: true, data: { total: result.total, items, canSign } };
     },

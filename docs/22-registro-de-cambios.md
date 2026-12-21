@@ -723,3 +723,38 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Docs [38](soc-learning/38-agentes-analistas-aprendizaje.md), [35](soc-learning/35-autonomia-l1-agentes.md),
   [37](soc-learning/37-piloto-autonomo-agentes.md), [01](soc-learning/01-diseno.md) y
   [10](10-decisiones.md) (N20).
+
+## 2026-12-21 · Registro de agentes y sección «Agentes» (N21, sin despliegue)
+
+- Motivo: el dueño no tenía dónde ver las cuentas de agente, sus credenciales ni crear más y darles
+  rol; los agentes estaban fijos en el código y en `B89_AGENT_GATEWAY_CLIENTS`.
+- Registro en PostgreSQL (`agent_accounts`, migración `20261221100000_agent_accounts`) con carril,
+  estado, hash scrypt, rotación, último uso y baja lógica. Grok, Duet y Dot se importan desde el
+  entorno al arrancar; la base manda después y el entorno sigue sirviendo si la base cae.
+- API `GET/POST /api/admin/agents` y `POST /api/admin/agents/:id/{rotate,enable,disable,settings,delete}`
+  con capacidades nuevas `agents.read`/`agents.manage` (solo `b89.platform.admin`), CSRF, sesión
+  reciente y auditoría `agent.account.*` sin valores secretos.
+- Secrets Manager (`@aws-sdk/client-secrets-manager`, rol de instancia): el secreto se escribe primero
+  en `b89-secops/agent-gateway/<agente>`; fail-closed y deshacer si B89 no guarda el hash. El secreto
+  se muestra una sola vez en la consola. Política IAM en
+  `infra/aws-poweruser/iam/agent-gateway-secrets-policy.json`.
+- Rotación automática (`B89_AGENT_SECRET_ROTATION_DAYS`, `B89_AGENT_SECRET_GRACE_MINUTES`,
+  `B89_AGENT_SECRETS_REGION`, en la lista de variables conocidas) con arriendo por agente y ventana
+  de gracia; «Rotar ahora» manual (con gracia o inmediata ante filtración).
+- Carriles extensibles (`agent-lanes.ts`): `full` («Analista completo», por defecto y el de Grok,
+  Duet y Dot), `l2_p1p2`, `l1_p3p4`, `hygiene` y `auditor` (Audit). La pasarela, la validación de
+  sesiones y el piloto autónomo leen el carril del registro; el manual MCP sigue al carril y el piloto
+  conserva el foco de fábrica (Grok P1/P2, Duet P3/P4, Dot higiene).
+- Perfil de sesión por carril: `b89.agent.full` con todas las capacidades operativas del SOC menos la
+  frontera fija (`AGENT_EXCLUDED_CAPABILITIES`: agentes, roles, sesiones ajenas, configuración);
+  `b89.agent.learning_reviewer` solo `learning.read` y un MCP limitado a `whoami` y aprendizaje, con
+  la evidencia de cada patrón en `list_learning_patterns`. Los roles `b89.agent.*` no aportan nada a
+  personas. Se mantienen la confirmación cruzada en P1/P2, cupos, auditoría y SoD del aprendizaje.
+- Un solo registro con el de Codex (`ee6c0fbd`): se retiran su controlador `/api/admin/agents` y
+  su store; `20261221100000_agent_accounts` importa `managed_soc_agents` (nivel → carril, carril
+  nuevo `lectura` «Lectura — solo consulta»); se conservan sus skills de investigación por nivel
+  de carril y su bloqueo de mutaciones de consola para sesiones de agente.
+- Consola `b89_ops`: «Usuarios y sesiones» → «Agentes» con tabla, alta, secreto una sola vez con
+  copiar, confirmación escrita, cambio de carril y datos de conexión MCP. Docs
+  [36](soc-learning/36-pasarela-mcp-agentes.md#registro-de-agentes-n21), [04](04-identidad-y-acceso.md)
+  y [10](10-decisiones.md) (N21).
