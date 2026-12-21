@@ -606,6 +606,21 @@ export interface SocHealthQuery {
   outboxHealth(tenantId: string, at: Date): Promise<OutboxHealth>;
 }
 
+/**
+ * Secretos conocidos de RabbitDLP por tenant (docs/10 · N22). Las claves son opacas
+ * (`dlp-secret:<hash>`); `claim` es atómico y devuelve solo las que insertó esta llamada.
+ */
+export interface DlpKnownSecretStore {
+  known(tenantId: string, keys: readonly string[]): Promise<readonly string[]>;
+  claim(
+    tenantId: string,
+    keys: readonly string[],
+    at: Date,
+    eventRecordId: string | null,
+  ): Promise<readonly string[]>;
+  release(tenantId: string, keys: readonly string[], eventRecordId: string): Promise<void>;
+}
+
 /* ---------------------------------------------------------------- Agregado */
 
 export interface SocPersistence
@@ -621,6 +636,8 @@ export interface SocPersistence
   readonly ingestion: IngestionStateStore;
   /** Cola del motor de aprendizaje (fase 2): ausente en adapters que no la soportan. */
   readonly learningQueue?: LearningJobQueue;
+  /** Secretos DLP conocidos (N22): ausente en adapters que no lo soportan (se usa `entityKeys`). */
+  readonly dlpKnownSecrets?: DlpKnownSecretStore;
   /** Comprueba conectividad y esquema; lanza si el adapter no puede atender. */
   ready(): Promise<void>;
   close(): Promise<void>;

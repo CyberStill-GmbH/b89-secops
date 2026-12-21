@@ -631,7 +631,9 @@ export async function getDlpSecretInventory(
     if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
       return emptyDlpSecretInventory(filters, 'error');
     }
-    return (await response.json()) as DlpSecretInventory;
+    const body = (await response.json()) as DlpSecretInventory;
+    // Un servidor anterior a la vista por archivo no envía `files`.
+    return { ...body, files: body.files ?? [], fileTotal: body.fileTotal ?? 0 };
   } catch {
     return emptyDlpSecretInventory(filters, 'error');
   }

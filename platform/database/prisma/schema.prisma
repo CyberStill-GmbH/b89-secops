@@ -1569,3 +1569,15 @@ model AgentAccount {
 
   @@map("agent_accounts")
 }
+
+/// RabbitDLP (docs/10 · N22): secretos conocidos de cada equipo. `secret_key` = `dlp-secret:<hash>`
+/// opaco; un hallazgo en reposo alerta solo si trae una clave que aquí no existe.
+model DlpKnownSecret {
+  tenantId           String   @map("tenant_id") @db.Text
+  secretKey          String   @map("secret_key") @db.Text
+  firstSeenAt        DateTime @map("first_seen_at") @db.Timestamptz(3)
+  firstEventRecordId String?  @map("first_event_record_id") @db.Text
+
+  @@id([tenantId, secretKey], map: "dlp_known_secrets_pkey")
+  @@map("dlp_known_secrets")
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { dlpSecretFingerprints, projectDlpFinding } from '../src/wazuh-dlp.js';
+import { dlpSecretFingerprints, isDlpEnvFileName, projectDlpFinding } from '../src/wazuh-dlp.js';
 
 const base = {
   agent: { id: '017', name: 'dev-pc-01' },
@@ -51,5 +51,25 @@ describe('extensión b89.dlp (hallazgos RabbitDLP)', () => {
         'channel'
       ],
     ).toBe('cloud');
+  });
+});
+
+describe('archivos de entorno (docs/10 · N22)', () => {
+  it('reconoce .env, .env.* y *.env sin distinguir mayúsculas', () => {
+    for (const name of ['.env', '.env.local', '.ENV.Production', '.env.example', 'prod.env', 'C:\\repo\\.env', '/srv/app/.env.test']) {
+      expect(isDlpEnvFileName(name)).toBe(true);
+    }
+    for (const name of ['.envrc', 'env.txt', 'environment.ts', '.env-backup', 'config.yml', '.env/']) {
+      expect(isDlpEnvFileName(name)).toBe(false);
+    }
+  });
+
+  it('la extensión lleva envFile sin el nombre del archivo', () => {
+    const projected = projectDlpFinding({
+      agent: { id: '017' },
+      data: { integration: 'b89_ferrispector', file_path: '/srv/app/.env.local', file_name: '.env.local' },
+    });
+    expect(projected?.['envFile']).toBe(true);
+    expect(JSON.stringify(projected)).not.toContain('.env.local');
   });
 });

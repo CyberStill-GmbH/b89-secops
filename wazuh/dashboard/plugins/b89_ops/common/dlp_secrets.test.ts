@@ -9,7 +9,10 @@ import { dlpInvestigateQuery, normalizeDlpInvestigateFilters, parseDlpInvestigat
 import {
   DLP_SECRETS_SCAN_LIMIT,
   dlpSecretFingerprints,
+  DLP_SECRET_TYPES,
+  dlpSecretType,
   dlpSecretsQuery,
+  isDlpEnvFileName,
   normalizeDlpSecretsFilters,
   parseDlpSecretInventory,
 } from './dlp_secrets';
@@ -99,5 +102,31 @@ describe('DLP · secretos encontrados por equipo', () => {
     expect(JSON.stringify(dlpInvestigateQuery(filters))).toContain('data.secret_fingerprint');
     const investigation = parseDlpInvestigation(filters, { hits: { total: 1, hits: [{ _id: '1', _source: source }] } });
     expect(investigation.hits[0]!.secretFingerprints).toEqual([FP_A]);
+  });
+
+  it('archivos de entorno: .env, .env.* y *.env; el secreto solo visto ahí queda «inventariado, no alerta»', () => {
+    for (const name of ['.env', '.env.local', '.ENV.production', 'prod.env', 'C:\\a\\.env.example']) expect(isDlpEnvFileName(name)).toBe(true);
+    for (const name of ['.envrc', 'env.txt', 'environment.ts', null]) expect(isDlpEnvFileName(name)).toBe(false);
+    const inventory = parseDlpSecretInventory(FILTERS, {
+      hits: {
+        total: 2,
+        hits: [
+          hit('1', '2026-12-20T10:00:00Z', { yara_rule_id: 'B89_CRED_GITHUB_TOKEN', file_path: '/srv/app/.env.production', file_name: '.env.production', secret_fingerprint: FP_A }),
+          hit('2', '2026-12-20T10:00:00Z', { yara_rule_id: 'B89_CRED_GITHUB_TOKEN', file_path: '/srv/app/main.py', file_name: 'main.py', secret_fingerprint: FP_B }),
+        ],
+      },
+    });
+    expect(inventory.secrets.find((secret) => secret.fingerprint === FP_A)?.onlyInEnvFiles).toBe(true);
+    expect(inventory.secrets.find((secret) => secret.fingerprint === FP_B)?.onlyInEnvFiles).toBe(false);
+    expect(inventory.files.map((file) => [file.name, file.envFile])).toEqual([['main.py', false], ['.env.production', true]]);
+  });
+
+  it('cada detector de la política tiene tipo, formato y proveedor en español', () => {
+    for (const id of ['B89_CRED_PRIVATE_KEY_PEM', 'B89_CRED_GITHUB_TOKEN', 'B89_CRED_SLACK_TOKEN', 'B89_CRED_GOOGLE_API_KEY', 'B89_CRED_AZURE_STORAGE_KEY', 'B89_CRED_OPENAI_API_KEY', 'B89_CRED_AWS_ACCESS_KEY_PAIR', 'B89_SECRET_DATABASE_CONNECTION', 'B89_SECRET_CREDENTIAL_ASSIGNMENT', 'B89_SECRET_SHORT_PASSWORD', 'B89_PII_PERU_DNI_CONTEXTUAL', 'B89_PII_EIGHT_DIGITS', 'B89_PII_PERU_RUC_CONTEXTUAL', 'B89_DLP_EXACT_FILE_FINGERPRINT']) {
+      expect(DLP_SECRET_TYPES[id], id).toBeDefined();
+    }
+    expect(dlpSecretType('B89_CRED_AWS_ACCESS_KEY_PAIR').format).toContain('AKIA');
+    expect(dlpSecretType('B89_NUEVA').type).toContain('B89_NUEVA');
+    expect(dlpSecretType(null).type).toBe('Tipo desconocido');
   });
 });

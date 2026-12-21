@@ -74,6 +74,7 @@ export {
   DLP_AT_REST_RULE_IDS,
   DLP_EGRESS_DEDUPE_HORIZON_MS,
   DLP_EGRESS_RULE_IDS,
+  DLP_FILE_MERGE_WINDOW_MS,
   dlpDedupePlan,
   isDlpRepeat,
   type DlpDedupePlan,

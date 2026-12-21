@@ -91,6 +91,7 @@ export {
   type DlpEndpointRow,
 } from './dlp-policy-store.js';
 export { PrismaAllowlistStore, type AllowlistRow } from './allowlist-store.js';
+export { PrismaDlpKnownSecretStore } from './dlp-known-secret-store.js';
 export {
   PrismaAgentRateLimitStore,
   type RateCounterCharge,

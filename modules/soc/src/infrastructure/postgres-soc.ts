@@ -23,6 +23,7 @@ import {
   PrismaAuditStore,
   PrismaIncidentWorkQueries,
   PrismaIngestionStateStore,
+  PrismaDlpKnownSecretStore,
   PrismaLearningJobQueue,
   PrismaWazuhPushInboxStore,
   PrismaSocQueries,
@@ -146,6 +147,7 @@ import type {
   OutboxStore,
   QueryResult,
   ReadinessMetrics,
+  DlpKnownSecretStore,
   SocPersistence,
   SocTransactionContext,
 } from '../ports.js';
@@ -574,6 +576,7 @@ export class PostgresSocPersistence implements SocPersistence {
   public readonly audit: AuditStore;
   public readonly ingestion: IngestionStateStore;
   public readonly learningQueue: LearningJobQueue;
+  public readonly dlpKnownSecrets: DlpKnownSecretStore;
   private readonly unitOfWork: PrismaSocUnitOfWork;
   private readonly queries: PrismaSocQueries;
   private readonly workQueries: PrismaIncidentWorkQueries;
@@ -584,6 +587,7 @@ export class PostgresSocPersistence implements SocPersistence {
     this.workQueries = new PrismaIncidentWorkQueries(client);
     this.audit = auditPort(new PrismaStandaloneAuditStore(client));
     this.ingestion = ingestionPort(new PrismaIngestionStateStore(client));
+    this.dlpKnownSecrets = new PrismaDlpKnownSecretStore(client);
     const queue = new PrismaLearningJobQueue(client);
     this.learningQueue = {
       claim: async (input) => (await queue.claim(input)).map(toJob),

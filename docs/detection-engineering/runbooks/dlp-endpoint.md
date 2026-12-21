@@ -160,6 +160,21 @@ falla, el error muestra la causa real en lugar de «task result 0».
 - 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).
 - 101112 (nivel 10): copia exacta de un documento protegido por huella.
 
+Cuándo abre alerta el SOC ([10 · N22](../../10-decisiones.md)):
+
+- **Una alerta por archivo, y solo con secretos nuevos.** El equipo tiene un conjunto de secretos
+  conocidos (tabla `dlp_known_secrets`, por huella HMAC). Un reescaneo, un archivo tocado o el mismo
+  secreto copiado en otro archivo no vuelven a alertar. Si el archivo trae un secreto que el equipo no
+  tenía, se abre UNA alerta para ese archivo; el título dice cuántos secretos trae y cuántos son nuevos
+  («· 3 secretos en el archivo (1 nuevo)»). Las demás reglas del mismo archivo y nivel que llegan dentro
+  de la hora se suman a esa alerta.
+- **Archivos de entorno** (`.env`, `.env.*` como `.env.local` o `.env.production`, y `*.env` como
+  `prod.env`): sus secretos en reposo se inventarían y no alertan. Si el mismo secreto aparece en un
+  archivo que no es de entorno, alerta una vez.
+- **La salida del equipo** (101132–101136: USB, nube, portapapeles) alerta siempre, también desde un `.env`.
+- Lo que no alerta sigue en Wazuh y en **Secretos encontrados** (por secreto y por archivo, con tipo,
+  formato, proveedor y extracto enmascarado). Revísalo ahí antes de pedir que se reabra una alerta.
+
 ## 101113–101118 · Salud del agente
 
 1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.

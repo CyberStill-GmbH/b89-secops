@@ -82,6 +82,7 @@ import type {
   IncidentTaskStore,
   OutboxStore,
   QueryResult,
+  DlpKnownSecretStore,
   SocPersistence,
   SocTransactionContext,
 } from './ports.js';
@@ -215,6 +216,30 @@ export class InMemorySoc implements SocPersistence {
   };
 
   /** Fuera de transacción, como en PostgreSQL. Sin concurrencia real: la prueba es de contrato. */
+  /** Secretos DLP conocidos (N22): clave `tenant\u0000secretKey` → evento que lo reclamó. */
+  public readonly dlpKnownSecretRows = new Map<string, string | null>();
+  public readonly dlpKnownSecrets: DlpKnownSecretStore = {
+    known: (tenantId, keys) =>
+      Promise.resolve(keys.filter((key) => this.dlpKnownSecretRows.has(`${tenantId}\u0000${key}`))),
+    claim: (tenantId, keys, _at, eventRecordId) => {
+      const claimed: string[] = [];
+      for (const key of new Set(keys)) {
+        const id = `${tenantId}\u0000${key}`;
+        if (this.dlpKnownSecretRows.has(id)) continue;
+        this.dlpKnownSecretRows.set(id, eventRecordId);
+        claimed.push(key);
+      }
+      return Promise.resolve(claimed);
+    },
+    release: (tenantId, keys, eventRecordId) => {
+      for (const key of keys) {
+        const id = `${tenantId}\u0000${key}`;
+        if (this.dlpKnownSecretRows.get(id) === eventRecordId) this.dlpKnownSecretRows.delete(id);
+      }
+      return Promise.resolve();
+    },
+  };
+
   public readonly learningQueue: LearningJobQueue = {
     claim: ({ limit, leaseMs, now, claimId }) => {
       const ready = [...this.jobRows.values()]

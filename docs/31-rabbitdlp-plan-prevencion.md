@@ -80,6 +80,20 @@ Referencias del proveedor: [actividades Endpoint DLP](https://learn.microsoft.co
 - Preparar hosts gestionados Windows x64 y ARM64 y una cuenta con rol de líder SOC y otra de admin, USB de prueba, recurso SMB y tenant de M365 de laboratorio autorizado. Utilizar solo información sintética. Registrar por caso la versión, canal, decisión, evento y resultado observado en el destino.
 - Pasar primero las pruebas automatizadas de política/contrato, UI y extracción. La salida a producción requiere pruebas reales de cada canal y matriz de excepciones, aceptación de Privacidad, resultados del piloto y rollback verificado.
 
+## Una alerta por archivo con secretos nuevos (N22, 2026-12-21)
+
+Sustituye la regla «una alerta por secreto» de abajo en lo que dice de alertas en reposo:
+
+- Conocidos durables: `dlp_known_secrets` (migración `20261221120000_dlp_known_secrets`) guarda la
+  clave opaca `dlp-secret:<hash>` de cada secreto del equipo; se rellena con las alertas DLP ya
+  existentes para que el despliegue no repita alertas. El reclamo es atómico (`INSERT … ON CONFLICT DO
+  NOTHING RETURNING`) y se deshace si la alerta no se pudo guardar.
+- Un hallazgo en reposo alerta solo si trae al menos un secreto que el equipo no conocía. Una alerta por
+  archivo y regla Wazuh (clave `dlp-file:`); otro evento del mismo archivo en la hora se suma a ella.
+- `.env`, `.env.*` y `*.env`: inventario sin alerta en reposo; no vuelven conocido el secreto.
+- La salida sigue igual: alerta siempre.
+- Agentes 1.5.1 ya instalados: sin cambios en el equipo. El servidor agrupa por archivo y deduplica.
+
 ## Una alerta por secreto (1.5.1)
 
 - El agente envía la huella HMAC de cada valor encontrado (`secret_fingerprints`); la clave HMAC es

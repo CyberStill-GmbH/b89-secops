@@ -12,6 +12,11 @@
  * aquí solo se agrupa por esa huella. Los agentes anteriores no la envían: sus hallazgos se agrupan
  * por tipo de dato + ruta del archivo y se marcan como «agente anterior, sin huella».
  *
+ * Además del renglón por secreto, el inventario agrupa por ARCHIVO (`files`): un archivo con varios
+ * secretos es un renglón que los lista, igual que la alerta del SOC (docs/10 · N22: una alerta por
+ * archivo con algún secreto que el equipo no conocía). Los archivos de entorno (`.env`, `.env.*`,
+ * `*.env`) se marcan «inventariado, no alerta»: el SOC no abre alerta por sus secretos en reposo.
+ *
  * Los campos `data.*` no se pueden agregar por elemento de una lista separada por comas, así que se
  * leen los eventos más recientes del equipo (tope `DLP_SECRETS_SCAN_LIMIT`) y se agrupan aquí.
  */
@@ -41,6 +46,141 @@ export interface DlpSecretFile {
   readonly name: string | null;
   readonly path: string | null;
   readonly lastSeen: string;
+  /** Archivo de variables de entorno: sus secretos se inventarían, no alertan. */
+  readonly envFile: boolean;
+}
+
+/** Archivos agrupados que se devuelven (los más recientes); `fileTotal` cuenta todos. */
+export const DLP_SECRET_FILE_GROUPS_LISTED = 200;
+
+/** Un archivo del equipo con todos los secretos que contiene (hallazgos en reposo). */
+export interface DlpSecretFileGroup {
+  readonly key: string;
+  readonly name: string | null;
+  readonly path: string | null;
+  readonly envFile: boolean;
+  /** Claves (`DlpSecret.key`) de los secretos del archivo. */
+  readonly secretKeys: readonly string[];
+  /** Secretos que el agente contó en el archivo (`secret_count`, puede pasar de las huellas). */
+  readonly secretCount: number;
+  readonly detectors: readonly string[];
+  readonly firstSeen: string;
+  readonly lastSeen: string;
+  readonly events: number;
+}
+
+/**
+ * Archivo de variables de entorno (docs/10 · N22; misma regla que `isDlpEnvFileName` de
+ * @b89/telemetry): `.env`, `.env.<lo que sea>` y `<nombre>.env`, sin distinguir mayúsculas.
+ */
+export function isDlpEnvFileName(name: string | null | undefined): boolean {
+  const base = (name ?? '').split(/[\\/]/u).pop()?.trim().toLowerCase() ?? '';
+  return base === '.env' || base.startsWith('.env.') || (base.endsWith('.env') && base.length > 4);
+}
+
+/** Tipo, formato y proveedor de cada detector de RabbitDLP (policy/starter-credentials.yar). */
+export interface DlpSecretType {
+  readonly type: string;
+  readonly format: string;
+  readonly provider: string;
+  readonly category: 'credencial' | 'dato personal' | 'documento';
+}
+
+export const DLP_SECRET_TYPES: Readonly<Record<string, DlpSecretType>> = {
+  B89_CRED_PRIVATE_KEY_PEM: {
+    type: 'Clave privada',
+    format: 'Bloque PEM «-----BEGIN … PRIVATE KEY-----» (RSA, EC, DSA u OpenSSH)',
+    provider: 'SSH / TLS / firma',
+    category: 'credencial',
+  },
+  B89_CRED_GITHUB_TOKEN: {
+    type: 'Token de acceso de GitHub',
+    format: 'ghp_, gho_, ghu_, ghs_ o ghr_ + 30–255 caracteres alfanuméricos; o github_pat_ + 22–255 (token de grano fino)',
+    provider: 'GitHub',
+    category: 'credencial',
+  },
+  B89_CRED_SLACK_TOKEN: {
+    type: 'Token de Slack',
+    format: 'xoxb-, xoxa-, xoxp-, xoxr- o xoxs- + 10–150 caracteres',
+    provider: 'Slack',
+    category: 'credencial',
+  },
+  B89_CRED_GOOGLE_API_KEY: {
+    type: 'Clave de API de Google',
+    format: 'AIza + 35 caracteres (39 en total)',
+    provider: 'Google Cloud',
+    category: 'credencial',
+  },
+  B89_CRED_AZURE_STORAGE_KEY: {
+    type: 'Clave de cuenta de Azure Storage',
+    format: 'AccountKey= + 40–128 caracteres base64, dentro de una cadena de conexión',
+    provider: 'Microsoft Azure',
+    category: 'credencial',
+  },
+  B89_CRED_OPENAI_API_KEY: {
+    type: 'Clave de API de OpenAI',
+    format: 'sk-proj- + 20–256 caracteres; o sk- + 32–256 (formato anterior)',
+    provider: 'OpenAI',
+    category: 'credencial',
+  },
+  B89_CRED_AWS_ACCESS_KEY_PAIR: {
+    type: 'Par de claves de acceso de AWS',
+    format: 'aws_access_key_id = AKIA + 16 mayúsculas o dígitos (20 en total) y aws_secret_access_key de 40 caracteres base64',
+    provider: 'Amazon Web Services',
+    category: 'credencial',
+  },
+  B89_SECRET_DATABASE_CONNECTION: {
+    type: 'Cadena de conexión a base de datos con contraseña',
+    format: 'URI usuario:contraseña@servidor (postgres://, postgresql://, mysql://, mongodb://, mongodb+srv://); contraseña de 8–128 caracteres',
+    provider: 'PostgreSQL, MySQL o MongoDB',
+    category: 'credencial',
+  },
+  B89_SECRET_CREDENTIAL_ASSIGNMENT: {
+    type: 'Credencial genérica en configuración',
+    format: 'Campo api_key, client_secret, access_token, password o private_key seguido de «:» o «=» y un valor de 24–128 caracteres',
+    provider: 'No identificable (clave de API, secreto de cliente o contraseña)',
+    category: 'credencial',
+  },
+  B89_SECRET_SHORT_PASSWORD: {
+    type: 'Contraseña corta en texto',
+    format: 'password, passwd, pwd, contraseña o clave seguido de «:» o «=» y un valor con letras y dígitos',
+    provider: 'No identificable',
+    category: 'credencial',
+  },
+  B89_PII_PERU_DNI_CONTEXTUAL: {
+    type: 'DNI (Perú)',
+    format: '8 dígitos junto a «DNI» o «documento de identidad»',
+    provider: 'Dato personal',
+    category: 'dato personal',
+  },
+  B89_PII_EIGHT_DIGITS: {
+    type: 'Número de ocho dígitos (posible DNI)',
+    format: '8 dígitos seguidos, sin contexto',
+    provider: 'Dato personal',
+    category: 'dato personal',
+  },
+  B89_PII_PERU_RUC_CONTEXTUAL: {
+    type: 'RUC (Perú)',
+    format: '11 dígitos junto a «RUC» o «registro único de contribuyentes»',
+    provider: 'Dato de contribuyente',
+    category: 'dato personal',
+  },
+  B89_DLP_EXACT_FILE_FINGERPRINT: {
+    type: 'Copia de un documento protegido',
+    format: 'SHA-256 del archivo completo igual al de un documento registrado',
+    provider: 'Documento protegido',
+    category: 'documento',
+  },
+};
+
+/** Tipo de un detector; uno desconocido (regla nueva) se muestra con su ID, sin inventar formato. */
+export function dlpSecretType(detector: string | null): DlpSecretType {
+  return (detector ? DLP_SECRET_TYPES[detector] : undefined) ?? {
+    type: detector ? `Otro dato sensible (${detector})` : 'Tipo desconocido',
+    format: 'Sin formato conocido',
+    provider: 'No identificable',
+    category: 'credencial',
+  };
 }
 
 export interface DlpSecret {
@@ -60,6 +200,8 @@ export interface DlpSecret {
   readonly events: number;
   /** Zonas de salida a las que llegó (`usb`, `cloud`, `clipboard`) o canal de protección. */
   readonly egressZones: readonly string[];
+  /** Solo se vio en archivos de entorno: inventariado, el SOC no alerta por él en reposo. */
+  readonly onlyInEnvFiles: boolean;
 }
 
 export interface DlpSecretInventory {
@@ -72,6 +214,10 @@ export interface DlpSecretInventory {
   /** Quedaron eventos sin leer: primera vez vista y conteos pueden quedarse cortos. */
   readonly truncated: boolean;
   readonly secrets: readonly DlpSecret[];
+  /** Un renglón por archivo con sus secretos (hallazgos en reposo), los más recientes primero. */
+  readonly files: readonly DlpSecretFileGroup[];
+  /** Archivos distintos con hallazgos (puede pasar de `files.length`). */
+  readonly fileTotal: number;
 }
 
 type Json = Record<string, unknown>;
@@ -133,7 +279,8 @@ export function dlpSecretsQuery(filters: DlpSecretsFilters): Json {
     sort: [{ timestamp: { order: 'desc' } }],
     _source: [
       'timestamp', 'rule.id', 'data.yara_rule_id', 'data.file_name', 'data.file_path', 'data.file_sha256',
-      'data.match_excerpt', 'data.secret_fingerprint', 'data.secret_fingerprints', 'data.egress_zone',
+      'data.match_excerpt', 'data.secret_fingerprint', 'data.secret_fingerprints', 'data.secret_count',
+      'data.egress_zone',
       'data.protect_channel',
     ],
     query: {
@@ -165,6 +312,20 @@ interface Building {
   lastSeen: string;
   events: number;
   egressZones: Set<string>;
+  envOnly: boolean;
+}
+
+interface BuildingFile {
+  key: string;
+  name: string | null;
+  path: string | null;
+  envFile: boolean;
+  secretKeys: Set<string>;
+  secretCount: number;
+  detectors: Set<string>;
+  firstSeen: string;
+  lastSeen: string;
+  events: number;
 }
 
 const EGRESS = new Set<string>(DLP_EGRESS_RULES);
@@ -176,6 +337,7 @@ export function parseDlpSecretInventory(filters: DlpSecretsFilters, response: un
   const hits = arr(hitsBlock.hits);
   const total = typeof totalRaw === 'number' ? totalRaw : num(obj(totalRaw).value) ?? hits.length;
   const groups = new Map<string, Building>();
+  const fileGroups = new Map<string, BuildingFile>();
   for (const hit of hits) {
     const source = obj(obj(hit)._source);
     const data = obj(source.data);
@@ -194,12 +356,32 @@ export function parseDlpSecretInventory(filters: DlpSecretsFilters, response: un
         EGRESS.has(ruleId) || !(path ?? sha256)
         ? []
         : [{ key: `legacy:${detector ?? 'sin-tipo'}|${(path ?? sha256)!.toLowerCase()}`, fingerprint: null, first: true }];
+    const envFile = isDlpEnvFileName(name ?? path);
+    const fileKey = (path ?? sha256 ?? name ?? '').toLowerCase();
+    // Agrupación por archivo: solo hallazgos en reposo (la salida es otro archivo, en el USB o la nube).
+    if (fileKey && !EGRESS.has(ruleId) && !zone) {
+      let file = fileGroups.get(fileKey);
+      if (!file) {
+        file = {
+          key: fileKey, name, path, envFile, secretKeys: new Set(), secretCount: 0, detectors: new Set(),
+          firstSeen: at, lastSeen: at, events: 0,
+        };
+        fileGroups.set(fileKey, file);
+      }
+      file.events += 1;
+      if (at < file.firstSeen) file.firstSeen = at;
+      if (at > file.lastSeen) file.lastSeen = at;
+      if (detector) file.detectors.add(detector);
+      for (const { key } of keys) file.secretKeys.add(key);
+      file.secretCount = Math.max(file.secretCount, file.secretKeys.size, num(data.secret_count) ?? 0);
+    }
     for (const { key, fingerprint, first } of keys) {
       let group = groups.get(key);
       if (!group) {
         group = {
           key, fingerprint, legacy: fingerprint === null, detectors: new Set(), maskedExcerpt: null,
           fileKeys: new Set(), files: [], firstSeen: at, lastSeen: at, events: 0, egressZones: new Set(),
+          envOnly: true,
         };
         groups.set(key, group);
       }
@@ -210,10 +392,10 @@ export function parseDlpSecretInventory(filters: DlpSecretsFilters, response: un
       if (zone) group.egressZones.add(zone);
       // El extracto del evento corresponde a la primera coincidencia, que es `secret_fingerprint`.
       if (first && group.maskedExcerpt === null) group.maskedExcerpt = str(data.match_excerpt, 300);
-      const fileKey = (path ?? sha256 ?? name ?? '').toLowerCase();
+      if (!envFile && !zone) group.envOnly = false;
       if (fileKey && !group.fileKeys.has(fileKey) && group.fileKeys.size < FILE_COUNT_CAP) {
         group.fileKeys.add(fileKey);
-        if (group.files.length < DLP_SECRET_FILES_LISTED) group.files.push({ name, path, lastSeen: at });
+        if (group.files.length < DLP_SECRET_FILES_LISTED) group.files.push({ name, path, lastSeen: at, envFile });
       }
     }
   }
@@ -230,6 +412,7 @@ export function parseDlpSecretInventory(filters: DlpSecretsFilters, response: un
       lastSeen: group.lastSeen,
       events: group.events,
       egressZones: [...group.egressZones].sort(),
+      onlyInEnvFiles: group.envOnly && group.fileKeys.size > 0,
     }))
     // Primero lo que salió del equipo, luego lo más reciente; los de agentes anteriores al final.
     .sort((left, right) =>
@@ -237,12 +420,33 @@ export function parseDlpSecretInventory(filters: DlpSecretsFilters, response: un
       Number(left.legacy) - Number(right.legacy) ||
       right.lastSeen.localeCompare(left.lastSeen) ||
       left.key.localeCompare(right.key));
-  return { readable: 'ok', filters, total, scanned: hits.length, truncated: total > hits.length, secrets };
+  const files = [...fileGroups.values()]
+    .map((file): DlpSecretFileGroup => ({
+      key: file.key,
+      name: file.name,
+      path: file.path,
+      envFile: file.envFile,
+      secretKeys: [...file.secretKeys].sort(),
+      secretCount: file.secretCount,
+      detectors: [...file.detectors].sort(),
+      firstSeen: file.firstSeen,
+      lastSeen: file.lastSeen,
+      events: file.events,
+    }))
+    // Primero lo que alerta (no es de entorno), luego lo más reciente.
+    .sort((left, right) =>
+      Number(left.envFile) - Number(right.envFile) ||
+      right.lastSeen.localeCompare(left.lastSeen) ||
+      left.key.localeCompare(right.key));
+  return {
+    readable: 'ok', filters, total, scanned: hits.length, truncated: total > hits.length, secrets,
+    files: files.slice(0, DLP_SECRET_FILE_GROUPS_LISTED), fileTotal: files.length,
+  };
 }
 
 export function emptyDlpSecretInventory(
   filters: DlpSecretsFilters,
   readable: DlpSecretInventory['readable'],
 ): DlpSecretInventory {
-  return { readable, filters, total: 0, scanned: 0, truncated: false, secrets: [] };
+  return { readable, filters, total: 0, scanned: 0, truncated: false, secrets: [], files: [], fileTotal: 0 };
 }

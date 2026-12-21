@@ -62,4 +62,24 @@ describe('deduplicación DLP por secreto', () => {
     expect(dlpDedupePlan(event('5716', { endpoint: '017', secretFingerprints: [A] }))).toBeUndefined();
     expect(dlpDedupePlan(event('101111', undefined))).toBeUndefined();
   });
+
+  it('archivo de entorno: inventario sin alerta en reposo; la salida sigue alertando', () => {
+    const atRest = dlpDedupePlan(event('101111', { endpoint: '017', fileKey: 'f', envFile: true, secretFingerprints: [A] }));
+    expect(atRest?.mode).toBe('inventory_only');
+    const egress = dlpDedupePlan(
+      event('101132', { endpoint: '017', channel: 'usb', envFile: true, secretFingerprints: [A] }),
+    );
+    expect(egress?.mode).toBe('egress');
+  });
+
+  it('en reposo: clave de archivo estable para una alerta por archivo', () => {
+    const one = dlpDedupePlan(event('101111', { endpoint: '017', detector: 'X', fileKey: 'f', secretFingerprints: [A] }));
+    const two = dlpDedupePlan(event('101111', { endpoint: '017', detector: 'Y', fileKey: 'f', secretFingerprints: [B] }));
+    const other = dlpDedupePlan(event('101111', { endpoint: '017', fileKey: 'g', secretFingerprints: [B] }));
+    const pii = dlpDedupePlan(event('101110', { endpoint: '017', fileKey: 'f', secretFingerprints: [B] }));
+    expect(pii?.fileKey).not.toBe(one?.fileKey);
+    expect(one?.fileKey).toMatch(/^dlp-file:[0-9a-f]{40}$/u);
+    expect(one?.fileKey).toBe(two?.fileKey);
+    expect(other?.fileKey).not.toBe(one?.fileKey);
+  });
 });

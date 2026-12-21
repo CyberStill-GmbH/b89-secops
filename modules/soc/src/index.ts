@@ -344,6 +344,7 @@ export type {
   ReadinessMetrics,
   SocHealthQuery,
   SocOutboxQueue,
+  DlpKnownSecretStore,
   SocPersistence,
   SocReadModel,
   SocTransactionContext,

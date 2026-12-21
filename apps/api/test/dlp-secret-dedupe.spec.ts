@@ -1,6 +1,7 @@
 /**
- * Hallazgos RabbitDLP: una alerta por secreto y equipo; la salida siempre alerta
- * (@b89/detection · dlp-dedupe.ts, extensión `b89.dlp` de @b89/telemetry).
+ * Hallazgos RabbitDLP (docs/10 · N22): una alerta por archivo con algún secreto que el equipo no
+ * conocía; reescaneos y copias del mismo secreto no alertan; los archivos de entorno solo se
+ * inventarían; la salida siempre alerta (@b89/detection · dlp-dedupe.ts, extensión `b89.dlp`).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -100,16 +101,75 @@ afterAll(async () => {
   await stop();
 });
 
-describe('DLP: una alerta por secreto y equipo', () => {
+describe('DLP: una alerta por archivo con secretos nuevos', () => {
   it('el mismo secreto en dos archivos del mismo equipo genera una sola alerta', async () => {
     const before = alertCount();
-    expect(await runtime.promoteEvent(event({ path: 'C:\\repo\\.env', fingerprints: [SECRET_A] }))).toBe('promoted');
+    expect(await runtime.promoteEvent(event({ path: 'C:\\repo\\config.yml', fingerprints: [SECRET_A] }))).toBe(
+      'promoted',
+    );
     expect(
       await runtime.promoteEvent(event({ path: 'C:\\Users\\dev\\notas.txt', fingerprints: [SECRET_A] })),
     ).toBe('duplicate');
-    // Reescaneo del primer archivo: tampoco alerta.
-    expect(await runtime.promoteEvent(event({ path: 'C:\\repo\\.env', fingerprints: [SECRET_A] }))).toBe('duplicate');
+    // Reescaneo del primer archivo (aunque lo hayan tocado): tampoco alerta.
+    expect(
+      await runtime.promoteEvent(event({ path: 'C:\\repo\\config.yml', fingerprints: [SECRET_A], minutesAgo: 0 })),
+    ).toBe('duplicate');
     expect(alertCount()).toBe(before + 1);
+    const title = [...(runtime.soc as InMemorySoc).alertRows.values()].at(-1)?.title;
+    expect(title).toContain('1 secreto en el archivo (nuevo)');
+  });
+
+  it('archivos de entorno: el secreto se inventaría sin alertar y no queda como conocido', async () => {
+    const before = alertCount();
+    const envSecret = 'e5'.repeat(16);
+    for (const path of ['C:\\repo\\.env', '/srv/app/.env.production', 'C:\\repo\\.ENV.local', '/srv/prod.env']) {
+      expect(await runtime.promoteEvent(event({ path, fingerprints: [envSecret] }))).toBe('suppressed');
+    }
+    expect(alertCount()).toBe(before);
+    // El mismo secreto copiado fuera del .env sí alerta, una vez.
+    expect(await runtime.promoteEvent(event({ path: 'C:\\repo\\src\\app.ts', fingerprints: [envSecret] }))).toBe(
+      'promoted',
+    );
+    // La salida de un .env alerta siempre.
+    expect(
+      await runtime.promoteEvent(
+        event({ ruleId: '101132', level: 12, path: 'E:\\.env', fingerprints: [envSecret], egressZone: 'usb' }),
+      ),
+    ).toBe('promoted');
+    expect(alertCount()).toBe(before + 2);
+  });
+
+  it('un archivo con varios secretos: una sola alerta aunque llegue un evento por regla', async () => {
+    const before = alertCount();
+    const one = 'f1'.repeat(16);
+    const two = 'f2'.repeat(16);
+    const agent = { id: '021', name: 'dev-pc-05' };
+    const path = 'C:\\repo\\settings.json';
+    expect(await runtime.promoteEvent(event({ agent, path, fingerprints: [one, two] }))).toBe('promoted');
+    const title = [...(runtime.soc as InMemorySoc).alertRows.values()].at(-1)?.title;
+    expect(title).toContain('2 secretos en el archivo (todos nuevos)');
+    const third = 'f3'.repeat(16);
+    expect(
+      await runtime.promoteEvent(
+        event({ agent, path, detector: 'B89_SECRET_CREDENTIAL_ASSIGNMENT', fingerprints: [third] }),
+      ),
+    ).toBe('duplicate');
+    // El tercero quedó conocido: en otro archivo ya no alerta.
+    expect(await runtime.promoteEvent(event({ agent, path: 'C:\\otro.txt', fingerprints: [third] }))).toBe(
+      'duplicate',
+    );
+    expect(alertCount()).toBe(before + 1);
+  });
+
+  it('los secretos conocidos son durables: el reclamo es atómico y se deshace si falla la alerta', async () => {
+    const store = (runtime.soc as InMemorySoc).dlpKnownSecrets;
+    const claimed = await store.claim(runtime.tenantId, ['dlp-secret:' + '0'.repeat(40)], new Date(), 'r1');
+    expect(claimed).toHaveLength(1);
+    expect(await store.claim(runtime.tenantId, ['dlp-secret:' + '0'.repeat(40)], new Date(), 'r2')).toHaveLength(0);
+    await store.release(runtime.tenantId, claimed, 'r2');
+    expect(await store.known(runtime.tenantId, claimed)).toHaveLength(1);
+    await store.release(runtime.tenantId, claimed, 'r1');
+    expect(await store.known(runtime.tenantId, claimed)).toHaveLength(0);
   });
 
   it('un secreto distinto alerta por separado; un archivo con uno viejo y uno nuevo también', async () => {
@@ -129,7 +189,7 @@ describe('DLP: una alerta por secreto y equipo', () => {
     const before = alertCount();
     const other = { id: '018', name: 'dev-pc-02' };
     expect(
-      await runtime.promoteEvent(event({ agent: other, path: 'C:\\repo\\.env', fingerprints: [SECRET_A] })),
+      await runtime.promoteEvent(event({ agent: other, path: 'C:\\repo\\config.yml', fingerprints: [SECRET_A] })),
     ).toBe('promoted');
     expect(alertCount()).toBe(before + 1);
   });

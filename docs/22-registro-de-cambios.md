@@ -693,6 +693,20 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Manual de los agentes (`agent-playbooks.ts`) y docs [36](soc-learning/36-pasarela-mcp-agentes.md#cupos-n19),
   [37](soc-learning/37-piloto-autonomo-agentes.md) y [10](10-decisiones.md) (N19) actualizados.
 
+## 2026-12-21 · RabbitDLP: una alerta por archivo con secretos nuevos, `.env` sin alerta (N22, sin despliegue)
+
+- Pedido del dueño: los reescaneos generaban las mismas alertas una y otra vez.
+- Secretos conocidos durables por equipo (`dlp_known_secrets`, migración
+  `20261221120000_dlp_known_secrets`, con relleno desde las alertas DLP existentes). Alerta solo un
+  archivo con un secreto que el equipo no conocía; una alerta por archivo y regla, con el conteo de
+  secretos y nuevos en el título.
+- `.env`, `.env.*` y `*.env`: inventario sin alerta en reposo. La salida del equipo alerta siempre.
+- «Secretos encontrados»: tipo, formato y proveedor de cada detector, marca «inventariado, no alerta» y
+  tabla «Por archivo».
+- Sin cambio de agente ni de reglas Wazuh; no hace falta reconstruir instaladores.
+- Docs [10](10-decisiones.md) (N22), [31](31-rabbitdlp-plan-prevencion.md) y
+  [runbook DLP](detection-engineering/runbooks/dlp-endpoint.md).
+
 ## 2026-12-21 · Agente revisor Audit y capa 2 por agentes (N20b, sin despliegue)
 
 - Decisión del dueño: cero humanos en el ciclo de aprendizaje, siempre dos firmantes distintos que no

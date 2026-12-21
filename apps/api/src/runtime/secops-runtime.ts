@@ -68,6 +68,7 @@ import {
   PRIORITIZATION_RULESET_VERSION,
   collidingRuleKeys,
   promotionKey,
+  DLP_FILE_MERGE_WINDOW_MS,
   dlpDedupePlan,
   isDlpRepeat,
   type CorrelationPolicy,
@@ -467,6 +468,13 @@ export interface RuntimeOptions {
 const CORRELATION_READ_LIMIT = 500;
 /** Alertas previas que se leen para decidir si un hallazgo DLP repite secretos ya alertados. */
 const DLP_DEDUPE_READ_LIMIT = 200;
+
+/** «2 secretos en el archivo (1 nuevo)»: cuántos trae el archivo y cuántos no conocía el equipo. */
+export function dlpSecretSummary(total: number, fresh: number): string {
+  const secrets = total === 1 ? '1 secreto en el archivo' : `${total} secretos en el archivo`;
+  const news = fresh === total ? (total === 1 ? 'nuevo' : 'todos nuevos') : fresh === 1 ? '1 nuevo' : `${fresh} nuevos`;
+  return `${secrets} (${news})`;
+}
 /**
  * Lote que el despacho reclama por pasada. Los envíos del lote son secuenciales: el peor caso
  * de una pasada es `DISPATCH_BATCH × timeout del transporte` (5 × 10 s = 50 s).
@@ -1086,10 +1094,33 @@ export class SecOpsRuntime {
           relatedAlertIds: existingAlert.relatedAlertIds,
         }
       : undefined;
-    // Hallazgo RabbitDLP: una alerta por secreto y equipo; la salida, una por secreto y canal
-    // en la ventana corta (@b89/detection · dlp-dedupe.ts). El evento repetido sigue en Wazuh.
+    // Hallazgo RabbitDLP (docs/10 · N22): en reposo alerta solo un archivo con algún secreto que el
+    // equipo aún no conocía, una vez por archivo; los archivos de entorno solo se inventarían; la
+    // salida, una por secreto y canal en la ventana corta (@b89/detection · dlp-dedupe.ts). El
+    // evento descartado sigue en Wazuh y en «Secretos encontrados».
     const dlpPlan = existing ? undefined : dlpDedupePlan(event);
-    if (dlpPlan) {
+    const knownStore = this.soc.dlpKnownSecrets;
+    let dlpNewKeys: readonly string[] = [];
+    if (dlpPlan?.mode === 'inventory_only') return 'suppressed';
+    if (dlpPlan?.mode === 'at_rest' && knownStore) {
+      const known = new Set(await knownStore.known(tenantId, dlpPlan.keys));
+      dlpNewKeys = dlpPlan.keys.filter((key) => !known.has(key));
+      if (dlpNewKeys.length === 0) return 'duplicate';
+      if (dlpPlan.fileKey) {
+        // Otra regla del mismo escaneo ya abrió la alerta de este archivo: sus secretos nuevos se
+        // suman a lo conocido sin abrir otra alerta.
+        const sameFile = await this.soc.recentByEntities(
+          tenantId,
+          [dlpPlan.fileKey],
+          new Date(new Date(event.occurredAt).getTime() - DLP_FILE_MERGE_WINDOW_MS),
+          1,
+        );
+        if (sameFile.length > 0) {
+          await knownStore.claim(tenantId, dlpNewKeys, new Date(event.occurredAt), event.recordId);
+          return 'duplicate';
+        }
+      }
+    } else if (dlpPlan) {
       const previous = await this.soc.recentByEntities(
         tenantId,
         dlpPlan.keys,
@@ -1118,14 +1149,42 @@ export class SecOpsRuntime {
     if (decision.outcome === 'not_promoted') {
       return decision.reasonCode === 'SUPPRESSED' ? 'suppressed' : 'below_threshold';
     }
+    // Reclamo atómico de los secretos nuevos: si otro evento los reclamó primero, ese alerta.
+    let dlpClaimed: readonly string[] = [];
+    if (dlpPlan?.mode === 'at_rest' && knownStore) {
+      dlpClaimed = await knownStore.claim(
+        tenantId,
+        dlpNewKeys,
+        new Date(event.occurredAt),
+        event.recordId,
+      );
+      if (dlpClaimed.length === 0) return 'duplicate';
+    }
     const candidate = dlpPlan
       ? {
           ...decision.candidate,
-          entityKeys: [...new Set([...decision.candidate.entityKeys, ...dlpPlan.keys])].sort(),
+          title:
+            knownStore && dlpPlan.mode === 'at_rest' && dlpPlan.basis === 'fingerprint'
+              ? `${decision.candidate.title} · ${dlpSecretSummary(dlpPlan.keys.length, dlpClaimed.length)}`
+              : decision.candidate.title,
+          entityKeys: [
+            ...new Set([
+              ...decision.candidate.entityKeys,
+              ...dlpPlan.keys,
+              ...(dlpPlan.fileKey ? [dlpPlan.fileKey] : []),
+            ]),
+          ].sort(),
         }
       : decision.candidate;
-    const ingested = await ingestCandidate(this.socDependencies(), candidate);
+    let ingested: Awaited<ReturnType<typeof ingestCandidate>>;
+    try {
+      ingested = await ingestCandidate(this.socDependencies(), candidate);
+    } catch (error) {
+      if (knownStore) await knownStore.release(tenantId, dlpClaimed, event.recordId);
+      throw error;
+    }
     if (!ingested.ok) {
+      if (knownStore) await knownStore.release(tenantId, dlpClaimed, event.recordId);
       // Do not let the pull cursor advance as if an alert/outbox row had been created.
       // The poller records a retryable error and the next pass replays this event.
       throw Object.assign(new Error('SOC_ALERT_INGESTION_FAILED'), {

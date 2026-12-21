@@ -14,6 +14,8 @@ import type { JsonValue } from '@b89/contracts';
  * - `fileKey`: SHA-256 de la ruta en minúsculas (o el SHA-256 del archivo si no hay ruta). Es
  *   el respaldo de agentes anteriores, que no envían huella.
  * - `fileSha256`, `channel`: zona o canal de salida (`usb`, `cloud`, `clipboard`…).
+ * - `envFile`: el archivo es de variables de entorno (`isDlpEnvFileName`). Solo el booleano: el
+ *   nombre no viaja. Sus secretos en reposo se inventarían pero no alertan (docs/10 · N22).
  */
 export const DLP_EXTENSION_NAMESPACE = 'b89.dlp' as const;
 
@@ -53,6 +55,16 @@ export function dlpSecretFingerprints(data: RawObject): readonly string[] {
   return out;
 }
 
+/**
+ * Archivo de variables de entorno (docs/10 · N22): `.env`, `.env.<lo que sea>` (`.env.local`,
+ * `.env.production`, `.env.example`…) y `<nombre>.env` (`prod.env`), sin distinguir mayúsculas.
+ * No cuentan `.envrc`, `env.txt` ni `environment.ts`.
+ */
+export function isDlpEnvFileName(name: string): boolean {
+  const base = (name.split(/[\\/]/u).pop() ?? '').trim().toLowerCase();
+  return base === '.env' || base.startsWith('.env.') || (base.endsWith('.env') && base.length > 4);
+}
+
 export function projectDlpFinding(source: RawObject): Record<string, JsonValue> | undefined {
   const data = readObject(source['data']);
   if (!data || data['integration'] !== 'b89_ferrispector') return undefined;
@@ -67,6 +79,8 @@ export function projectDlpFinding(source: RawObject): Record<string, JsonValue> 
     : fileSha256;
   const detector = token(data['yara_rule_id']);
   const channel = token(data['egress_zone']) ?? token(data['protect_channel']);
+  const name = typeof data['file_name'] === 'string' && data['file_name'].trim() ? data['file_name'] : path;
+  const envFile = name ? isDlpEnvFileName(name) : false;
   return {
     version: 1,
     endpoint,
@@ -75,5 +89,6 @@ export function projectDlpFinding(source: RawObject): Record<string, JsonValue> 
     ...(fileKey ? { fileKey } : {}),
     ...(fileSha256 ? { fileSha256 } : {}),
     ...(channel ? { channel: channel.toLowerCase() } : {}),
+    ...(envFile ? { envFile: true } : {}),
   };
 }
