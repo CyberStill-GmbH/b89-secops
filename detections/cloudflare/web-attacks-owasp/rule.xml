@@ -14,7 +14,8 @@
   caídas de origen (101521), no explotación. Niveles:
     2  señal por petición (no alerta; alimenta las agregaciones)
     5  el ataque llegó a la app y respondió 2xx/3xx (indexado, fuera de la cola: casi siempre la app lo ignoró)
-    7-8 escaneo, enumeración o campaña de una IP (cola, sin correo: Internet escanea todo el tiempo)
+    3  enumeración 4xx muestreada (102014): rechazada por definición, solo registro
+    7-8 escaneo o campaña de una IP que llegó a la app (cola, sin correo: Internet escanea todo el tiempo)
     10 la app respondió 500 ante una carga de ataque · fuerza bruta de login de una IP
     12 relleno de credenciales distribuido
   Los patrones (no la frase) están en metadata.yaml → owasp. Los `<` y `&` van como \x3c y \x26 (XML de Wazuh).
@@ -130,7 +131,13 @@
        de la IP (4 previos × 6 + 1 ≥ 20 > 3 × 6 + 1) y 102012 con frequency="2" en el 2.º. Si cambian los
        padres de los detectores, recalcular: los casos 16-20 de fixtures.jsonl lo detectan. Dar a los
        detectores un solo padre dejaría que una inyección ocultara las ramas del backoffice y de la lista
-       blanca de pagos. -->
+       blanca de pagos.
+       Solo lo que llega a la aplicación (decisión del dueño del SOC, 2026-12-21): lo que Cloudflare o el WAF
+       bloquean no abre caso. 102012 exige que la petición que completa la campaña haya llegado al origen
+       (2xx/3xx/5xx); 102013 que el sondeo que completa el escaneo reciba 2xx; 102014 (solo 4xx) queda en 3.
+       Las campañas y escaneos rechazados siguen en el SIEM a nivel 2 (102001-102007, 101516) y siguen
+       contando: si una petición posterior de la misma IP llega a la app, la alerta sale con la serie completa.
+       102011 (Logpush, cada petición) no cambia. -->
   <rule id="102011" level="8" frequency="20" timeframe="600">
     <if_matched_group>b89_cf_http_attack</if_matched_group>
     <same_field>cloudflare.http.client_ip</same_field>
@@ -145,7 +152,8 @@
     <if_matched_group>b89_cf_http_attack</if_matched_group>
     <same_field>cloudflare.http.client_ip</same_field>
     <field name="b89.source" type="pcre2">^graphql-</field>
-    <description>B89 Cloudflare: campaña de ataques web (OWASP) desde $(cloudflare.http.client_ip) contra $(cloudflare.http.host): 2+ intentos muestreados en 30 min (≈ 20+ reales).</description>
+    <field name="cloudflare.http.status" type="pcre2">^[235]\d\d$</field>
+    <description>B89 Cloudflare: campaña de ataques web (OWASP) desde $(cloudflare.http.client_ip) contra $(cloudflare.http.host): 2+ intentos muestreados en 30 min (≈ 20+ reales) y este llegó a la aplicación ($(cloudflare.http.status)).</description>
     <options>no_full_log</options>
     <mitre><id>T1190</id><id>T1595.002</id></mitre>
     <group>b89_attack,b89_owasp_signal,</group>
@@ -155,19 +163,20 @@
     <if_matched_sid>101516</if_matched_sid>
     <same_field>cloudflare.http.client_ip</same_field>
     <field name="b89.source" type="pcre2">^graphql-</field>
-    <description>B89 Cloudflare: escaneo de rutas sensibles (/.env, /.git, wp-login…) desde $(cloudflare.http.client_ip): 3+ sondeos muestreados en 15 min (≈ 30+ reales).</description>
+    <field name="cloudflare.http.status" type="pcre2">^2\d\d$</field>
+    <description>B89 Cloudflare: escaneo de rutas sensibles (/.env, /.git, wp-login…) desde $(cloudflare.http.client_ip): 3+ sondeos muestreados en 15 min (≈ 30+ reales) y la aplicación respondió $(cloudflare.http.status) a $(cloudflare.http.host)$(cloudflare.http.path); confirmar si expuso el archivo.</description>
     <options>no_full_log</options>
     <mitre><id>T1595.003</id></mitre>
     <group>b89_web_probe,b89_attack,</group>
   </rule>
 
-  <rule id="102014" level="7" frequency="6" timeframe="300">
+  <rule id="102014" level="3" frequency="6" timeframe="300">
     <if_matched_sid>102000</if_matched_sid>
     <same_field>cloudflare.http.client_ip</same_field>
-    <description>B89 Cloudflare: 6+ respuestas 4xx muestreadas para $(cloudflare.http.client_ip) en 5 min (≈ 60+ reales); enumeración de rutas o fuerza bruta.</description>
+    <description>B89 Cloudflare: 6+ respuestas 4xx muestreadas para $(cloudflare.http.client_ip) en 5 min (≈ 60+ reales); enumeración de rutas o fuerza bruta rechazada (solo registro).</description>
     <options>no_full_log</options>
     <mitre><id>T1595.003</id></mitre>
-    <group>b89_web_probe,b89_attack,</group>
+    <group>b89_web_probe,</group>
   </rule>
 
   <!-- ===== Autenticación (OWASP A07) ===== -->

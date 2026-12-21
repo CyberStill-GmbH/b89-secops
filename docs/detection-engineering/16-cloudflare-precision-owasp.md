@@ -74,7 +74,15 @@ minúsculas, máx. 2048 caracteres. La calcula `logpush.py` para Logpush y Graph
 | A07 autenticación | 102015: `POST` de login con 401/403 | 102016/102017 (fuerza bruta, 10) · 102018/102019 (relleno distribuido, 12) |
 
 Agregaciones: campaña por IP 102011 (Logpush 5/10 min) y 102012 (GraphQL 2/30 min), nivel 8; escaneo de rutas
-sensibles muestreado 102013 (3/15 min), nivel 8; enumeración 4xx muestreada 102014 (6/5 min), nivel 7.
+sensibles muestreado 102013 (3/15 min), nivel 8; enumeración 4xx muestreada 102014 (6/5 min), nivel 3 (solo registro).
+
+Solo alerta lo que llega a la aplicación (decisión del dueño del SOC, 2026-12-21): 102012 exige que la petición
+que completa la campaña haya llegado al origen (status 2xx, 3xx o 5xx); 102013, que el sondeo que completa el
+escaneo reciba 2xx (un 200 en `/.env` es el riesgo real). Las campañas y escaneos que Cloudflare o el WAF
+rechazan (403, 404, 301…) quedan en el SIEM a nivel 2 (102001–102007, 101516) y siguen contando: si una petición
+posterior de la misma IP llega a la app dentro de la ventana, la alerta sale con la serie completa. Límite
+conocido: un 2xx en el 1.º o 2.º sondeo seguido solo de rechazos no dispara 102013 (Wazuh evalúa los campos de
+una regla de frecuencia solo en el evento que la completa); ese sondeo queda en 101516 con su status.
 Escáneres autorizados (`b89-authorized-scanners`): 102008, nivel 2, no cuentan.
 
 Fuera de alcance del log HTTP: A02, A04, A08 y A09 (no dejan huella en la URL).
@@ -89,7 +97,8 @@ Fuera de alcance del log HTTP: A02, A04, A08 y A09 (no dejan huella en la URL).
 ## 6. Validación
 
 `bash detections/tools/test-in-container.sh` (Wazuh 4.14.8 desechable): `analysisd -t`, suite `collectors`
-(87 casos, 14 nuevos de backoffice) y los paquetes `noise-tuning` (+1) y `web-attacks-owasp` (74 casos, 5 FP).
+(87 casos, 14 nuevos de backoffice) y los paquetes `noise-tuning` (+1) y `web-attacks-owasp` (86 casos, 5 FP;
+casos 75–86: campañas y escaneos bloqueados frente a los que llegan a la app).
 `python -m pytest wazuh/provider-ingestion/tests/test_cloudflare_logpush.py` cubre `request_target`.
 
 ## Lista blanca de la API de pagos (2026-11-23)

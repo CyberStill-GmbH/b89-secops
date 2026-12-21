@@ -8421,7 +8421,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102012": {
    "id": "102012",
    "level": 8,
-   "description": "B89 Cloudflare: campaña de ataques web (OWASP) desde $(cloudflare.http.client_ip) contra $(cloudflare.http.host): 2+ intentos muestreados en 30 min (≈ 20+ reales).",
+   "description": "B89 Cloudflare: campaña de ataques web (OWASP) desde $(cloudflare.http.client_ip) contra $(cloudflare.http.host): 2+ intentos muestreados en 30 min (≈ 20+ reales) y este llegó a la aplicación ($(cloudflare.http.status)).",
    "mitre": [
     "T1190",
     "T1595.002"
@@ -8438,7 +8438,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   "102013": {
    "id": "102013",
    "level": 8,
-   "description": "B89 Cloudflare: escaneo de rutas sensibles (/.env, /.git, wp-login…) desde $(cloudflare.http.client_ip): 3+ sondeos muestreados en 15 min (≈ 30+ reales).",
+   "description": "B89 Cloudflare: escaneo de rutas sensibles (/.env, /.git, wp-login…) desde $(cloudflare.http.client_ip): 3+ sondeos muestreados en 15 min (≈ 30+ reales) y la aplicación respondió $(cloudflare.http.status) a $(cloudflare.http.host)$(cloudflare.http.path); confirmar si expuso el archivo.",
    "mitre": [
     "T1595.003"
    ],
@@ -8453,14 +8453,13 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   "102014": {
    "id": "102014",
-   "level": 7,
-   "description": "B89 Cloudflare: 6+ respuestas 4xx muestreadas para $(cloudflare.http.client_ip) en 5 min (≈ 60+ reales); enumeración de rutas o fuerza bruta.",
+   "level": 3,
+   "description": "B89 Cloudflare: 6+ respuestas 4xx muestreadas para $(cloudflare.http.client_ip) en 5 min (≈ 60+ reales); enumeración de rutas o fuerza bruta rechazada (solo registro).",
    "mitre": [
     "T1595.003"
    ],
    "groups": [
-    "b89_web_probe",
-    "b89_attack"
+    "b89_web_probe"
    ],
    "file": "detections/cloudflare/web-attacks-owasp/rule.xml",
    "useCases": [
