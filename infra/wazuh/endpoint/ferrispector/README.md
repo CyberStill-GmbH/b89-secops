@@ -183,3 +183,20 @@ El SHA-256 del activo comprueba que el archivo descargado coincide con el valor 
 El bloqueo USB de Windows usa las reglas locales de Device Control de Microsoft Defender y los SIDs de usuarios/grupos que gestiona el SOC. Requiere Microsoft Defender for Endpoint Plan 1/2 o Defender for Business y una política sin conflicto con Intune o GPO. RabbitDLP detecta esos conflictos y comunica el estado real al SOC. Consulta [configuración de Device Control](https://learn.microsoft.com/en-us/defender-endpoint/device-control-configure) y [requisitos de licencia](https://learn.microsoft.com/en-us/defender-endpoint/device-control-faq).
 
 YARA-X detecta patrones visibles en archivos leídos; no bloquea exfiltración de red, correo, carga web, impresión ni portapapeles. Las huellas exactas no detectan documentos modificados. La cuarentena automática solo se ofrece para una huella SHA-256 exacta cargada por el SOC; una alerta de contenido no mueve el archivo. La acción requiere habilitarse en la política de B89 y puede restaurarse con privilegios de administrador.
+
+## Canales de prevención sincronizados de Ferrispector (c38ac2dd)
+
+Vienen en el paquete, pero ninguno se activa solo; el agente sigue funcionando igual hasta que se habiliten.
+
+| Archivo | Canal | Reglas Wazuh |
+|---|---|---|
+| `linux_prewrite.py` | Linux: fanotify (`FAN_OPEN_PERM`) y USBGuard; modo `audit` por defecto, `block` u `off` | 102203–102205 |
+| `macos_prewrite.py`, `macos_es/` | macOS: Endpoint Security AUTH; sin el entitlement de Apple solo detecta y, en `block`, cifra al salir | 102206–102209 |
+| `smb_session.py`, `smb-channel.json` | Unidades SMB mapeadas en la sesión del usuario | 102210–102213 |
+| `managed_exceptions.py` | Excepciones administradas firmadas, verificadas sin conexión | 102214–102217 |
+| `protect/` (`keys.rs`) | Rotación de llaves age con control dual y superposición de destinatarios | 102218–102221 |
+
+El navegador (102200–102202) y la pasarela ICAP/milter de Postfix (102222–102225) no se instalan en los equipos:
+sus componentes viven en el repositorio de Ferrispector (`dlp/browser`, `dlp/integrations/unmanaged`). B89 solo
+carga sus reglas para recibir esos eventos cuando se desplieguen. El DLP usa los rangos 101110–101139 y 102200–102249
+(`detections/catalog.yaml`).

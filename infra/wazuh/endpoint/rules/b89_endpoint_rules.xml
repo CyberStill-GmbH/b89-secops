@@ -290,4 +290,274 @@
     </mitre>
     <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
   </rule>
+
+  <!-- RabbitDLP, rango 2 (102200-102249): canales del navegador, Linux fanotify/USBGuard, macOS Endpoint Security,
+       SMB, excepciones firmadas, rotación/recuperación de llaves y ICAP/milter. Sincronizado de Ferrispector c38ac2dd. -->
+  <rule id="102200" level="10">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^channel_block$</field>
+    <field name="disposition">^blocked$</field>
+    <description>B89 DLP: se bloqueó una subida o un pegado con datos sensibles en el navegador de $(endpoint) ($(site_class), regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1567</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_browser,</group>
+  </rule>
+  <rule id="102201" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^channel_exception$</field>
+    <field name="disposition">^allowed_by_exception$</field>
+    <description>B89 DLP: una excepción vigente permitió una subida o un pegado clasificado en el navegador de $(endpoint) ($(site_class), regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_browser,</group>
+  </rule>
+  <rule id="102202" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^channel_encrypted$</field>
+    <field name="disposition">^encrypted$</field>
+    <description>B89 DLP: el canal del navegador registró disposition encrypted en $(endpoint) ($(site_class), regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_browser,</group>
+  </rule>
+  <rule id="102203" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^channel_control$</field>
+    <field name="prevention_result">^detected$</field>
+    <description>B89 DLP: se detectó una copia sensible hacia $(protect_channel) en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102204" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^channel_control$</field>
+    <field name="prevention_result">^blocked$</field>
+    <description>B89 DLP: se bloqueó una copia sensible hacia $(protect_channel) en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102205" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^channel_control$</field>
+    <field name="prevention_result">^allowed_by_exception$</field>
+    <description>B89 DLP: una excepción vigente permitió una copia sensible hacia $(protect_channel) en $(endpoint).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102206" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^macos_channel_control$</field>
+    <field name="prevention_result">^detected$</field>
+    <description>B89 DLP: se detectó una copia sensible hacia $(protect_channel) en el Mac $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102207" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^macos_channel_control$</field>
+    <field name="prevention_result">^blocked$</field>
+    <description>B89 DLP: se bloqueó una copia sensible hacia $(protect_channel) en el Mac $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102208" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^macos_channel_control$</field>
+    <field name="prevention_result">^allowed_by_exception$</field>
+    <description>B89 DLP: una excepción vigente permitió una copia sensible hacia $(protect_channel) en el Mac $(endpoint).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102209" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^macos_channel_control$</field>
+    <field name="prevention_result">^encrypted$</field>
+    <description>B89 DLP: el canal macOS cifró una copia sensible hacia $(protect_channel) en $(endpoint) porque no pudo denegar la escritura (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_protection,</group>
+  </rule>
+  <rule id="102210" level="5">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^smb_channel$</field>
+    <field name="disposition">^detected$</field>
+    <description>B89 DLP: el canal SMB detectó una copia sensible en $(endpoint) (regla $(yara_rule_id)); el modo es auditoría.</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_smb,</group>
+  </rule>
+  <rule id="102211" level="10">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^smb_channel$</field>
+    <field name="disposition">^blocked$</field>
+    <description>B89 DLP: el canal SMB bloqueó una copia sensible en $(endpoint) (regla $(yara_rule_id)); el destino no recibió bytes.</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_smb,</group>
+  </rule>
+  <rule id="102212" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^smb_channel$</field>
+    <field name="disposition">^allowed_by_exception$</field>
+    <description>B89 DLP: una excepción vigente permitió una copia SMB clasificada en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_smb,</group>
+  </rule>
+  <rule id="102213" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^smb_channel$</field>
+    <field name="disposition">^encrypted$</field>
+    <description>B89 DLP: el canal SMB dejó cifrada una copia sensible en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1052.001</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,b89_dlp_smb,</group>
+  </rule>
+  <rule id="102214" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^allowed_by_exception$</field>
+    <description>B89 DLP: RabbitDLP permitió una transferencia en $(endpoint) por $(protect_channel) con la excepción $(exception_id).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_exception,</group>
+  </rule>
+  <rule id="102215" level="5">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^exception_expired$</field>
+    <description>B89 DLP: una excepción administrada caducó o fue revocada en $(endpoint) ($(exception_reason)); se mantiene la política.</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_exception,</group>
+  </rule>
+  <rule id="102216" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^exception_bad_signature$</field>
+    <description>B89 DLP: RabbitDLP rechazó una excepción en $(endpoint) porque la firma no es válida ($(exception_reason)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_exception,</group>
+  </rule>
+  <rule id="102217" level="7">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^exception_wrong_scope$</field>
+    <description>B89 DLP: una excepción no cubre este equipo, documento, regla o canal en $(endpoint) ($(exception_reason)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,b89_dlp_exception,</group>
+  </rule>
+  <rule id="102218" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^key_recovery$</field>
+    <field name="recovery_status">^opened$</field>
+    <description>B89 DLP: se recuperó un archivo .rabbit con control dual (generación $(generation)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_keys,</group>
+  </rule>
+  <rule id="102219" level="10">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^key_recovery$</field>
+    <field name="recovery_status">^denied$</field>
+    <description>B89 DLP: se denegó la recuperación de un archivo .rabbit ($(reason)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_keys,</group>
+  </rule>
+  <rule id="102220" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^key_rotation$</field>
+    <field name="rotation_status">^overlap$</field>
+    <description>B89 DLP: rotación de la identidad age en solape (generación $(generation)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_keys,</group>
+  </rule>
+  <rule id="102221" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^key_rotation$</field>
+    <field name="rotation_status">^completed$</field>
+    <description>B89 DLP: se cerró el solape de rotación de la identidad age (generación $(generation)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_dlp_keys,</group>
+  </rule>
+  <rule id="102222" level="5">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^unmanaged_path$</field>
+    <field name="channel">^icap$</field>
+    <field name="disposition">^detected$</field>
+    <description>B89 DLP: el adaptador ICAP detectó una carga sensible en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,</group>
+  </rule>
+  <rule id="102223" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^unmanaged_path$</field>
+    <field name="channel">^icap$</field>
+    <field name="disposition">^blocked$</field>
+    <description>B89 DLP: el adaptador ICAP bloqueó una carga sensible en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1567</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,</group>
+  </rule>
+  <rule id="102224" level="5">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^unmanaged_path$</field>
+    <field name="channel">^postfix_milter$</field>
+    <field name="disposition">^detected$</field>
+    <description>B89 DLP: el milter de correo detectó un mensaje sensible en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <group>b89_dlp,b89_endpoint,</group>
+  </rule>
+  <rule id="102225" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^b89_ferrispector$</field>
+    <field name="event_type">^unmanaged_path$</field>
+    <field name="channel">^postfix_milter$</field>
+    <field name="disposition">^blocked$</field>
+    <description>B89 DLP: el milter de correo rechazó un mensaje sensible en $(endpoint) (regla $(yara_rule_id)).</description>
+    <options>no_full_log</options>
+    <mitre>
+      <id>T1048</id>
+    </mitre>
+    <group>b89_dlp,b89_endpoint,</group>
+  </rule>
 </group>

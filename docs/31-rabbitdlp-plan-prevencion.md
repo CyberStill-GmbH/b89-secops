@@ -96,11 +96,16 @@ Referencias del proveedor: [actividades Endpoint DLP](https://learn.microsoft.co
   mientras la API no envíe `fingerprintsTextV1`), canales de actualización (PR #16, `stable`), formatos MDM
   (PR #19, herramientas fuera del paquete) y OCR con Tesseract (PR #23, apagado). No se distribuyen el
   complemento de Outlook (PR #8), el minifiltro de Windows (PR #13) ni el agente Rust unificado (PR #7).
-- **Pendiente: rango de reglas Wazuh.** Upstream usa 101130 (`B89_DLP_TEXT_FINGERPRINT`), 101131–101134
-  (Outlook) y 101135–101139 (minifiltro). En B89, 101130–101136 ya significan salida, portapapeles y USB
-  (`dlp-dedupe.ts`, `DLP_EGRESS_RULE_IDS`, consola) y 101140–101199 es Sysmon (`detections/catalog.yaml`).
-  No se importan ni se renumeran: hay que decidir un rango libre antes de activar text-v1, Outlook o el
-  minifiltro. Hasta entonces un hallazgo `B89_DLP_TEXT_FINGERPRINT` cae en la regla genérica 101110.
+- **Rango de reglas Wazuh (2026-12-23).** El DLP tiene un segundo rango, 102200–102249 (`detections/catalog.yaml`).
+  Tercera pasada (Ferrispector `main` `c38ac2dd`): se fusionaron los PRs #9, #11, #14, #15, #17, #18 y #20 con sus reglas
+  renumeradas a 102200–102225 (navegador 102200–102202, Linux fanotify/USBGuard 102203–102205, macOS Endpoint Security
+  102206–102209, SMB 102210–102213, excepciones firmadas 102214–102217, recuperación y rotación de llaves 102218–102221,
+  ICAP/milter 102222–102225). Las 26 reglas se cargan en `b89_endpoint_rules.xml`; los paquetes llevan `linux_prewrite.py`,
+  `macos_prewrite.py`, `smb_session.py`, `managed_exceptions.py` y la rotación de llaves de `rabbitdlp-protect`, todos
+  inactivos por defecto (modo `audit` u opt-in). La extensión del navegador y la pasarela ICAP/milter no van en los paquetes.
+  Sigue pendiente: upstream mantiene text-v1 (101130), Outlook (101131–101134) y el minifiltro (101135–101139) en IDs que en
+  B89 significan salida, portapapeles y USB (`dlp-dedupe.ts`, `DLP_EGRESS_RULE_IDS`). Para activarlos hay que moverlos a
+  102226–102249. Hasta entonces un hallazgo `B89_DLP_TEXT_FINGERPRINT` cae en la regla genérica 101110.
 
 ## Una alerta por archivo con secretos nuevos (N22, 2026-12-21)
 

@@ -1,7 +1,8 @@
+//! Cifrado age y apertura con una o varias identidades. El solape de rotación usa varios destinatarios.
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
-    iter,
     path::{Path, PathBuf},
     process,
     str::FromStr,
@@ -64,14 +65,14 @@ fn open_source(path: &Path, writable: bool) -> Result<File, Failure> {
         const FILE_SHARE_DELETE: u32 = 4;
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
     }
-    options
-        .open(path)
-        .map_err(|error| match error.raw_os_error() {
-            // ERROR_SHARING_VIOLATION y ERROR_LOCK_VIOLATION
-            Some(32 | 33) if cfg!(windows) => Failure("FILE_BUSY"),
-            _ if error.kind() == io::ErrorKind::NotFound => Failure("FILE_VANISHED"),
-            _ => Failure("SOURCE_OPEN_FAILED"),
-        })
+    options.open(path).map_err(|error| match error.raw_os_error() {
+        // ERROR_SHARING_VIOLATION y ERROR_LOCK_VIOLATION
+        Some(32 | 33) if cfg!(windows) => Failure("FILE_BUSY"),
+        _ if error.kind() == io::ErrorKind::NotFound => {
+            Failure("FILE_VANISHED")
+        }
+        _ => Failure("SOURCE_OPEN_FAILED"),
+    })
 }
 
 /// Sobrescribe el contenido antes de borrarlo. En memorias flash es un mejor esfuerzo: el
@@ -100,26 +101,34 @@ fn publish(temporary: &Path, source: &Path) -> Result<PathBuf, Failure> {
         if target.symlink_metadata().is_ok() {
             continue;
         }
-        fs::rename(temporary, &target).map_err(|_| Failure("OUTPUT_RENAME_FAILED"))?;
+        fs::rename(temporary, &target)
+            .map_err(|_| Failure("OUTPUT_RENAME_FAILED"))?;
         return Ok(target);
     }
     Err(Failure("OUTPUT_NAME_EXHAUSTED"))
 }
 
 pub fn parse_recipient(value: &str) -> Result<x25519::Recipient, Failure> {
-    x25519::Recipient::from_str(value).map_err(|_| Failure("RECIPIENT_INVALID"))
+    x25519::Recipient::from_str(value)
+        .map_err(|_| Failure("RECIPIENT_INVALID"))
 }
 
-pub fn protect(
+/// Cifra para uno o más destinatarios. En el solape de una rotación el archivo nuevo se abre
+/// con cualquiera de las identidades vigentes; un solo destinatario sigue siendo el caso habitual.
+pub fn protect_to(
     path: &Path,
-    recipient: &str,
+    recipients: &[String],
     expected_sha256: &str,
     wipe: bool,
 ) -> Result<Protected, Failure> {
-    let recipient = parse_recipient(recipient)?;
-    let info = path
-        .symlink_metadata()
-        .map_err(|_| Failure("FILE_VANISHED"))?;
+    if recipients.is_empty() {
+        return Err(Failure("RECIPIENT_INVALID"));
+    }
+    let parsed: Result<Vec<_>, _> =
+        recipients.iter().map(|value| parse_recipient(value)).collect();
+    let parsed = parsed?;
+    let info =
+        path.symlink_metadata().map_err(|_| Failure("FILE_VANISHED"))?;
     if !info.is_file() {
         return Err(Failure("NOT_REGULAR_FILE"));
     }
@@ -129,16 +138,19 @@ pub fn protect(
         let mut permissions = info.permissions();
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
-        fs::set_permissions(path, permissions).map_err(|_| Failure("SOURCE_OPEN_FAILED"))?;
+        fs::set_permissions(path, permissions)
+            .map_err(|_| Failure("SOURCE_OPEN_FAILED"))?;
     }
     let mut source = open_source(path, wipe)?;
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let temporary = path.with_file_name(format!(".rabbitdlp-{}-{nanos}.tmp", process::id()));
-    let published = encrypt_to(&mut source, &recipient, expected_sha256, &temporary)
-        .and_then(|sha256| Ok((publish(&temporary, path)?, sha256)));
+    let temporary = path
+        .with_file_name(format!(".rabbitdlp-{}-{nanos}.tmp", process::id()));
+    let published =
+        encrypt_to(&mut source, &parsed, expected_sha256, &temporary)
+            .and_then(|sha256| Ok((publish(&temporary, path)?, sha256)));
     let (target, sha256) = match published {
         Ok(done) => done,
         Err(failure) => {
@@ -157,17 +169,14 @@ pub fn protect(
         }
         return Err(Failure("PLAINTEXT_NOT_REMOVED"));
     }
-    let code = if wipe && !wiped {
-        "ENCRYPTED_WIPE_FAILED"
-    } else {
-        "ENCRYPTED"
-    };
+    let code =
+        if wipe && !wiped { "ENCRYPTED_WIPE_FAILED" } else { "ENCRYPTED" };
     Ok(Protected { code, sha256 })
 }
 
 fn encrypt_to(
     source: &mut File,
-    recipient: &x25519::Recipient,
+    recipients: &[x25519::Recipient],
     expected_sha256: &str,
     temporary: &Path,
 ) -> Result<String, Failure> {
@@ -184,12 +193,12 @@ fn encrypt_to(
         let _ = fchown(&output, Some(info.uid()), Some(info.gid()));
         let _ = output.set_permissions(info.permissions());
     }
-    let sink = HashWriter {
-        inner: BufWriter::new(output),
-        hash: Sha256::new(),
-    };
-    let encryptor = Encryptor::with_recipients(iter::once(recipient as &dyn age::Recipient))
-        .map_err(|_| Failure("RECIPIENT_INVALID"))?;
+    let sink =
+        HashWriter { inner: BufWriter::new(output), hash: Sha256::new() };
+    let encryptor = Encryptor::with_recipients(
+        recipients.iter().map(|recipient| recipient as &dyn age::Recipient),
+    )
+    .map_err(|_| Failure("RECIPIENT_INVALID"))?;
     let mut stream = encryptor.wrap_output(sink).map_err(|_| WRITE)?;
     let plain_sha256 = pump(&mut *source, &mut stream).map_err(|_| WRITE)?;
     let sink = stream.finish().map_err(|_| WRITE)?;
@@ -211,7 +220,7 @@ fn encrypt_to(
     Ok(written)
 }
 
-fn create_private(path: &Path) -> Result<File, Failure> {
+pub(crate) fn create_private(path: &Path) -> Result<File, Failure> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -240,26 +249,45 @@ pub fn keygen(output: &Path) -> Result<String, Failure> {
     Ok(recipient)
 }
 
-pub fn open(path: &Path, identity: &Path, output: &Path) -> Result<(), Failure> {
-    let text = fs::read_to_string(identity).map_err(|_| Failure("IDENTITY_INVALID"))?;
-    let identity = text
-        .lines()
+pub fn load_identity(path: &Path) -> Result<x25519::Identity, Failure> {
+    let text =
+        fs::read_to_string(path).map_err(|_| Failure("IDENTITY_INVALID"))?;
+    text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with('#'))
         .and_then(|line| x25519::Identity::from_str(line).ok())
-        .ok_or(Failure("IDENTITY_INVALID"))?;
-    let source = File::open(path).map_err(|_| Failure("SOURCE_OPEN_FAILED"))?;
-    let decryptor =
-        Decryptor::new(BufReader::new(source)).map_err(|_| Failure("NOT_PROTECTED_FILE"))?;
+        .ok_or(Failure("IDENTITY_INVALID"))
+}
+
+pub fn open(
+    path: &Path,
+    identity: &Path,
+    output: &Path,
+) -> Result<(), Failure> {
+    open_with(path, &[load_identity(identity)?], output)
+}
+
+/// Prueba cada identidad. En el solape de rotación basta con una de las vigentes.
+pub fn open_with(
+    path: &Path,
+    identities: &[x25519::Identity],
+    output: &Path,
+) -> Result<(), Failure> {
+    if identities.is_empty() {
+        return Err(Failure("IDENTITY_INVALID"));
+    }
+    let source =
+        File::open(path).map_err(|_| Failure("SOURCE_OPEN_FAILED"))?;
+    let decryptor = Decryptor::new(BufReader::new(source))
+        .map_err(|_| Failure("NOT_PROTECTED_FILE"))?;
     let reader = decryptor
-        .decrypt(iter::once(&identity as &dyn age::Identity))
+        .decrypt(
+            identities.iter().map(|identity| identity as &dyn age::Identity),
+        )
         .map_err(|_| Failure("WRONG_KEY"))?;
     let mut file = create_private(output)?;
     // age autentica por bloques: un archivo manipulado falla aquí y no se deja una salida parcial.
-    if pump(reader, &mut file)
-        .and_then(|_| file.sync_all())
-        .is_err()
-    {
+    if pump(reader, &mut file).and_then(|_| file.sync_all()).is_err() {
         drop(file);
         let _ = fs::remove_file(output);
         return Err(Failure("DECRYPT_FAILED"));
@@ -285,11 +313,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("clave.txt");
         let recipient = keygen(&key).unwrap();
-        Setup {
-            dir,
-            key,
-            recipient,
-        }
+        Setup { dir, key, recipient }
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -310,7 +334,9 @@ mod tests {
             let data = b"password=S1ntetica!\n".repeat(10_000);
             let path = s.dir.path().join("claves año 2026.txt");
             fs::write(&path, &data).unwrap();
-            let done = protect(&path, &s.recipient, &sha(&data), wipe).unwrap();
+            let done =
+                protect_to(&path, &[s.recipient.clone()], &sha(&data), wipe)
+                    .unwrap();
             assert_eq!(done.code, "ENCRYPTED");
             assert_eq!(names(s.dir.path()), ["claves año 2026.txt.rabbit"]);
             let sealed = s.dir.path().join("claves año 2026.txt.rabbit");
@@ -328,7 +354,9 @@ mod tests {
         let s = setup();
         let path = s.dir.path().join("a.txt");
         fs::write(&path, b"nuevo").unwrap();
-        let failure = protect(&path, &s.recipient, &sha(b"viejo"), true).err();
+        let failure =
+            protect_to(&path, &[s.recipient.clone()], &sha(b"viejo"), true)
+                .err();
         assert_eq!(failure, Some(Failure("FILE_CHANGED")));
         assert_eq!(names(s.dir.path()), ["a.txt"]);
         assert_eq!(fs::read(&path).unwrap(), b"nuevo");
@@ -340,7 +368,8 @@ mod tests {
         let path = s.dir.path().join("a.txt");
         for _ in 0..2 {
             fs::write(&path, b"x").unwrap();
-            protect(&path, &s.recipient, &sha(b"x"), false).unwrap();
+            protect_to(&path, &[s.recipient.clone()], &sha(b"x"), false)
+                .unwrap();
         }
         assert_eq!(names(s.dir.path()), ["a.txt.2.rabbit", "a.txt.rabbit"]);
     }
@@ -350,7 +379,8 @@ mod tests {
         let s = setup();
         let path = s.dir.path().join("a.txt");
         fs::write(&path, b"secreto").unwrap();
-        protect(&path, &s.recipient, &sha(b"secreto"), false).unwrap();
+        protect_to(&path, &[s.recipient.clone()], &sha(b"secreto"), false)
+            .unwrap();
         let sealed = s.dir.path().join("a.txt.rabbit");
         let out = s.dir.path().join("out");
         let other = s.dir.path().join("otra.txt");
@@ -359,8 +389,34 @@ mod tests {
         let mut bytes = fs::read(&sealed).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&sealed, bytes).unwrap();
-        assert_eq!(open(&sealed, &s.key, &out), Err(Failure("DECRYPT_FAILED")));
+        assert_eq!(
+            open(&sealed, &s.key, &out),
+            Err(Failure("DECRYPT_FAILED"))
+        );
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn overlap_recipients_open_with_either_identity() {
+        let s = setup();
+        let other = s.dir.path().join("nueva.txt");
+        let next = keygen(&other).unwrap();
+        let path = s.dir.path().join("a.txt");
+        fs::write(&path, b"secreto").unwrap();
+        protect_to(
+            &path,
+            &[s.recipient.clone(), next],
+            &sha(b"secreto"),
+            false,
+        )
+        .unwrap();
+        let sealed = s.dir.path().join("a.txt.rabbit");
+        let first = s.dir.path().join("out-a");
+        let second = s.dir.path().join("out-b");
+        open(&sealed, &s.key, &first).unwrap();
+        open(&sealed, &other, &second).unwrap();
+        assert_eq!(fs::read(first).unwrap(), b"secreto");
+        assert_eq!(fs::read(second).unwrap(), b"secreto");
     }
 
     #[test]
@@ -368,7 +424,9 @@ mod tests {
         let s = setup();
         let path = s.dir.path().join("a.txt");
         fs::write(&path, b"x").unwrap();
-        let failure = protect(&path, "age1noesunaclave", &sha(b"x"), true).err();
+        let failure =
+            protect_to(&path, &["age1noesunaclave".into()], &sha(b"x"), true)
+                .err();
         assert_eq!(failure, Some(Failure("RECIPIENT_INVALID")));
         assert_eq!(fs::read(&path).unwrap(), b"x");
     }
@@ -380,13 +438,14 @@ mod tests {
         let path = s.dir.path().join("a.txt");
         fs::write(&path, b"x").unwrap();
         let writer = OpenOptions::new().append(true).open(&path).unwrap();
-        let failure = protect(&path, &s.recipient, &sha(b"x"), false).err();
+        let failure =
+            protect_to(&path, &[s.recipient.clone()], &sha(b"x"), false).err();
         assert_eq!(failure, Some(Failure("FILE_BUSY")));
         drop(writer);
         let mut permissions = fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&path, permissions).unwrap();
-        protect(&path, &s.recipient, &sha(b"x"), true).unwrap();
+        protect_to(&path, &[s.recipient.clone()], &sha(b"x"), true).unwrap();
         assert_eq!(names(s.dir.path()), ["a.txt.rabbit"]);
     }
 }
