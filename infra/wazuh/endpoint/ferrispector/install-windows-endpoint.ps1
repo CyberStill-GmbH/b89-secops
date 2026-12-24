@@ -54,7 +54,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
   if ($RegistrationPassword -or @($WatchRoot).Count -gt 1 -or @($EgressRoot).Count -gt 1) {
     throw 'Ejecuta el instalador desde Windows PowerShell de 64 bits (no x86) para usar varias carpetas o una contraseña de registro.'
   }
-  $forwarded = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+  $forwarded = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $PSCommandPath)
   foreach ($name in @('RabbitDlpPackage', 'ExpectedPackageSha256', 'WazuhManager', 'WazuhAgentGroup', 'WazuhAgentName',
       'WatchRoot', 'DlpControlPlaneUrl', 'ProtectMode', 'ProtectRecipient', 'EgressRoot', 'SetupConfigPath', 'ProgressFilePath', 'ScopeMode', 'DisplayName')) {
     if ($PSBoundParameters.ContainsKey($name)) { $forwarded += @("-$name", [string](@($PSBoundParameters[$name])[0])) }
@@ -89,6 +89,11 @@ $script:RabbitDlpEnrollmentStdOutPath = $null
 $script:RabbitDlpEnrollmentStdErrPath = $null
 $script:RabbitDlpRestoreToolsBackups = @{}
 $script:RabbitDlpRestoreToolsCreated = @{}
+$script:RabbitDlpStagePath = $null
+$script:RabbitDlpPreserveTemporaryRoot = $false
+$script:RabbitDlpPreserveDataRoot = $false
+$script:RabbitDlpRestartRequired = $false
+$script:RabbitDlpFailureExitCode = 10
 $script:RabbitDlpPreviousLimits = @{}
 $script:RabbitDlpPackagesByArchitecture = @{}
 $script:RabbitDlpWazuhInstalledNow = $false
@@ -111,6 +116,15 @@ function Write-RabbitDlpProgress {
     [Parameter(Mandatory = $true)][string] $Message
   )
   $script:RabbitDlpCurrentStage = $Message
+  $script:RabbitDlpFailureExitCode = switch ($Step) {
+    1 { 10 }
+    2 { 20 }
+    3 { 30 }
+    4 { 40 }
+    5 { 50 }
+    6 { 60 }
+    default { 70 }
+  }
   if (-not $ProgressFilePath) { return }
   $progressTemp = $ProgressFilePath + '.tmp'
   try {
@@ -210,6 +224,19 @@ function Write-RabbitDlpFailure {
   }
 }
 
+function Invoke-RabbitDlpRollbackStep {
+  param(
+    [Parameter(Mandatory = $true)][string]$Name,
+    [Parameter(Mandatory = $true)][scriptblock]$Action,
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.List[string]]$Failures
+  )
+  try { & $Action; return $true }
+  catch {
+    [void]$Failures.Add("${Name}: $($_.Exception.Message)")
+    return $false
+  }
+}
+
 try {
 if ($SetupConfigPath) {
   if (-not (Test-Path -LiteralPath $SetupConfigPath -PathType Leaf)) { throw 'Faltan los datos del asistente de RabbitDLP.' }
@@ -258,10 +285,6 @@ if ($SetupConfigPath) {
   Remove-Item -LiteralPath $SetupConfigPath -Force
   $setup = $null
 }
-
-$oldDiagnosticDirectory = Join-Path $env:ProgramData 'B89\RabbitDLP\Logs'
-Remove-Item -LiteralPath (Join-Path $oldDiagnosticDirectory 'install-last-error.txt') -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $oldDiagnosticDirectory 'wazuh-agent-install.log') -Force -ErrorAction SilentlyContinue
 
 function Assert-Administrator {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -424,6 +447,52 @@ function Get-WindowsArchitecture {
   if ($nativeArchitecture -eq 12) { return 'arm64' }
   if ($nativeArchitecture -eq 9) { return 'x64' }
   throw "Unsupported Windows architecture code '$nativeArchitecture'; only x64 and ARM64 are packaged."
+}
+
+function Test-RabbitDlpWindowsPreflight {
+  param([Parameter(Mandatory = $true)][string]$PackagePath)
+  if ($PSVersionTable.PSVersion.Major -notin @(5, 7) -or
+      ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -lt 1)) {
+    throw 'RabbitDLP requiere Windows PowerShell 5.1 o PowerShell 7; vuelve a ejecutar el instalador con una versión compatible.'
+  }
+  $operatingSystem = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+  $null = Get-WindowsArchitecture
+  $build = [int]$operatingSystem.BuildNumber
+  if ([int]$operatingSystem.ProductType -eq 1 -and $build -lt 19045) {
+    throw 'RabbitDLP requiere Windows 10 22H2 o posterior (build 19045); actualiza Windows antes de instalar.'
+  }
+  if ([int]$operatingSystem.ProductType -ne 1 -and $build -lt 17763) {
+    throw 'RabbitDLP requiere Windows Server 2019 o posterior; actualiza Windows antes de instalar.'
+  }
+  if ((Get-Date).Year -lt 2020 -or (Get-Date).Year -gt 2100) {
+    throw 'La fecha/hora del sistema parece incorrecta; corrígela antes de validar TLS y firmas.'
+  }
+  $pendingReboot = (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+  try {
+    $pendingOperations = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations
+    if ($pendingOperations) { $pendingReboot = $true }
+  }
+  catch { }
+  if ($pendingReboot) { throw 'Windows tiene un reinicio pendiente. Reinicia el equipo y vuelve a ejecutar el instalador.' }
+
+  $requiredBytes = ([IO.FileInfo]$PackagePath).Length * 2 + 128MB
+  foreach ($path in @([Environment]::GetFolderPath('ProgramFiles'), $env:ProgramData)) {
+    $driveRoot = [IO.Path]::GetPathRoot($path)
+    $drive = [IO.DriveInfo]::new($driveRoot)
+    if (-not $drive.IsReady -or $drive.AvailableFreeSpace -lt $requiredBytes) {
+      throw "Espacio insuficiente en ${driveRoot}: hay $($drive.AvailableFreeSpace) bytes libres y se requieren $requiredBytes para instalar y recuperar."
+    }
+  }
+
+  $policies = Get-ExecutionPolicy -List
+  $restrictivePolicy = @($policies | Where-Object { $_.Scope -in @('MachinePolicy', 'UserPolicy') -and $_.ExecutionPolicy -eq 'AllSigned' })
+  if ($restrictivePolicy.Count -gt 0) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $PSCommandPath
+    if ($signature.Status -ne 'Valid') {
+      throw 'La directiva corporativa exige scripts firmados y el script RabbitDLP no tiene una firma válida. Usa un paquete firmado por B89; no cambies la directiva.'
+    }
+  }
 }
 
 function Test-WindowsCloudFilesDirectory {
@@ -766,6 +835,7 @@ function Install-WazuhAgentIfMissing {
     ) -join ' '
     $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -notin @(0, 3010)) { throw "Wazuh MSI installation failed with exit code $($process.ExitCode)." }
+    if ($process.ExitCode -eq 3010) { $script:RabbitDlpRestartRequired = $true }
     # Si un paso posterior falla, la reversión desinstala este agente (instalación atómica).
     $script:RabbitDlpWazuhInstalledNow = $true
   }
@@ -919,8 +989,10 @@ $packagePath = [IO.Path]::GetFullPath($RabbitDlpPackage)
 if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) { throw 'Ferrispector package zip was not found.' }
 $packageHash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($packageHash -ne $ExpectedPackageSha256.ToLowerInvariant()) { throw 'Ferrispector package SHA-256 does not match the independently supplied expected hash.' }
+Test-RabbitDlpWindowsPreflight -PackagePath $packagePath
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
+  Set-PrivateAcl -Path $temporaryRoot
   Expand-Archive -LiteralPath $packagePath -DestinationPath $temporaryRoot
   $manifestPath = Join-Path $temporaryRoot 'manifest.json'
   if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Ferrispector package is missing manifest.json.' }
@@ -1015,7 +1087,8 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   New-Item -ItemType Directory -Path $releasesRoot -Force | Out-Null
   if (-not (Test-Path -LiteralPath (Join-Path $releasePath 'manifest.json'))) {
     Write-RabbitDlpProgress -Step 3 -Percent 36 -Message 'Instalando el motor de detección y las reglas aprobadas.'
-    $stagePath = Join-Path $releasesRoot ($releaseId + '.staging')
+    $stagePath = Join-Path $releasesRoot ($releaseId + '.staging.' + [guid]::NewGuid().ToString('N'))
+    $script:RabbitDlpStagePath = $stagePath
     if (Test-Path -LiteralPath $stagePath) { Remove-Item -LiteralPath $stagePath -Recurse -Force }
     New-Item -ItemType Directory -Path $stagePath -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $temporaryRoot 'bin') -Destination $stagePath -Recurse
@@ -1280,98 +1353,152 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   foreach ($oldInstallRoot in $oldInstallRoots) {
     if (Test-Path -LiteralPath $oldInstallRoot) { Remove-Item -LiteralPath $oldInstallRoot -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  Write-RabbitDlpProgress -Step 7 -Percent 100 -Message 'RabbitDLP está instalado y conectado a B89.'
+  $finishedMessage = if ($script:RabbitDlpRestartRequired) {
+    'RabbitDLP está instalado; reinicia Windows para completar los cambios solicitados por MSI de Wazuh.'
+  } else { 'RabbitDLP está instalado y conectado a B89.' }
+  Write-RabbitDlpProgress -Step 7 -Percent 100 -Message $finishedMessage
 }
 catch {
   $failureRecord = $_
-  $rollbackError = $null
+  $rollbackFailures = [Collections.Generic.List[string]]::new()
+  $preserveDataRoot = $false
   if (-not $script:RabbitDlpCommitted) {
-    try {
     if ($script:RabbitDlpExistingTaskPresent -and $script:RabbitDlpExistingTaskXml) {
-      Stop-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction SilentlyContinue
-      Register-ScheduledTask -TaskName 'RabbitDLP' -Xml $script:RabbitDlpExistingTaskXml -Force -ErrorAction SilentlyContinue | Out-Null
-      if ($script:RabbitDlpExistingTaskWasDisabled) { Disable-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction SilentlyContinue }
-      elseif ($script:RabbitDlpExistingTaskWasRunning) { Start-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction SilentlyContinue }
+      Invoke-RabbitDlpRollbackStep 'detener tarea RabbitDLP' {
+        $currentTask = Get-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop
+        if ($currentTask.State -eq 'Running') { Stop-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop }
+      } $rollbackFailures | Out-Null
+      Invoke-RabbitDlpRollbackStep 'restaurar definición de tarea RabbitDLP' {
+        Register-ScheduledTask -TaskName 'RabbitDLP' -Xml $script:RabbitDlpExistingTaskXml -Force -ErrorAction Stop | Out-Null
+      } $rollbackFailures | Out-Null
+      if ($script:RabbitDlpExistingTaskWasDisabled) {
+        Invoke-RabbitDlpRollbackStep 'restaurar estado deshabilitado de RabbitDLP' { Disable-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop | Out-Null } $rollbackFailures | Out-Null
+      }
+      elseif ($script:RabbitDlpExistingTaskWasRunning) {
+        Invoke-RabbitDlpRollbackStep 'reiniciar tarea RabbitDLP anterior' { Start-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop } $rollbackFailures | Out-Null
+      }
     }
     elseif ($script:RabbitDlpNewTaskCreated) {
-      Stop-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction SilentlyContinue
-      Unregister-ScheduledTask -TaskName 'RabbitDLP' -Confirm:$false -ErrorAction SilentlyContinue
+      Invoke-RabbitDlpRollbackStep 'detener tarea RabbitDLP nueva' {
+        $currentTask = Get-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction SilentlyContinue
+        if ($currentTask -and $currentTask.State -eq 'Running') { Stop-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop }
+      } $rollbackFailures | Out-Null
+      Invoke-RabbitDlpRollbackStep 'quitar tarea RabbitDLP nueva' { Unregister-ScheduledTask -TaskName 'RabbitDLP' -Confirm:$false -ErrorAction Stop } $rollbackFailures | Out-Null
     }
+
+    $configRestored = $true
     if ($script:RabbitDlpConfigWasWritten -and $script:RabbitDlpConfigPath) {
-      if ($script:RabbitDlpConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpConfigBackupPath)) {
-        Copy-Item -LiteralPath $script:RabbitDlpConfigBackupPath -Destination $script:RabbitDlpConfigPath -Force
-        Set-PrivateAcl -Path $script:RabbitDlpConfigPath
+      if ($script:RabbitDlpConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpConfigBackupPath -PathType Leaf)) {
+        $configRestored = Invoke-RabbitDlpRollbackStep 'restaurar config.json' {
+          Copy-Item -LiteralPath $script:RabbitDlpConfigBackupPath -Destination $script:RabbitDlpConfigPath -Force -ErrorAction Stop
+          Set-PrivateAcl -Path $script:RabbitDlpConfigPath
+        } $rollbackFailures
       }
       else {
-        Remove-Item -LiteralPath $script:RabbitDlpConfigPath -Force -ErrorAction SilentlyContinue
+        $configRestored = Invoke-RabbitDlpRollbackStep 'quitar config.json nuevo' {
+          Remove-Item -LiteralPath $script:RabbitDlpConfigPath -Force -ErrorAction Stop
+        } $rollbackFailures
       }
     }
-    if ($script:RabbitDlpConfigBackupPath) {
-      Remove-Item -LiteralPath $script:RabbitDlpConfigBackupPath -Force -ErrorAction SilentlyContinue
-    }
-    if ($script:RabbitDlpWazuhConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpWazuhConfigBackupPath)) {
-      Copy-Item -LiteralPath $script:RabbitDlpWazuhConfigBackupPath -Destination 'C:\Program Files (x86)\ossec-agent\ossec.conf' -Force
-      if ($script:RabbitDlpWazuhConfigWasChanged) {
-        $serviceAfterRollback = Get-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue
-        if ($script:RabbitDlpWazuhWasRunning -and $serviceAfterRollback -and $serviceAfterRollback.Status -eq 'Running') {
-          Restart-Service -Name 'WazuhSvc' -Force -ErrorAction SilentlyContinue
+    $wazuhConfigRestored = $true
+    if ($script:RabbitDlpWazuhConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpWazuhConfigBackupPath -PathType Leaf)) {
+      $wazuhConfigRestored = Invoke-RabbitDlpRollbackStep 'restaurar ossec.conf de Wazuh' {
+        Copy-Item -LiteralPath $script:RabbitDlpWazuhConfigBackupPath -Destination 'C:\Program Files (x86)\ossec-agent\ossec.conf' -Force -ErrorAction Stop
+      } $rollbackFailures
+      if ($wazuhConfigRestored -and $script:RabbitDlpWazuhConfigWasChanged) {
+        if ($script:RabbitDlpWazuhWasRunning) {
+          Invoke-RabbitDlpRollbackStep 'reiniciar Wazuh con su config restaurada' { Restart-Service -Name 'WazuhSvc' -Force -ErrorAction Stop } $rollbackFailures | Out-Null
         }
-        elseif (-not $script:RabbitDlpWazuhWasRunning -and $serviceAfterRollback -and $serviceAfterRollback.Status -eq 'Running') {
-          Stop-Service -Name 'WazuhSvc' -Force -ErrorAction SilentlyContinue
+        else {
+          Invoke-RabbitDlpRollbackStep 'detener Wazuh para conservar estado anterior' { Stop-Service -Name 'WazuhSvc' -Force -ErrorAction Stop } $rollbackFailures | Out-Null
         }
       }
+      if (-not $wazuhConfigRestored) { $preserveDataRoot = $true }
     }
-    if ($script:RabbitDlpWazuhConfigBackupPath) {
-      Remove-Item -LiteralPath $script:RabbitDlpWazuhConfigBackupPath -Force -ErrorAction SilentlyContinue
-    }
+
     foreach ($utilityDestination in $script:RabbitDlpRestoreToolsBackups.Keys) {
       $utilityBackup = $script:RabbitDlpRestoreToolsBackups[$utilityDestination]
       if (Test-Path -LiteralPath $utilityBackup -PathType Leaf) {
-        Copy-Item -LiteralPath $utilityBackup -Destination $utilityDestination -Force
-        Set-PrivateAcl -Path $utilityDestination
+        Invoke-RabbitDlpRollbackStep "restaurar utilidad $utilityDestination" {
+          Copy-Item -LiteralPath $utilityBackup -Destination $utilityDestination -Force -ErrorAction Stop
+          Set-PrivateAcl -Path $utilityDestination
+        } $rollbackFailures | Out-Null
       }
     }
     foreach ($utilityDestination in $script:RabbitDlpRestoreToolsCreated.Keys) {
-      Remove-Item -LiteralPath $utilityDestination -Force -ErrorAction SilentlyContinue
+      Invoke-RabbitDlpRollbackStep "quitar utilidad nueva $utilityDestination" {
+        Remove-Item -LiteralPath $utilityDestination -Force -ErrorAction Stop
+      } $rollbackFailures | Out-Null
     }
     if ($script:RabbitDlpLegacyTaskPresent -and $script:RabbitDlpLegacyTaskWasRunning) {
-      Start-ScheduledTask -TaskName 'B89 Ferrispector' -ErrorAction SilentlyContinue
+      Invoke-RabbitDlpRollbackStep 'reiniciar tarea Ferrispector anterior' { Start-ScheduledTask -TaskName 'B89 Ferrispector' -ErrorAction Stop } $rollbackFailures | Out-Null
     }
-    if ($script:RabbitDlpReleaseWasCreated -and $script:RabbitDlpReleasePath -and
-        (Test-Path -LiteralPath $script:RabbitDlpReleasePath)) {
-      Remove-Item -LiteralPath $script:RabbitDlpReleasePath -Recurse -Force -ErrorAction SilentlyContinue
+    if ($script:RabbitDlpStagePath -and (Test-Path -LiteralPath $script:RabbitDlpStagePath)) {
+      Invoke-RabbitDlpRollbackStep 'quitar release staging' {
+        Remove-Item -LiteralPath $script:RabbitDlpStagePath -Recurse -Force -ErrorAction Stop
+      } $rollbackFailures | Out-Null
     }
-    if ($script:RabbitDlpDataWasCreated -and $dataRoot -and (Test-Path -LiteralPath $dataRoot)) {
-      Remove-Item -LiteralPath $dataRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if ($script:RabbitDlpReleaseWasCreated -and $script:RabbitDlpReleasePath -and (Test-Path -LiteralPath $script:RabbitDlpReleasePath)) {
+      Invoke-RabbitDlpRollbackStep 'quitar release RabbitDLP nuevo' {
+        Remove-Item -LiteralPath $script:RabbitDlpReleasePath -Recurse -Force -ErrorAction Stop
+      } $rollbackFailures | Out-Null
     }
-    # Instalación atómica: el equipo recién inscrito se retira de la consola (y devuelve el cupo del
-    # instalador) y el agente Wazuh instalado en este intento se desinstala.
+
     if ($script:RabbitDlpNewCredential -and $script:RabbitDlpEnrolledUrl) {
-      try {
+      $withdrawn = Invoke-RabbitDlpRollbackStep 'retirar inscripción B89' {
         Invoke-RestMethod -Method Post -Uri ($script:RabbitDlpEnrolledUrl + '/api/dlp/agent/withdraw') `
           -Headers @{ Authorization = 'Bearer ' + $script:RabbitDlpNewCredential } -UserAgent 'RabbitDLP-Setup/1.4 (Windows)' `
-          -ContentType 'application/json' -Body '{}' -TimeoutSec 15 | Out-Null
-        $script:RabbitDlpEnrollmentCompleted = $false
-      }
-      catch { }
-      $script:RabbitDlpNewCredential = $null
+          -ContentType 'application/json' -Body '{}' -TimeoutSec 15 -ErrorAction Stop | Out-Null
+      } $rollbackFailures
+      if ($withdrawn) { $script:RabbitDlpEnrollmentCompleted = $false; $script:RabbitDlpNewCredential = $null }
+      else { $script:RabbitDlpPreserveTemporaryRoot = $true }
     }
     if ($script:RabbitDlpWazuhInstalledNow) {
-      $wazuhProduct = Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
-        Where-Object { ([string](Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DisplayName) -like 'Wazuh Agent*' } |
-        Select-Object -First 1
-      if ($wazuhProduct -and $wazuhProduct.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
-        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $wazuhProduct.PSChildName, '/qn', '/norestart') -Wait | Out-Null
-      }
+      Invoke-RabbitDlpRollbackStep 'desinstalar Wazuh instalado por este intento' {
+        $wazuhProduct = Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction Stop |
+          Where-Object { ([string](Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction Stop).DisplayName) -like 'Wazuh Agent*' } |
+          Select-Object -First 1
+        if ($wazuhProduct -and $wazuhProduct.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$') {
+          $uninstall = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $wazuhProduct.PSChildName, '/qn', '/norestart') -Wait -PassThru -ErrorAction Stop
+          if ($uninstall.ExitCode -notin @(0, 1605, 1614, 3010)) { throw "msiexec rollback returned $($uninstall.ExitCode)." }
+        }
+        else { throw 'No se encontró el producto MSI de Wazuh que instaló este intento.' }
+      } $rollbackFailures | Out-Null
     }
+
+    if ($rollbackFailures.Count -eq 0 -and $configRestored -and $script:RabbitDlpConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpConfigBackupPath)) {
+      Invoke-RabbitDlpRollbackStep 'quitar respaldo config.json ya restaurado' {
+        Remove-Item -LiteralPath $script:RabbitDlpConfigBackupPath -Force -ErrorAction Stop
+      } $rollbackFailures | Out-Null
     }
-    catch { $rollbackError = $_.Exception.Message }
+    if ($rollbackFailures.Count -eq 0 -and $wazuhConfigRestored -and $script:RabbitDlpWazuhConfigBackupPath -and (Test-Path -LiteralPath $script:RabbitDlpWazuhConfigBackupPath)) {
+      Invoke-RabbitDlpRollbackStep 'quitar respaldo ossec.conf ya restaurado' {
+        Remove-Item -LiteralPath $script:RabbitDlpWazuhConfigBackupPath -Force -ErrorAction Stop
+      } $rollbackFailures | Out-Null
+    }
+    if ($rollbackFailures.Count -eq 0 -and $script:RabbitDlpDataWasCreated -and $dataRoot -and (Test-Path -LiteralPath $dataRoot) -and -not $preserveDataRoot) {
+      Invoke-RabbitDlpRollbackStep 'quitar datos nuevos de RabbitDLP' {
+        Remove-Item -LiteralPath $dataRoot -Recurse -Force -ErrorAction Stop
+      } $rollbackFailures | Out-Null
+    }
+    elseif ($preserveDataRoot) { $script:RabbitDlpPreserveDataRoot = $true }
+  }
+
+  $rollbackError = $null
+  if ($rollbackFailures.Count -gt 0) {
+    $script:RabbitDlpPreserveTemporaryRoot = $true
+    if ($dataRoot -and (Test-Path -LiteralPath $dataRoot)) { $script:RabbitDlpPreserveDataRoot = $true }
+    $rollbackError = ($rollbackFailures -join [Environment]::NewLine)
+    if ($temporaryRoot) { $rollbackError += [Environment]::NewLine + 'Respaldo de recuperación conservado: ' + $temporaryRoot }
+    if ($script:RabbitDlpPreserveDataRoot -and $dataRoot) { $rollbackError += [Environment]::NewLine + 'Respaldo Wazuh/config conservado: ' + $dataRoot }
   }
   Write-RabbitDlpFailure -Failure $failureRecord -RollbackError $rollbackError
-  throw $failureRecord
+  $exitCode = if ($rollbackFailures.Count -gt 0) { 70 } else { $script:RabbitDlpFailureExitCode }
+  [Environment]::ExitCode = $exitCode
+  exit $exitCode
 }
 finally {
-  if ($temporaryRoot -and (Test-Path -LiteralPath $temporaryRoot)) {
+  if (-not $script:RabbitDlpPreserveTemporaryRoot -and $temporaryRoot -and (Test-Path -LiteralPath $temporaryRoot)) {
     Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
   if ($script:RabbitDlpCommitted -and $script:RabbitDlpMsiLogPath -and (Test-Path -LiteralPath $script:RabbitDlpMsiLogPath)) {

@@ -151,11 +151,11 @@ Source: "README-Windows.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Abrir DLP de endpoints"; Filename: "{code:GetDlpControlPlaneUrl}"; IconFilename: "{app}\rabbitdlp.ico"
-Name: "{group}\Diagnosticar RabbitDLP"; Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\diagnose-windows-endpoint.ps1"" -Gui"; IconFilename: "{app}\rabbitdlp.ico"
+Name: "{group}\Diagnosticar RabbitDLP"; Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -WindowStyle Hidden -File ""{app}\diagnose-windows-endpoint.ps1"" -Gui"; IconFilename: "{app}\rabbitdlp.ico"
 Name: "{group}\Desinstalar RabbitDLP"; Filename: "{uninstallexe}"; IconFilename: "{app}\rabbitdlp.ico"
 
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\remove-windows-endpoint.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RabbitDLP.RemoveEndpoint"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -NonInteractive -File ""{app}\remove-windows-endpoint.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RabbitDLP.RemoveEndpoint"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\releases"
@@ -976,7 +976,7 @@ begin
   (* Setup is a 32-bit process and ShellExecuteEx does not disable WOW64 redirection, so the
      sys constant opened SysWOW64 PowerShell. sysnative is the native host on x64 and ARM64. *)
   PowerShellPath := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe');
-  Parameters := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
+  Parameters := '-NoLogo -NoProfile -NonInteractive -File ' +
     '"' + ExpandConstant('{tmp}\install-windows-endpoint.ps1') + '"' +
     ' -SetupConfigPath "' + SetupSettingsPath + '"' +
     ' -ProgressFilePath "' + SetupProgressPath + '"';
@@ -1083,7 +1083,7 @@ var
 begin
   Result := 5;
   if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\remove-windows-endpoint.ps1') +
+      '-NoLogo -NoProfile -NonInteractive -File "' + ExpandConstant('{app}\remove-windows-endpoint.ps1') +
       '" -VerifyOnly -UninstallCodeFile "' + CodeFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := ResultCode;
 end;

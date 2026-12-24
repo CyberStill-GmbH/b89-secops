@@ -100,7 +100,7 @@ try {
   $token = $null
   $env:RABBITDLP_ENROLLMENT_TOKEN = $null
   try {
-    & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $installer -SetupConfigPath $setupPath
+    & powershell.exe -NoLogo -NoProfile -NonInteractive -File $installer -SetupConfigPath $setupPath
     if ($LASTEXITCODE) { throw "silent install failed with exit $LASTEXITCODE" }
   }
   finally {
