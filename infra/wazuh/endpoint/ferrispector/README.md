@@ -93,8 +93,8 @@ RabbitDLP queda bajo `C:\Program Files\B89\RabbitDLP`; los datos y la credencial
 Para listar o restaurar archivos desde una consola PowerShell elevada:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\ProgramData\B89\RabbitDLP\restore-quarantined-file.ps1' -List
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\ProgramData\B89\RabbitDLP\restore-quarantined-file.ps1' -Id <id-de-cuarentena>
+powershell.exe -NoProfile -File 'C:\ProgramData\B89\RabbitDLP\restore-quarantined-file.ps1' -List
+powershell.exe -NoProfile -File 'C:\ProgramData\B89\RabbitDLP\restore-quarantined-file.ps1' -Id <id-de-cuarentena>
 ```
 
 La restauración verifica el SHA-256 y nunca sobrescribe la ruta original si ya existe otro archivo.

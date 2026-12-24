@@ -1263,7 +1263,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   # Always the native PowerShell; (Get-Process -Id $PID).Path registered the 32-bit host before.
   $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $runnerPath = Join-Path $releasePath 'ferrispector.ps1'
-  $taskArguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$runnerPath`" -Mode Watch -ConfigPath `"$configPath`""
+  $taskArguments = "-NoProfile -NonInteractive -File `"$runnerPath`" -Mode Watch -ConfigPath `"$configPath`""
   $action = New-ScheduledTaskAction -Execute $powerShell -Argument $taskArguments
   # Startup plus a 5-minute watchdog: if the agent stops for any reason (crash, restarts used up,
   # someone ending it), Task Scheduler starts it again; IgnoreNew keeps a single instance.
@@ -1292,7 +1292,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("b89-ferrispector-install
   Write-RabbitDlpProgress -Step 6 -Percent 92 -Message 'Comprobando que el agente RabbitDLP puede arrancar.'
   # The task runs as SYSTEM without a console: if the agent stops at start-up, Task Scheduler only
   # reports an exit code. Run the same start-up validation here first so the error says why.
-  $checkOutput = @(& $powerShell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runnerPath -Mode Check -ConfigPath $configPath 2>&1 | ForEach-Object { [string]$_ })
+  $checkOutput = @(& $powerShell -NoProfile -NonInteractive -File $runnerPath -Mode Check -ConfigPath $configPath 2>&1 | ForEach-Object { [string]$_ })
   if ($LASTEXITCODE -ne 0 -or -not ($checkOutput -match '^RABBITDLP_CHECK_OK')) {
     $reason = (@($checkOutput | Where-Object { $_ -and $_ -notmatch '^\s*(\+|At |En |CategoryInfo|FullyQualifiedErrorId)' }) | Select-Object -First 3) -join ' '
     if (-not $reason) { $reason = "exit code $LASTEXITCODE" }

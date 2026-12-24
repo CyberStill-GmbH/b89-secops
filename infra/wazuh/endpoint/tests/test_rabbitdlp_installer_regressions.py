@@ -67,11 +67,15 @@ class InstallerStaticRegressionTests(unittest.TestCase):
     def test_windows_installer_entrypoints_do_not_override_execution_policy(self):
         for path in (
             WINDOWS,
+            FERRISPECTOR / "ferrispector.ps1",
+            FERRISPECTOR / "diagnose-windows-endpoint.ps1",
+            FERRISPECTOR / "remove-windows-endpoint.ps1",
             FERRISPECTOR / "deployment" / "silent-install-windows.ps1",
             FERRISPECTOR / "rabbitdlp-setup.iss",
+            FERRISPECTOR / "README.md",
         ):
             content = path.read_text(encoding="utf-8-sig")
-            self.assertNotRegex(content, r"(?i)-ExecutionPolicy\s+Bypass")
+            self.assertNotRegex(content, r"(?i)-ExecutionPolicy\s+(Bypass|RemoteSigned)")
 
     def test_unix_uninstall_message_matches_wazuh_default(self):
         script = UNIX.read_text(encoding="utf-8")
@@ -97,38 +101,47 @@ class WindowsInstallerRegressionTests(unittest.TestCase):
     def test_installer_parses_and_rollback_steps_continue_after_failure(self):
         executables = [path for path in (shutil.which("powershell.exe"), shutil.which("pwsh.exe")) if path]
         self.assertTrue(executables, "Windows CI must have Windows PowerShell")
+        powershell_sources = (
+            WINDOWS,
+            FERRISPECTOR / "ferrispector.ps1",
+            FERRISPECTOR / "diagnose-windows-endpoint.ps1",
+            FERRISPECTOR / "remove-windows-endpoint.ps1",
+        )
         for executable in executables:
-            command = f"""
+            for source_path in powershell_sources:
+                command = f"""
 $tokens = $null; $errors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile('{WINDOWS}', [ref]$tokens, [ref]$errors)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile('{source_path}', [ref]$tokens, [ref]$errors)
 if ($errors.Count -gt 0) {{ $errors | ForEach-Object {{ Write-Error $_.Message }}; exit 1 }}
 $function = $ast.Find({{ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-RabbitDlpRollbackStep' }}, $true)
 $aclFunction = $ast.Find({{ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-PrivateAcl' }}, $true)
-if (-not $function -or -not $aclFunction) {{ throw 'rollback/ACL helper missing' }}
-Invoke-Expression $function.Extent.Text
-Invoke-Expression $aclFunction.Extent.Text
-function Get-Item {{
+if ('{source_path}' -eq '{WINDOWS}') {{
+  if (-not $function -or -not $aclFunction) {{ throw 'rollback/ACL helper missing' }}
+  Invoke-Expression $function.Extent.Text
+  Invoke-Expression $aclFunction.Extent.Text
+  function Get-Item {{
   param($LiteralPath, [switch]$Force)
   $item = [pscustomobject]@{{ PSIsContainer = $false }}
   $item | Add-Member ScriptMethod SetAccessControl {{ param($acl) throw 'injected ACL denied' }}
   return $item
-}}
+  }}
 $failures = [Collections.Generic.List[string]]::new()
 $state = @{{ secondRan = $false }}
 $first = Invoke-RabbitDlpRollbackStep 'ACL denied' {{ Set-PrivateAcl -Path 'C:\\mock\\secret' }} $failures
 $second = Invoke-RabbitDlpRollbackStep 'follow-up step' {{ $state.secondRan = $true }} $failures
 if ($first -or -not $second -or -not $state.secondRan -or $failures.Count -ne 1 -or $failures[0] -notmatch 'ACL denied: Windows no pudo restringir') {{ throw 'rollback did not continue and report the ACL failure' }}
-Write-Output 'Windows parser and rollback helper: PASS'
+}}
+Write-Output 'PowerShell parser: PASS'
 """
-            result = subprocess.run(
-                [executable, "-NoProfile", "-NonInteractive", "-Command", command],
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
-            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertIn("rollback helper: PASS", result.stdout)
+                result = subprocess.run(
+                    [executable, "-NoProfile", "-NonInteractive", "-Command", command],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                )
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn("parser: PASS", result.stdout)
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX shell; executed on Linux/macOS CI")

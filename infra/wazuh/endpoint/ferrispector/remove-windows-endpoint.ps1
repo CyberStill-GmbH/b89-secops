@@ -213,7 +213,7 @@ else { Write-Output 'RabbitDLP se quitó de este equipo.' }
 if ($hasQuarantine) {
   $restoreTool = Join-Path $rabbitDlpProgramDataRoot 'restore-quarantined-file.ps1'
   Write-Output 'La cuarentena quedó preservada. Lista los elementos desde PowerShell como administrador con:'
-  Write-Output ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $restoreTool + '" -List')
+  Write-Output ('powershell.exe -NoProfile -File "' + $restoreTool + '" -List')
 }
 if ($preserveUsbState) { Write-Output 'Se conservó el estado USB para revisar el conflicto con la política externa antes de limpiar Defender.' }
 Write-Output 'Revoke the endpoint credential from DLP de endpoints if this computer must be disconnected remotely.'

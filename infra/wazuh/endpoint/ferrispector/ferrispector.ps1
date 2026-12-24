@@ -767,7 +767,7 @@ function Sync-FerrispectorClipboardTask {
   if (-not (Test-Path -LiteralPath $guardScript -PathType Leaf)) { return }
   $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
-  $arguments = "-NoProfile -NonInteractive -Sta -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File `"$guardScript`""
+  $arguments = "-NoProfile -NonInteractive -Sta -WindowStyle Hidden -File `"$guardScript`""
   # conhost --headless evita que se vea una ventana de consola al iniciar sesión.
   if (Test-Path -LiteralPath $conhost) { $execute = $conhost; $arguments = "--headless `"$powerShell`" " + $arguments } else { $execute = $powerShell }
   if ($existing -and $existing.Actions.Count -eq 1 -and $existing.Actions[0].Arguments -eq $arguments) { return }
@@ -1469,13 +1469,13 @@ function Invoke-FerrispectorUpdate {
     $config | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $candidate -Encoding utf8
     $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $runner = Join-Path $releasePath 'ferrispector.ps1'
-    $checkOutput = @(& $powerShell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -Mode Check -ConfigPath $candidate 2>&1 | ForEach-Object { [string]$_ })
+    $checkOutput = @(& $powerShell -NoProfile -NonInteractive -File $runner -Mode Check -ConfigPath $candidate 2>&1 | ForEach-Object { [string]$_ })
     if ($LASTEXITCODE -ne 0 -or -not ($checkOutput -match '^RABBITDLP_CHECK_OK')) { throw 'UPDATE_CHECK_FAILED' }
 
     Copy-Item -LiteralPath $ConfigPath -Destination $backup -Force
     Move-Item -LiteralPath $candidate -Destination $ConfigPath -Force
     $configSwitched = $true
-    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$runner`" -Mode Watch -ConfigPath `"$ConfigPath`""
+    $arguments = "-NoProfile -NonInteractive -File `"$runner`" -Mode Watch -ConfigPath `"$ConfigPath`""
     $action = New-ScheduledTaskAction -Execute $powerShell -Argument $arguments
     try { Set-ScheduledTask -TaskName 'RabbitDLP' -Action $action -ErrorAction Stop | Out-Null }
     catch { throw 'UPDATE_TASK_FAILED' }

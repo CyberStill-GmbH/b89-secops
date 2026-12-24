@@ -11,8 +11,8 @@
 
   Con -Gui abre una ventana (es lo que usa el acceso «Diagnosticar RabbitDLP» del menú Inicio) y
   pide elevación si hace falta. Sin -Gui escribe el informe en la consola:
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\diagnose-windows-endpoint.ps1
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\diagnose-windows-endpoint.ps1 -Repair
+    powershell.exe -NoProfile -File .\diagnose-windows-endpoint.ps1
+    powershell.exe -NoProfile -File .\diagnose-windows-endpoint.ps1 -Repair
 
   El informe se guarda también en %PUBLIC%\Documents\RabbitDLP-diagnostico.txt para compartirlo
   con el SOC. Nunca incluye la credencial del equipo ni rutas de archivos analizados.
@@ -36,7 +36,7 @@ if (-not $isAdmin) {
     if (-not [Environment]::Is64BitProcess) { $nativePowerShell = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe' }
     try {
       Start-Process -FilePath $nativePowerShell -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"", '-Gui')
+        '-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"", '-Gui')
     }
     catch {
       Add-Type -AssemblyName System.Windows.Forms
@@ -146,7 +146,7 @@ function Invoke-RabbitDlpDiagnosis {
 
       # Prueba de arranque: the same validation the scheduled task runs before watching.
       if ($runnerText -match "'Check'") {
-        $output = @(& $script:NativePowerShell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -Mode Check -ConfigPath $script:ConfigPath 2>&1 | ForEach-Object { [string]$_ })
+        $output = @(& $script:NativePowerShell -NoProfile -NonInteractive -File $runner -Mode Check -ConfigPath $script:ConfigPath 2>&1 | ForEach-Object { [string]$_ })
         if ($LASTEXITCODE -eq 0 -and ($output -match '^RABBITDLP_CHECK_OK')) { $checks.Add((New-Check 'Prueba de arranque' 'ok' 'El agente valida su configuración, motor, reglas y catálogo sin errores.')) }
         else {
           $reason = (@($output | Where-Object { $_ -and $_ -notmatch '^\s*(\+|At |En |CategoryInfo|FullyQualifiedErrorId)' }) | Select-Object -First 3) -join ' '
