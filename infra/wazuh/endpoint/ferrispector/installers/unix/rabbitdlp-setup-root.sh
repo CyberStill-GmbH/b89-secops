@@ -20,23 +20,30 @@ case "$MODE" in install|upgrade) ;; *) echo "Modo no admitido: $MODE" >&2; exit 
 
 if [ "$(uname -s)" = Darwin ]; then LOG=/Library/Logs/B89/rabbitdlp-setup.log; else LOG=/var/log/b89-rabbitdlp-setup.log; fi
 mkdir -p "$(dirname "$LOG")"
-: > "$LOG"; chmod 0600 "$LOG"
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" | tr -d '[:space:]')" -gt 4194304 ]; then
+  mv -f "$LOG" "$LOG.1"
+  chmod 0600 "$LOG.1"
+fi
+: >> "$LOG"; chmod 0600 "$LOG"
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT HUP INT TERM
 
 run_logged() {
+  stage="$1"; shift
+  printf '%s stage=%s status=started\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stage" >> "$LOG"
   # La salida va al registro y a quien llamó (el asistente la muestra si algo falla).
   { "$@" 2>&1; echo "rabbitdlp-exit:$?" ; } | tee -a "$LOG" > "$WORK/out"
   cat "$WORK/out" | grep -v '^rabbitdlp-exit:' || true
   code="$(sed -n 's/^rabbitdlp-exit://p' "$WORK/out" | tail -n 1)"
+  printf '%s stage=%s status=finished exit=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stage" "${code:-1}" >> "$LOG"
   return "${code:-1}"
 }
 
 printf '%s RabbitDLP %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MODE" >> "$LOG"
 if [ "$MODE" = upgrade ]; then
-  run_logged sh "$PAYLOAD_DIR/install-unix-endpoint.sh" upgrade
+  run_logged 'RabbitDLP upgrade' sh "$PAYLOAD_DIR/install-unix-endpoint.sh" upgrade
 else
   IFS= read -r TOKEN || TOKEN=''
   [ -n "$TOKEN" ] || { echo 'No se recibió la clave de inscripción.' >&2; exit 1; }
@@ -44,16 +51,5 @@ else
   printf '%s\n' "$TOKEN" > "$TOKEN_FILE"
   TOKEN=''
   chmod 0600 "$TOKEN_FILE"
-  run_logged sh "$PAYLOAD_DIR/install-unix-endpoint.sh" install "$@" --enrollment-token-file "$TOKEN_FILE"
+  run_logged 'RabbitDLP install' sh "$PAYLOAD_DIR/install-unix-endpoint.sh" install "$@" --enrollment-token-file "$TOKEN_FILE"
 fi
-
-# Desinstalación sin el paquete original: copia del instalador y un acceso directo.
-DEST=/opt/b89/ferrispector
-install -m 0755 "$PAYLOAD_DIR/install-unix-endpoint.sh" "$DEST/install-unix-endpoint.sh"
-cat > "$DEST/uninstall.sh" <<'UNINSTALL'
-#!/bin/sh
-# Quita RabbitDLP de este equipo (conserva Wazuh y la cuarentena). Ejecutar con sudo; pide el
-# código de desinstalación que la consola B89 muestra al revocar el equipo.
-exec sh /opt/b89/ferrispector/install-unix-endpoint.sh remove
-UNINSTALL
-chmod 0755 "$DEST/uninstall.sh"
