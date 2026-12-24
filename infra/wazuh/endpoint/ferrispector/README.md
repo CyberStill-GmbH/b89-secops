@@ -61,7 +61,7 @@ La imagen de la API compila los `.exe` con Inno Setup bajo Wine (etapa `rabbitdl
 RABBITDLP_ISCC='/ruta/ISCC.exe' python3 build-release-packages.py ./salida
 ```
 
-Ningún instalador está firmado todavía con identidad de B89: Windows muestra «editor desconocido», macOS exige clic derecho → Abrir (sin firma de Developer ID ni notarización) y Linux pide marcar el archivo como ejecutable. Los registros de instalación quedan en `C:\ProgramData\B89\RabbitDLP\Logs`, `/Library/Logs/B89/rabbitdlp-setup.log` y `/var/log/b89-rabbitdlp-setup.log`.
+Ningún instalador está firmado todavía con identidad de B89: Windows muestra «editor desconocido», macOS exige clic derecho → Abrir (sin firma de Developer ID ni notarización) y Linux pide marcar el archivo como ejecutable. El instalador Windows respeta la política de ejecución configurada; si la organización exige `AllSigned`, se necesita el paquete firmado por B89. Los registros de instalación quedan en `C:\ProgramData\B89\RabbitDLP\Logs`, `/Library/Logs/B89/rabbitdlp-setup.log` y `/var/log/b89-rabbitdlp-setup.log`.
 
 Cada evento reporta el ID de regla, hostname, SHA-256 del archivo, extensión, tamaño, hora y hash de política. No incluye rutas ni contenido. Los registros locales de cuarentena conservan la ruta original y los permisos solo bajo SYSTEM y Administradores; la ruta no se envía al SIEM. El token de inscripción no se escribe en eventos, logs de servicio ni argumentos de proceso. Se solicita de forma oculta y se usa una sola vez. El servidor devuelve endpointCredential, una credencial exclusiva del equipo, y solo esta credencial se guarda en config.json con permisos de administrador.
 
@@ -115,7 +115,15 @@ sudo ./install-unix-endpoint.sh install \
 
 Repite `--watch-root` si hay más de una carpeta aprobada. La URL del control plane es opcional: sin ella, se usa la política local incluida y no hay cambios remotos. Con URL, el instalador pide el token de inscripción en una entrada oculta. No pegues el token como argumento de terminal. `sudo ./install-unix-endpoint.sh upgrade` sustituye motor, reglas y agente de una instalación existente sin tocar su configuración ni su inscripción.
 
-El instalador requiere que Wazuh ya exista y no cambia el manager ni las credenciales Wazuh. Agrega una entrada marcada a `ossec.conf` para que Wazuh lea `/var/lib/b89/ferrispector/events.jsonl` como JSON. Guarda una copia antes de editar ese archivo. Si el agente Wazuh no está instalado, primero instálalo y conéctalo con el procedimiento corporativo.
+El instalador no cambia el manager ni las credenciales de un agente Wazuh existente. En una instalación aprovisionada que incluye el alta de Wazuh, comprueba antes de modificar el equipo la conexión TCP directa al manager por los puertos 1515 (registro) y 1514 (eventos); el paquete solo se instala si la conectividad responde. El instalador agrega una entrada marcada a `ossec.conf` para que Wazuh lea `/var/lib/b89/ferrispector/events.jsonl` como JSON y respalda el archivo antes de editarlo. Un fallo intenta restaurar el release, la unidad y la configuración, y elimina solo el repositorio/clave que creó RabbitDLP si Wazuh no quedó instalado; si el rollback no puede completarse, conserva el respaldo con ruta en el error.
+
+La prevalidación de plataforma requiere macOS 12 o posterior y Linux con `systemd` activo, `/etc/os-release` y arquitectura x64/ARM64. Linux aún no publica una matriz cerrada de distribuciones y versiones por gestor de paquetes, por lo que esta comprobación no equivale a certificar cualquier distro.
+
+### macOS administrado (TCC, extensiones y Gatekeeper)
+
+El `.pkg` 1.5.2 generado por el repositorio no lleva firma Developer ID ni ticket de notarización de B89. Gatekeeper o la política MDM pueden rechazarlo; no desactives Gatekeeper para continuar. El instalador valida los paquetes del agente Wazuh contra la firma de distribución Apple y el Team ID `KLZK8P68R5`. Apple documenta firma Developer ID Installer y notarización para distribución externa ([notarización de software macOS](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)).
+
+El instalador tampoco instala una extensión de Endpoint Security ni aplica perfiles MDM de privacidad. El acceso a carpetas protegidas por TCC/Full Disk Access y la aprobación de extensiones deben prepararse en MDM con la identidad de firma y los identificadores de bundle aprobados por B89. La instalación manual de RabbitDLP no concede esos permisos por sí sola. Mientras no exista ese paquete firmado y su perfil MDM, no se debe considerar validada la cobertura de esos datos.
 
 El servicio corre como `root` porque necesita permisos para leer las carpetas autorizadas:
 
@@ -161,6 +169,12 @@ sudo ./install-unix-endpoint.sh remove
 ```
 
 Esto detiene y quita el servicio, elimina la sección local de RabbitDLP de `ossec.conf`, sus archivos y la credencial local. Si existe cuarentena, preserva únicamente esos archivos y una utilidad de restauración sin credenciales. Lista y restaura con privilegios de administrador usando los comandos que muestra el desinstalador. Conserva Wazuh y las carpetas vigiladas. La copia de respaldo `ossec.conf.b89-backup` queda disponible junto al archivo de configuración. Revoca también la credencial remota desde la interfaz; remove solo limpia este equipo.
+
+Wazuh se conserva por defecto porque puede ser compartido con otros controles del SOC. Para retirar también el agente Wazuh y el repositorio Wazuh que RabbitDLP haya creado, usa esta opción explícita:
+
+```sh
+sudo env RABBITDLP_REMOVE_WAZUH=1 ./install-unix-endpoint.sh remove
+```
 
 Si la desinstalación conservó la cuarentena, puedes listarla y restaurar un archivo desde una terminal con permisos de administrador:
 
