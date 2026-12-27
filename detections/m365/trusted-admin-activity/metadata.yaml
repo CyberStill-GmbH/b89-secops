@@ -1,0 +1,46 @@
+# B89 SOC · metadatos de detección (estándar: docs/detection-engineering/01-ciclo-de-vida.md#metadatos)
+id: B89-DET-M365-010
+title: Acciones administrativas de administradores aprobados por TI · auditoría sin alerta
+source: m365
+use_case: trusted-admin-activity
+status: testing
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-21'
+updated: '2026-12-21'
+hypothesis: >-
+  Los cambios de política, consentimientos, eDiscovery, accesos a buzón y altas de permisos hechos por el
+  CISO/administrador de Entra y M365 están aprobados por TI; alertarlos solo genera falsos positivos benignos.
+data_sources:
+- 'Office 365 Management Activity API (módulo office365 de Wazuh): Audit.Exchange, Audit.AzureActiveDirectory, Audit.General'
+rules:
+  file: detections/m365/trusted-admin-activity/rule.xml
+  ids:
+  - 100545
+  installed_as: etc/rules/b89_soc_m365_trusted_admin_activity.xml
+mitre:
+- technique: T1098
+  tactic: persistence
+severity:
+  levels: 3 acción administrativa de un administrador aprobado (indexada, no promovida)
+  priority_hint: sin alerta
+  rationale: >-
+    En 30 días franco.clavo@b89.io generó ~1700 alertas (100532, 91554, 100533, 91578, 91548, 100525, 100522…),
+    todas cerradas como actividad legítima aprobada por TI.
+false_positives:
+- 'Ninguno: la regla solo degrada; el riesgo es ocultar el abuso de una cuenta admin comprometida.'
+escalate_when:
+- 'Señales de compromiso de la cuenta (inicio de sesión riesgoso, fallos de credencial, cadena de compromiso):
+  no pasan por esta regla y siguen alertando.'
+tuning:
+- '2026-12-21 · decisión del dueño SOC: las acciones de franco.clavo@b89.io (CISO, admin de Entra) son benignas; se degradan a 3.'
+lists:
+- detections/lists/b89-trusted-admins
+tests:
+  runner: logtest
+  fixtures: detections/m365/trusted-admin-activity/fixtures.jsonl
+  expected: detections/m365/trusted-admin-activity/expected.txt
+runbook: docs/detection-engineering/runbooks/reglas-estandar-wazuh.md
+tuning_log: docs/detection-engineering/07-ajuste-falsos-positivos.md

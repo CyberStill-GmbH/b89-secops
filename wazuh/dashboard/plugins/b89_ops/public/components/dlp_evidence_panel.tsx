@@ -3,7 +3,7 @@
  */
 
 /**
- * «Qué encontró RabbitDLP»: el hallazgo de una alerta 101110-101112 en lenguaje claro, con los
+ * «Qué encontró RabbitDLP»: el hallazgo de una alerta DLP (hallazgo o salida del equipo) en lenguaje claro, con los
  * datos que manda el agente (nunca el contenido ni la ruta del archivo), los primeros pasos y un
  * botón para pedir a Bunny el análisis o el informe.
  */
@@ -26,12 +26,18 @@ const KIND_TITLE: Readonly<Record<DlpEvidence['kind'], string>> = {
   sensitive: 'Dato sensible en un archivo',
   credential: 'Credencial guardada en un archivo',
   fingerprint: 'Copia de un documento protegido',
+  encrypted: 'Archivo sensible cifrado al salir del equipo',
+  plaintext: 'Archivo sensible salió SIN cifrar',
+  unreadable: 'Salió un archivo imposible de revisar',
 };
 
 const KIND_COLOR: Readonly<Record<DlpEvidence['kind'], 'warning' | 'danger'>> = {
   sensitive: 'warning',
   credential: 'danger',
   fingerprint: 'danger',
+  encrypted: 'warning',
+  plaintext: 'danger',
+  unreadable: 'warning',
 };
 
 export function DlpEvidencePanel({
@@ -121,6 +127,21 @@ export function DlpEvidencePanel({
               <code className="b89DlpExcerpt" data-b89-no-translate="">{evidence.matchExcerpt}</code>
               <br />
               <span className="b89Muted">El dato sensible se muestra enmascarado.</span>
+            </dd>
+          </>
+        )}
+        {evidence.secretFingerprints.length > 0 && (
+          <>
+            <dt>Huella del secreto</dt>
+            <dd>
+              <Mono>{evidence.secretFingerprints[0]}</Mono>
+              {evidence.secretFingerprints.length > 1 && (
+                <span className="b89Muted"> y {evidence.secretFingerprints.length - 1} más en el mismo archivo</span>
+              )}
+              <br />
+              <span className="b89Muted">
+                No revela el valor: el mismo secreto en otro archivo del equipo tiene la misma huella.
+              </span>
             </dd>
           </>
         )}

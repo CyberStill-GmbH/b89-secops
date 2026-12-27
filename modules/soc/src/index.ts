@@ -31,6 +31,7 @@ export {
   type GroupableAlert,
 } from './alert-group.js';
 export {
+  AGENT_SUBJECT_PREFIX,
   CLOSURE_ERROR_CODES,
   CLOSURE_LIMITS,
   CLOSURE_ORIGINS,
@@ -39,7 +40,10 @@ export {
   closureOriginFor,
   EVIDENCE_REF_KINDS,
   EVIDENCE_TYPES,
+  isAgentSubject,
   LEARNABLE_CLOSURE_REASONS,
+  learnableOrigins,
+  UNTRIAGED_CLOSURE_REASONS,
   validateClosure,
   type AlertClosureRecord,
   type ClosureErrorCode,
@@ -132,6 +136,9 @@ export {
 } from './use-cases.js';
 export {
   APPROVAL_ERROR_CODES,
+  AGENT_ANALYST_CANDIDATE_POLICY,
+  agentApprovalVeto,
+  candidatePolicyFor,
   checkApproval,
   DEFAULT_CANDIDATE_POLICY,
   DEFAULT_READINESS_POLICY,
@@ -207,6 +214,7 @@ export {
 } from './learning-engine-use-cases.js';
 export {
   addContextEntry,
+  agentEnablementVeto,
   approveRuleEnablement,
   CONTEXT_KINDS,
   ENABLEMENT_MODES,
@@ -317,6 +325,7 @@ export type {
   LearningDecisionRecord,
   LearningHealthCounts,
   LearningEvidence,
+  LearningEvidenceOptions,
   LearningJob,
   LearningJobQueue,
   LearningJobStatus,
@@ -335,6 +344,7 @@ export type {
   ReadinessMetrics,
   SocHealthQuery,
   SocOutboxQueue,
+  DlpKnownSecretStore,
   SocPersistence,
   SocReadModel,
   SocTransactionContext,

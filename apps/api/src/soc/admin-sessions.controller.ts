@@ -41,6 +41,7 @@ function sessionView(session: Session, currentReference: string | undefined) {
     roles: session.roles,
     // Factores de autenticación del IdP (`pwd`, `mfa`, `fido`…): evidencia de MFA.
     amr: session.amr,
+    authenticationMethod: session.authenticationMethod ?? 'unknown',
     clientIp: session.clientIp,
     createdAt: session.createdAt.toISOString(),
     lastSeenAt: session.lastSeenAt.toISOString(),

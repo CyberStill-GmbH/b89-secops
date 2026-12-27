@@ -9,6 +9,7 @@ import { DLP_RULES, policyDiff, summarizeFleet } from './dlp_model';
 import type { InstallInput } from './dlp_model';
 import {
   ConnectWizard,
+  EgressProtectionPanel,
   EndpointList,
   FleetStatus,
   RolloutNotice,
@@ -117,6 +118,30 @@ describe('DLP · lista de equipos', () => {
     expect(markup).not.toContain('Conectar el primero');
   });
 
+  it('con el cifrado activo dice qué equipo no cifra y por qué', () => {
+    const list = (encrypts: boolean) =>
+      renderToStaticMarkup(
+        <EndpointList
+          endpoints={[
+            endpoint({ id: 'A', egressProtection: { status: 'active', code: null, checkedAt: null } }),
+            endpoint({ id: 'B', egressProtection: { status: 'error', code: 'PROTECT_TOOL_MISSING', checkedAt: null } }),
+            endpoint({ id: 'C', egressProtection: { status: 'not-applicable', code: 'MACOS_UNSUPPORTED', checkedAt: null } }),
+            endpoint({ id: 'D' }),
+          ]}
+          policyRevision={7}
+          encrypts={encrypts}
+          canConfigure
+          onRevoke={noop}
+        />,
+      );
+    const markup = list(true);
+    expect(markup).toContain('Cifra al salir');
+    expect(markup).toContain('No cifra bien: falta el módulo de cifrado; reinstala el paquete actual');
+    expect(markup).toContain('No cifra: macOS aún no lo admite');
+    expect(markup).toContain('No informa cifrado; actualiza el agente');
+    expect(list(false)).not.toContain('Cifrado');
+  });
+
   it('muestra la versión del agente y avisa si hay una más nueva en la flota', () => {
     const reportedAt = '2026-12-08T15:00:00.000Z';
     const markup = renderToStaticMarkup(
@@ -185,20 +210,20 @@ describe('DLP · qué detecta', () => {
     const markup = render(true);
     expect(markup).toContain('Tokens de Slack');
     expect(markup).toContain('Tokens de GitHub');
-    expect(markup).toContain('6 de 11 reglas');
+    expect(markup).toContain('6 de 13 reglas');
     for (const rule of DLP_RULES) expect(markup).not.toContain(rule.id);
     expect(markup).not.toMatch(/holgura|Accede a|Reglas principales/iu);
   });
 
   it('avanzadas plegadas; documentos protegidos visibles con su nombre y «Quitar»', () => {
     const markup = render(true);
-    expect(markup).toContain('<summary>Reglas avanzadas · 0 de 5 activas</summary>');
+    expect(markup).toContain('<summary>Reglas avanzadas · 0 de 7 activas</summary>');
     expect(markup).toContain('Documentos protegidos · 0');
     expect(markup).toContain('Agregar documentos');
     expect(markup).toContain('<summary>Avanzado: pegar o importar huellas SHA-256</summary>');
     expect(markup).not.toMatch(/<details[^>]*open/u);
     // Con una avanzada activa, su grupo se abre para que se vea.
-    expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(/<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 5/u);
+    expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(/<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 7/u);
   });
 
   it('solo lectura: interruptores deshabilitados y sin importar', () => {
@@ -333,6 +358,34 @@ describe('DLP · reautenticación', () => {
     const markup = renderToStaticMarkup(<StepUpNotice action="revocar un equipo" logoutHref="/b89/logout" onDismiss={noop} />);
     expect(markup).toContain('Para revocar un equipo, vuelve a iniciar sesión');
     expect(markup).toContain('Ahora no');
+  });
+});
+
+describe('DLP · cifrado al salir', () => {
+  const render = (overrides = {}, usbMode: 'off' | 'block' = 'off') =>
+    renderToStaticMarkup(
+      <EgressProtectionPanel
+        policy={{ mode: 'egress', recipient: 'age1abc', egressRoots: ['C:\\Nube'], ...overrides }}
+        usbMode={usbMode}
+        canConfigure
+        validationError={null}
+        onChange={noop}
+      />,
+    );
+
+  it('explica qué hace, pide solo la clave pública y dice qué no cubre', () => {
+    const markup = render();
+    expect(markup).toContain('alerta P1');
+    expect(markup).toContain('Clave pública de la empresa');
+    expect(markup).toContain('C:\\Nube');
+    expect(markup).toContain('No cubre lo que se sube desde el navegador');
+    expect(markup).not.toContain('AGE-SECRET-KEY');
+    expect(markup).not.toContain('ya impide copiar');
+  });
+
+  it('avisa si el control de USB ya bloquea la copia', () => {
+    expect(render({}, 'block')).toContain('ya impide copiar');
+    expect(render({ mode: 'off' })).toContain('Apagado');
   });
 });
 

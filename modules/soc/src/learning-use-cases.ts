@@ -4,8 +4,9 @@
  * - `refreshLearningPatterns`: propone candidatos desde cierres HUMANOS con motivo, actualiza su
  *   evidencia y aplica transiciones automáticas (TP visto, normalizador viejo, vencimiento y
  *   activación de un aprobado **solo si las compuertas de preparación no tienen bloqueos**).
- * - `approveLearningPattern` / `rejectLearningPattern` / `revokeLearningPattern`: firmas humanas
- *   con dos firmas humanas por ciclo y separación de funciones.
+ * - `approveLearningPattern` / `rejectLearningPattern` / `revokeLearningPattern`: dos firmas
+ *   distintas por ciclo y separación de funciones. Desde N20 un agente SOC designado (Grok, Duet)
+ *   puede firmar, nunca sobre reglas protegidas o de alto impacto ni con TP visto.
  *
  * La etapa D nunca cierra alertas: un patrón `active` solo tendrá efecto cuando exista el motor
  * (etapa E). Todo deja evento append-only y auditoría con cadena hash.
@@ -15,6 +16,7 @@ import { authorize, type Actor } from '@b89/access';
 import { recordAudit } from '@b89/audit';
 
 import {
+  agentApprovalVeto,
   checkApproval,
   DEFAULT_CANDIDATE_POLICY,
   DEFAULT_READINESS_POLICY,
@@ -93,6 +95,8 @@ export interface RefreshRequest {
   readonly readiness: ReadinessSnapshot;
   readonly candidatePolicy?: CandidatePolicy;
   readonly readinessPolicy?: ReadinessPolicy;
+  /** Decisión N20 (`B89_LEARNING_AGENT_ANALYSTS`): los cierres de agentes cuentan como evidencia. */
+  readonly agentAnalysts?: boolean;
   readonly correlationId: string;
 }
 
@@ -123,7 +127,9 @@ export async function refreshLearningPatterns(
   const since = new Date(
     now.getTime() - Math.max(policy.evidenceWindowDays, policy.tpLookbackDays) * DAY_MS,
   );
-  const evidence = await readModel.learningEvidence(request.tenantId, since);
+  const evidence = await readModel.learningEvidence(request.tenantId, since, {
+    agentAnalysts: request.agentAnalysts === true,
+  });
   const byFingerprint = new Map<string, ClosureEvidence[]>();
   for (const closure of evidence.closures) {
     if (closure.ruleKey === null) continue;
@@ -304,8 +310,16 @@ export interface PatternDecisionRequest {
   readonly patternId: string;
   readonly expectedRevision: number;
   readonly comment: string;
-  /** Aprobadores designados por persona (configuración). Vacío ⇒ nadie puede firmar. */
+  /**
+   * Aprobadores designados (configuración): personas y, con la decisión N20, las cuentas de agente
+   * habilitadas (`B89_LEARNING_AGENT_APPROVERS`). Vacío ⇒ nadie puede firmar.
+   */
   readonly designatedApprovers: readonly string[];
+  /**
+   * Reglas que nunca se suprimen (entorno + contexto vigente) y reglas apagadas: un agente no firma
+   * un patrón de esas reglas (N20). Las personas conservan su criterio.
+   */
+  readonly protectedRules?: ReadonlySet<string>;
   readonly correlationId: string;
 }
 
@@ -385,6 +399,7 @@ export async function approveLearningPattern(
       request.actor.subjectId,
       request.designatedApprovers,
       first?.approverId ?? null,
+      request.protectedRules ? { protectedRules: request.protectedRules } : {},
     );
     if (!check.ok) {
       await recordAudit(
@@ -537,7 +552,7 @@ function signerProblem(
   if (!request.designatedApprovers.includes(subject)) return 'NOT_A_DESIGNATED_APPROVER';
   if (subject === pattern.proposedBy) return 'APPROVER_IS_PROPOSER';
   if (pattern.originClosers.includes(subject)) return 'APPROVER_CLOSED_ORIGIN_ALERTS';
-  return undefined;
+  return agentApprovalVeto(pattern, subject, request.protectedRules);
 }
 
 async function signAndMove(

@@ -10,6 +10,8 @@
  * las ejecuta con la identidad de quien mira y nunca acepta DSL del navegador.
  */
 
+import { dlpSecretFingerprints } from './dlp_secrets';
+
 export const DLP_INVESTIGATE_ROUTE = '/api/b89_ops/dlp/investigate';
 export const DLP_INVESTIGATE_RULES = ['101110', '101111', '101112', '101128', '101132'] as const;
 export const DLP_INVESTIGATE_WINDOWS = ['1h', '24h', '7d', '30d'] as const;
@@ -57,6 +59,8 @@ export interface DlpInvestigateHit {
   readonly egressZone: string | null;
   readonly egressAction: string | null;
   readonly fileOwner: string | null;
+  /** RabbitDLP ≥ 1.5.1: huellas no reversibles de los valores encontrados (vacío en agentes anteriores). */
+  readonly secretFingerprints: readonly string[];
 }
 
 export interface DlpInvestigation {
@@ -144,6 +148,7 @@ export function dlpInvestigateQuery(filters: DlpInvestigateFilters): Json {
       'data.file_name', 'data.file_path', 'data.file_directory', 'data.file_extension', 'data.file_size_bytes',
       'data.file_sha256', 'data.file_modified_at', 'data.match_count', 'data.match_line', 'data.match_pattern',
       'data.match_excerpt', 'data.quarantine_status', 'data.egress_zone', 'data.egress_action', 'data.file_owner',
+      'data.secret_fingerprint', 'data.secret_fingerprints',
     ],
     query: { bool: { filter } },
     aggs: {
@@ -198,6 +203,7 @@ export function parseDlpInvestigation(filters: DlpInvestigateFilters, response: 
       egressZone: str(data.egress_zone, 16),
       egressAction: str(data.egress_action, 24),
       fileOwner: str(data.file_owner, 256),
+      secretFingerprints: dlpSecretFingerprints(data),
     };
   });
   return {

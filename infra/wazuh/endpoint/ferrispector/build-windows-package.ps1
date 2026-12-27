@@ -10,7 +10,10 @@ param(
   [string] $PolicyVersion = '1.0.0',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $ProductVersion = '1.4.4',
+  [string] $ProductVersion = '1.5.2',
+
+  # rabbitdlp-protect.exe ya compilado para $Architecture (carpeta protect). Opcional.
+  [string] $ProtectBinaryPath,
 
   [Parameter(Mandatory = $true)]
   [string] $OutputPath
@@ -85,8 +88,10 @@ try {
   $policyPath = Join-Path $stagePath 'policy'
   New-Item -ItemType Directory -Path $binPath, $policyPath -Force | Out-Null
   Copy-Item -LiteralPath $yr.FullName -Destination (Join-Path $binPath 'yr.exe')
+  if ($ProtectBinaryPath) { Copy-Item -LiteralPath $ProtectBinaryPath -Destination (Join-Path $binPath 'rabbitdlp-protect.exe') }
   $sourcePolicyPath = Join-Path $policyPath 'approved-dlp-rules.yar'
   $compiledPolicyPath = Join-Path $policyPath 'dlp-rules.yarc'
+  # This builder downloads upstream YARA-X, which cannot compile validated-identifiers.yar.
   Copy-Item -LiteralPath $RulesPath -Destination $sourcePolicyPath
   $fingerprintSourcePath = Join-Path $policyPath 'fingerprints.sha256'
   $fingerprintCatalogPath = Join-Path $PSScriptRoot 'policy\fingerprints.sha256'
@@ -126,6 +131,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-device-control.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-quarantine.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-clipboard-guard.ps1') -Destination $stagePath
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-protect.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'restore-quarantined-file.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'rabbitdlp-package-contract.ps1') -Destination $stagePath
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'remove-windows-endpoint.ps1') -Destination $stagePath
@@ -148,6 +154,11 @@ try {
     if ($parseErrors.Count -gt 0) { throw "$($script.Name) does not parse: $($parseErrors[0].Message)" }
   }
 
+  $compiledIds = [string[]]@(
+    [regex]::Matches([IO.File]::ReadAllText($RulesPath), '(?m)^rule\s+([A-Za-z0-9_]+)') |
+      ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
+  )
+  [Array]::Sort($compiledIds, [StringComparer]::Ordinal)
   $manifest = [ordered]@{
     # Schema b89.rabbitdlp.package-manifest/1 (package_contract.py): same fields as the central builder.
     manifestSchema = 'b89.rabbitdlp.package-manifest/1'
@@ -162,6 +173,8 @@ try {
     policyName = [IO.Path]::GetFileNameWithoutExtension($RulesPath)
     policyVersion = $PolicyVersion
     policySourceSha256 = $policySourceSha256
+    policySources = @(@{ name = [IO.Path]::GetFileName($RulesPath); sha256 = $policySourceSha256 })
+    compiledRuleIds = $compiledIds
     fingerprintCatalogSha256 = $fingerprintCatalogSha256
     sourceUrl = $releaseUrl
     sourceArchiveSha256 = $asset.Sha256
@@ -170,7 +183,14 @@ try {
     licenseNotice = 'THIRD-PARTY-NOTICES.txt'
     installMode = 'detection, exact-fingerprint quarantine and optional removable-storage control (local Windows policy or Defender); monitored roots are operator supplied'
   }
-  $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stagePath 'manifest.json') -Encoding utf8
+  if ($ProtectBinaryPath) {
+    $manifest.protectBinarySha256 = (Get-FileHash -LiteralPath (Join-Path $binPath 'rabbitdlp-protect.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+  $json = $manifest | ConvertTo-Json -Depth 4
+  # Windows PowerShell 5.1 writes a one-element array as a bare object. policySources is always an array.
+  $sourceJson = '[{"name":"' + [IO.Path]::GetFileName($RulesPath) + '","sha256":"' + $policySourceSha256 + '"}]'
+  $json = [regex]::Replace($json, '"policySources"\s*:\s*\{[^{}]*\}', '"policySources": ' + $sourceJson, 1)
+  [IO.File]::WriteAllText((Join-Path $stagePath 'manifest.json'), $json.TrimEnd() + "`n", [Text.UTF8Encoding]::new($true))
 
   $parent = Split-Path -Parent $outputFullPath
   if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }

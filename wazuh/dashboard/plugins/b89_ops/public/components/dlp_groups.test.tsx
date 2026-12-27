@@ -131,9 +131,9 @@ const TEMPLATE: DlpPolicyDocument = {
 describe('DLP · mapa de políticas', () => {
   it('resume qué incluye cada política y usa la base para los que heredan', () => {
     expect(policyIncludesSentence(FINANZAS_MAP)).toBe(
-      '2 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura',
+      '2 de 13 reglas · 2 documentos (cuarentena) · USB: Solo lectura',
     );
-    expect(policyIncludesSentence(BASE)).toBe('2 de 11 reglas · USB: Sin restricción');
+    expect(policyIncludesSentence(BASE)).toBe('2 de 13 reglas · USB: Sin restricción');
     expect(effectivePolicyMap(VENTAS, BASE)).toBe(BASE);
     expect(effectivePolicyMap(FINANZAS, BASE)).toBe(FINANZAS_MAP);
     expect(effectivePolicyMap(null, BASE)).toBe(BASE);
@@ -163,7 +163,7 @@ describe('DLP · mapa de políticas', () => {
       'Política propia',
       '1 de 7',
       'Ninguna',
-      '1 de 2',
+      '1 de 3',
       '2 documentos',
       'Activa',
       'Solo lectura',
@@ -206,7 +206,7 @@ describe('DLP · crear un grupo con su política', () => {
     );
     for (const rule of DLP_RULES) expect(html).toContain(rule.label);
     expect(html).toContain('Reglas básicas · 1 de 6');
-    expect(html).toContain('Reglas avanzadas · 1 de 5');
+    expect(html).toContain('Reglas avanzadas · 1 de 7');
     expect(html).toContain('Proteger los 2 documentos de la política base');
     expect(html).toContain('Poner en cuarentena las copias exactas');
     expect(html).toContain('Bloquear');
@@ -282,7 +282,7 @@ describe('DLP · asistente para crear un grupo (tres pasos)', () => {
       memberIds: ['PC-LIBRE', 'PC-FIN-1'],
     });
     expect(html).toContain('Legal');
-    expect(html).toContain('Propia, a partir de la política base: 2 de 11 reglas');
+    expect(html).toContain('Propia, a partir de la política base: 2 de 13 reglas');
     expect(html).toContain('PC-LIBRE: Sin asignar → Legal');
     expect(html).toContain('PC-FIN-1: Finanzas → Legal');
     expect(html).toContain('Crear grupo');
@@ -320,8 +320,8 @@ describe('DLP · lista de grupos', () => {
     expect(html).toContain('Sin asignar (política base)');
     // «Qué incluye»: lo propio de Finanzas, la base para Ventas y Sin asignar.
     expect(html).toContain('Qué incluye');
-    expect(html).toContain('2 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura');
-    expect(html).toContain('2 de 11 reglas · USB: Sin restricción');
+    expect(html).toContain('2 de 13 reglas · 2 documentos (cuarentena) · USB: Solo lectura');
+    expect(html).toContain('2 de 13 reglas · USB: Sin restricción');
     expect(html).toContain('Mapa de políticas');
     expect(html).toContain('Crear grupo');
   });

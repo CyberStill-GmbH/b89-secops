@@ -17,6 +17,8 @@ import { authorize, type Actor } from '@b89/access';
 import { recordAudit } from '@b89/audit';
 import { isHighImpactRuleKey } from '@b89/detection';
 
+import { isAgentSubject } from './closure.js';
+
 import type { SocTransactionContext } from './ports.js';
 import { socAuditDraft, socFailure, type SocDependencies, type SocResult } from './use-cases.js';
 
@@ -127,7 +129,24 @@ export function liveContextFrom(rows: readonly ContextEntry[], now: Date): LiveC
 interface Governed {
   readonly actor: Actor;
   readonly designatedApprovers: readonly string[];
+  /**
+   * N20: reglas que nunca se suprimen o apagadas. Un agente no pide ni aprueba su habilitación
+   * (`PROTECTED_RULE`); tampoco una de alto impacto (`HIGH_IMPACT_RULE`).
+   */
+  readonly protectedRules?: ReadonlySet<string>;
   readonly correlationId: string;
+}
+
+/** N20: vetos de una firma de agente sobre una habilitación por regla. */
+export function agentEnablementVeto(
+  subjectId: string,
+  ruleKey: string,
+  protectedRules: ReadonlySet<string> | undefined,
+): 'HIGH_IMPACT_RULE' | 'PROTECTED_RULE' | undefined {
+  if (!isAgentSubject(subjectId)) return undefined;
+  if (isHighImpactRuleKey(ruleKey)) return 'HIGH_IMPACT_RULE';
+  if (protectedRules?.has(ruleKey)) return 'PROTECTED_RULE';
+  return undefined;
 }
 
 async function guard(
@@ -227,6 +246,12 @@ export async function requestRuleEnablement(
         'Una regla de alto impacto no se habilita.',
       );
     }
+    const requestVeto = agentEnablementVeto(
+      request.actor.subjectId,
+      request.ruleKey,
+      request.protectedRules,
+    );
+    if (requestVeto) return socFailure('FORBIDDEN', requestVeto, requestVeto);
     const reason = request.reason.trim();
     const days = Math.floor(request.expiresInDays);
     if (reason.length < 10 || days < 1 || days > 90) {
@@ -302,6 +327,12 @@ export async function approveRuleEnablement(
     if (row.requestedBy === request.actor.subjectId) {
       return socFailure('FORBIDDEN', 'SAME_APPROVER_TWICE', 'Quien pidió no puede aprobar.');
     }
+    const approveVeto = agentEnablementVeto(
+      request.actor.subjectId,
+      row.ruleKey,
+      request.protectedRules,
+    );
+    if (approveVeto) return socFailure('FORBIDDEN', approveVeto, approveVeto);
     if (row.expiresAt.getTime() <= now.getTime()) {
       return socFailure('INVALID_COMMAND', 'ENABLEMENT_EXPIRED', 'La habilitación ya venció.');
     }

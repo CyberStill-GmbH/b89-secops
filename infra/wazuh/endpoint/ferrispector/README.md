@@ -6,6 +6,21 @@ RabbitDLP es el producto de endpoints de B89; Ferrispector es su motor local YAR
 
 El paquete usa la política `policy/starter-credentials.yar`: seis detectores de credenciales activos por defecto y cinco reglas avanzadas optativas. DNI/RUC requieren aprobación de privacidad; las reglas avanzadas pueden elevar falsos positivos. `policy/fingerprints.sha256` es un catálogo inicialmente vacío con una huella SHA-256 aprobada por línea. El administrador gestiona reglas activas y fingerprints desde **DLP de endpoints** en la consola. Desde la versión 1.3.1 los cambios del servidor se consultan cada 5 segundos: con la revisión ya confirmada, la API responde «sin cambios» sin reenviar el catálogo, y cada 30 segundos el agente pide la política completa (que trae también el permiso temporal y la oferta de actualización). Esa consulta es también el latido: sin ella durante 2 minutos, el equipo aparece «Sin conexión». El endpoint informa la revisión como aplicada solo después de confirmar el acuse. La regla optativa de ocho dígitos llega en `extendedEnabledRuleIds` y el agente la confirma en `extendedAppliedRuleIds`.
 
+## Motores y reglas validadas (1.5.2)
+
+Desde 1.5.2 (sincronizado con Ferrispector `e9e36907`) el contrato de paquete acepta dos motores:
+YARA-X CLI 1.24.0 (el que descarga el Dockerfile de la API) y Ferrispector CLI 1.24.0-b89.1 (el
+`yr` compilado del fork, con el módulo `dlp`, vía `RABBITDLP_ENGINE_DIR`). `policy/validated-identifiers.yar`
+(tarjeta con Luhn, RUC con dígito verificador, ID de clave AWS) solo se compila con Ferrispector CLI;
+el manifiesto registra `policySources` y `compiledRuleIds`. Si la consola activa una regla que el
+paquete no compiló, el agente no la escanea, sigue con el resto de la política y la informa en
+`unavailableRuleIds` del acuse. Con Ferrispector `main` `f9c757cf` los agentes calculan la huella
+`text-v1` (`rabbitdlp-protect fingerprint --in`) solo si la política trae `fingerprintsTextV1`; la API de B89
+no lo envía, así que no se ejecuta. `exact_data_match/`, `shingle/`, `ocr/` (Tesseract, `--enable`),
+`update_channels.py` y `deployment/` (MSI, deb/rpm, Jamf) son herramientas con pruebas, apagadas y fuera del
+agente y de los paquetes. El complemento de Outlook, el minifiltro de Windows y el agente Rust unificado de
+Ferrispector no se copian.
+
 ## Instalación de un clic (1.4.0)
 
 En **DLP de endpoints → Instalar RabbitDLP**, **Descargar RabbitDLP** entrega un instalador ya
@@ -22,6 +37,10 @@ que no es una alerta del SOC. Contrato completo:
 En **DLP de endpoints → Conectar un equipo**: (1) crea la clave (un solo uso, vence en 30 minutos); (2) elige el sistema, descarga su instalador y ábrelo con doble clic; el asistente pide las carpetas aprobadas y, cuando lo indique, pega la URL de la consola y la clave que muestra la pantalla; (3) la consola detecta sola cuándo el equipo se conecta. «Cancelar y anular la clave» invalida una clave sin usar.
 
 ## Instaladores con asistente
+
+Desde RabbitDLP 1.3.0, los equipos inscritos comprueban aproximadamente cada minuto si la API publicó una versión estable superior para su sistema y arquitectura. Windows usa la tarea `RabbitDLP Update`, Linux usa `b89-rabbitdlp-update.timer` y macOS usa `io.b89.rabbitdlp.update`. La comprobación funciona con la consola cerrada. Un equipo desconectado vuelve a intentarlo al recuperar la conexión.
+
+Para publicar una actualización, incrementa la versión del producto y despliega la API con el catálogo y los paquetes de esa release. El equipo descarga el ZIP desde el origen HTTPS de su inscripción, contrasta su SHA-256 con el catálogo y ejecuta la actualización conservando la inscripción y las carpetas vigiladas. El catálogo se autentica mediante HTTPS. La versión instalada aparece en **DLP → Equipos** cuando el agente vuelve a comunicarse. Para incorporar equipos con versiones anteriores a 1.3.0, distribuye una vez el paquete con el actualizador mediante la herramienta corporativa de gestión de equipos.
 
 La consola descarga siempre un instalador gráfico, nunca un ZIP ni un comando:
 
@@ -67,7 +86,7 @@ En Windows, se permiten como raíz aprobada las carpetas de Microsoft Cloud File
 .\build-rabbitdlp-installer.ps1 -Architecture x64
 ```
 
-El resultado es `dist/rabbitdlp/RabbitDLP-Setup-Windows-x64-1.1.1.exe` y un `.sha256` externo. La arquitectura `arm64` también está disponible. Verifica y distribuye el hash por un canal aprobado separado del instalador.
+El resultado es `dist/rabbitdlp/RabbitDLP-Setup-Windows-x64-1.3.0.exe` y un `.sha256` externo. La arquitectura `arm64` también está disponible. Verifica y distribuye el hash por un canal aprobado separado del instalador.
 
 RabbitDLP queda bajo `C:\Program Files\B89\RabbitDLP`; los datos y la credencial protegida del agente conservan la ruta compatible `C:\ProgramData\B89\Ferrispector`. La tarea programada se ejecuta como `SYSTEM` para leer únicamente las carpetas escogidas. Al desinstalar, se detiene la tarea, se quita la sección marcada de `ossec.conf`, se revierte solo la política USB local que RabbitDLP pueda verificar como propia y se eliminan la configuración, la credencial y los eventos locales. Si hay elementos en cuarentena, se preservan y se deja una herramienta de restauración en `C:\ProgramData\B89\RabbitDLP\restore-quarantined-file.ps1`; el agente Wazuh y las carpetas vigiladas permanecen. El endpoint remoto debe revocarse desde DLP de endpoints.
 
@@ -108,6 +127,12 @@ La instalación guarda programa y reglas bajo `/opt/b89/ferrispector`, y configu
 La lectura se realiza por sondeo, cada 30 segundos. Por eso un cambio de archivo puede tardar hasta 30 segundos en detectarse; no es una notificación instantánea del sistema operativo. En el primer arranque se concilian los archivos de las rutas seleccionadas.
 
 
+## Cifrado al salir en un USB (Linux, desde 1.5.0)
+
+Se activa desde la consola, igual que en Windows. El servicio usa `fanotify` para revisar cada archivo que termina de escribirse en una unidad extraíble (`/media`, `/run/media` o cualquier disco del bus USB). Si es sensible, lo reemplaza por su versión cifrada `.rabbit`, con el mismo dueño y permisos. No toca lo que la unidad ya traía. Las carpetas de salida de la política solo se aplican en Windows. macOS todavía no cifra: informa `MACOS_UNSUPPORTED`.
+
+Para incluir el módulo al construir un paquete suelto, pasa el binario como tercer argumento: `build-unix-package.sh x64 salida.zip protect/target/release/rabbitdlp-protect`.
+
 ## Rotación, migración y CLI interna
 
 La inscripción invalida el token de instalación y devuelve una credencial nueva solo una vez. El servidor persiste únicamente su SHA-256 y exige esa credencial para policy y ack. Windows, macOS y Linux usan configuración v2; la configuración v1 con agent_token es incompatible.
@@ -116,6 +141,10 @@ Después de aplicar la migración, los endpoints previos quedan en versión 0 y 
 
 La CLI interna del servicio no es un instalador: en Unix el servicio ejecuta ferrispector.py run --config <ruta>; en Windows la tarea programada ejecuta ferrispector.ps1 -Mode Watch -ConfigPath <ruta>. La operación enroll de Unix pide el token con entrada oculta y no acepta un argumento --token. No pases secretos como argumentos de proceso. Si el servidor completó el enrolamiento pero falló el guardado local, revoca el endpoint huérfano y solicita un token nuevo.
 El agente registra fallas puntuales de latido con la regla informativa 101117. Diez fallas del mismo agente en diez minutos activan 101118 y generan una alerta sostenida en la consola. Las reglas 101113/115/117 son diagnósticas; 101114/116/118 son las condiciones sostenidas para atención.
+
+## Huella del secreto (desde 1.5.1)
+
+Cada hallazgo YARA (`event_type: match`) lleva, además de la ruta, el nombre del archivo y el extracto enmascarado, la huella de cada valor encontrado: `secret_fingerprint` (la del primer valor), `secret_fingerprints` (hasta 16 huellas distintas separadas por comas, en orden de aparición) y `secret_count` (cuántos valores distintos encontró esa regla en el archivo). La huella es HMAC-SHA256, truncada a 32 caracteres hex, del valor normalizado (sin caracteres de control, espacios colapsados y sin comillas alrededor), con una clave aleatoria propia de la instalación guardada en `secret-fingerprint.key` junto a `state.json` (carpeta de datos privada; se conserva en actualizaciones y solo se regenera si falta o está dañada). El mismo secreto en otro archivo del equipo da la misma huella, y B89 la usa para avisar una sola vez por secreto y equipo. Fuera del equipo no es reversible: un DNI no se puede recuperar probando valores. Ni la clave ni el valor en claro se emiten nunca. Las copias exactas (`B89_DLP_EXACT_FILE_FINGERPRINT`) y la segunda pasada sobre documentos no llevan huella de secreto. Pruebas: `python -m pytest -q infra/wazuh/endpoint/tests/test_ferrispector_secret_fingerprint.py` y `infra/wazuh/endpoint/tests/test-ferrispector-evidence.ps1`.
 
 ## Telemetría de escaneo y límites locales
 
@@ -154,3 +183,20 @@ El SHA-256 del activo comprueba que el archivo descargado coincide con el valor 
 El bloqueo USB de Windows usa las reglas locales de Device Control de Microsoft Defender y los SIDs de usuarios/grupos que gestiona el SOC. Requiere Microsoft Defender for Endpoint Plan 1/2 o Defender for Business y una política sin conflicto con Intune o GPO. RabbitDLP detecta esos conflictos y comunica el estado real al SOC. Consulta [configuración de Device Control](https://learn.microsoft.com/en-us/defender-endpoint/device-control-configure) y [requisitos de licencia](https://learn.microsoft.com/en-us/defender-endpoint/device-control-faq).
 
 YARA-X detecta patrones visibles en archivos leídos; no bloquea exfiltración de red, correo, carga web, impresión ni portapapeles. Las huellas exactas no detectan documentos modificados. La cuarentena automática solo se ofrece para una huella SHA-256 exacta cargada por el SOC; una alerta de contenido no mueve el archivo. La acción requiere habilitarse en la política de B89 y puede restaurarse con privilegios de administrador.
+
+## Canales de prevención sincronizados de Ferrispector (c38ac2dd)
+
+Vienen en el paquete, pero ninguno se activa solo; el agente sigue funcionando igual hasta que se habiliten.
+
+| Archivo | Canal | Reglas Wazuh |
+|---|---|---|
+| `linux_prewrite.py` | Linux: fanotify (`FAN_OPEN_PERM`) y USBGuard; modo `audit` por defecto, `block` u `off` | 102203–102205 |
+| `macos_prewrite.py`, `macos_es/` | macOS: Endpoint Security AUTH; sin el entitlement de Apple solo detecta y, en `block`, cifra al salir | 102206–102209 |
+| `smb_session.py`, `smb-channel.json` | Unidades SMB mapeadas en la sesión del usuario | 102210–102213 |
+| `managed_exceptions.py` | Excepciones administradas firmadas, verificadas sin conexión | 102214–102217 |
+| `protect/` (`keys.rs`) | Rotación de llaves age con control dual y superposición de destinatarios | 102218–102221 |
+
+El navegador (102200–102202) y la pasarela ICAP/milter de Postfix (102222–102225) no se instalan en los equipos:
+sus componentes viven en el repositorio de Ferrispector (`dlp/browser`, `dlp/integrations/unmanaged`). B89 solo
+carga sus reglas para recibir esos eventos cuando se desplieguen. El DLP usa los rangos 101110–101139 y 102200–102249
+(`detections/catalog.yaml`).

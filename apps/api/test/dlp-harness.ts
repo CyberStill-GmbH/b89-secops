@@ -635,6 +635,7 @@ export class MemoryDlpStore implements DlpPolicyStore {
     tenantId: string;
     tokenHash: string;
     at: Date;
+    recordHeartbeat?: boolean;
     agentVersion?: string | undefined;
     agentPlatform?: string | undefined;
   }) {
@@ -642,7 +643,7 @@ export class MemoryDlpStore implements DlpPolicyStore {
       (candidate) => candidate.tokenHash === input.tokenHash,
     );
     if (!row || !row.enrolledAt || row.credentialVersion !== 1 || row.revokedAt) return undefined;
-    row.lastSeenAt = input.at;
+    if (input.recordHeartbeat !== false) row.lastSeenAt = input.at;
     if (input.agentVersion !== undefined) {
       Object.assign(row, {
         agentVersion: input.agentVersion,
@@ -721,6 +722,21 @@ export class MemoryDlpStore implements DlpPolicyStore {
     }
     row.bypass = { ...bypass, endedAt: input.at };
     return true;
+  }
+
+  public async recordEgressProtection(input: {
+    endpointId: string;
+    status: string;
+    code: string | null;
+    at: Date;
+  }) {
+    const row = this.rows.get(input.endpointId);
+    if (!row || row.revokedAt) return;
+    Object.assign(row, {
+      egressProtectionStatus: input.status,
+      egressProtectionCode: input.code,
+      egressProtectionCheckedAt: input.at,
+    });
   }
 
   public async endpoints() {

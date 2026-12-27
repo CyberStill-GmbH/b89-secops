@@ -43,6 +43,8 @@ import {
 import { readDlpFindings } from './dlp_findings';
 import { DLP_INVESTIGATE_ROUTE, normalizeDlpInvestigateFilters } from '../common/dlp_investigate';
 import { readDlpInvestigation } from './dlp_investigate';
+import { DLP_SECRETS_ROUTE, normalizeDlpSecretsFilters } from '../common/dlp_secrets';
+import { readDlpSecretInventory } from './dlp_secrets';
 import {
   NIGHT_ACTIVITY_ROUTE,
   emptyNightActivity,
@@ -373,6 +375,25 @@ export class B89OpsServerPlugin implements Plugin<void, void> {
         const filters = normalizeDlpInvestigateFilters(request.query as Record<string, unknown>);
         const investigation = await readDlpInvestigation(currentUser(context), filters);
         return response.ok({ body: investigation, headers: json });
+      },
+    );
+
+    // «Secretos encontrados» (docs/33): secretos distintos de un equipo agrupados por la huella que
+    // calcula el agente; nunca el valor en claro.
+    router.get(
+      {
+        path: DLP_SECRETS_ROUTE,
+        validate: {
+          query: schema.object({
+            window: schema.maybe(schema.string({ maxLength: 8 })),
+            host: schema.maybe(schema.string({ maxLength: 128 })),
+          }),
+        },
+      },
+      async (context, request, response) => {
+        const filters = normalizeDlpSecretsFilters(request.query as Record<string, unknown>);
+        const inventory = await readDlpSecretInventory(currentUser(context), filters);
+        return response.ok({ body: inventory, headers: json });
       },
     );
 

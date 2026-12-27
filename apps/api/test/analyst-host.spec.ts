@@ -313,6 +313,46 @@ describe('acciones del analista sobre el SOC', () => {
     expect((await soc.alertById(T, thin.id))?.status).toBe('new');
   });
 
+  it('autonomía L1: un P2 verificado se cierra y arrastra sus repetidas de huella fina como DUPLICADA', async () => {
+    const actions = new RuntimeSocActions({ tenantId: T, soc: deps, read: soc });
+    const groupId = randomUUID();
+    const primary = putAlert({ priority: 'P2' });
+    const repeat = putAlert({ priority: 'P2' });
+    const lower = putAlert({ priority: 'P3' });
+    const higher = putAlert({ priority: 'P1' });
+    const owned = putAlert({ priority: 'P2', status: 'acknowledged', assigneeId: 'persona-1' });
+    const members = [primary, repeat, lower, higher, owned];
+    soc.groupRows.set(`${T}|${groupId}`, {
+      id: groupId, tenantId: T, fingerprint: `fp1_${'b'.repeat(64)}`, ruleKey: RULE, level: 'fine',
+      status: 'open', firstSeenAt: NOW, lastSeenAt: NOW, alertCount: members.length,
+      primaryAlertId: primary.id, highestPriority: 'P1', revision: 1,
+    });
+    for (const member of members) {
+      soc.groupMemberRows.set(`${T}|${member.id}`, { tenantId: T, groupId, alertId: member.id, joinedAt: NOW });
+    }
+    const job = {
+      id: randomUUID(),
+      tenantId: T,
+      subject: { kind: 'alert', id: primary.id },
+      alertIds: [primary.id],
+      policyVersion: 'p',
+      inference: 'economy',
+      result: { verdict: 'likely_false_positive', confidence: 'high', verified: true },
+    } as unknown as InvestigationJob;
+    const outcome = await actions.closeBenign(job, 'Cierre automático verificado con confirmación cruzada.');
+    expect(outcome).toEqual({ duplicatesClosed: 2 });
+    expect(await soc.alertById(T, primary.id)).toMatchObject({
+      status: 'closed', verdict: 'false_positive', closureOrigin: 'ai_analyst',
+    });
+    expect(await soc.alertById(T, repeat.id)).toMatchObject({
+      status: 'closed', verdict: 'duplicate', closureReason: 'DUPLICADA',
+    });
+    expect((await soc.alertById(T, lower.id))?.closureReason).toBe('DUPLICADA');
+    // Nunca una repetida de prioridad más alta ni una que atiende una persona.
+    expect((await soc.alertById(T, higher.id))?.status).toBe('new');
+    expect((await soc.alertById(T, owned.id))?.status).toBe('acknowledged');
+  });
+
   it('el puerto se niega a cerrar P1/P2, alertas de una persona o vinculadas, y escalar es idempotente', async () => {
     const actions = new RuntimeSocActions({ tenantId: T, soc: deps, read: soc });
     const job = (alert: Alert) =>
@@ -325,6 +365,15 @@ describe('acciones del analista sobre el SOC', () => {
       }) as unknown as InvestigationJob;
     const p2 = putAlert({ priority: 'P2' });
     await expect(actions.closeBenign(job(p2), 'nota suficiente')).rejects.toThrow(
+      'PRIORITY_NOT_ALLOWED',
+    );
+    // Un veredicto del modelo que no es de confianza alta tampoco basta para un P2.
+    const weak = {
+      ...job(p2),
+      inference: 'advanced',
+      result: { verdict: 'likely_false_positive', confidence: 'medium', verified: true },
+    } as unknown as InvestigationJob;
+    await expect(actions.closeBenign(weak, 'nota suficiente')).rejects.toThrow(
       'PRIORITY_NOT_ALLOWED',
     );
     const owned = putAlert({ priority: 'P4', status: 'acknowledged', assigneeId: 'persona-1' });
@@ -507,7 +556,40 @@ describe('host: encolado, barrido, resumen y apagado', () => {
     expect(first.some((job) => job.subject.id === p1.id && job.source === 'backlog')).toBe(true);
     expect(await host.sweepBacklog()).toBe(3);
     expect(await host.sweepBacklog()).toBe(0);
-    expect((await store.list(T, { pageSize: 100 })).items).toHaveLength(batch + 3);
+    const firstPage = await store.list(T, { pageSize: 100 });
+    const secondPage = firstPage.next
+      ? await store.list(T, { pageSize: 100, cursor: firstPage.next })
+      : { items: [] };
+    expect(firstPage.items.length + secondPage.items.length).toBe(batch + 3);
+  });
+
+  it('autonomía L1: el barrido toma una sola representante por grupo de huella fina, el mayor primero', async () => {
+    const group = (size: number, priority: 'P2' | 'P3') => {
+      const groupId = randomUUID();
+      const members = Array.from({ length: size }, (_, index) =>
+        putAlert({ priority, createdAt: new Date(NOW.getTime() - index * 60_000) }),
+      );
+      soc.groupRows.set(`${T}|${groupId}`, {
+        id: groupId, tenantId: T, fingerprint: `fp1_${'a'.repeat(64)}`, ruleKey: RULE, level: 'fine',
+        status: 'open', firstSeenAt: NOW, lastSeenAt: NOW, alertCount: size,
+        primaryAlertId: members[0]!.id, highestPriority: priority, revision: 1,
+      });
+      members.forEach((member, index) =>
+        soc.groupMemberRows.set(`${T}|${member.id}`, {
+          tenantId: T, groupId, alertId: member.id, joinedAt: new Date(NOW.getTime() - index * 60_000),
+        }),
+      );
+      return members;
+    };
+    const small = group(3, 'P3');
+    const large = group(8, 'P3');
+    const { host, store } = await harness({});
+    expect(await host.sweepBacklog()).toBe(2);
+    const subjects = (await store.list(T)).items.map((job) => job.subject.id);
+    expect(subjects).toHaveLength(2);
+    expect(subjects).toContain(large[0]!.id);
+    expect(subjects).toContain(small[0]!.id);
+    expect(await host.sweepBacklog()).toBe(0);
   });
 
   it('manual es idempotente por revisión de la alerta', async () => {

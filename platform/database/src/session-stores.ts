@@ -20,6 +20,7 @@ export interface SessionRow {
   readonly scopes: readonly string[];
   readonly capabilities: readonly string[];
   readonly amr: readonly string[];
+  readonly authenticationMethod?: string | null;
   readonly createdAt: Date;
   readonly lastSeenAt: Date;
   readonly absoluteExpiresAt: Date;
@@ -37,6 +38,7 @@ function data(row: SessionRow) {
     scopes: [...row.scopes],
     capabilities: [...row.capabilities],
     amr: [...row.amr],
+    authenticationMethod: row.authenticationMethod ?? null,
   };
 }
 

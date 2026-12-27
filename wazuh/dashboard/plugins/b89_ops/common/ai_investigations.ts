@@ -1096,6 +1096,9 @@ export const AI_ACTION_REASON_LABEL: Record<string, string> = {
   ESCALATE_VERIFIED_TRUE_POSITIVE: 'Verdadero positivo verificado con la confianza exigida',
   ESCALATE_CORRELATED_P1: 'P1 correlacionada con otras alertas',
   CLOSE_KNOWN_BENIGN: 'Patrón benigno conocido que cumple todas las condiciones de cierre',
+  CLOSE_MODEL_VERIFIED: 'Falso positivo verificado por el análisis con IA, sin señales de riesgo',
+  CLOSE_CROSS_CONFIRMED: 'Confirmación cruzada: IA y reglas concluyeron falso positivo por separado',
+  REVIEW_AUTOCLOSE_QA: 'Control de calidad de un cierre automático',
   ACKNOWLEDGE_INVESTIGATED: 'El analista ya investigó la alerta',
   REPORT_PER_RUN: 'Informe de cada investigación',
   REVIEW_ESCALATION_RECOMMENDED: 'Se recomienda escalar; decide una persona',
@@ -1150,7 +1153,7 @@ export type AiReviewStatus = (typeof AI_REVIEW_STATUSES)[number];
 
 export const AI_INFERENCE_MIN_PRIORITIES = ['P1', 'P2', 'P3'] as const;
 export type AiInferenceMinPriority = (typeof AI_INFERENCE_MIN_PRIORITIES)[number];
-export const AI_CLOSE_MAX_PRIORITIES = ['P3', 'P4'] as const;
+export const AI_CLOSE_MAX_PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type AiCloseMaxPriority = (typeof AI_CLOSE_MAX_PRIORITIES)[number];
 export const AI_MIN_CONFIDENCES = ['medium', 'high'] as const;
 export type AiMinConfidence = (typeof AI_MIN_CONFIDENCES)[number];
@@ -1589,11 +1592,13 @@ export function settingsRisk(saved: AnalystSettingsInput, draft: AiSettingsDraft
 
 /** Condiciones del cierre benigno que ninguna configuración puede relajar. */
 export const AI_CLOSE_BENIGN_GUARDS: readonly string[] = [
-  'Solo cierra alertas que coinciden con un patrón determinista ya conocido como benigno.',
-  'Nunca cierra alertas P1 ni P2.',
+  'Sin IA, solo cierra P3/P4 que coinciden con un patrón ya conocido como benigno.',
+  'Con IA, solo si el despliegue lo habilita (B89_ANALYST_MODEL_VERDICT_CLOSE) y el veredicto está verificado.',
+  'P1 y P2 exigen confirmación cruzada: IA y reglas coinciden por separado; P1 además con el modelo avanzado.',
   'Exige evidencia completa: si falta o está truncada, no cierra.',
   'No cierra si el patrón tuvo verdaderos positivos antes.',
-  'Nunca cierra por el veredicto del modelo.',
+  'Nunca cierra remittance por llamada ni salida de archivos sensibles.',
+  'Cada cierre P1 avisa de inmediato; los P2 van siempre a control de calidad.',
 ];
 
 export const AI_SETTINGS_ACTION_LABEL: Record<AiSettingsAction, string> = {

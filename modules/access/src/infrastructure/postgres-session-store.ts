@@ -27,6 +27,7 @@ import { PrismaSessionStore, type SessionRow } from '@b89/database/session-store
 import { CAPABILITIES, type Capability } from '../capabilities.js';
 import {
   SESSION_REVOCATION_REASONS,
+  SESSION_AUTHENTICATION_METHODS,
   SESSION_STATES,
   type Session,
   type SessionRevocationReason,
@@ -67,6 +68,7 @@ function toRow(session: Session): SessionRow {
     scopes: [...session.scopes],
     capabilities: [...session.capabilities],
     amr: [...session.amr],
+    authenticationMethod: session.authenticationMethod ?? null,
     createdAt: session.createdAt,
     lastSeenAt: session.lastSeenAt,
     absoluteExpiresAt: session.absoluteExpiresAt,
@@ -95,6 +97,15 @@ function toSession(row: SessionRow, id: string): Session {
       ),
     ),
     amr: [...row.amr],
+    ...(row.authenticationMethod === null || row.authenticationMethod === undefined
+      ? {}
+      : {
+          authenticationMethod: oneOf(
+            SESSION_AUTHENTICATION_METHODS,
+            row.authenticationMethod,
+            'authentication_method',
+          ),
+        }),
     createdAt: row.createdAt,
     lastSeenAt: row.lastSeenAt,
     absoluteExpiresAt: row.absoluteExpiresAt,

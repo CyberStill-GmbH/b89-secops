@@ -6,6 +6,7 @@ import {
   loadAccessConfig,
   loadApiConfig,
   loadDetectionContextConfig,
+  loadLearningAgentAnalysts,
   loadLearningEngine,
   loadSocClosurePolicy,
   loadSocGrouping,
@@ -18,6 +19,7 @@ import {
   loadAlertMailSender,
   loadNotificationPolicy,
   loadDemoAdminLoginConfig,
+  loadSocAgentAccounts,
   loadVapidPrivateKey,
   loadSocPersistenceConfig,
   type DetectionContextConfig,
@@ -33,6 +35,7 @@ import {
   type AttemptStore,
   type ChannelStore,
 } from '@b89/soar';
+import { agentSubjectOf } from './agents/agent-gateway-config.js';
 import { SOC_KNOWLEDGE } from './assistant/soc-knowledge.generated.js';
 import { deriveChannelKey, NotificationChannelRegistry } from './runtime/notification-channels.js';
 import { notificationEnricher } from './runtime/notification-enricher.js';
@@ -48,6 +51,26 @@ import type { InjectingServer } from './assistant/internal-client.js';
 import { ApiLifecycle, type ApiEvent } from './lifecycle.js';
 import { resolveApiSecretEnvironment } from './runtime/secret-environment.js';
 import { abuseIpdbFromEnvironment } from './runtime/abuseipdb.js';
+import { virusTotalIocFromEnvironment } from './runtime/virustotal-ioc.js';
+import { AgentAutopilot, loadAgentAutopilotConfig } from './agents/agent-autopilot.js';
+import { loadAgentGatewayConfig } from './agents/agent-gateway-config.js';
+import { AGENT_ACCOUNT_POLICY, AgentAccountAdministration } from './agents/agent-accounts.js';
+import {
+  AgentRegistry,
+  InMemoryAgentAccountStore,
+  type AgentAccountStore,
+} from './agents/agent-registry.js';
+import {
+  AgentSecretRotator,
+  loadAgentSecretRotationConfig,
+} from './agents/agent-secret-rotation.js';
+import { AwsAgentSecretVault } from './agents/agent-secret-vault.js';
+import {
+  AgentRateLimiter,
+  installAgentRateLimiter,
+  loadAgentRateLimits,
+  type RateCounterStore,
+} from './agents/agent-rate-limit.js';
 import { createCloudflareTrafficSearch } from './runtime/cloudflare-traffic.js';
 import {
   CloudflareBlocksProvider,
@@ -63,6 +86,7 @@ import {
 import { parseAllowlist } from './soc/allowlist.controller.js';
 import { createOpenSearchAnomalyIngestion } from './runtime/opensearch-anomaly-ingestion.js';
 import { DemoAdminLogin } from './access/demo-admin-credentials.js';
+import { SocAgentAccountLogin } from './access/soc-agent-credentials.js';
 import { entityRefFactory } from './runtime/entity-refs.js';
 import { deriveCsrfKey } from './http/csrf.js';
 import type { ProcessInfo } from './soc/operations-health.js';
@@ -356,6 +380,8 @@ async function durableStoresFor(
  */
 function learningFrom(environment: Readonly<Record<string, string | undefined>>) {
   const engine = loadLearningEngine(environment);
+  // Decisión N20: agentes SOC como analistas (evidencia) y, si se designan, como firmantes.
+  const agents = loadLearningAgentAnalysts(environment);
   // Piso de impacto inconfigurable (fase 3): una regla de alto impacto no se habilita nunca.
   const forbidden = engine.activeRules.filter((ruleKey) => isHighImpactRuleKey(ruleKey));
   if (forbidden.length > 0) {
@@ -382,6 +408,8 @@ function learningFrom(environment: Readonly<Record<string, string | undefined>>)
         caps: [engine.samplingPercent, engine.hourlyCap, engine.dailyCap, engine.forcedReviewAfter],
         samplingKeyVersion,
         promotionRef: engine.promotionRef ?? null,
+        // Solo con N20 encendido: con la opción apagada la huella no cambia respecto de antes.
+        ...(agents.enabled ? { agentAnalysts: true, agentApprovers: [...agents.approvers] } : {}),
       }),
       'utf8',
     )
@@ -418,6 +446,8 @@ function learningFrom(environment: Readonly<Record<string, string | undefined>>)
       changeCalendarAckUntil: engine.changeCalendarAckUntil,
       refreshMs: engine.refreshMinutes * 60_000,
       approvers: loadSocLearningApprovers(environment).approvers,
+      agentAnalysts: agents.enabled,
+      agentApprovers: agents.approvers.map((agent) => agentSubjectOf(agent)),
       channelMissing,
     },
   };
@@ -482,6 +512,10 @@ export async function buildApi(
           passwordHash: account.passwordHash.reveal(),
         })),
       })
+    : undefined;
+  const socAgentAccountsConfig = loadSocAgentAccounts(environment);
+  const socAgentAccountLogin = socAgentAccountsConfig.enabled
+    ? new SocAgentAccountLogin(socAgentAccountsConfig.accounts)
     : undefined;
   const detection = loadDetectionContextConfig(environment);
   const persistenceConfig = loadSocPersistenceConfig(environment);
@@ -755,6 +789,51 @@ export async function buildApi(
   // declarado para esta condición.
   // Reputación de IP (AbuseIPDB) para el Analista IA y Bunny; sin clave queda apagada.
   const ipReputation = abuseIpdbFromEnvironment(environment);
+  // VirusTotal para hash, dominio y URL (ioc_reputation); misma clave que el respaldo de IP.
+  const iocReputation = virusTotalIocFromEnvironment(environment);
+  // Pasarela MCP de agentes (N17): fail-closed, una configuración inválida detiene el arranque.
+  const agentGateway = loadAgentGatewayConfig(environment, persistenceConfig.mode === 'postgres');
+  const agentAutopilotConfig = loadAgentAutopilotConfig(environment);
+  // Registro de cuentas de agente (N21): la base manda; el entorno siembra a Grok, Duet y Dot.
+  const agentSecretRotation = loadAgentSecretRotationConfig(environment);
+  const agentAccountStore: AgentAccountStore =
+    persistenceConfig.mode === 'postgres'
+      ? (await import('@b89/database')).PrismaAgentAccountStore.connect({
+          connectionString: connectionStringFor(persistenceConfig),
+          connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
+          statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
+          maxConnections: 2,
+        })
+      : new InMemoryAgentAccountStore();
+  const agentRegistry = new AgentRegistry({
+    config: agentGateway,
+    store: agentAccountStore,
+    now: () => new Date(),
+    ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+  });
+  // Sin base, el entorno sigue sirviendo (nunca se pierde un agente por un deploy).
+  await agentRegistry.seed().catch(() =>
+    onAnalystEvent?.('agent.registry.seed_failed', { code: 'AGENT_REGISTRY_UNAVAILABLE' }),
+  );
+  // Cupos de los agentes (N19): contadores en PostgreSQL, comunes a todos los procesos y
+  // persistentes entre reinicios; en memoria solo sin PostgreSQL o en modo degradado.
+  const agentRateLimits = loadAgentRateLimits(environment);
+  const agentRateStore: (RateCounterStore & { close(): Promise<void> }) | undefined =
+    persistenceConfig.mode === 'postgres'
+      ? (await import('@b89/database')).PrismaAgentRateLimitStore.connect({
+          connectionString: connectionStringFor(persistenceConfig),
+          connectionTimeoutMs: persistenceConfig.postgres.connectionTimeoutMs,
+          statementTimeoutMs: persistenceConfig.postgres.statementTimeoutMs,
+          maxConnections: 2,
+        })
+      : undefined;
+  installAgentRateLimiter(
+    new AgentRateLimiter({
+      limits: agentRateLimits,
+      ...(agentRateStore ? { durable: agentRateStore } : {}),
+      ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+    }),
+  );
   // Tráfico de Cloudflare para Bunny/MCP: mismo gateway y token que la ingesta de Wazuh.
   const cloudflareTraffic =
     ingestionConfig.source !== 'wazuh'
@@ -782,6 +861,12 @@ export async function buildApi(
     ...(demoMfaExceptionUntil ? { demoMfaExceptionUntil } : {}),
     ...mfaRelaxedFrom(environment),
     ...(demoAdminLogin ? { demoAdminLogin } : {}),
+    ...(socAgentAccountLogin && socAgentAccountsConfig.enabled
+      ? {
+          socAgentAccountLogin,
+          socAgentAllowedCidrs: socAgentAccountsConfig.allowedCidrs,
+        }
+      : {}),
     profile: config.profile,
     detectionContext: detectionContextFrom(detection),
     closureReasonRequired: loadSocClosurePolicy(environment).reasonRequired,
@@ -827,6 +912,9 @@ export async function buildApi(
       ? { wazuhPushSecret: ingestionConfig.pushSecret.reveal() }
       : {}),
     ...(ipReputation ? { ipReputation } : {}),
+    ...(iocReputation ? { iocReputation } : {}),
+    agentGateway,
+    agentRegistry,
     ...(cloudflareTraffic ? { cloudflareTraffic } : {}),
     ...(environment['B89_CORRELATOR_SERVICE_TOKEN']
       ? { correlatorServiceToken: environment['B89_CORRELATOR_SERVICE_TOKEN'] }
@@ -1032,6 +1120,35 @@ export async function buildApi(
     ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
   });
   runtime.analyst = analyst.host;
+  // Administración de cuentas de agente (N21): Secrets Manager con el rol de instancia, fail-closed.
+  const agentAccounts = new AgentAccountAdministration(
+    agentRegistry,
+    new AwsAgentSecretVault(agentSecretRotation.region),
+    runtime,
+    {
+      ...AGENT_ACCOUNT_POLICY,
+      defaultRotationDays: agentSecretRotation.defaultRotationDays,
+      graceMinutes: agentSecretRotation.graceMinutes,
+    },
+  );
+  runtime.agentAccounts = agentAccounts;
+  const agentSecretRotator = agentGateway.enabled
+    ? new AgentSecretRotator(
+        agentRegistry,
+        agentAccounts,
+        access.tenantId,
+        () => runtime.now(),
+        onAnalystEvent ? { log: onAnalystEvent } : {},
+      )
+    : undefined;
+  // Piloto autónomo de Grok, Duet y Dot (docs/soc-learning/37, N18). Apagado por defecto. Con la
+  // pasarela encendida, el carril de cada agente sale del registro (N21).
+  const agentAutopilot = agentAutopilotConfig.enabled
+    ? new AgentAutopilot(runtime, agentAutopilotConfig, {
+        ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
+        ...(agentGateway.enabled ? { roster: agentRegistry } : {}),
+      })
+    : undefined;
   const ingestion =
     eventProvider && ingestionConfig.source === 'wazuh'
       ? createWazuhIngestion({
@@ -1145,6 +1262,9 @@ export async function buildApi(
       await activation?.stop();
       await directorySync?.stop();
       // El analista se drena antes que el despacho: sus acciones pueden encolar avisos.
+      // Los agentes se detienen antes que el analista: encolan investigaciones y abren incidentes.
+      await agentAutopilot?.stop();
+      await agentSecretRotator?.stop();
       await analyst.host?.stop();
       await runtime.stopDispatcher();
       await application.close();
@@ -1164,6 +1284,8 @@ export async function buildApi(
       await assistantConversations?.close();
       await assistantArtifacts?.close();
       await analyst.close();
+      await agentRateStore?.close();
+      await agentAccountStore.close?.();
     }, API_SHUTDOWN_TIMEOUT_MS);
   return {
     application,
@@ -1211,6 +1333,8 @@ export async function buildApi(
           runtime.startDispatcher();
           cloudflareNightDispatcher?.start();
           analyst.host?.start();
+          agentAutopilot?.start();
+          agentSecretRotator?.start();
           ingestion?.start();
           anomalyIngestion?.start();
           directorySync?.start();

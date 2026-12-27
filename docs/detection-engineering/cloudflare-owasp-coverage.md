@@ -1,6 +1,6 @@
 # Cobertura OWASP Top 10:2025 con Cloudflare
 
-Estado revisado: 22 de noviembre de 2026. Referencia: [OWASP Top 10:2025](https://top10.owasp.org/2025/).
+Estado revisado: 19 de diciembre de 2026. Referencia: [OWASP Top 10:2025](https://top10.owasp.org/2025/).
 
 ## Qué mide hoy la integración
 
@@ -18,16 +18,16 @@ registros internos que hacen falta para cubrirlas.
 
 | OWASP 2025 | Qué aporta Cloudflare | Estado y evidencia que falta |
 | --- | --- | --- |
-| A01 Control de acceso roto | Solicitudes, rutas, respuestas de borde | Parcial. Para detectar IDOR/autorización rota hacen falta identidad, objeto solicitado y decisión de autorización en la aplicación. |
-| A02 Configuración incorrecta | Auditoría de cambios de WAF, Access y controles de zona | Parcial. Una modificación de control se registra; una mala configuración requiere una política de referencia y comparación. |
-| A03 Fallos de la cadena de suministro de software | Ninguna señal suficiente en firewall events | No cubierto por Cloudflare. Usar SCA, inventario de dependencias, CI/CD y procedencia de artefactos. |
+| A01 Broken Access Control | Solicitudes, rutas y patrones de recorrido/SSRF | Señales de intento. Para confirmar bypass hacen falta identidad, recurso solicitado y decisión de autorización de la aplicación. |
+| A02 Security Misconfiguration | Auditoría de cambios de WAF, Access y controles de zona | Una modificación se registra; la misconfiguración requiere una política de referencia y comparación. Los escáneres y rutas solicitadas no prueban A02. |
+| A03 Software Supply Chain Failures | Ninguna señal suficiente en firewall events | No cubierto por Cloudflare. Usar SCA, inventario de dependencias, CI/CD y procedencia de artefactos. Una solicitud Log4Shell no demuestra una falla de cadena de suministro ni inventario vulnerable. |
 | A04 Fallos criptográficos | Ninguna señal suficiente en firewall events | No cubierto por Cloudflare. Revisar configuración TLS, certificados y almacenamiento/código de la aplicación. |
-| A05 Inyección | Reglas WAF y sus descripciones pueden mostrar firmas SQLi/XSS u otras | Señal parcial. Normalizar la categoría de firma y correlacionar con respuesta y logs de aplicación; no inferir éxito desde un bloqueo. |
+| A05 Injection | Patrones de solicitud y reglas WAF para SQLi, XSS, comandos y plantillas | Señal parcial de intento. Correlacionar con la aplicación; no inferir éxito desde un bloqueo ni desde una respuesta HTTP. |
 | A06 Diseño inseguro | No es observable de forma concluyente en eventos del borde | No cubierto por Cloudflare. Requiere modelado de amenazas y pruebas de diseño/negocio. |
 | A07 Fallos de autenticación | Rutas, acciones y volumen hacia endpoints de acceso | Parcial. Para confirmar abuso hacen falta eventos de login, usuario, MFA y resultado de la aplicación. |
 | A08 Fallos de integridad de software o datos | Auditoría de cambios y solicitudes | Parcial. Hace falta procedencia/verificación de builds y cambios de datos del lado de la aplicación. |
 | A09 Fallos de registro y alertas | Auditoría de Cloudflare y salud/latencia del collector | Parcial para la ingesta del propio origen. Para cobertura completa hay que medir fuentes, brechas, retención y alertas de los servicios. |
-| A10 Manejo incorrecto de excepciones | Respuesta de borde y estado HTTP, si el dataset los incluye | Parcial. La aplicación debe enviar errores y trazas de excepciones; un status del borde no explica la causa interna. |
+| A10 Mishandling of Exceptional Conditions | Ninguna señal suficiente en logs de borde | Un HTTP 500 no identifica causa interna ni demuestra mal manejo de excepciones. Se requieren logs/trazas y evidencia del comportamiento de la aplicación. |
 
 ## Reglas de prioridad
 

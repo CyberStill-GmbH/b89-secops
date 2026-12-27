@@ -23,6 +23,7 @@ import {
   PrismaAuditStore,
   PrismaIncidentWorkQueries,
   PrismaIngestionStateStore,
+  PrismaDlpKnownSecretStore,
   PrismaLearningJobQueue,
   PrismaWazuhPushInboxStore,
   PrismaSocQueries,
@@ -64,7 +65,12 @@ import {
 
 import { ALERT_STATUSES, TRIAGE_VERDICTS, type Alert } from '../alert.js';
 import { ALERT_GROUP_STATUSES, type AlertGroup } from '../alert-group.js';
-import { CLOSURE_ORIGINS, CLOSURE_REASONS, LEARNABLE_CLOSURE_REASONS } from '../closure.js';
+import {
+  CLOSURE_ORIGINS,
+  CLOSURE_REASONS,
+  LEARNABLE_CLOSURE_REASONS,
+  learnableOrigins,
+} from '../closure.js';
 import {
   PATTERN_STATUSES,
   READINESS_BLOCKERS,
@@ -128,6 +134,7 @@ import type {
   IncidentTaskStore,
   LearningDecisionRecord,
   LearningEvidence,
+  LearningEvidenceOptions,
   LearningHealthCounts,
   LearningJob,
   LearningJobQueue,
@@ -140,6 +147,7 @@ import type {
   OutboxStore,
   QueryResult,
   ReadinessMetrics,
+  DlpKnownSecretStore,
   SocPersistence,
   SocTransactionContext,
 } from '../ports.js';
@@ -568,6 +576,7 @@ export class PostgresSocPersistence implements SocPersistence {
   public readonly audit: AuditStore;
   public readonly ingestion: IngestionStateStore;
   public readonly learningQueue: LearningJobQueue;
+  public readonly dlpKnownSecrets: DlpKnownSecretStore;
   private readonly unitOfWork: PrismaSocUnitOfWork;
   private readonly queries: PrismaSocQueries;
   private readonly workQueries: PrismaIncidentWorkQueries;
@@ -578,6 +587,7 @@ export class PostgresSocPersistence implements SocPersistence {
     this.workQueries = new PrismaIncidentWorkQueries(client);
     this.audit = auditPort(new PrismaStandaloneAuditStore(client));
     this.ingestion = ingestionPort(new PrismaIngestionStateStore(client));
+    this.dlpKnownSecrets = new PrismaDlpKnownSecretStore(client);
     const queue = new PrismaLearningJobQueue(client);
     this.learningQueue = {
       claim: async (input) => (await queue.claim(input)).map(toJob),
@@ -791,10 +801,13 @@ export class PostgresSocPersistence implements SocPersistence {
   public async listAlerts(query: AlertQuery): Promise<QueryResult<Alert>> {
     const result = await this.queries.listAlerts({
       tenantId: query.tenantId,
+      ...(query.ruleId ? { ruleId: query.ruleId } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.search ? { search: query.search } : {}),
       ...(query.entityRef ? { entityRef: query.entityRef } : {}),
+      ...(query.order ? { order: query.order } : {}),
+      ...(query.after ? { after: query.after } : {}),
     });
     return { items: result.rows.map(toAlert), total: result.total };
   }
@@ -884,8 +897,16 @@ export class PostgresSocPersistence implements SocPersistence {
     return { items: result.items.map(toReview), total: result.total };
   }
 
-  /** Etapa D. Último cierre vigente por alerta; TP_REAL de cualquier origen, el resto solo humano. */
-  public async learningEvidence(tenantId: string, since: Date): Promise<LearningEvidence> {
+  /**
+   * Etapa D. Último cierre vigente por alerta; TP_REAL de cualquier origen, el resto solo humano
+   * (y de agente con `agentAnalysts`, decisión N20). Nunca `bulk_script` (anti-envenenamiento).
+   */
+  public async learningEvidence(
+    tenantId: string,
+    since: Date,
+    options: LearningEvidenceOptions = {},
+  ): Promise<LearningEvidence> {
+    const learnable: readonly string[] = learnableOrigins(options.agentAnalysts === true);
     const rows = await this.queries.learningClosures(tenantId, since);
     const closures: ClosureEvidence[] = [];
     const truePositivesByFingerprint = new Map<string, number>();
@@ -896,7 +917,7 @@ export class PostgresSocPersistence implements SocPersistence {
           (truePositivesByFingerprint.get(row.fingerprint) ?? 0) + 1,
         );
       }
-      if (row.origin === 'human') closures.push(toClosureEvidence(row));
+      if (learnable.includes(row.origin)) closures.push(toClosureEvidence(row));
     }
     return { closures, truePositivesByFingerprint };
   }

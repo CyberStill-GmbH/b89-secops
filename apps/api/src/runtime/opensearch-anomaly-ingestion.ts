@@ -40,6 +40,9 @@ const PRESENTATION: Readonly<Record<string, Omit<DetectorPresentation, 'name'>>>
   'b89-cf-payments-errors': {
     title: 'Aumento inusual de errores en pagos', vendor: 'Cloudflare', product: 'Cloudflare Logpush', category: 'web',
   },
+  'b89-waf-blocks-per-zone': {
+    title: 'Aumento inusual de bloqueos y desafíos del WAF', vendor: 'Cloudflare', product: 'Cloudflare WAF', category: 'web',
+  },
   'b89-m365-login-failures': {
     title: 'Aumento inusual de inicios de sesión fallidos', vendor: 'Microsoft', product: 'Microsoft 365', category: 'authentication',
   },

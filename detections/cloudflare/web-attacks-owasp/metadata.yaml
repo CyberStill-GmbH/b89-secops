@@ -5,12 +5,12 @@ title: Ataques web (OWASP Top 10), escaneos y fuerza bruta en el log HTTP de Clo
 source: cloudflare
 use_case: web-attacks-owasp
 status: testing
-version: 1.0.0
+version: 1.1.0
 owner: soc-detection-engineering
 reviewers:
 - b89.soc.lead
 created: '2026-11-22'
-updated: '2026-11-22'
+updated: '2026-12-21'
 hypothesis: Las reglas del WAF solo ven lo que Cloudflare clasificó. Una carga de ataque que Cloudflare dejó pasar
   (modo registro, sin WAF gestionado en el plan, regla ausente) solo aparece en el log HTTP; y los escaneos y la
   fuerza bruta solo se ven agregando peticiones por IP.
@@ -23,13 +23,10 @@ rules:
         102013, 102014, 102015, 102016, 102017, 102018, 102019]
   installed_as: etc/rules/b89_soc_cloudflare_web_attacks_owasp.xml
 owasp:
-  A01 control de acceso: 102003 (recorrido de rutas, inclusión de archivos)
-  A03 inyección: 102001 (SQL), 102002 (XSS), 102004 (comandos), 102006 (plantillas)
-  A05 configuración: 102007 (herramientas de escaneo), 101516/101517/102013 (rutas sensibles)
-  A06 componentes vulnerables: 102006 (Log4Shell)
-  A07 autenticación: 102015-102019 (fuerza bruta y relleno de credenciales)
-  A10 SSRF: 102005 (metadatos de nube, esquemas gopher/dict/ldap/file)
-  fuera de alcance del log: A02, A04, A08 y A09 (no dejan huella en la URL; requieren la aplicación)
+  A01 Broken Access Control, señales de intento: 102003 (recorrido de rutas) y 102005 (SSRF); no prueban bypass ni vulnerabilidad.
+  A05 Injection, patrones observados en la solicitud: 102001 (SQL), 102002 (XSS), 102004 (comandos), 102006 (JNDI/plantillas); no prueban explotación.
+  A07 Authentication Failures: 102015-102019 (intentos de fuerza bruta y relleno de credenciales); no prueban una falla de autenticación.
+  Sin mapeo por estas señales HTTP: A02, A03, A04, A06, A08, A09 y A10. El User-Agent de escáner, las rutas sensibles y un HTTP 500 no demuestran misconfiguración, falla de cadena de suministro ni manejo incorrecto de excepciones.
 mitre:
 - technique: T1190
   tactic: initial-access
@@ -42,8 +39,8 @@ mitre:
 - technique: T1110.004
   tactic: credential-access
 severity:
-  levels: 2 señal · 5 llegó a la app (2xx/3xx) · 7-8 escaneo, enumeración o campaña · 10 la app respondió 500 o
-    fuerza bruta de una IP · 12 relleno de credenciales distribuido
+  levels: 2 señal · 3 enumeración 4xx muestreada (102014, solo registro) · 5 llegó a la app (2xx/3xx) · 8 campaña o
+    escaneo que llegó a la app · 10 la app respondió 500 o fuerza bruta de una IP · 12 relleno de credenciales distribuido
   priority_hint: P2 solo con evidencia de impacto (500) o ataque a credenciales; el resto, cola sin correo
   rationale: Internet escanea todo el tiempo. Lo accionable es que la aplicación reaccione (500) o que se ataquen
     credenciales; un intento aislado y bloqueado no abre caso.
@@ -55,6 +52,9 @@ false_positives:
 - 'Comercios con credenciales caducadas reintentando: 102018 exige 30 IPs distintas en 10 min.'
 tuning:
 - Datos muestreados (GraphQL) usan umbrales menores (2-8 registros) que Logpush (5-30 peticiones).
+- '2026-12-21 (dueño del SOC, «lo que para el firewall no alerta; solo lo que llega a la app»): 102012 exige
+  status 2xx/3xx/5xx en la petición que completa la campaña; 102013 exige 2xx en el sondeo que completa el
+  escaneo; 102014 (solo 4xx) baja de 7 a 3. Lo bloqueado queda a nivel 2 y sigue contando.'
 - 502/503/52x no son explotación (origen caído, 101521); solo 500 eleva a 10.
 tests:
   runner: logtest

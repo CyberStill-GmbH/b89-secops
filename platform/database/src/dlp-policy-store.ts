@@ -65,6 +65,10 @@ export interface DlpEndpointRow {
   readonly agentVersionReportedAt: Date | null;
   /** Permiso temporal vigente o el último concedido (null si nunca hubo). */
   readonly bypass: DlpBypassRow | null;
+  /** Cifrado al salir que informó el agente en su último acuse (null si nunca lo informó). */
+  readonly egressProtectionStatus: string | null;
+  readonly egressProtectionCode: string | null;
+  readonly egressProtectionCheckedAt: Date | null;
   readonly enrollmentExpiresAt: Date;
   /** Datos del equipo declarados por el instalador (docs/33); null en equipos anteriores. */
   readonly displayName: string | null;
@@ -127,10 +131,16 @@ export type DlpLifecycleNoticeResultInput =
   | { readonly state: 'retry'; readonly nextAttemptAt: Date; readonly error: string }
   | { readonly state: 'failed'; readonly error: string };
 
-/** Columnas de equipo comunes a todas las lecturas de `dlp_endpoints` (sin alias de tabla). */
+/**
+ * Columnas de equipo comunes a todas las lecturas de `dlp_endpoints` (sin alias de tabla),
+ * incluido el estado del cifrado al salir (migración 20261217120000).
+ */
 const DEVICE_COLUMNS = Prisma.raw(`"display_name" AS "displayName", "os_family" AS "osFamily",
              "os_version" AS "osVersion", "architecture", "chassis_type" AS "chassisType",
-             "enrollment_source" AS "enrollmentSource", "first_contact_at" AS "firstContactAt"`);
+             "enrollment_source" AS "enrollmentSource", "first_contact_at" AS "firstContactAt",
+             "egress_protection_status" AS "egressProtectionStatus",
+             "egress_protection_code" AS "egressProtectionCode",
+             "egress_protection_checked_at" AS "egressProtectionCheckedAt"`);
 
 export interface DlpBypassRow {
   readonly id: string;
@@ -521,6 +531,8 @@ export class PrismaDlpPolicyStore {
     readonly tenantId: string;
     readonly tokenHash: string;
     readonly at: Date;
+    /** `false`: autentica sin contar como latido (consulta de actualización del agente). */
+    readonly recordHeartbeat?: boolean;
     /** Ya validados por la API; si faltan se conserva el último valor conocido. */
     readonly agentVersion?: string | undefined;
     readonly agentPlatform?: string | undefined;
@@ -528,7 +540,8 @@ export class PrismaDlpPolicyStore {
     const version = input.agentVersion ?? null;
     const platform = version === null ? null : (input.agentPlatform ?? null);
     const rows = await this.client.$queryRaw<RawEndpointRow[]>`
-      UPDATE "dlp_endpoints" SET "last_seen_at" = ${input.at},
+      UPDATE "dlp_endpoints"
+         SET "last_seen_at" = CASE WHEN ${input.recordHeartbeat !== false} THEN ${input.at} ELSE "last_seen_at" END,
              "agent_version" = COALESCE(${version}::varchar, "agent_version"),
              "agent_platform" = CASE WHEN ${version}::varchar IS NULL THEN "agent_platform" ELSE ${platform}::varchar END,
              "agent_version_reported_at" = CASE WHEN ${version}::varchar IS NULL THEN "agent_version_reported_at" ELSE ${input.at} END
@@ -897,6 +910,21 @@ export class PrismaDlpPolicyStore {
          AND "kind" = ${input.kind} AND "state" = 'pending'
          AND "lease_owner" = ${input.owner} AND "attempts" = ${input.attempt}`;
     return count === 1;
+  }
+
+  /** Estado del cifrado al salir que informó el agente en su acuse (`egressProtection`). */
+  public async recordEgressProtection(input: {
+    readonly endpointId: string;
+    readonly tenantId: string;
+    readonly status: string;
+    readonly code: string | null;
+    readonly at: Date;
+  }): Promise<void> {
+    await this.client.$executeRaw`
+      UPDATE "dlp_endpoints"
+         SET "egress_protection_status" = ${input.status}, "egress_protection_code" = ${input.code},
+             "egress_protection_checked_at" = ${input.at}
+       WHERE "id" = ${input.endpointId} AND "tenant_id" = ${input.tenantId} AND "revoked_at" IS NULL`;
   }
 
   public async endpoints(tenantId: string): Promise<readonly DlpEndpointRow[]> {

@@ -91,6 +91,13 @@ export {
   type DlpEndpointRow,
 } from './dlp-policy-store.js';
 export { PrismaAllowlistStore, type AllowlistRow } from './allowlist-store.js';
+export { PrismaDlpKnownSecretStore } from './dlp-known-secret-store.js';
+export {
+  PrismaAgentRateLimitStore,
+  type RateCounterCharge,
+  type RateCounterResult,
+} from './agent-rate-limit-store.js';
+export { PrismaAgentAccountStore, type AgentAccountRow } from './agent-account-store.js';
 export { PrismaCloudflareIpReviewStore, type CloudflareIpReviewRow } from './cloudflare-ip-review-store.js';
 export {
   DIRECTORY_QUERY_LIMIT,
@@ -110,3 +117,4 @@ export {
   ROLE_REQUEST_QUERY_LIMIT,
   type RoleRequestRow,
 } from './role-request-stores.js';
+

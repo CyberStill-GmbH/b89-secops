@@ -20,7 +20,7 @@ Nombre interno del componente: **Motor de aprendizaje SOC** (`@b89/soc-learning`
 | D2 | Backtesting con volcado que extrae y anonimiza el dueño (HMAC, clave fuera del repo). El motor no pasa de sombra a activo sin 2–4 semanas reales en sombra. Gold set de 200–300 alertas etiquetadas a mano. |
 | D3 | Extensión aditiva y versionada. A–C normaliza y redacta la línea de comando. El HMAC del original queda diferido. Una huella que dependa de ese dato ausente para distinguir actividad legítima requiere revisión humana. Los demás perfiles usan los componentes de identidad y comportamiento de §4. |
 | D4 | Regla de dos personas; IA y scripts nunca aprueban. Caducidad 30 d en la primera activación y 90 d al renovar; renovar exige nueva aprobación. |
-| D5 | El contador de FP solo cuenta cierres humanos, con motivo estructurado, sobre alertas distintas y en M días distintos. Se agrega `origen_cierre`. |
+| D5 | El contador de FP solo cuenta cierres humanos, con motivo estructurado, sobre alertas distintas y en M días distintos. Se agrega `origen_cierre`. **N20 (2026-12-21):** con `B89_LEARNING_AGENT_ANALYSTS=true` también cuentan los cierres de agentes SOC (origen `agent`), cada uno como analista distinto ([38](38-agentes-analistas-aprendizaje.md)). |
 | D6 | No se avisa por cada autocierre. A cambio: resumen diario, muestreo del 10 % y reporte semanal de precisión. |
 | D7 | Contexto requerido ausente, vencido o ilegible: mantener prioridad y visibilidad, registrar la guarda y pasar a una persona. |
 | D8 | Toda clave de regla es `fuente:rule_id`. |
@@ -35,7 +35,7 @@ Nombre interno del componente: **Motor de aprendizaje SOC** (`@b89/soc-learning`
 | #8 Inventario externo | No existe. Las listas de contexto se gestionan en B89 (tabla nueva, API con auditoría). Las listas CDB y variables actuales sirven de semilla. |
 | #9 Aviso de autocierres | Resuelto por D6. |
 | #10 Dueño de la UI | La consola (`wazuh/dashboard/plugins/b89_ops`) es de Codex. El backend publica primero los contratos y los registra en `COORDINACION-CLAUDE-CODEX.md`. No se toca la UI sin ese registro. |
-| Aprobadores A/B | Dos titulares humanos designados individualmente, distintos del proponente y de los autores de los cierres de origen. La configuración vacía mantiene el patrón pendiente. Un analista puede resolver un caso ordinario. |
+| Aprobadores A/B | Dos titulares humanos designados individualmente, distintos del proponente y de los autores de los cierres de origen. La configuración vacía mantiene el patrón pendiente. Un analista puede resolver un caso ordinario. **N20:** Grok y Duet pueden ser titulares (`B89_LEARNING_AGENT_APPROVERS`), con la misma separación de funciones y sin firmar reglas protegidas, de alto impacto ni huellas con TP. |
 
 ---
 
@@ -114,7 +114,7 @@ Todas las migraciones son **aditivas**: columnas nulas o con valor por defecto y
 | Columna | Tipo | Uso |
 |---|---|---|
 | `closure_reason` | text | Código del catálogo (§3.1). |
-| `closure_origin` | text | `human`, `ai_analyst`, `bulk_script`, `learning_engine`, `service_other` (identidad `svc:` desconocida), `legacy_unknown`. |
+| `closure_origin` | text | `human`, `ai_analyst`, `bulk_script`, `learning_engine`, `service_other` (identidad `svc:` desconocida), `legacy_unknown`, `agent` (cuentas `b89-agent:`, N20). |
 | `closed_by` | text | Actor del último cierre (copia de la auditoría para consultar sin join). |
 | `closed_at` | timestamptz | Fecha del último cierre. |
 
@@ -383,7 +383,7 @@ Valores por defecto, configurables solo hacia más estricto:
 
 ### 5.2 Qué cuenta como confirmación
 
-- Solo filas de `soc_alert_closures` con `origin='human'`, un motivo que alimenta patrones y `justification` válida.
+- Solo filas de `soc_alert_closures` con `origin='human'` (y `origin='agent'` con N20 encendido), un motivo que alimenta patrones y `justification` válida.
 - Un cierre en bloque de un grupo o una selección múltiple con el mismo `decision_group_id` cuenta como **1**.
 - Las reconfirmaciones del histórico cuentan con la fecha del cierre original. Un mismo analista no suma más de **2** confirmaciones por patrón.
 - **No cuentan**: `ai_analyst`, `bulk_script`, `learning_engine`, `service_other`, `legacy_unknown` ni cierres sin `closure_reason`. Tampoco los cierres de una alerta que después se reabrió.

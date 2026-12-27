@@ -130,15 +130,31 @@ chown 1000:1000 config/wazuh_dashboard/wazuh.yml; chmod 0600 config/wazuh_dashbo
 # formulario del Security plugin.
 # Si el envío no trae los zips (estación sin Docker), se compilan aquí con el Docker del nodo; el árbol
 # de OSD queda en caché en el volumen b89-osd-build, así que solo la primera vez es lenta.
-if ! compgen -G "$SRC/infra/local/wazuh-dashboard/plugins-dist/b89Ops-*.zip" >/dev/null; then
-  log 'compilando los plugins B89 en el nodo (build-plugins.sh)'
+# Un zip enviado solo se usa si su huella (b89-plugins.source-sha256, la escribe build-plugins.sh)
+# coincide con las fuentes de esta release. El 2026-12-20 un zip viejo olvidado en plugins-dist de la
+# estación (ignorado por git pero incluido en el tar) publicó la consola DLP antigua sobre `main`.
+PLUGINS_DIST=$SRC/infra/local/wazuh-dashboard/plugins-dist
+plugins_hash="$(bash "$SRC/infra/local/wazuh-dashboard/plugins-source-hash.sh")"
+if ! compgen -G "$PLUGINS_DIST/b89Ops-*.zip" >/dev/null; then
+  plugins_rebuild='no vienen zips'
+elif [[ "$(cat "$PLUGINS_DIST/b89-plugins.source-sha256" 2>/dev/null)" != "$plugins_hash" ]]; then
+  plugins_rebuild='los zips enviados no corresponden a las fuentes de esta release'
+  rm -f "$PLUGINS_DIST"/*.zip "$PLUGINS_DIST/b89-plugins.source-sha256"
+else
+  plugins_rebuild=''
+  log 'plugins B89: zips enviados verificados contra las fuentes'
+fi
+if [[ -n $plugins_rebuild ]]; then
+  log "compilando los plugins B89 en el nodo (build-plugins.sh): $plugins_rebuild"
   # El contenedor de compilación corre como 1000:1000 y copia los zips a /out (plugins-dist).
-  install -d -o 1000 -g 1000 "$SRC/infra/local/wazuh-dashboard/plugins-dist"
-  chown 1000:1000 "$SRC/infra/local/wazuh-dashboard/plugins-dist"
+  install -d -o 1000 -g 1000 "$PLUGINS_DIST"
+  chown 1000:1000 "$PLUGINS_DIST"
   bash "$SRC/infra/local/wazuh-dashboard/build-plugins.sh"
 fi
-compgen -G "$SRC/infra/local/wazuh-dashboard/plugins-dist/b89Ops-*.zip" >/dev/null \
+compgen -G "$PLUGINS_DIST/b89Ops-*.zip" >/dev/null \
   || { echo 'faltan los plugins B89 en infra/local/wazuh-dashboard/plugins-dist (build-plugins.sh)' >&2; exit 1; }
+[[ "$(cat "$PLUGINS_DIST/b89-plugins.source-sha256" 2>/dev/null)" == "$plugins_hash" ]] \
+  || { echo 'los zips de plugins B89 no corresponden a las fuentes de esta release' >&2; exit 1; }
 cp "$HOST_DIR/opensearch_dashboards.yml" "$ROOT/config/opensearch_dashboards.yml"
 chmod 0644 "$ROOT/config/opensearch_dashboards.yml"
 
@@ -388,6 +404,33 @@ else
   unset analyst_enabled analyst_ceiling
 fi
 
+# Autonomía L1 de agentes (N16–N18, docs/soc-learning/35–37). Apagada por defecto; services.env la
+# enciende con B89_ANALYST_MODEL_VERDICT_CLOSE, B89_AGENT_TRIAGE_ENABLED y B89_AGENT_AUTOPILOT_ENABLED
+# (true|false). B89_AGENT_GATEWAY_DISABLED (lista de agentes) apaga a uno en el piloto y la pasarela.
+# El piloto sin analista o sin triaje se rechaza AQUÍ: el API no arrancaría (assistant.schema.ts).
+if grep -q "'B89_AGENT_AUTOPILOT_ENABLED'" "$SRC/platform/configuration/src/schema/environment.schema.ts"; then
+  analyst_now="$(grep -s '^B89_ANALYST_ENABLED=' "$ROOT/config/api.env" | tail -1 | cut -d= -f2- || true)"
+  for flag in B89_ANALYST_MODEL_VERDICT_CLOSE B89_AGENT_TRIAGE_ENABLED B89_AGENT_AUTOPILOT_ENABLED; do
+    value="$(grep -s "^$flag=" "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+    value="${value:-false}"
+    [[ $value == true || $value == false ]] || { echo "$flag inválido en secrets/services.env (true|false)" >&2; exit 1; }
+    printf '%s=%s\n' "$flag" "$value" >>"$ROOT/config/api.env"
+    declare "l1_${flag}=$value"
+  done
+  if [[ $l1_B89_AGENT_AUTOPILOT_ENABLED == true && ( ${analyst_now:-false} != true || $l1_B89_AGENT_TRIAGE_ENABLED != true ) ]]; then
+    echo 'B89_AGENT_AUTOPILOT_ENABLED=true exige B89_ANALYST_ENABLED=true y B89_AGENT_TRIAGE_ENABLED=true' >&2; exit 1
+  fi
+  disabled_agents="$(grep -s '^B89_AGENT_GATEWAY_DISABLED=' "$SECRETS/services.env" | tail -1 | cut -d= -f2- || true)"
+  if [[ -n $disabled_agents ]]; then
+    [[ $disabled_agents =~ ^(grok|duet|dot)@b89\.io(,(grok|duet|dot)@b89\.io)*$ ]] || {
+      echo 'B89_AGENT_GATEWAY_DISABLED inválido en secrets/services.env' >&2; exit 1;
+    }
+    printf 'B89_AGENT_GATEWAY_DISABLED=%s\n' "$disabled_agents" >>"$ROOT/config/api.env"
+  fi
+  log "Agentes SOC: cierre por veredicto=${l1_B89_ANALYST_MODEL_VERDICT_CLOSE} triaje=${l1_B89_AGENT_TRIAGE_ENABLED} piloto=${l1_B89_AGENT_AUTOPILOT_ENABLED} apagados=${disabled_agents:-ninguno}"
+  unset analyst_now flag value disabled_agents l1_B89_ANALYST_MODEL_VERDICT_CLOSE l1_B89_AGENT_TRIAGE_ENABLED l1_B89_AGENT_AUTOPILOT_ENABLED
+fi
+
 # MFA relajado temporal para Entra (decisión del dueño, 2026-11-17): Entra no emite `amr` en el
 # id_token v2, así que el MFA queda a cargo del Acceso condicional del tenant hasta la fecha que
 # fije services.env (B89_ENTRA_MFA_RELAXED_UNTIL=AAAA-MM-DD, como máximo 90 días). Sin la línea,
@@ -528,12 +571,24 @@ log 'arrancando dashboard, API y edge'
 log 'preparando volumen compartido de logs del edge'
 "${COMPOSE[@]}" exec -T wazuh.manager sh -c \
   'install -d -o wazuh -g wazuh -m 0750 /var/ossec/logs/b89-collectors/edge && touch /var/ossec/logs/b89-collectors/edge/access.json /var/ossec/logs/b89-collectors/edge/error.log && chown wazuh:wazuh /var/ossec/logs/b89-collectors/edge/access.json /var/ossec/logs/b89-collectors/edge/error.log'
-"${COMPOSE[@]}" up -d --force-recreate wazuh.dashboard api edge
+# Docker puede tardar en liberar la IP fija de un contenedor recién forzado a terminar
+# («failed to set up container networking: Address already in use», 2026-12-21: dejó API,
+# dashboard y edge creados sin arrancar). Reintentar arranca lo ya creado sin recrearlo.
+if ! "${COMPOSE[@]}" up -d --force-recreate wazuh.dashboard api edge; then
+  started=0
+  for attempt in 1 2 3; do
+    log "dashboard/API/edge no arrancaron; reintento ${attempt}/3 en 15 s (sin recrear)"
+    sleep 15
+    if "${COMPOSE[@]}" up -d --no-recreate wazuh.dashboard api edge; then started=1; break; fi
+  done
+  [[ $started == 1 ]] || { log 'dashboard/API/edge no arrancaron tras los reintentos'; exit 1; }
+fi
 if [[ ${SKIP_API_BUILD:-0} != 1 ]]; then
   log 'arrancando correlador privado (emisión controlada por correlator.env)'
   "${COMPOSE[@]}" up -d --force-recreate --wait correlator
 fi
 bash "$SRC/infra/aws-poweruser/scripts/bootstrap-wazuh-app.sh"
 bash "$SRC/infra/aws-poweruser/scripts/bootstrap-detection-content.sh"
+bash "$SRC/infra/aws-poweruser/scripts/setup-verified-m365-apps.sh"
 "${COMPOSE[@]}" ps --format 'table {{.Name}}\t{{.Status}}'
 log 'listo'

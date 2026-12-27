@@ -114,6 +114,19 @@ describe.skipIf(!url)('distribución de políticas por grupo en PostgreSQL', () 
           at: now,
         }),
       ).toBe(false);
+      // Un equipo que no confirma la política igual deja dicho por qué no cifra al salir.
+      await store.recordEgressProtection({
+        tenantId: tenant,
+        endpointId: endpoint,
+        status: 'error',
+        code: 'PROTECT_TOOL_MISSING',
+        at: now,
+      });
+      expect(await store.enrollment({ tenantId: tenant, id: endpoint })).toMatchObject({
+        egressProtectionStatus: 'error',
+        egressProtectionCode: 'PROTECT_TOOL_MISSING',
+        egressProtectionCheckedAt: now,
+      });
       expect(await store.groupHistory(tenant, group)).toHaveLength(1);
       // La lista lleva el documento propio para el mapa de políticas de la consola.
       expect(await store.groups(tenant)).toEqual([

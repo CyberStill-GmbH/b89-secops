@@ -54,6 +54,12 @@ describe('C-18 · ciclo de vida de la sesión', () => {
     expect(session.id.length).toBeGreaterThanOrEqual(32);
   });
 
+  it('retains the reported authentication method', () => {
+    const { session } = openSession({ ...input, authenticationMethod: 'password' }, [], NOW);
+
+    expect(session.authenticationMethod).toBe('password');
+  });
+
   it('vence por inactividad', () => {
     const { session } = openSession(input, [], NOW);
     const later = new Date(NOW.getTime() + SESSION_LIMITS.idleTimeoutMs + 1);

@@ -4,12 +4,16 @@ on:
   pull_request:
     paths:
       - 'infra/wazuh/endpoint/**'
+      - 'infra/m365/exchange-dlp/**'
+      - 'infra/windows/egress-channels/**'
       - 'apps/api/src/soc/dlp-policy.controller.ts'
       - '.github/workflows/wazuh-endpoint-detection.yml'
   push:
     branches: [main]
     paths:
       - 'infra/wazuh/endpoint/**'
+      - 'infra/m365/exchange-dlp/**'
+      - 'infra/windows/egress-channels/**'
       - 'apps/api/src/soc/dlp-policy.controller.ts'
       - '.github/workflows/wazuh-endpoint-detection.yml'
   workflow_dispatch:
@@ -76,3 +80,49 @@ jobs:
           python3 infra/wazuh/endpoint/tests/dlp-promotion-gate.py --require-engine \
             --matrix "$RUNNER_TEMP/dlp-corpus/matrix.json"
           cat "$RUNNER_TEMP/dlp-corpus/matrix.md" >> "$GITHUB_STEP_SUMMARY"
+
+  endpoint-protection:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test and build the encryption module
+        working-directory: infra/wazuh/endpoint/ferrispector/protect
+        shell: pwsh
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked
+          exit $LASTEXITCODE
+      - name: Encrypt-on-egress end-to-end test with the real agent
+        shell: powershell
+        run: |
+          $source = 'infra/wazuh/endpoint/ferrispector'
+          & "$source/build-windows-package.ps1" -Architecture x64 -OutputPath "$env:RUNNER_TEMP/rabbitdlp.zip" -ProtectBinaryPath "$source/protect/target/release/rabbitdlp-protect.exe"
+          Expand-Archive "$env:RUNNER_TEMP/rabbitdlp.zip" "$env:RUNNER_TEMP/rabbitdlp"
+          & infra/wazuh/endpoint/tests/test-ferrispector-protection.ps1 -PackageDirectory "$env:RUNNER_TEMP/rabbitdlp"
+      - name: Exchange mail rules (offline, simulated cmdlets)
+        shell: powershell
+        run: ./infra/m365/exchange-dlp/test-exchange-dlp-rules.ps1
+      - name: Browser egress block (temporary registry branch)
+        shell: powershell
+        run: ./infra/windows/egress-channels/test-browser-egress-block.ps1
+
+  endpoint-protection-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the encryption module and the package
+        run: |
+          (cd infra/wazuh/endpoint/ferrispector/protect && cargo test --locked && cargo build --release --locked)
+          sh infra/wazuh/endpoint/ferrispector/build-unix-package.sh x64 "$RUNNER_TEMP/rabbitdlp.zip" \
+            infra/wazuh/endpoint/ferrispector/protect/target/release/rabbitdlp-protect
+          unzip -q "$RUNNER_TEMP/rabbitdlp.zip" -d "$RUNNER_TEMP/rabbitdlp"
+      - name: Encrypt what is copied to a real (loop) removable drive
+        working-directory: infra/wazuh/endpoint/tests
+        run: sudo RABBITDLP_PACKAGE="$RUNNER_TEMP/rabbitdlp" python3 -m unittest test_linux_egress_protection -v

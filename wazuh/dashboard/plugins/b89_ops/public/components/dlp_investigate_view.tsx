@@ -29,6 +29,7 @@ import type {
 import { DLP_EGRESS_ACTION_LABEL, DLP_EGRESS_ZONE_LABEL } from '../../common/dlp_evidence';
 import { DLP_INVESTIGATE_WINDOWS } from '../../common/dlp_investigate';
 import { getDlpInvestigation } from '../api/dlp';
+import { DlpSecretsPanel } from './dlp_secrets';
 import { detectorLabel, formatBytes } from './dlp_model';
 import { Mono, Timestamp } from './primitives';
 
@@ -141,6 +142,12 @@ function Evidence({
     ['Coincidencias', hit.matchCount === null ? 'Sin dato' : String(hit.matchCount)],
     ['Línea', hit.matchLine === null ? 'Sin dato' : String(hit.matchLine)],
     ['Cuarentena', hit.quarantine ?? 'No aplica'],
+    [
+      'Huella del secreto',
+      hit.secretFingerprints.length
+        ? <><Mono>{hit.secretFingerprints[0]}</Mono>{hit.secretFingerprints.length > 1 ? ` y ${hit.secretFingerprints.length - 1} más` : ''}</>
+        : 'Sin dato (agente anterior a 1.5.1)',
+    ],
   ];
   if (hit.egressZone) {
     rows.unshift(
@@ -332,6 +339,8 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
             <Ranking title="Carpetas" items={result.byDirectory} onPick={(directory) => apply({ directory })} />
             <Ranking title="Extensiones" items={result.byExtension} onPick={(extension) => apply({ extension })} />
           </div>
+
+          {filters.host && <DlpSecretsPanel basePath={basePath} host={filters.host} window={filters.window} />}
 
           <div className="b89Investigate__results">
             <div className="b89Investigate__resultsHead">

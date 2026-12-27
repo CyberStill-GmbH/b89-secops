@@ -25,6 +25,7 @@ import {
   constantTimeEquals,
   capabilitiesForRoles,
   decideSignIn,
+  effectiveAgentCapabilities,
   effectiveCapabilities,
   emptyCounter,
   evaluateLockout,
@@ -37,6 +38,7 @@ import {
   InMemoryRateLimitStore,
   InMemorySessionStore,
   openSession,
+  matchesCidr,
   policyForNetwork,
   registerFailure,
   registerSuccess,
@@ -49,6 +51,7 @@ import {
   type NetworkPolicy,
   type RequestOrigin,
   type Session,
+  type SessionAuthenticationMethod,
   type SessionStore,
   type SignInDenialReason,
   type TokenExchange,
@@ -65,6 +68,9 @@ import {
   PRIORITIZATION_RULESET_VERSION,
   collidingRuleKeys,
   promotionKey,
+  DLP_FILE_MERGE_WINDOW_MS,
+  dlpDedupePlan,
+  isDlpRepeat,
   type CorrelationPolicy,
   type DetectionCandidate,
   type PrioritizationContext,
@@ -82,6 +88,7 @@ import {
   InMemorySoc,
   ingestCandidate,
   readinessSnapshotFrom,
+  candidatePolicyFor,
   refreshLearningPatterns,
   type EngineContext,
   type EngineSettings,
@@ -95,6 +102,7 @@ import {
   type SocPersistence,
   type WazuhPushHint,
   type WazuhPushInboxStore,
+  isAgentSubject,
 } from '@b89/soc';
 import {
   ConsoleFallbackChannel,
@@ -124,6 +132,12 @@ import {
   type DemoAccount,
   type DemoAdminLogin,
 } from '../access/demo-admin-credentials.js';
+import {
+  SOC_AGENT_ROLE,
+  SOC_AGENT_SUBJECT_PREFIX,
+  SocAgentAccountLogin,
+  type SocAgentAccount,
+} from '../access/soc-agent-credentials.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
 import { rolesFromIdToken } from './role-grants.js';
 import type { AnalystHost } from './analyst-host.js';
@@ -186,6 +200,13 @@ import {
 import { CONNECTED_SOURCE_SIGNAL_CATALOG } from './signal-catalog.js';
 import { ANOMALY_DETECTION_PROVIDER } from './opensearch-anomaly-ingestion.js';
 import type { IpReputationLookup } from './abuseipdb.js';
+import type { IocReputationLookup } from './virustotal-ioc.js';
+import {
+  DISABLED_AGENT_GATEWAY,
+  type AgentGatewayConfig,
+} from '../agents/agent-gateway-config.js';
+import { environmentAgentRegistry, type AgentRegistry } from '../agents/agent-registry.js';
+import type { AgentAccountAdministration } from '../agents/agent-accounts.js';
 
 /** C-23: el vocabulario de proveedor entra a la promoción por el borde, no desde el dominio. */
 const PROMOTION_OPTIONS = Object.freeze({
@@ -279,6 +300,10 @@ export interface LearningRuntimeOptions {
   readonly refreshMs: number;
   /** Aprobadores designados (`B89_SOC_LEARNING_APPROVERS`). */
   readonly approvers: readonly string[];
+  /** Decisión N20 (`B89_LEARNING_AGENT_ANALYSTS`): los cierres de agentes alimentan patrones. */
+  readonly agentAnalysts?: boolean;
+  /** Sujetos `b89-agent:` que firman patrones (`B89_LEARNING_AGENT_APPROVERS`; nunca Dot). */
+  readonly agentApprovers?: readonly string[];
   /** Worker de la cola del motor (fase 2); por defecto `DEFAULT_LEARNING_WORKER_POLICY`. */
   readonly worker?: LearningWorkerPolicy;
   readonly workerIntervalMs?: number;
@@ -318,6 +343,8 @@ export interface RuntimeOptions {
    * la habilitó y validó; su vigencia la decide `activeAt` en cada intento y en cada request.
    */
   readonly demoAdminLogin?: DemoAdminLogin;
+  readonly socAgentAccountLogin?: SocAgentAccountLogin;
+  readonly socAgentAllowedCidrs?: readonly string[];
   readonly profile: string;
   readonly clientSecret?: string;
   /** Service credential for the private deterministic correlator; absent disables its API. */
@@ -329,6 +356,14 @@ export interface RuntimeOptions {
   readonly correlatorRead?: { readonly baseUrl: string; readonly token: string };
   /** Reputación externa de IP (AbuseIPDB). Ausente: el enriquecimiento queda apagado. */
   readonly ipReputation?: IpReputationLookup;
+  /** VirusTotal para hash, dominio y URL (herramienta `ioc_reputation`); ausente sin clave. */
+  readonly iocReputation?: IocReputationLookup;
+  /** Pasarela MCP de agentes SOC (N17); apagada si falta. */
+  readonly agentGateway?: AgentGatewayConfig;
+  /** Registro de cuentas de agente (N21). Sin él, solo los agentes del entorno, en memoria. */
+  readonly agentRegistry?: AgentRegistry;
+  /** Administración de cuentas de agente desde la consola (N21). Sin ella, solo lectura. */
+  readonly agentAccounts?: AgentAccountAdministration;
   /** Búsqueda en el tráfico de Cloudflare vía gateway (Bunny/MCP). */
   readonly cloudflareTraffic?: CloudflareTrafficSearch;
   readonly teamsWorkflowUrl?: string;
@@ -431,6 +466,15 @@ export interface RuntimeOptions {
 
 /** Tope de alertas que la correlación lee por evento; protege frente a entidades ruidosas. */
 const CORRELATION_READ_LIMIT = 500;
+/** Alertas previas que se leen para decidir si un hallazgo DLP repite secretos ya alertados. */
+const DLP_DEDUPE_READ_LIMIT = 200;
+
+/** «2 secretos en el archivo (1 nuevo)»: cuántos trae el archivo y cuántos no conocía el equipo. */
+export function dlpSecretSummary(total: number, fresh: number): string {
+  const secrets = total === 1 ? '1 secreto en el archivo' : `${total} secretos en el archivo`;
+  const news = fresh === total ? (total === 1 ? 'nuevo' : 'todos nuevos') : fresh === 1 ? '1 nuevo' : `${fresh} nuevos`;
+  return `${secrets} (${news})`;
+}
 /**
  * Lote que el despacho reclama por pasada. Los envíos del lote son secuenciales: el peor caso
  * de una pasada es `DISPATCH_BATCH × timeout del transporte` (5 × 10 s = 50 s).
@@ -464,9 +508,13 @@ export type SignInFailure = { readonly reason: SignInDenialReason; readonly mess
  * esperado y el canje nunca se mezclan: un token de un emisor no valida contra el otro.
  */
 type IdentitySource =
-  | { readonly kind: 'directory' }
+  | {
+      readonly kind: 'directory';
+      readonly authenticationMethod: SessionAuthenticationMethod;
+    }
   | {
       readonly kind: 'demo-admin';
+      readonly authenticationMethod: 'password';
       readonly login: DemoAdminLogin;
       /** Cuenta demo cuya contraseña se verificó: fija el único `sub` y el único rol admitidos. */
       readonly account: DemoAccount;
@@ -481,6 +529,36 @@ const DEMO_ADMIN_AUDIT = Object.freeze({
 export interface SignInSuccess {
   readonly session: Session;
   readonly supersededSessions: readonly string[];
+}
+
+/**
+ * Capacidades que una cuenta de agente (N15/N17) nunca ejerce aunque su rol las tenga: resolver
+ * revisiones del motor de aprendizaje es juicio humano, y una aprobación de agente no debe entrenar
+ * al motor (N16). Se aplica en cada petición, por cookie o por la pasarela. La firma de patrones de
+ * N20 tampoco vive en la sesión: solo dentro de las acciones de `agents/agent-learning.ts`.
+ */
+export const AGENT_DENIED_CAPABILITIES = Object.freeze(['learning.reviews.resolve'] as const);
+
+export function withoutAgentDeniedCapabilities<T extends string>(
+  subjectId: string,
+  capabilities: ReadonlySet<T>,
+): ReadonlySet<T> {
+  if (!isAgentSubject(subjectId)) return capabilities;
+  const denied: readonly string[] = AGENT_DENIED_CAPABILITIES;
+  return new Set([...capabilities].filter((capability) => !denied.includes(capability)));
+}
+
+/**
+ * Capacidades de una sesión a partir de sus roles (N21): un sujeto `b89-agent:` lee los roles de
+ * agente (`b89.agent.full`, `b89.agent.learning_reviewer`) y nunca la frontera fija
+ * (`AGENT_EXCLUDED_CAPABILITIES`); una persona, solo `ROLE_CAPABILITIES`.
+ */
+export function sessionCapabilities(
+  subjectId: string,
+  roles: readonly string[],
+): ReadonlySet<Capability> {
+  if (!isAgentSubject(subjectId)) return effectiveCapabilities(roles, BFF_SCOPES);
+  return withoutAgentDeniedCapabilities(subjectId, effectiveAgentCapabilities(roles, BFF_SCOPES));
 }
 
 export class SecOpsRuntime {
@@ -509,6 +587,11 @@ export class SecOpsRuntime {
   public readonly correlatorServiceToken: string | undefined;
   public readonly correlatorRead: { readonly baseUrl: string; readonly token: string } | undefined;
   public readonly ipReputation: IpReputationLookup | undefined;
+  public readonly iocReputation: IocReputationLookup | undefined;
+  public readonly agentGateway: AgentGatewayConfig;
+  public readonly agentRegistry: AgentRegistry;
+  /** Se asigna al componer (bootstrap), cuando ya existe el runtime del que depende. */
+  public agentAccounts: AgentAccountAdministration | undefined;
   public readonly cloudflareTraffic: CloudflareTrafficSearch | undefined;
   public readonly cloudflareBlocks: CloudflareBlocksProvider | undefined;
   public readonly cloudflareBlockStore: CloudflareBlockStore | undefined;
@@ -568,6 +651,11 @@ export class SecOpsRuntime {
     this.correlatorServiceToken = options.correlatorServiceToken;
     this.correlatorRead = options.correlatorRead;
     this.ipReputation = options.ipReputation;
+    this.iocReputation = options.iocReputation;
+    this.agentGateway = options.agentGateway ?? DISABLED_AGENT_GATEWAY;
+    this.agentRegistry =
+      options.agentRegistry ?? environmentAgentRegistry(this.agentGateway, () => this.now());
+    this.agentAccounts = options.agentAccounts;
     this.cloudflareTraffic = options.cloudflareTraffic;
     this.clock = options.clock ?? (() => new Date());
     this.csrfKey = options.csrfKey ?? randomBytes(32);
@@ -790,6 +878,43 @@ export class SecOpsRuntime {
     return this.options.allowlistFeedToken;
   }
 
+  /** Equipos (agentId y hostname en minúsculas) de grupos DLP de desarrollo, por tenant; 60 s. */
+  private readonly dlpDeveloperEndpoints = new Map<string, { at: number; ids: Promise<ReadonlySet<string>> }>();
+
+  /**
+   * `true` si el equipo pertenece a un grupo DLP de desarrollo (docs/10 · N22): su código fuente
+   * se inventaría sin alertar. Sin store o ante un error, `false` (alerta: falla cerrado).
+   */
+  private async isDlpDeveloperEndpoint(tenantId: string, endpointIds: readonly string[]): Promise<boolean> {
+    const store = this.options.dlpPolicyStore;
+    if (!store) return false;
+    const now = Date.now();
+    let entry = this.dlpDeveloperEndpoints.get(tenantId);
+    if (!entry || now - entry.at > 60_000) {
+      const ids = (async (): Promise<ReadonlySet<string>> => {
+        const groups = await store.groups(tenantId);
+        const developer = new Set(groups.filter((group) => isDlpDeveloperGroupName(group.name)).map((group) => group.id));
+        const out = new Set<string>();
+        if (developer.size === 0) return out;
+        for (const record of await store.endpoints(tenantId)) {
+          if (!record.groupId || !developer.has(record.groupId)) continue;
+          if (record.agentId) out.add(record.agentId.toLowerCase());
+          if (record.hostname) out.add(record.hostname.toLowerCase());
+        }
+        return out;
+      })();
+      entry = { at: now, ids };
+      this.dlpDeveloperEndpoints.set(tenantId, entry);
+    }
+    try {
+      const ids = await entry.ids;
+      return endpointIds.some((id) => ids.has(id.toLowerCase()));
+    } catch {
+      this.dlpDeveloperEndpoints.delete(tenantId);
+      return false;
+    }
+  }
+
   public get dlpPolicyStore(): DlpPolicyStore | undefined {
     return this.options.dlpPolicyStore;
   }
@@ -829,6 +954,39 @@ export class SecOpsRuntime {
       roles.length === 1 &&
       roles[0] === account.role
     );
+  }
+
+  private socAgentAccountSessionAllowed(
+    subjectId: string,
+    roles: readonly string[],
+    authenticationMethod: string | undefined,
+  ): boolean {
+    // Sesión emitida por la pasarela MCP (N17): la valida la configuración de la pasarela, no las
+    // cuentas de consola de N15 (Dot no tiene login de consola por diseño).
+    if (authenticationMethod === 'agent') {
+      // N21: el registro decide si el agente existe y está habilitado (cambia sin redeploy), y su
+      // carril fija el único rol admitido: cambiar el carril invalida los tokens ya emitidos.
+      const agent = this.agentRegistry.agentOfSubject(subjectId);
+      const lane = agent === undefined ? undefined : this.agentRegistry.laneOf(agent);
+      return (
+        this.agentGateway.enabled &&
+        agent !== undefined &&
+        lane !== undefined &&
+        this.agentRegistry.isActive(agent) &&
+        roles.length === 1 &&
+        roles[0] === lane.sessionRole
+      );
+    }
+    // Un agente deshabilitado o borrado en el registro tampoco entra por la consola (N15).
+    if (this.agentRegistry.subjectBlocked(subjectId)) return false;
+    const account = this.options.socAgentAccountLogin?.accountForSubject(subjectId);
+    return account !== undefined && roles.length === 1 && roles[0] === account.role;
+  }
+
+  private socAgentAllowedCidrsFor(authenticationMethod: string | undefined): readonly string[] {
+    return authenticationMethod === 'agent'
+      ? this.agentGateway.allowedCidrs
+      : (this.options.socAgentAllowedCidrs ?? []);
   }
 
   public get isLocalIdentity(): boolean {
@@ -973,6 +1131,45 @@ export class SecOpsRuntime {
           relatedAlertIds: existingAlert.relatedAlertIds,
         }
       : undefined;
+    // Hallazgo RabbitDLP (docs/10 · N22): en reposo alerta solo un archivo con algún secreto que el
+    // equipo aún no conocía, una vez por archivo; los archivos de entorno solo se inventarían; la
+    // salida, una por secreto y canal en la ventana corta (@b89/detection · dlp-dedupe.ts). El
+    // evento descartado sigue en Wazuh y en «Secretos encontrados».
+    const dlpPlan = existing ? undefined : dlpDedupePlan(event);
+    const knownStore = this.soc.dlpKnownSecrets;
+    let dlpNewKeys: readonly string[] = [];
+    if (dlpPlan?.mode === 'inventory_only') return 'suppressed';
+    // Código fuente en un equipo de un grupo DLP de desarrollo: inventario, sin alerta (N22).
+    if (dlpPlan?.codeFile && (await this.isDlpDeveloperEndpoint(tenantId, dlpPlan.endpointIds ?? []))) {
+      return 'suppressed';
+    }
+    if (dlpPlan?.mode === 'at_rest' && knownStore) {
+      const known = new Set(await knownStore.known(tenantId, dlpPlan.keys));
+      dlpNewKeys = dlpPlan.keys.filter((key) => !known.has(key));
+      if (dlpNewKeys.length === 0) return 'duplicate';
+      if (dlpPlan.fileKey) {
+        // Otra regla del mismo escaneo ya abrió la alerta de este archivo: sus secretos nuevos se
+        // suman a lo conocido sin abrir otra alerta.
+        const sameFile = await this.soc.recentByEntities(
+          tenantId,
+          [dlpPlan.fileKey],
+          new Date(new Date(event.occurredAt).getTime() - DLP_FILE_MERGE_WINDOW_MS),
+          1,
+        );
+        if (sameFile.length > 0) {
+          await knownStore.claim(tenantId, dlpNewKeys, new Date(event.occurredAt), event.recordId);
+          return 'duplicate';
+        }
+      }
+    } else if (dlpPlan) {
+      const previous = await this.soc.recentByEntities(
+        tenantId,
+        dlpPlan.keys,
+        new Date(new Date(event.occurredAt).getTime() - dlpPlan.horizonMs),
+        DLP_DEDUPE_READ_LIMIT,
+      );
+      if (isDlpRepeat(dlpPlan, previous)) return 'duplicate';
+    }
     const recent = existing
       ? []
       : await this.soc.recentByEntities(
@@ -993,8 +1190,42 @@ export class SecOpsRuntime {
     if (decision.outcome === 'not_promoted') {
       return decision.reasonCode === 'SUPPRESSED' ? 'suppressed' : 'below_threshold';
     }
-    const ingested = await ingestCandidate(this.socDependencies(), decision.candidate);
+    // Reclamo atómico de los secretos nuevos: si otro evento los reclamó primero, ese alerta.
+    let dlpClaimed: readonly string[] = [];
+    if (dlpPlan?.mode === 'at_rest' && knownStore) {
+      dlpClaimed = await knownStore.claim(
+        tenantId,
+        dlpNewKeys,
+        new Date(event.occurredAt),
+        event.recordId,
+      );
+      if (dlpClaimed.length === 0) return 'duplicate';
+    }
+    const candidate = dlpPlan
+      ? {
+          ...decision.candidate,
+          title:
+            knownStore && dlpPlan.mode === 'at_rest' && dlpPlan.basis === 'fingerprint'
+              ? `${decision.candidate.title} · ${dlpSecretSummary(dlpPlan.keys.length, dlpClaimed.length)}`
+              : decision.candidate.title,
+          entityKeys: [
+            ...new Set([
+              ...decision.candidate.entityKeys,
+              ...dlpPlan.keys,
+              ...(dlpPlan.fileKey ? [dlpPlan.fileKey] : []),
+            ]),
+          ].sort(),
+        }
+      : decision.candidate;
+    let ingested: Awaited<ReturnType<typeof ingestCandidate>>;
+    try {
+      ingested = await ingestCandidate(this.socDependencies(), candidate);
+    } catch (error) {
+      if (knownStore) await knownStore.release(tenantId, dlpClaimed, event.recordId);
+      throw error;
+    }
     if (!ingested.ok) {
+      if (knownStore) await knownStore.release(tenantId, dlpClaimed, event.recordId);
       // Do not let the pull cursor advance as if an alert/outbox row had been created.
       // The poller records a retryable error and the next pass replays this event.
       throw Object.assign(new Error('SOC_ALERT_INGESTION_FAILED'), {
@@ -1110,6 +1341,36 @@ export class SecOpsRuntime {
     return this.options.learning?.approvers ?? [];
   }
 
+  /** N20: los cierres de los agentes SOC cuentan como evidencia de aprendizaje. */
+  public get learningAgentAnalysts(): boolean {
+    return this.options.learning?.agentAnalysts === true;
+  }
+
+  /** N20: agentes designados para firmar patrones (vacío si N20 está apagado). */
+  public get learningAgentApprovers(): readonly string[] {
+    const learning = this.options.learning;
+    return learning?.agentAnalysts === true ? (learning.agentApprovers ?? []) : [];
+  }
+
+  /**
+   * N20: lo que un agente nunca firma. Kill switch global y reglas protegidas: nunca suprimir
+   * (entorno y contexto vigente en base) y apagadas por regla.
+   */
+  public learningAgentGuards(): {
+    readonly killSwitch: boolean;
+    readonly protectedRules: ReadonlySet<string>;
+  } {
+    const settings = this.options.learning?.settings;
+    return {
+      killSwitch: settings?.killSwitch ?? true,
+      protectedRules: new Set([
+        ...(settings?.neverSuppressRules ?? []),
+        ...(settings?.killedRules ?? []),
+        ...(this.learningLiveContext?.neverSuppressRules ?? []),
+      ]),
+    };
+  }
+
   /** Contexto vigente del motor (§6.2). El estado de la fuente vence a los dos refrescos. */
   public learningEngineContext(): EngineContext {
     const learning = this.options.learning;
@@ -1143,7 +1404,7 @@ export class SecOpsRuntime {
       : { closedAlertsWithoutOrigin: Number.MAX_SAFE_INTEGER, sourceCoverage: new Map() };
     return readinessSnapshotFrom({
       closureReasonRequired: this.options.closureReasonRequired === true,
-      approvers: this.learningApprovers,
+      approvers: [...this.learningApprovers, ...this.learningAgentApprovers],
       closedAlertsWithoutOrigin: metrics.closedAlertsWithoutOrigin,
       sourceCoverage: metrics.sourceCoverage,
       collidingRuleKeys: collidingRuleKeys(),
@@ -1163,6 +1424,8 @@ export class SecOpsRuntime {
     const result = await refreshLearningPatterns(this.socDependencies(), this.soc, {
       tenantId: this.tenantId,
       readiness: await this.learningReadiness(),
+      agentAnalysts: this.learningAgentAnalysts,
+      candidatePolicy: candidatePolicyFor(this.learningAgentAnalysts),
       correlationId: `learning-refresh:${randomUUID()}`,
     });
     if (!result.ok) {
@@ -1493,6 +1756,7 @@ export class SecOpsRuntime {
     const network = evaluateNetwork(origin, this.networkPolicy);
     const originKey = network.clientIp ?? 'unknown';
     const issuer = this.localIssuer;
+    const socAgentAccountLogin = this.options.socAgentAccountLogin;
     const demo = this.options.demoAdminLogin?.activeAt(at)
       ? this.options.demoAdminLogin
       : undefined;
@@ -1503,7 +1767,7 @@ export class SecOpsRuntime {
       diagnostic: Pick<SignInDiagnostic, 'stage' | 'code'>,
     ) =>
       this.denied(reason, originKey, correlationId, at, network.clientIp, diagnostic, auditReason);
-    if (!issuer && !demo) {
+    if (!issuer && !demo && !socAgentAccountLogin) {
       return deny('TOKEN_INVALID', { stage: 'password', code: 'PASSWORD_LOGIN_UNAVAILABLE' });
     }
     // Mismo cupo por origen que el callback de Entra: un script no puede probar contraseñas
@@ -1549,10 +1813,37 @@ export class SecOpsRuntime {
         { state: request.state, code, browserBinding: request.browserBinding },
         origin,
         correlationId,
-        { kind: 'demo-admin', login: demo, account },
+        { kind: 'demo-admin', authenticationMethod: 'password', login: demo, account },
       );
       if (result.ok) await this.attempts.save(registerSuccess(counter, at));
       return { ...result, flow };
+    }
+    const agentVerification = socAgentAccountLogin
+      ? await socAgentAccountLogin.authenticate(username, password)
+      : undefined;
+    if (agentVerification?.result === 'busy') {
+      return deny('RATE_LIMITED', { stage: 'rate_limit', code: 'SOC_AGENT_BUSY' });
+    }
+    if (agentVerification?.result === 'match') {
+      const allowedCidrs = this.options.socAgentAllowedCidrs ?? [];
+      const sourceAllowed =
+        network.decision !== 'untrusted_chain' &&
+        network.clientIp !== null &&
+        allowedCidrs.some((cidr) => matchesCidr(network.clientIp!, cidr));
+      if (!sourceAllowed) {
+        await this.attempts.save(registerFailure(counter, at));
+        return deny('TOKEN_INVALID', { stage: 'password', code: 'SOC_AGENT_SOURCE_DENIED' });
+      }
+      const result = await this.openSocAgentSession(
+        agentVerification.account,
+        origin,
+        correlationId,
+        input.returnTo,
+        at,
+        network.clientIp,
+      );
+      if (result.ok) await this.attempts.save(registerSuccess(counter, at));
+      return result;
     }
     const principal = issuer?.verifyPassword(username, password);
     if (!issuer || !principal) {
@@ -1570,9 +1861,72 @@ export class SecOpsRuntime {
       { state: begun.state, code, browserBinding: begun.browserBinding },
       origin,
       correlationId,
+      'password',
     );
     if (result.ok) await this.attempts.save(registerSuccess(counter, at));
     return { ...result, flow };
+  }
+
+  private async openSocAgentSession(
+    account: SocAgentAccount,
+    origin: RequestOrigin,
+    correlationId: string,
+    returnTo: string,
+    at: Date,
+    clientIp: string | null,
+  ): Promise<
+    | { readonly ok: true; readonly value: SignInSuccess; readonly flow: PasswordFlow }
+    | { readonly ok: false; readonly failure: SignInFailure }
+  > {
+    const { request } = await this.openHandshake(origin, returnTo);
+    const flow: PasswordFlow = {
+      state: request.state,
+      browserBinding: request.browserBinding,
+      returnTo: this.takeReturnTo(request.state, request.browserBinding),
+    };
+    // This direct session path does not exchange an OIDC code. The controller expires the
+    // browser flow cookie, so no nonce remains necessary after the redirect target is captured.
+    this.pendingNonces.delete(request.state);
+    this.pendingReturnTo.delete(request.state);
+    const existing = await this.sessions.activeBySubject(this.tenantId, account.subjectId);
+    const roles = [SOC_AGENT_ROLE];
+    const capabilities = effectiveCapabilities(roles, BFF_SCOPES);
+    const plan = openSession(
+      {
+        subjectId: account.subjectId,
+        displayName: account.displayName,
+        email: account.username,
+        tenantId: this.tenantId,
+        roles,
+        scopes: [...this.options.access.scopes],
+        capabilities: capabilities as ReadonlySet<Capability>,
+        amr: ['pwd'],
+        authenticationMethod: 'password',
+        clientIp: clientIp ?? 'unknown',
+      },
+      existing,
+      at,
+    );
+    for (const id of plan.supersedes) {
+      const previous = existing.find((candidate) => candidate.id === id);
+      if (previous) {
+        await this.sessions.update(revokeSession(previous, 'superseded', at), previous.revision);
+      }
+    }
+    await this.sessions.create(plan.session);
+    await this.auditSignIn(
+      'succeeded',
+      account.subjectId,
+      correlationId,
+      at,
+      clientIp,
+      'soc_agent_password_login',
+    );
+    return {
+      ok: true,
+      value: { session: plan.session, supersededSessions: plan.supersedes },
+      flow,
+    };
   }
 
   private readonly pendingNonces = new Map<string, { nonce: string; expiresAt: Date }>();
@@ -1647,11 +2001,15 @@ export class SecOpsRuntime {
     },
     origin: RequestOrigin,
     correlationId: string,
+    authenticationMethod?: SessionAuthenticationMethod,
   ): Promise<
     | { readonly ok: true; readonly value: SignInSuccess }
     | { readonly ok: false; readonly failure: SignInFailure }
   > {
-    return this.completeSignInWith(input, origin, correlationId, { kind: 'directory' });
+    return this.completeSignInWith(input, origin, correlationId, {
+      kind: 'directory',
+      authenticationMethod: authenticationMethod ?? (this.localIssuer ? 'local' : 'entra'),
+    });
   }
 
   /**
@@ -1897,6 +2255,7 @@ export class SecOpsRuntime {
         scopes: [...this.options.access.scopes],
         capabilities: capabilities as ReadonlySet<Capability>,
         amr: claims!.amr ?? [],
+        authenticationMethod: source.authenticationMethod,
         clientIp: network.clientIp ?? 'unknown',
         ...(claims!.sid ? { idpSessionId: claims!.sid } : {}),
       },
@@ -2087,6 +2446,14 @@ export class SecOpsRuntime {
     if (!evaluation.valid) {
       return { ok: false, reason: stored ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED' };
     }
+    if (evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX)) {
+      const sourceAllowed =
+        network.clientIp !== null &&
+        this.socAgentAllowedCidrsFor(evaluation.session.authenticationMethod).some((cidr) =>
+          matchesCidr(network.clientIp!, cidr),
+        );
+      if (!sourceAllowed) return { ok: false, reason: 'NETWORK_NOT_ALLOWED' };
+    }
     // Excepción demo vencida, apagada o de otro sujeto: la sesión deja de valer en el acto.
     if (
       isDemoAdminSubject(evaluation.session.subjectId) &&
@@ -2095,11 +2462,28 @@ export class SecOpsRuntime {
       await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
       return { ok: false, reason: 'SESSION_EXPIRED' };
     }
+    if (evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX)) {
+      await this.agentRegistry.ensureFresh();
+    }
+    if (
+      evaluation.session.subjectId.startsWith(SOC_AGENT_SUBJECT_PREFIX) &&
+      !this.socAgentAccountSessionAllowed(
+        evaluation.session.subjectId,
+        evaluation.session.roles,
+        evaluation.session.authenticationMethod,
+      )
+    ) {
+      await this.sessions.update(revokeSession(stored!, 'identity_revoked', now), stored!.revision);
+      return { ok: false, reason: 'SESSION_EXPIRED' };
+    }
     // Capabilities are a projection of the session's already-approved roles and the BFF's
     // fixed scope ceiling. Recompute that projection on each request so newly deployed
     // capability mappings (for example, DLP read access for SOC analysts) take effect
     // without asking every active user to sign out. This does not add roles or scopes.
-    const capabilities = effectiveCapabilities(evaluation.session.roles, BFF_SCOPES);
+    const capabilities = sessionCapabilities(
+      evaluation.session.subjectId,
+      evaluation.session.roles,
+    );
     const session = { ...evaluation.session, capabilities };
     await this.sessions.update(session, stored!.revision);
     return {
@@ -2128,4 +2512,13 @@ export class SecOpsRuntime {
   public static get localPrincipals(): typeof LOCAL_PRINCIPALS {
     return LOCAL_PRINCIPALS;
   }
+}
+
+/**
+ * Grupo DLP cuyos equipos escriben código (N22): desarrollo/developers/devs, los grupos de TI
+ * (TI, IT, Tecnología, Sistemas, Infraestructura, Soporte, DevOps, QA) y, por decisión del dueño SOC
+ * del 2026-12-21, «Seguridad y Riesgos».
+ */
+export function isDlpDeveloperGroupName(name: string): boolean {
+  return /desarroll|developer|\bdevs?\b|devops|\bti\b|\bit\b|tecnolog|sistemas|infraestructura|soporte|\bqa\b|seguridad y riesgos/iu.test(name);
 }

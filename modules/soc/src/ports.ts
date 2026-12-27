@@ -259,11 +259,16 @@ export type LearningHealthCounts = Omit<
   'enabled' | 'maxMode' | 'killSwitch' | 'sourceState'
 >;
 
-/** Evidencia para refrescar patrones: último cierre humano vigente por alerta, con su huella. */
+/** Evidencia para refrescar patrones: último cierre aprendible vigente por alerta, con su huella. */
 export interface LearningEvidence {
   readonly closures: readonly ClosureEvidence[];
   /** Cierres TP_REAL vigentes por huella (cualquier origen: un TP siempre cuenta en contra). */
   readonly truePositivesByFingerprint: ReadonlyMap<string, number>;
+}
+
+/** Decisión N20: con `agentAnalysts`, los cierres de agentes SOC cuentan como los humanos. */
+export interface LearningEvidenceOptions {
+  readonly agentAnalysts?: boolean;
 }
 
 /** Métricas para las compuertas de preparación. */
@@ -352,6 +357,8 @@ export interface SocUnitOfWork {
 
 export interface AlertQuery {
   readonly tenantId: string;
+  /** ID exacta de regla; permite operaciones auditadas por detección sin escanear otros alertas. */
+  readonly ruleId?: string;
   /** `open` = todo lo no cerrado. */
   readonly status?: AlertStatus | 'open';
   readonly priority?: Alert['priority'];
@@ -359,6 +366,18 @@ export interface AlertQuery {
   readonly search?: string;
   /** Referencia opaca de entidad (`ent_…`, D-10b) para agrupar por usuario o IP. */
   readonly entityRef?: string;
+  /**
+   * Recorrido completo del atraso (autonomía L1, docs/soc-learning/35): `oldest` ordena por
+   * `occurredAt`/`id` ascendente. Sin esto el listado devuelve las más recientes, como siempre,
+   * con el tope de filas del adapter.
+   */
+  readonly order?: 'newest' | 'oldest';
+  /**
+   * Cursor de clave compuesta (`occurredAt`, `id`), exclusivo, en la dirección de `order`: con
+   * `newest` sigue con las MÁS ANTIGUAS que esa fila; con `oldest`, con las más recientes. Así se
+   * recorre un listado limitado sin repetir ni saltar alertas en cualquiera de los dos sentidos.
+   */
+  readonly after?: { readonly occurredAt: Date; readonly id: string };
 }
 
 export interface IncidentQuery {
@@ -455,8 +474,15 @@ export interface SocReadModel {
   listAlertGroups?(query: AlertGroupQuery): Promise<QueryResult<AlertGroup>>;
   /** IDs de las alertas del grupo, más recientes primero, como máximo `limit`. */
   alertGroupMembers?(tenantId: string, groupId: string, limit: number): Promise<readonly string[]>;
-  /** Etapa D. Cierres desde `since` (último vigente por alerta) y TP por huella. */
-  learningEvidence?(tenantId: string, since: Date): Promise<LearningEvidence>;
+  /**
+   * Etapa D. Cierres desde `since` (último vigente por alerta) y TP por huella. TP_REAL de
+   * cualquier origen; el resto solo humano, o humano y de agente con `agentAnalysts` (N20).
+   */
+  learningEvidence?(
+    tenantId: string,
+    since: Date,
+    options?: LearningEvidenceOptions,
+  ): Promise<LearningEvidence>;
   /** Etapa D. Alertas cerradas sin origen y cobertura de huella fina por fuente desde `since`. */
   readinessMetrics?(tenantId: string, since: Date): Promise<ReadinessMetrics>;
   /** Fase 2 · agregados de salud del motor (sin PII). */
@@ -580,6 +606,21 @@ export interface SocHealthQuery {
   outboxHealth(tenantId: string, at: Date): Promise<OutboxHealth>;
 }
 
+/**
+ * Secretos conocidos de RabbitDLP por tenant (docs/10 · N22). Las claves son opacas
+ * (`dlp-secret:<hash>`); `claim` es atómico y devuelve solo las que insertó esta llamada.
+ */
+export interface DlpKnownSecretStore {
+  known(tenantId: string, keys: readonly string[]): Promise<readonly string[]>;
+  claim(
+    tenantId: string,
+    keys: readonly string[],
+    at: Date,
+    eventRecordId: string | null,
+  ): Promise<readonly string[]>;
+  release(tenantId: string, keys: readonly string[], eventRecordId: string): Promise<void>;
+}
+
 /* ---------------------------------------------------------------- Agregado */
 
 export interface SocPersistence
@@ -595,6 +636,8 @@ export interface SocPersistence
   readonly ingestion: IngestionStateStore;
   /** Cola del motor de aprendizaje (fase 2): ausente en adapters que no la soportan. */
   readonly learningQueue?: LearningJobQueue;
+  /** Secretos DLP conocidos (N22): ausente en adapters que no lo soportan (se usa `entityKeys`). */
+  readonly dlpKnownSecrets?: DlpKnownSecretStore;
   /** Comprueba conectividad y esquema; lanza si el adapter no puede atender. */
   ready(): Promise<void>;
   close(): Promise<void>;

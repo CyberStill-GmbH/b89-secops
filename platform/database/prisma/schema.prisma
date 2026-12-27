@@ -891,6 +891,8 @@ model AccessSession {
   scopes            String[]  @default([]) @db.Text
   capabilities      String[]  @default([]) @db.Text
   amr               String[]  @default([]) @db.Text
+  /// Vía de acceso observada (migraciones 20261219100000 y 20261220130000); valores en el CHECK.
+  authenticationMethod String? @map("authentication_method") @db.Text
   createdAt         DateTime  @map("created_at") @db.Timestamptz(3)
   lastSeenAt        DateTime  @map("last_seen_at") @db.Timestamptz(3)
   absoluteExpiresAt DateTime  @map("absolute_expires_at") @db.Timestamptz(3)
@@ -1446,6 +1448,10 @@ model DlpEndpoint {
   // Código de desinstalación de un solo uso emitido al revocar (migración 20261215090000).
   uninstallCodeHash      String?   @map("uninstall_code_hash") @db.Char(64)
   uninstallCodeExpiresAt DateTime? @map("uninstall_code_expires_at") @db.Timestamptz(3)
+  // Cifrado al salir informado por el agente. Ver migración 20261217120000.
+  egressProtectionStatus    String?   @map("egress_protection_status") @db.VarChar(16)
+  egressProtectionCode      String?   @map("egress_protection_code") @db.VarChar(48)
+  egressProtectionCheckedAt DateTime? @map("egress_protection_checked_at") @db.Timestamptz(3)
   uninstallCodeUsedAt    DateTime? @map("uninstall_code_used_at") @db.Timestamptz(3)
   uninstallCodeAttempts  Int       @default(0) @map("uninstall_code_attempts")
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -1503,4 +1509,75 @@ model CloudflareNightProviderMutation {
   updatedAt  DateTime @map("updated_at") @db.Timestamptz(3)
 
   @@map("cloudflare_night_provider_mutations")
+}
+
+/// Cupos de la pasarela MCP de agentes (N17): contador por clave y ventana fija, compartido por
+/// todos los procesos del API. Lo escribe `PrismaAgentRateLimitStore` con SQL atómico.
+model AgentRateLimitCounter {
+  bucketKey   String   @map("bucket_key") @db.Text
+  windowStart DateTime @map("window_start") @db.Timestamptz(3)
+  hits        Int
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([bucketKey, windowStart], map: "agent_rate_limit_counters_pkey")
+  @@index([expiresAt], map: "agent_rate_limit_counters_expires_idx")
+  @@map("agent_rate_limit_counters")
+}
+
+/// Registro anterior de agentes (Codex, ee6c0fbd). Sin uso desde N21: la migración
+/// 20261221100000_agent_accounts importa sus filas a `agent_accounts`. La tabla se conserva.
+model ManagedSocAgent {
+  tenantId String @map("tenant_id")
+  email String
+  subjectId String @map("subject_id")
+  name String
+  tier String
+  secretHash String @map("secret_hash")
+  enabled Boolean @default(true)
+  revision Int @default(1)
+  @@id([tenantId, email])
+  @@unique([tenantId, subjectId])
+  @@index([tenantId, tier, enabled, subjectId])
+  @@map("managed_soc_agents")
+}
+
+/// Registro de cuentas de agente de la pasarela MCP (N21, docs/soc-learning/36 §Registro). Solo
+/// el hash scrypt del secreto; el valor vive en AWS Secrets Manager. Lo escribe
+/// `PrismaAgentAccountStore` con SQL y CAS por `revision`.
+model AgentAccount {
+  agentId                  String    @id(map: "agent_accounts_pkey") @map("agent_id") @db.Text
+  displayName              String    @map("display_name") @db.Text
+  lane                     String    @db.Text
+  enabled                  Boolean
+  source                   String    @db.Text
+  secretHash               String    @map("secret_hash") @db.Text
+  previousSecretHash       String?   @map("previous_secret_hash") @db.Text
+  previousSecretValidUntil DateTime? @map("previous_secret_valid_until") @db.Timestamptz(3)
+  secretCreatedAt          DateTime  @map("secret_created_at") @db.Timestamptz(3)
+  secretRotatedAt          DateTime  @map("secret_rotated_at") @db.Timestamptz(3)
+  secretName               String?   @map("secret_name") @db.Text
+  secretArn                String?   @map("secret_arn") @db.Text
+  rotationDays             Int?      @map("rotation_days")
+  lastUsedAt               DateTime? @map("last_used_at") @db.Timestamptz(3)
+  createdBy                String    @map("created_by") @db.Text
+  createdAt                DateTime  @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime  @map("updated_at") @db.Timestamptz(3)
+  deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(3)
+  revision                 Int       @default(0)
+  rotationLeaseOwner       String?   @map("rotation_lease_owner") @db.Text
+  rotationLeaseUntil       DateTime? @map("rotation_lease_until") @db.Timestamptz(3)
+
+  @@map("agent_accounts")
+}
+
+/// RabbitDLP (docs/10 · N22): secretos conocidos de cada equipo. `secret_key` = `dlp-secret:<hash>`
+/// opaco; un hallazgo en reposo alerta solo si trae una clave que aquí no existe.
+model DlpKnownSecret {
+  tenantId           String   @map("tenant_id") @db.Text
+  secretKey          String   @map("secret_key") @db.Text
+  firstSeenAt        DateTime @map("first_seen_at") @db.Timestamptz(3)
+  firstEventRecordId String?  @map("first_event_record_id") @db.Text
+
+  @@id([tenantId, secretKey], map: "dlp_known_secrets_pkey")
+  @@map("dlp_known_secrets")
 }

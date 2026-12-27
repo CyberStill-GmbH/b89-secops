@@ -64,6 +64,18 @@ describe('evidencia DLP de una alerta', () => {
     expect(evidence?.fileSha256).toBeNull();
   });
 
+  it('explica un archivo que salió del equipo: cifrado, legible o imposible de revisar', () => {
+    const egress = (id: string, data = {}) =>
+      dlpEvidenceOf({ ...credential, rule: { id }, data: { ...credential.data, ...data } });
+    expect(egress('101133')).toMatchObject({ kind: 'encrypted', what: 'Tokens de GitHub' });
+    expect(egress('101134')?.summary).toContain('se puede leer');
+    expect(egress('101136', { yara_rule_id: undefined })).toMatchObject({
+      kind: 'unreadable',
+      what: 'Archivo que no se puede revisar',
+    });
+    expect(egress('101135')).toBeNull();
+  });
+
   it('ignora lo que no es un hallazgo DLP (salud del agente, otras reglas, otra integración)', () => {
     expect(dlpEvidenceOf({ rule: { id: '101113' }, data: { integration: 'b89_ferrispector' } })).toBeNull();
     expect(dlpEvidenceOf({ rule: { id: '5716' } })).toBeNull();

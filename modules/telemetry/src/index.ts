@@ -30,6 +30,13 @@ export {
   type WazuhNormalizationContext,
 } from './wazuh-normalization.js';
 export {
+  DLP_EXTENSION_NAMESPACE,
+  dlpSecretFingerprints,
+  isDlpEnvFileName,
+  isDlpCodeFileName,
+  projectDlpFinding,
+} from './wazuh-dlp.js';
+export {
   normalizeClientIp,
   OFFICE365_EXTENSION_NAMESPACE,
   office365ActionSlug,

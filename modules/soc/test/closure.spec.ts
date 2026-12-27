@@ -8,6 +8,7 @@ import {
   CLOSURE_REASON_VERDICTS,
   CLOSURE_REASONS,
   closureOriginFor,
+  learnableOrigins,
   validateClosure,
   type ClosureInput,
 } from '../src/closure.js';
@@ -72,6 +73,20 @@ describe('Aprendizaje SOC · etapa A · catálogo de cierre', () => {
     expect(closureOriginFor('svc:b89-detection-engineering')).toBe('bulk_script');
     expect(closureOriginFor('svc:b89-soc-learning')).toBe('learning_engine');
     expect(closureOriginFor('svc:otro')).toBe('service_other');
+    expect(closureOriginFor('b89-agent:0123456789abcdef')).toBe('agent');
+  });
+
+  it('N20: el origen agent solo es aprendible con la opción del despliegue', () => {
+    expect(learnableOrigins(false)).toEqual(['human']);
+    expect(learnableOrigins(true)).toEqual(['human', 'agent']);
+    for (const origin of [
+      'bulk_script',
+      'ai_analyst',
+      'learning_engine',
+      'service_other',
+    ] as const) {
+      expect(learnableOrigins(true)).not.toContain(origin);
+    }
   });
 
   it('acepta un cierre completo y lo normaliza', () => {
@@ -144,6 +159,15 @@ describe('Aprendizaje SOC · etapa A · cierre de la alerta', () => {
     });
   });
 
+  it('una cuenta de agente SOC (Grok, Duet, Dot) nunca cierra como humana: origen agent (N20)', () => {
+    const result = close(
+      triaged('false_positive'),
+      { closure: LEGIT },
+      'b89-agent:0123456789abcdef',
+    );
+    expect(result.ok && result.alert.closureOrigin).toBe('agent');
+  });
+
   it('marca como ai_analyst el cierre del Analista IA', () => {
     const result = close(triaged('false_positive'), { closure: LEGIT }, 'svc:b89-ai-analyst');
     expect(result.ok && result.alert.closureOrigin).toBe('ai_analyst');
@@ -174,6 +198,38 @@ describe('Aprendizaje SOC · etapa A · cierre de la alerta', () => {
       ok: true,
       alert: { verdict: 'duplicate', closureReason: 'DUPLICADA' },
     });
+  });
+
+  it('sin triaje cierra una caducada y conserva el veredicto vacío', () => {
+    const fresh = alert({ status: 'acknowledged', assigneeId: 'analyst-1' });
+    const expired = close(fresh, {
+      closure: {
+        reason: 'EXPIRADA_SIN_ACTIVIDAD',
+        justification: {
+          evidenceType: 'log_correlation',
+          statement: 'Sin repeticiones en 7 días ni incidente asociado; caducada por política.',
+        },
+        evidenceRefs: [{ kind: 'alert', ref: 'alert-0' }],
+      },
+    });
+    expect(expired).toMatchObject({
+      ok: true,
+      alert: { verdict: null, closureReason: 'EXPIRADA_SIN_ACTIVIDAD' },
+    });
+  });
+
+  it('una caducada triada como verdadero positivo no se cierra por caducidad', () => {
+    const result = close(triaged('true_positive'), {
+      closure: {
+        reason: 'EXPIRADA_SIN_ACTIVIDAD',
+        justification: {
+          evidenceType: 'log_correlation',
+          statement: 'Sin actividad en el plazo fijado.',
+        },
+        evidenceRefs: [{ kind: 'alert', ref: 'alert-0' }],
+      },
+    });
+    expect(result).toMatchObject({ ok: false, code: 'CLOSURE_VERDICT_MISMATCH' });
   });
 
   it('con la política activa rechaza el cierre sin motivo', () => {

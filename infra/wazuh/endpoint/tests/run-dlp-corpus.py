@@ -32,11 +32,21 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ENDPOINT = HERE.parent
 REPO = ENDPOINT.parents[2]
+sys.path.insert(0, str(ENDPOINT / "ferrispector"))
+import package_contract as contract  # noqa: E402
+
 CORPUS = HERE / "dlp-corpus" / "corpus.json"
-RULES = ENDPOINT / "ferrispector" / "policy" / "starter-credentials.yar"
+RULES = ENDPOINT / "ferrispector" / "policy" / contract.STARTER_POLICY_SOURCE
+VALIDATED_RULES_PATH = ENDPOINT / "ferrispector" / "policy" / contract.VALIDATED_POLICY_SOURCE
 XML = ENDPOINT / "rules" / "b89_endpoint_rules.xml"
 FINGERPRINT = "B89_DLP_EXACT_FILE_FINGERPRINT"
-PII_RULES = {"B89_PII_PERU_DNI_CONTEXTUAL", "B89_PII_PERU_RUC_CONTEXTUAL"}
+VALIDATED_RULES = set(contract.VALIDATED_RULE_IDS)
+PII_RULES = {
+    "B89_PII_PERU_DNI_CONTEXTUAL",
+    "B89_PII_PERU_RUC_CONTEXTUAL",
+    "B89_PII_PAYMENT_CARD_LUHN",
+    "B89_PII_PERU_RUC_VALID",
+}
 # Reglas de formato de alta confianza: el corpus guardado en git no debe coincidir con ninguna.
 LITERAL_GUARD = re.compile(r"^B89_(CRED_|SECRET_DATABASE_CONNECTION$)")
 RUC_WEIGHTS = (5, 4, 3, 2, 7, 6, 5, 4, 3, 2)
@@ -138,7 +148,7 @@ def policy_defaults() -> dict:
         problems.append("las listas por defecto no coinciden entre API y agentes")
     for name, enabled in sources.items():
         if PII_RULES & set(enabled):
-            problems.append(f"{name} activa DNI/RUC por defecto")
+            problems.append(f"{name} activa DNI/RUC u otro dato personal por defecto")
     return {"sources": sources, "pii_disabled": not any("DNI/RUC" in p for p in problems), "problems": problems}
 
 
@@ -201,6 +211,21 @@ class PythonEngine(Engine):
             case_id: {rule.identifier for rule in rules.scan(path.read_bytes()).matching_rules}
             for case_id, path in files.items()
         }
+
+
+def supports_validators(engine: Engine) -> bool:
+    """True when this engine is the Ferrispector fork and can compile ``import \"dlp\"``."""
+    version = f"{engine.name} {getattr(engine, 'version', '')}".lower()
+    if "b89" in version or "ferrispector" in version:
+        return True
+    marker = os.environ.get("RABBITDLP_FORK_YR")
+    binary = getattr(engine, "binary", None)
+    if marker and binary:
+        try:
+            return Path(marker).resolve() == Path(binary).resolve()
+        except OSError:
+            return False
+    return False
 
 
 def find_engine(kind: str, yr_path: str | None) -> Engine | None:
@@ -327,14 +352,46 @@ def validate_corpus(corpus: dict, catalog_rules: list[str]) -> list[str]:
     return problems
 
 
+def active_cases(corpus: dict, validators: bool) -> list[dict]:
+    """Cases the current engine can score.
+
+    Without the Ferrispector ``dlp`` module the validator rules are not compiled.
+    Those cases are omitted, and validator ids are dropped from the expected set of
+    the starter cases so an upstream engine still matches the accepted matrix.
+    """
+    selected = []
+    for case in corpus["cases"]:
+        if not validators and case.get("rule") in VALIDATED_RULES:
+            continue
+        expected = list(case.get("expected", []))
+        if not validators:
+            expected = [rule for rule in expected if rule not in VALIDATED_RULES]
+        selected.append({**case, "expected": expected})
+    return selected
+
+
+def scan_sources(engine: Engine, sources: list[Path], files: dict[str, Path]) -> dict[str, set[str]]:
+    observed = {case_id: set() for case_id in files}
+    for rules_path in sources:
+        for case_id, rules in engine.scan(rules_path, files).items():
+            observed.setdefault(case_id, set()).update(rules)
+    return observed
+
+
 def run(args) -> int:
     corpus_bytes = CORPUS.read_bytes()
     corpus = json.loads(corpus_bytes.decode("utf-8"))
-    catalog_rules = rule_ids(RULES.read_text(encoding="utf-8"))
+    starter_rules = rule_ids(RULES.read_text(encoding="utf-8"))
+    validated_rules = rule_ids(VALIDATED_RULES_PATH.read_text(encoding="utf-8"))
+    if set(validated_rules) != VALIDATED_RULES:
+        print(f"FAIL  {VALIDATED_RULES_PATH.name} no declara exactamente {sorted(VALIDATED_RULES)}")
+        return 1
+    catalog_rules = starter_rules + validated_rules
     problems = validate_corpus(corpus, catalog_rules)
     defaults = policy_defaults()
     problems += [f"política por defecto: {p}" for p in defaults["problems"]]
-    problems += [f"clasificación en el manager: {p}" for p in manager_classification(RULES.read_text(encoding="utf-8"))]
+    policy_source = RULES.read_text(encoding="utf-8") + "\n" + VALIDATED_RULES_PATH.read_text(encoding="utf-8")
+    problems += [f"clasificación en el manager: {p}" for p in manager_classification(policy_source)]
     if problems:
         for problem in problems:
             print(f"FAIL  {problem}")
@@ -348,25 +405,34 @@ def run(args) -> int:
         print("SKIP  motor YARA-X no disponible: instala `yr` (https://virustotal.github.io/yara-x/) y pásalo con "
               "--yr o B89_YR, o `pip install yara-x`. No se generó la matriz.")
         return 2 if args.require_engine else 0
+    validators = supports_validators(engine)
+    scored = active_cases(corpus, validators)
+    if not validators:
+        print("SKIP  reglas validadas (import \"dlp\"): el motor no es Ferrispector CLI; "
+              f"no se evaluaron {len(corpus['cases']) - len(scored)} casos. "
+              "Pasa un yr del fork con --yr o RABBITDLP_FORK_YR.")
+    sources = [RULES, VALIDATED_RULES_PATH] if validators else [RULES]
     work = Path(tempfile.mkdtemp(prefix="b89-dlp-corpus-"))
     try:
         files = {}
-        for case in corpus["cases"]:
+        for case in scored:
             path = work / f"{case['id']}{case['ext']}"
             path.write_bytes(build(case, corpus.get("fillers", {})))
             files[case["id"]] = path
-        observed = engine.scan(RULES, files)
-        catalog = {sha256(files[c["id"]].read_bytes()) for c in corpus["cases"] if c.get("catalog")}
+        observed = scan_sources(engine, sources, files)
+        catalog = {sha256(files[c["id"]].read_bytes()) for c in scored if c.get("catalog")}
         for case_id, path in files.items():
             if sha256(path.read_bytes()) in catalog:
                 observed.setdefault(case_id, set()).add(FINGERPRINT)
         guard_path = work / "corpus-as-stored.json"
         guard_path.write_bytes(corpus_bytes)
-        guard_hits = engine.scan(RULES, {"corpus": guard_path}).get("corpus", set())
+        guard_hits = scan_sources(engine, sources, {"corpus": guard_path}).get("corpus", set())
         guard = sorted(rule for rule in guard_hits if LITERAL_GUARD.match(rule))
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    matrix = matrix_of(corpus, observed, catalog_rules, engine, defaults, guard, corpus_bytes)
+    scored_corpus = {**corpus, "cases": scored}
+    matrix_rules = catalog_rules if validators else starter_rules
+    matrix = matrix_of(scored_corpus, observed, matrix_rules, engine, defaults, guard, corpus_bytes)
     out = Path(args.out) if args.out else Path(tempfile.gettempdir()) / "b89-dlp-corpus"
     out.mkdir(parents=True, exist_ok=True)
     (out / "matrix.json").write_text(json.dumps(matrix, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")

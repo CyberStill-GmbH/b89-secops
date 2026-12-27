@@ -461,7 +461,14 @@ export function AiSettingsForm({
                         disabled={closeOff}
                         options={AI_CLOSE_MAX_PRIORITIES.map((value) => ({
                           value,
-                          text: value === 'P4' ? 'Solo P4' : 'P3 y P4',
+                          text:
+                            value === 'P4'
+                              ? 'Solo P4'
+                              : value === 'P3'
+                                ? 'P3 y P4'
+                                : value === 'P2'
+                                  ? 'P2 a P4 (con confirmación cruzada)'
+                                  : 'P1 a P4 (con confirmación cruzada)',
                         }))}
                         onChange={(event) =>
                           onChange({ closeMaxPriority: event.target.value as AiCloseMaxPriority })

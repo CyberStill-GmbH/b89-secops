@@ -6,6 +6,8 @@ La política versionada `starter-credentials.yar` detecta exposición de credenc
 
 Los seis detectores de credenciales de alta confianza quedan activos por defecto. Las reglas avanzadas de AWS, cadenas de conexión, asignaciones genéricas, DNI y RUC quedan apagadas por defecto; el administrador puede activarlas desde **Políticas → Protección de datos**. DNI/RUC requieren aprobación de privacidad. No se cargan datos reales de prueba.
 
+`validated-identifiers.yar` (importa el módulo `dlp` de Ferrispector: `dlp.luhn`, `dlp.ruc_valid`, `dlp.aws_key_id`) se compila en el mismo `dlp-rules.yarc` solo cuando el motor del paquete es Ferrispector CLI; YARA-X CLI no puede compilar `import "dlp"`. El manifiesto registra `policySources` y `compiledRuleIds`. Las tres reglas son optativas (`extendedEnabledRuleIds`); en un paquete que no las compiló el agente acepta el ID, no lo escanea y lo informa en `unavailableRuleIds` del acuse. Los paquetes que hoy construye el Dockerfile de la API usan YARA-X CLI. Origen: Ferrispector PR #2, ADR-0009.
+
 ## Catálogo de reglas
 
 | ID | Regla YARA-X | Severidad | Detección | Inicio |
@@ -19,14 +21,19 @@ Los seis detectores de credenciales de alta confianza quedan activos por defecto
 | B89-DLP-CRED-007 | `B89_CRED_AWS_ACCESS_KEY_PAIR` | Alta | ID y secreto de AWS en el mismo archivo | Apagada |
 | B89-DLP-CRED-008 | `B89_SECRET_DATABASE_CONNECTION` | Alta | URI PostgreSQL, MySQL o MongoDB con usuario y clave | Apagada |
 | B89-DLP-CRED-009 | `B89_SECRET_CREDENTIAL_ASSIGNMENT` | Media | Valor largo junto a un nombre de campo de secreto | Apagada |
+| B89-DLP-CRED-010 | `B89_SECRET_SHORT_PASSWORD` | Media | De 6 a 11 caracteres junto a contraseña, clave o password. Solo alerta: nunca cifra el archivo por sí sola | Apagada |
 | B89-DLP-PII-001 | `B89_PII_PERU_DNI_CONTEXTUAL` | Media | Ocho dígitos cerca de una etiqueta DNI | Apagada |
 | B89-DLP-PII-003 | `B89_PII_EIGHT_DIGITS` | Media | Exactamente ocho dígitos ASCII seguidos, con o sin etiqueta | Apagada |
 | B89-DLP-PII-002 | `B89_PII_PERU_RUC_CONTEXTUAL` | Media | Once dígitos cerca de una etiqueta RUC | Apagada |
+| B89-DLP-PII-004 | `B89_PII_PAYMENT_CARD_LUHN` | Media | Número de tarjeta (13-19 dígitos) que pasa Luhn. Solo Ferrispector CLI | Apagada |
+| B89-DLP-PII-005 | `B89_PII_PERU_RUC_VALID` | Media | RUC con prefijo 10/15/17/20 y dígito verificador válido. Solo Ferrispector CLI | Apagada |
+| B89-DLP-CRED-011 | `B89_CRED_AWS_ACCESS_KEY_ID` | Alta | ID de clave de acceso AWS (prefijo conocido y base32). Solo Ferrispector CLI | Apagada |
 | B89-DLP-FP-001 | `B89_DLP_EXACT_FILE_FINGERPRINT` | Alta | SHA-256 exacto presente en el catálogo corporativo | Siempre disponible |
+| B89-DLP-FP-002 | `B89_DLP_TEXT_FINGERPRINT` | Alta | Huella `text-v1` de un PDF o DOCX presente en `fingerprints-text-v1.txt` (Ferrispector PR #4) | Solo con catálogo no vacío; la API de B89 aún no lo envía. Sin cuarentena en reposo |
 
 Una severidad alta significa que se encontró un formato parecido a una credencial; no confirma que siga activa, pertenezca a B89 o se haya filtrado. El analista valida contexto y rota/revoca por el procedimiento del proveedor. Reglas de DNI/RUC solo coinciden cuando también aparece una etiqueta cercana; aun así pueden existir falsos positivos.
 
-La regla de ocho dígitos puede coincidir con fechas, códigos o partes de identificadores alfanuméricos. Úsala como detector de posibles DNI previa aprobación de Privacidad. Analiza bytes visibles a YARA-X. Los datos comprimidos en celdas XLSX requieren extracción adicional. Distribuye el paquete de agente actualizado antes de habilitar la regla. Un agente anterior conserva las reglas compatibles, pero la consola muestra la revisión pendiente hasta que el agente confirme el detector nuevo.
+La regla de ocho dígitos puede coincidir con fechas, códigos o partes de identificadores alfanuméricos. Úsala como detector de posibles DNI previa aprobación de Privacidad. Analiza bytes visibles a YARA-X. En Windows el módulo de cifrado extrae además el texto de Word, Excel, PowerPoint, ZIP y PDF; un PDF escaneado no tiene texto y no se analiza. Distribuye el paquete de agente actualizado antes de habilitar la regla. Un agente anterior conserva las reglas compatibles, pero la consola muestra la revisión pendiente hasta que el agente confirme el detector nuevo.
 
 ## Fingerprints de documentos
 

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { ConfigurationError } from '../src/configuration.errors.js';
-import { loadLearningEngine, loadSocLearningApprovers } from '../src/configuration-loader.js';
+import {
+  loadLearningAgentAnalysts,
+  loadLearningEngine,
+  loadSocLearningApprovers,
+} from '../src/configuration-loader.js';
+import { KNOWN_B89_VARIABLES } from '../src/schema/environment.schema.js';
 import { redactSecrets } from '../src/redaction/index.js';
 
 const BASE = { B89_PROFILE: 'test' } as const;
@@ -25,6 +30,54 @@ describe('Aprendizaje SOC · etapa D · aprobadores designados', () => {
     expect(() => loadSocLearningApprovers({ ...BASE, B89_SOC_LEARNING_APPROVERS: value })).toThrow(
       ConfigurationError,
     );
+  });
+});
+
+describe('N20 · agentes SOC como analistas del aprendizaje', () => {
+  it('apagado por defecto: ni evidencia ni firmas de agentes', () => {
+    expect(loadLearningAgentAnalysts(BASE)).toEqual({ enabled: false, approvers: [] });
+    expect(
+      loadLearningAgentAnalysts({ ...BASE, B89_LEARNING_AGENT_APPROVERS: 'grok@b89.io' }),
+    ).toEqual({ enabled: false, approvers: [] });
+  });
+
+  it('encendido: Grok, Duet, Dot y el revisor firman por defecto; lista explícita o none', () => {
+    const on = { ...BASE, B89_LEARNING_AGENT_ANALYSTS: 'true' };
+    expect(loadLearningAgentAnalysts(on)).toEqual({
+      enabled: true,
+      approvers: ['grok@b89.io', 'duet@b89.io', 'dot@b89.io', 'audit@b89.io'],
+    });
+    expect(
+      loadLearningAgentAnalysts({ ...on, B89_LEARNING_AGENT_APPROVERS: 'audit@b89.io,dot@b89.io' }),
+    ).toEqual({ enabled: true, approvers: ['audit@b89.io', 'dot@b89.io'] });
+    expect(
+      loadLearningAgentAnalysts({ ...on, B89_LEARNING_AGENT_APPROVERS: 'Duet@b89.io' }),
+    ).toEqual({ enabled: true, approvers: ['duet@b89.io'] });
+    expect(loadLearningAgentAnalysts({ ...on, B89_LEARNING_AGENT_APPROVERS: 'none' })).toEqual({
+      enabled: true,
+      approvers: [],
+    });
+  });
+
+  it.each(['grok@b89.io,grok@b89.io', 'ana@b89.io', 'grok@b89.io,svc:b89-ai-analyst'])(
+    'solo cuentas de agente conocidas: rechaza %s',
+    (value) => {
+      expect(() =>
+        loadLearningAgentAnalysts({
+          ...BASE,
+          B89_LEARNING_AGENT_ANALYSTS: 'true',
+          B89_LEARNING_AGENT_APPROVERS: value,
+        }),
+      ).toThrow(ConfigurationError);
+    },
+  );
+
+  it('valor inválido del interruptor y variables en la lista blanca', () => {
+    expect(() =>
+      loadLearningAgentAnalysts({ ...BASE, B89_LEARNING_AGENT_ANALYSTS: 'yes' }),
+    ).toThrow(ConfigurationError);
+    expect(KNOWN_B89_VARIABLES.has('B89_LEARNING_AGENT_ANALYSTS')).toBe(true);
+    expect(KNOWN_B89_VARIABLES.has('B89_LEARNING_AGENT_APPROVERS')).toBe(true);
   });
 });
 

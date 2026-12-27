@@ -354,7 +354,9 @@ class WindowsWizardContractTest(unittest.TestCase):
             code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
             for localized in ("BUILTIN\\Administrators", "'SYSTEM:", "NT AUTHORITY\\", "'Administrators"):
                 self.assertNotIn(localized, code, f"{name} usa el nombre localizado {localized}")
-        self.assertIn("'*S-1-5-32-544:F'", self.install)
+        # DACL nueva por SID (Ferrispector cd8e0b8f): sin icacls /inheritance:r ni Set-Acl.
+        self.assertIn("foreach ($sid in @('S-1-5-18', 'S-1-5-32-544'))", self.install)
+        self.assertIn("SetAccessRuleProtection($true, $false)", self.install)
         # El mismo administrador escrito como IP o como nombre no se vuelve a registrar.
         self.assertIn("function Test-WazuhSameManager", self.install)
 

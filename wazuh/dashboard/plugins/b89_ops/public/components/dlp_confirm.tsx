@@ -23,8 +23,8 @@ import {
   EuiModalHeader,
   EuiModalHeaderTitle,
 } from '@elastic/eui';
-import type { DlpPolicy, DlpUsbControlPolicy } from '../api/dlp';
-import { ruleLabel, USB_MODE_LABEL, usbModeOf } from './dlp_model';
+import type { DlpEgressProtection, DlpPolicy, DlpUsbControlPolicy } from '../api/dlp';
+import { NO_EGRESS_PROTECTION, ruleLabel, USB_MODE_LABEL, usbModeOf } from './dlp_model';
 import type { UsbMode } from './dlp_model';
 import { ErrorCallout } from './primitives';
 
@@ -49,12 +49,17 @@ function plural(count: number, one: string, many: string): string {
 export function protectionReductions(
   policy: Pick<
     DlpPolicy,
-    'enabledRuleIds' | 'fingerprintsSha256' | 'quarantineExactFingerprints' | 'usbControl'
+    | 'enabledRuleIds'
+    | 'fingerprintsSha256'
+    | 'quarantineExactFingerprints'
+    | 'usbControl'
+    | 'egressProtection'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
   quarantineExactFingerprints: boolean,
   usbControl: DlpUsbControlPolicy,
+  egressProtection: DlpEgressProtection = policy.egressProtection ?? NO_EGRESS_PROTECTION,
 ): string[] {
   const lines: string[] = [];
   const after = new Set(rules);
@@ -80,6 +85,17 @@ export function protectionReductions(
     lines.push(
       `Relaja el control de USB: de «${USB_MODE_LABEL[before]}» a «${USB_MODE_LABEL[next]}».`,
     );
+  }
+  const encryption = policy.egressProtection ?? NO_EGRESS_PROTECTION;
+  if (encryption.mode === 'egress') {
+    const folders = encryption.egressRoots.filter(
+      (root) => !egressProtection.egressRoots.includes(root),
+    );
+    if (egressProtection.mode === 'off') {
+      lines.push('Apaga el cifrado: los archivos sensibles copiados a un USB saldrán legibles.');
+    } else if (folders.length) {
+      lines.push(`Deja de cifrar lo que se copie en: ${folders.join(', ')}.`);
+    }
   }
   return lines;
 }

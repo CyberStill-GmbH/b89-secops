@@ -134,6 +134,22 @@ describe('TypedConfirmModalView', () => {
 });
 
 describe('protectionReductions', () => {
+  it('avisa al apagar el cifrado o quitar una carpeta, no al activarlo', () => {
+    const on = { mode: 'egress' as const, recipient: 'age1x', egressRoots: ['C:\\Nube'] };
+    const lines = (before: typeof on | undefined, after: Parameters<typeof protectionReductions>[5]) =>
+      protectionReductions(
+        { ...POLICY, egressProtection: before },
+        POLICY.enabledRuleIds,
+        POLICY.fingerprintsSha256,
+        POLICY.quarantineExactFingerprints,
+        POLICY.usbControl,
+        after,
+      );
+    expect(lines(undefined, on)).toEqual([]);
+    expect(lines(on, { ...on, egressRoots: [] })).toEqual(['Deja de cifrar lo que se copie en: C:\\Nube.']);
+    expect(lines(on, { ...on, mode: 'off' })[0]).toContain('Apaga el cifrado');
+  });
+
   it('no pide confirmación si el cambio solo agrega o endurece', () => {
     expect(
       protectionReductions(

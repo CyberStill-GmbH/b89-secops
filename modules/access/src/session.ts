@@ -41,6 +41,13 @@ export const SESSION_REVOCATION_REASONS = [
 ] as const;
 export type SessionRevocationReason = (typeof SESSION_REVOCATION_REASONS)[number];
 
+/**
+ * `agent`: token de máquina de la pasarela MCP de agentes (N17, OAuth `client_credentials`). Se
+ * distingue en «Sesiones» de un login interactivo con contraseña.
+ */
+export const SESSION_AUTHENTICATION_METHODS = ['entra', 'password', 'local', 'agent'] as const;
+export type SessionAuthenticationMethod = (typeof SESSION_AUTHENTICATION_METHODS)[number];
+
 export interface Session {
   readonly id: string;
   readonly subjectId: string;
@@ -58,6 +65,8 @@ export interface Session {
   readonly scopes: readonly string[];
   readonly capabilities: ReadonlySet<Capability>;
   readonly amr: readonly string[];
+  /** Ruta de acceso observada por B89, distinta de los factores declarados en `amr`. */
+  readonly authenticationMethod?: SessionAuthenticationMethod;
   readonly createdAt: Date;
   readonly lastSeenAt: Date;
   readonly absoluteExpiresAt: Date;
@@ -79,6 +88,7 @@ export interface OpenSessionInput {
   readonly scopes: readonly string[];
   readonly capabilities: ReadonlySet<Capability>;
   readonly amr: readonly string[];
+  readonly authenticationMethod?: SessionAuthenticationMethod;
   readonly clientIp: string;
   readonly idpSessionId?: string;
 }
@@ -111,6 +121,9 @@ export function openSession(
     scopes: [...input.scopes],
     capabilities: new Set(input.capabilities),
     amr: [...input.amr],
+    ...(input.authenticationMethod === undefined
+      ? {}
+      : { authenticationMethod: input.authenticationMethod }),
     createdAt: now,
     lastSeenAt: now,
     absoluteExpiresAt: new Date(now.getTime() + SESSION_LIMITS.absoluteTimeoutMs),

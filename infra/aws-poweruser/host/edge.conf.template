@@ -20,6 +20,9 @@ limit_req_zone $binary_remote_addr zone=b89_wazuh_push:1m rate=200r/s;
 # Cloudflare Logpush (destino HTTP): lotes de hasta ~32 MB desde la red de Cloudflare.
 limit_req_zone $binary_remote_addr zone=b89_cf_logpush:1m rate=20r/s;
 
+# Pasarela MCP de agentes SOC (N17): 10 peticiones/s por IP, ráfaga de 40.
+limit_req_zone $binary_remote_addr zone=b89_agents:1m rate=10r/s;
+
 upstream b89_api {
   server api:3000;
   keepalive 16;
@@ -241,6 +244,24 @@ server {
     proxy_set_header x-proxy-roles "";
     proxy_buffering off;
     proxy_read_timeout 180s;
+  }
+
+  # Pasarela MCP de agentes SOC (N17): solo bearer de máquina, nunca cookie de navegador. El API
+  # aplica el CIDR aprobado, el secreto scrypt y los cupos por agente; aquí, el límite por IP.
+  location ~ ^/api/agents/(oauth/token|mcp)$ {
+    limit_except POST { deny all; }
+    limit_req zone=b89_agents burst=40 nodelay;
+    limit_req_status 429;
+    client_max_body_size 256k;
+    proxy_pass http://b89_api;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Cookie "";
+    proxy_set_header x-proxy-user "";
+    proxy_set_header x-proxy-roles "";
+    proxy_buffering off;
+    proxy_read_timeout 120s;
   }
 
   location ~ ^/api/(auth|alerts|incidents|ai-investigations|changes|sources|operations|audit|admin|me|assistant|risk|dlp|cloudflare)(/|$) {

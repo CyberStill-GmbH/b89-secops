@@ -9,10 +9,10 @@
  * Además, un patrón activo no tiene efecto hasta que exista el motor (etapa E).
  */
 
-import type { FingerprintComponents, Priority } from '@b89/detection';
+import { isHighImpactRuleKey, type FingerprintComponents, type Priority } from '@b89/detection';
 
 import type { ClosureReason } from './closure.js';
-import { LEARNABLE_CLOSURE_REASONS } from './closure.js';
+import { isAgentSubject, LEARNABLE_CLOSURE_REASONS } from './closure.js';
 
 export const PATTERN_STATUSES = [
   'candidate',
@@ -108,6 +108,20 @@ export const DEFAULT_CANDIDATE_POLICY: CandidatePolicy = Object.freeze({
   evidenceWindowDays: 30,
   tpLookbackDays: 90,
 });
+
+/**
+ * Decisión N20 (agente revisor, 2026-12-21): con `B89_LEARNING_AGENT_ANALYSTS=true` el mínimo baja a
+ * 4 confirmaciones, para que dos analistas (p. ej. Grok y Duet, 2 + 2 con el tope por analista)
+ * alcancen. El resto de la política no cambia.
+ */
+export const AGENT_ANALYST_CANDIDATE_POLICY: CandidatePolicy = Object.freeze({
+  ...DEFAULT_CANDIDATE_POLICY,
+  minConfirmations: 4,
+});
+
+export function candidatePolicyFor(agentAnalysts: boolean): CandidatePolicy {
+  return agentAnalysts ? AGENT_ANALYST_CANDIDATE_POLICY : DEFAULT_CANDIDATE_POLICY;
+}
 
 export interface Eligibility {
   readonly eligible: boolean;
@@ -224,10 +238,16 @@ export const APPROVAL_ERROR_CODES = [
   'FIRST_APPROVAL_MISSING',
   'NOT_AWAITING_APPROVAL',
   'COMMENT_REQUIRED',
+  /** N20: un agente no firma patrones de reglas que nunca se suprimen o apagadas. */
+  'PROTECTED_RULE',
+  /** N20: un agente no firma patrones de reglas de alto impacto (piso inconfigurable). */
+  'HIGH_IMPACT_RULE',
+  /** N20: un agente no firma un patrón cuya huella tuvo un TP_REAL. */
+  'TRUE_POSITIVE_SEEN',
 ] as const;
 export type ApprovalErrorCode = (typeof APPROVAL_ERROR_CODES)[number];
 
-/** Cada ciclo exige dos titulares humanos, incluida la renovación y la reanudación. */
+/** Cada ciclo exige dos titulares distintos, incluida la renovación y la reanudación. */
 export function requiresSecondApprover(_pattern: LearningPattern): boolean {
   return true;
 }
@@ -237,14 +257,35 @@ export type ApprovalCheck =
   | { readonly ok: false; readonly code: ApprovalErrorCode };
 
 /**
+ * Vetos propios de una firma de agente SOC (decisión N20). `undefined` si no hay veto o si quien
+ * firma no es un agente. Un agente nunca firma un patrón de una regla protegida (nunca suprimir o
+ * apagada), de alto impacto, ni con TP_REAL visto en su huella.
+ */
+export function agentApprovalVeto(
+  pattern: Pick<LearningPattern, 'ruleKey' | 'truePositiveSeen'>,
+  approverId: string,
+  protectedRules: ReadonlySet<string> | undefined,
+):
+  | Extract<ApprovalErrorCode, 'PROTECTED_RULE' | 'HIGH_IMPACT_RULE' | 'TRUE_POSITIVE_SEEN'>
+  | undefined {
+  if (!isAgentSubject(approverId)) return undefined;
+  if (isHighImpactRuleKey(pattern.ruleKey)) return 'HIGH_IMPACT_RULE';
+  if (protectedRules?.has(pattern.ruleKey)) return 'PROTECTED_RULE';
+  if (pattern.truePositiveSeen > 0) return 'TRUE_POSITIVE_SEEN';
+  return undefined;
+}
+
+/**
  * Valida una firma. `firstApproverId` es quien firmó la primera etapa (si la hubo). Nunca firma
- * una identidad de servicio, quien propuso ni quien cerró alguna alerta de origen.
+ * una identidad de servicio, quien propuso ni quien cerró alguna alerta de origen. Un agente
+ * designado (N20) además pasa por `agentApprovalVeto`.
  */
 export function checkApproval(
   pattern: LearningPattern,
   approverId: string,
   designatedApprovers: readonly string[],
   firstApproverId: string | null,
+  options: { readonly protectedRules?: ReadonlySet<string> } = {},
 ): ApprovalCheck {
   if (approverId.startsWith('svc:')) return { ok: false, code: 'SERVICE_IDENTITY' };
   if (!designatedApprovers.includes(approverId))
@@ -252,6 +293,8 @@ export function checkApproval(
   if (approverId === pattern.proposedBy) return { ok: false, code: 'APPROVER_IS_PROPOSER' };
   if (pattern.originClosers.includes(approverId))
     return { ok: false, code: 'APPROVER_CLOSED_ORIGIN_ALERTS' };
+  const veto = agentApprovalVeto(pattern, approverId, options.protectedRules);
+  if (veto) return { ok: false, code: veto };
   if (pattern.status === 'candidate') {
     return {
       ok: true,
@@ -343,7 +386,10 @@ export interface ReadinessInputs {
   readonly currentNormalizerVersion: string;
 }
 
-/** Solo cuentan personas distintas: una identidad de servicio nunca es aprobador. */
+/**
+ * Solo cuentan titulares distintos: una identidad de servicio nunca es aprobador. Desde N20 los
+ * agentes designados (Grok, Duet) cuentan: el runtime los suma a `approvers`.
+ */
 export function readinessSnapshotFrom(inputs: ReadinessInputs): ReadinessSnapshot {
   const people = new Set(
     inputs.approvers.map((id) => id.trim()).filter((id) => id.length > 0 && !id.startsWith('svc:')),

@@ -1,0 +1,48 @@
+# B89 SOC · metadatos de detección (estándar: docs/detection-engineering/01-ciclo-de-vida.md#metadatos)
+# Referencia: las reglas viven en su ruta canónica y no se mueven.
+id: B89-DET-DLP-005
+title: DLP de endpoints · archivo sensible que sale del equipo (cifrado o sin cifrar)
+source: dlp
+use_case: dlp-egress-protection
+status: experimental
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-17'
+updated: '2026-12-17'
+hypothesis: >-
+  Un archivo con credenciales, datos personales o un documento protegido que llega a un USB o a una
+  carpeta sincronizada está saliendo del control de la empresa, aunque la copia quede cifrada.
+data_sources:
+- Ferrispector (file_protection, protection_unavailable y egress_unreadable) vía agente Wazuh; Windows y Linux con el cifrado activo
+rules:
+  file: infra/wazuh/endpoint/rules/b89_endpoint_rules.xml
+  ids:
+  - 101133
+  - 101134
+  - 101135
+  - 101136
+mitre:
+- technique: T1052.001
+  tactic: exfiltration
+severity:
+  levels: '8, 12, 14'
+  priority_hint: P1
+  rationale: >-
+    Decisión del dueño (2026-12-17): toda salida de un archivo sensible es P1, también si se cifró.
+false_positives:
+- Respaldo o entrega de trabajo legítima en un USB o carpeta no aprobada.
+- 101136 también salta con un respaldo legítimo protegido con contraseña.
+- Archivos de ejemplo con claves falsas copiados por un desarrollador.
+escalate_when:
+- 101134, siempre; la copia que salió se puede leer.
+- 101133 se repite para la misma persona o incluye un documento protegido.
+tuning: []
+tests:
+  runner: validator
+  script: infra/wazuh/endpoint/tests/validate-dlp-fixtures.py
+  fixtures: infra/wazuh/endpoint/tests/dlp-cases.jsonl
+  expected: infra/wazuh/endpoint/tests/dlp-expected-rules.txt
+runbook: docs/detection-engineering/runbooks/dlp-endpoint.md
+notes: 'No cubre correo, navegador, mensajería, impresión ni portapapeles.'

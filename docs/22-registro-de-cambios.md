@@ -654,3 +654,152 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
 - Plugin: Admin y Analista SOC ven titular coincidente, actividad, estado revisable, busqueda y CSV; agregacion de IPs ampliada a 1.000 con aviso si se trunca.
 - Instantanea real de solo lectura: 88.416 registros observados y 173 IPs unicas en 31 dias; 31 coincidencias con allowlist de produccion, 142 sin coincidencia exacta/CIDR. Ultima ingesta 2026-11-26T15:55:20Z, 8 minutos antes de la captura. 90.116 registros marcados como muestreados, por lo que el total no equivale a transacciones. Archivos en output/cloudflare-payment-ip-inventory-20261126.csv y output/cloudflare-payment-ip-inventory-20261126-summary.json.
 - Verificacion local: typecheck API y assistant aprobados; falta ejecutar el typecheck/build de b89_ops dentro del entorno OSD 2.19.6. Sin cambios de estado en IPs ni alertas durante la consulta.
+
+## 2026-12-19 · Motor de aprendizaje SOC en sombra (dev)
+
+- Nodo `b89-soc-dev-node` (`dev.security.b89.io`), release `7b5588ee881a5951230c0bcdb48a6fb1fc269a56`.
+- API recreada solo con configuración; `B89_LEARNING_ENABLED=true`, `B89_LEARNING_MAX_MODE=shadow`, refresco 15 min, cero reglas con permiso de actuar. API `healthy`; heartbeat del worker observado con 4 s de antigüedad.
+- La ingesta Wazuh Indexer respondió `success` con 657 registros y 0 promovidos en la última pasada. No se observaron trabajos ni decisiones del motor; no se acredita aún una evaluación de extremo a extremo.
+- No se activó autocierre ni respuesta activa Wazuh. La cola existente tenía 246.729 alertas abiertas P1–P3, fuera del alcance de esta activación en sombra. Detalle y rollback: [estado operativo](soc-learning/34-estado-operativo-2026-12-19.md).
+## 2026-12-20 · DLP: una alerta por secreto y equipo (sin commit ni despliegue)
+
+- Agente RabbitDLP 1.5.1 (`ferrispector.py` y `.ps1`): cada hallazgo YARA lleva `secret_fingerprint`,
+  `secret_fingerprints` (hasta 16, separadas por comas) y `secret_count`. Huella = HMAC-SHA256 del
+  valor normalizado, 32 hex, con clave propia de la instalación (`secret-fingerprint.key` junto al
+  estado). Nunca viaja el valor en claro.
+- Telemetría: extensión `b89.dlp` v1 (`modules/telemetry/src/wazuh-dlp.ts`) con equipo, detector,
+  huellas, hash de la ruta y canal de salida; sin ruta ni contenido en claro.
+- Promoción (`modules/detection/src/dlp-dedupe.ts`, `SecOpsRuntime.promoteEvent`): en reposo
+  (101110–101112, 101128) una alerta por secreto distinto y equipo durante un año; la salida
+  (101132–101136) siempre alerta y solo descarta la repetición del mismo secreto por el mismo canal
+  en una hora. Las claves `dlp-secret:`/`dlp-egress:` viajan en `entity_keys` (índice GIN, sin
+  migración) y no se muestran como entidades. Agentes anteriores: detector + ruta del archivo.
+- Consola: «Secretos encontrados» por equipo en «DLP · Investigar» y huella en la evidencia.
+
+## 2026-12-20 · Cupos persistentes de la pasarela de agentes (N19, sin despliegue)
+
+- Motivo: tras un reinicio del API un agente hizo más de 1.100 escrituras en ~15 minutos; los cupos
+  vivían en memoria del proceso y se reiniciaban con cada redeploy.
+- Contadores en PostgreSQL (`agent_rate_limit_counters`, migración
+  `20261220140000_agent_rate_limit_counters`): ventana fija con upsert condicional atómico, todo o
+  nada entre ventanas, comunes a todos los procesos del API.
+- Cupos: 120 llamadas/min; escrituras 30/min, 300/h y 3000/día por agente y techo global de 1500/h;
+  30 tokens/min por agente; 10 fallos/min por IP, ahora también para bearers inválidos en el MCP. El
+  piloto autónomo comparte los mismos contadores. `B89_AGENT_GATEWAY_RATE_LIMITS` los ajusta (en la
+  lista de variables conocidas).
+- Respuestas 429 con `Retry-After` y cabeceras `RateLimit-Policy`/`RateLimit`; en MCP,
+  `RATE_LIMITED`/`AGENT_BUDGET_EXCEEDED` con cupo y `retryAfterSeconds`. Modo degradado en memoria
+  sin PostgreSQL; bitácora `agent.rate_limited`, `agent.rate_limit.degraded` y `.recovered`.
+- Manual de los agentes (`agent-playbooks.ts`) y docs [36](soc-learning/36-pasarela-mcp-agentes.md#cupos-n19),
+  [37](soc-learning/37-piloto-autonomo-agentes.md) y [10](10-decisiones.md) (N19) actualizados.
+
+## 2026-12-21 · RabbitDLP: una alerta por archivo con secretos nuevos, `.env` sin alerta (N22, sin despliegue)
+
+- Pedido del dueño: los reescaneos generaban las mismas alertas una y otra vez.
+- Secretos conocidos durables por equipo (`dlp_known_secrets`, migración
+  `20261221120000_dlp_known_secrets`, con relleno desde las alertas DLP existentes). Alerta solo un
+  archivo con un secreto que el equipo no conocía; una alerta por archivo y regla, con el conteo de
+  secretos y nuevos en el título.
+- `.env`, `.env.*` y `*.env`: inventario sin alerta en reposo. La salida del equipo alerta siempre.
+- «Secretos encontrados»: tipo, formato y proveedor de cada detector, marca «inventariado, no alerta» y
+  tabla «Por archivo».
+- Sin cambio de agente ni de reglas Wazuh; no hace falta reconstruir instaladores.
+- Docs [10](10-decisiones.md) (N22), [31](31-rabbitdlp-plan-prevencion.md) y
+  [runbook DLP](detection-engineering/runbooks/dlp-endpoint.md).
+
+## 2026-12-21 · Agente revisor Audit y capa 2 por agentes (N20b, sin despliegue)
+
+- Decisión del dueño: cero humanos en el ciclo de aprendizaje, siempre dos firmantes distintos que no
+  cerraron las alertas de origen.
+- Cuenta `audit@b89.io` (carril `auditor`): sin herramientas de cierre/reapertura/escalamiento/nota;
+  lee y firma. Secreto `b89-secops/agent-gateway/audit` (`agent-gateway-secret.mjs --agents audit`).
+- Dot puede firmar; `B89_LEARNING_AGENT_APPROVERS` por defecto `grok, duet, dot, audit`.
+- Con N20, 4 confirmaciones por candidato (`AGENT_ANALYST_CANDIDATE_POLICY`); sin N20 siguen 5.
+- Capa 2 por agentes: MCP `list_/request_/approve_/revoke_rule_enablement` y paso del piloto, con
+  vetos en el dominio (`agentEnablementVeto`) y en la acción del agente.
+- Docs [38](soc-learning/38-agentes-analistas-aprendizaje.md), [36](soc-learning/36-pasarela-mcp-agentes.md)
+  y [10](10-decisiones.md) (N20b).
+
+## 2026-12-21 · Agentes SOC como analistas del aprendizaje (N20, sin despliegue)
+
+- Decisión del dueño: sin aprobadores humanos; Grok, Duet y Dot actúan como analistas y el motor
+  aprende de ellos. Escaneos de Cloudflare e infecciones de Bitdefender siguen siendo TP y nunca se
+  suprimen.
+- Origen de cierre `agent` para cuentas `b89-agent:` (migración aditiva
+  `20261221090000_closure_origin_agent`; lo histórico queda `service_other`).
+- `B89_LEARNING_AGENT_ANALYSTS` (por defecto `false`): los cierres de agentes con motivo aprendible
+  cuentan como evidencia. `B89_LEARNING_AGENT_APPROVERS` (por defecto `grok@b89.io,duet@b89.io`;
+  `none`; Dot rechazado): agentes que firman. Ambas en la lista de variables conocidas.
+- Firma de agentes con vetos propios (`PROTECTED_RULE`, `HIGH_IMPACT_RULE`, `TRUE_POSITIVE_SEEN`) y
+  la separación de funciones de siempre. MCP: `list_learning_patterns` (todos),
+  `approve_/reject_/revoke_learning_pattern` (Grok y Duet), con cupo N19 y auditoría. Piloto: pasada
+  de firmas cada 30 min (`agent.autopilot.learning`).
+- Docs [38](soc-learning/38-agentes-analistas-aprendizaje.md), [35](soc-learning/35-autonomia-l1-agentes.md),
+  [37](soc-learning/37-piloto-autonomo-agentes.md), [01](soc-learning/01-diseno.md) y
+  [10](10-decisiones.md) (N20).
+
+## 2026-12-21 · Registro de agentes y sección «Agentes» (N21, sin despliegue)
+
+- Motivo: el dueño no tenía dónde ver las cuentas de agente, sus credenciales ni crear más y darles
+  rol; los agentes estaban fijos en el código y en `B89_AGENT_GATEWAY_CLIENTS`.
+- Registro en PostgreSQL (`agent_accounts`, migración `20261221100000_agent_accounts`) con carril,
+  estado, hash scrypt, rotación, último uso y baja lógica. Grok, Duet y Dot se importan desde el
+  entorno al arrancar; la base manda después y el entorno sigue sirviendo si la base cae.
+- API `GET/POST /api/admin/agents` y `POST /api/admin/agents/:id/{rotate,enable,disable,settings,delete}`
+  con capacidades nuevas `agents.read`/`agents.manage` (solo `b89.platform.admin`), CSRF, sesión
+  reciente y auditoría `agent.account.*` sin valores secretos.
+- Secrets Manager (`@aws-sdk/client-secrets-manager`, rol de instancia): el secreto se escribe primero
+  en `b89-secops/agent-gateway/<agente>`; fail-closed y deshacer si B89 no guarda el hash. El secreto
+  se muestra una sola vez en la consola. Política IAM en
+  `infra/aws-poweruser/iam/agent-gateway-secrets-policy.json`.
+- Rotación automática (`B89_AGENT_SECRET_ROTATION_DAYS`, `B89_AGENT_SECRET_GRACE_MINUTES`,
+  `B89_AGENT_SECRETS_REGION`, en la lista de variables conocidas) con arriendo por agente y ventana
+  de gracia; «Rotar ahora» manual (con gracia o inmediata ante filtración).
+- Carriles extensibles (`agent-lanes.ts`): `full` («Analista completo», por defecto y el de Grok,
+  Duet y Dot), `l2_p1p2`, `l1_p3p4`, `hygiene` y `auditor` (Audit). La pasarela, la validación de
+  sesiones y el piloto autónomo leen el carril del registro; el manual MCP sigue al carril y el piloto
+  conserva el foco de fábrica (Grok P1/P2, Duet P3/P4, Dot higiene).
+- Perfil de sesión por carril: `b89.agent.full` con todas las capacidades operativas del SOC menos la
+  frontera fija (`AGENT_EXCLUDED_CAPABILITIES`: agentes, roles, sesiones ajenas, configuración);
+  `b89.agent.learning_reviewer` solo `learning.read` y un MCP limitado a `whoami` y aprendizaje, con
+  la evidencia de cada patrón en `list_learning_patterns`. Los roles `b89.agent.*` no aportan nada a
+  personas. Se mantienen la confirmación cruzada en P1/P2, cupos, auditoría y SoD del aprendizaje.
+- Un solo registro con el de Codex (`ee6c0fbd`): se retiran su controlador `/api/admin/agents` y
+  su store; `20261221100000_agent_accounts` importa `managed_soc_agents` (nivel → carril, carril
+  nuevo `lectura` «Lectura — solo consulta»); se conservan sus skills de investigación por nivel
+  de carril y su bloqueo de mutaciones de consola para sesiones de agente.
+- Consola `b89_ops`: «Usuarios y sesiones» → «Agentes» con tabla, alta, secreto una sola vez con
+  copiar, confirmación escrita, cambio de carril y datos de conexión MCP. Docs
+  [36](soc-learning/36-pasarela-mcp-agentes.md#registro-de-agentes-n21), [04](04-identidad-y-acceso.md)
+  y [10](10-decisiones.md) (N21).
+
+## 2026-12-21 · RabbitDLP 1.5.2: sincronización con Ferrispector `e9e36907` (sin despliegue)
+
+- Origen: `origin/rabbitdlp/consolidate` de CyberStill-GmbH/ferrispector en `e9e36907`. Ancestro común:
+  la instantánea `bc37718f` de b89-secops, que Ferrispector importó en `2ba0ba40`. Merge a tres vías por
+  archivo; no se tomaron los PR abiertos (#4 conexión text-v1 con el agente, #7–#23).
+- Tomado: PR #2 `6905d56e` (reglas validadas `policy/validated-identifiers.yar`: `B89_PII_PAYMENT_CARD_LUHN`,
+  `B89_PII_PERU_RUC_VALID`, `B89_CRED_AWS_ACCESS_KEY_ID`, compiladas solo con Ferrispector CLI; manifiesto con
+  `policySources`/`compiledRuleIds` aditivos; el agente informa `unavailableRuleIds` en vez de rechazar la
+  política), con su requisito del commit `2ba0ba40` (contrato que acepta YARA-X CLI 1.24.0 y Ferrispector CLI
+  1.24.0-b89.1, `RABBITDLP_ENGINE_DIR`). PR #3 `ad9c49e5` (`rabbitdlp-protect fingerprint`, text-v1 con
+  vectores compartidos). PR #6 `e9e36907` (EDM, shingling y OCR apagados por defecto, sin conexión al agente).
+  Corrección `cd8e0b8f` (`Set-PrivateAcl` con DACL nueva, sin `icacls` ni `Set-Acl`). PR #1 (ADR y
+  requisitos) queda en Ferrispector: se citan, no se copian.
+- Conservado de B89: marca e instaladores RabbitDLP, huella HMAC del secreto y campos de evento, IDs de
+  detector, `scope`/`exclude_paths`, salida (USB/nube/portapapeles), cuarentena, contención y reglas Wazuh
+  `b89_endpoint_rules.xml` (101111 suma `B89_CRED_AWS_ACCESS_KEY_ID`). `dlp_secrets.ts` describe los tres
+  detectores nuevos.
+- Versión 1.5.2: los agentes 1.5.1 la reciben por la autoactualización. La imagen de la API sigue
+  construyendo con YARA-X CLI, así que las reglas validadas no viajan en los paquetes.
+- Segunda pasada sobre `origin/main` de Ferrispector `f9c757cf` (base `e9e36907`). Tomado en la copia
+  vendorizada: PR #4 (los agentes calculan `text-v1` con `rabbitdlp-protect fingerprint` solo si la política
+  trae `fingerprintsTextV1`; la API de B89 no lo envía, queda inactivo), PR #16 (`update_channels.py` y anillo
+  `stable` por defecto en los actualizadores; el rollback solo si la API lo marca, la de B89 no lo hace),
+  PR #19 (`deployment/`: MSI, deb/rpm, Jamf y token de inscripción, como herramientas; no entran en los
+  paquetes), PR #21 (comentarios de la política de validadores; siguen apagados), PR #23 (OCR con Tesseract
+  en `rabbitdlp-protect ocr --enable` y `ocr/ocr.py`; el agente no lo llama). No se copian: PR #7
+  (`dlp/agent`, esqueleto Rust), PR #8 (complemento de Outlook), PR #13 (minifiltro de Windows), PR #12
+  (atestación de releases, solo workflows) ni PR #22 (ADR). Tampoco las reglas Wazuh 101130–101139 de
+  upstream: chocan con las 101130–101136 de B89 (salida, portapapeles, USB). El motor de los paquetes sigue
+  siendo YARA-X CLI 1.24.0; el contrato acepta además Ferrispector CLI 1.25.0.

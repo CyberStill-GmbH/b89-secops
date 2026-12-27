@@ -28,6 +28,24 @@ const search = opt('search', '');
 const evidence = opt('evidence');
 const apply = args.includes('--apply');
 const limit = Number(opt('limit', '100000'));
+// Motivo y veredicto (por defecto, regla mal afinada). TP_REAL etiqueta ataques reales ya contenidos
+// (p. ej. bloqueados por el WAF): el motor de aprendizaje los cuenta como verdaderos positivos y
+// nunca forma un patrón de supresión sobre esa huella.
+const closureReason = opt('closure-reason', 'FP_REGLA_MAL_AFINADA');
+const VERDICTS = {
+  FP_REGLA_MAL_AFINADA: 'false_positive',
+  FP_ACTIVIDAD_LEGITIMA_CONOCIDA: 'benign',
+  TP_REAL: 'true_positive',
+};
+const verdict = VERDICTS[closureReason];
+const evidenceType = opt('evidence-type', 'other');
+const legitimacyField = opt('legitimacy-field');
+// --ids a,b,c: cierra esas alertas (deben ser de la regla indicada y seguir abiertas).
+const ids = (opt('ids', '') ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+if (!verdict) {
+  console.error(`--closure-reason admite: ${Object.keys(VERDICTS).join(', ')}`);
+  process.exit(2);
+}
 if (!rule || !reason || reason.length < 20 || !evidence) {
   console.error(
     'uso: --rule <id> --reason "<motivo de al menos 20 caracteres>" --evidence <url o ticket> ' +
@@ -50,57 +68,83 @@ const actor = {
 const correlationId = `close-fp-${rule}-${stamp}`;
 const decisionGroupId = randomUUID();
 const closure = {
-  reason: 'FP_REGLA_MAL_AFINADA',
-  justification: { evidenceType: 'other', statement: reason },
+  reason: closureReason,
+  justification: {
+    evidenceType,
+    statement: reason,
+    ...(legitimacyField ? { legitimacyField } : {}),
+  },
   evidenceRefs: [{ kind: /^https?:\/\//u.test(evidence) ? 'url' : 'ticket', ref: evidence }],
 };
 
-const { items, total } = await runtime.soc.listAlerts({
-  tenantId,
-  status: 'open',
-  ...(search ? { search } : {}),
-});
-const targets = items.filter((alert) => alert.ruleId === rule).slice(0, limit);
-console.log(
-  JSON.stringify({
-    event: 'close-fp.plan',
-    rule,
-    open: total,
-    matching: targets.length,
-    apply,
-    correlationId,
-  }),
-);
-
 let closed = 0;
+let examined = 0;
+let initialMatching = 0;
 const failures = {};
-for (const original of targets) {
-  let alert = original;
-  const run = async (command) => {
-    const result = await executeAlertCommand(runtime.socDependencies(), {
-      actor,
-      alertId: alert.id,
-      correlationId,
-      decisionGroupId,
-      command: { ...command, expectedRevision: alert.revision },
-    });
-    if (!result.ok) throw new Error(`${command.name}:${result.code}`);
-    alert = result.value;
-  };
-  if (!apply) continue;
-  try {
-    if (alert.status === 'new' || alert.assigneeId !== actor.subjectId) {
-      await run({ name: 'assign', assigneeId: actor.subjectId });
-    }
-    if (alert.status === 'acknowledged')
-      await run({ name: 'triage', verdict: 'false_positive', note: reason });
-    await run({ name: 'close', note: reason, closure });
-    closed += 1;
-  } catch (error) {
-    const code = error instanceof Error ? error.message : 'UNKNOWN';
-    failures[code] = (failures[code] ?? 0) + 1;
+let firstPage = true;
+let after;
+while (examined < limit) {
+  const page = ids.length
+    ? await (async () => {
+        if (after) return { items: [], total: 0 };
+        const found = await Promise.all(ids.map((id) => runtime.soc.alertById(tenantId, id)));
+        const items = found.filter(
+          (a) => a && a.ruleId === rule && !String(a.status).startsWith('closed'),
+        );
+        return { items, total: items.length };
+      })()
+    : await runtime.soc.listAlerts({
+        tenantId,
+        status: 'open',
+        ruleId: rule,
+        ...(after ? { after } : {}),
+        ...(search ? { search } : {}),
+      });
+  if (firstPage) {
+    initialMatching = page.total;
+    console.log(JSON.stringify({
+      event: 'close-fp.plan', rule, matching: page.total,
+      firstBatch: page.items.length, apply, correlationId,
+    }));
+    firstPage = false;
   }
+  if (!page.items.length) break;
+  for (const original of page.items) {
+    if (examined >= limit) break;
+    examined += 1;
+    if (!apply) continue;
+    let alert = original;
+    const run = async (command) => {
+      const result = await executeAlertCommand(runtime.socDependencies(), {
+        actor,
+        alertId: alert.id,
+        correlationId,
+        decisionGroupId,
+        command: { ...command, expectedRevision: alert.revision },
+      });
+      if (!result.ok) throw new Error(`${command.name}:${result.code}`);
+      alert = result.value;
+    };
+    try {
+      if (alert.status === 'new' || alert.assigneeId !== actor.subjectId) {
+        await run({ name: 'assign', assigneeId: actor.subjectId });
+      }
+      if (alert.status === 'acknowledged')
+        await run({ name: 'triage', verdict, note: reason });
+      await run({ name: 'close', note: reason, closure });
+      closed += 1;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'UNKNOWN';
+      failures[code] = (failures[code] ?? 0) + 1;
+    }
+  }
+  const last = page.items.at(-1);
+  if (!last) break;
+  after = { occurredAt: last.occurredAt, id: last.id };
 }
-console.log(JSON.stringify({ event: 'close-fp.done', rule, closed, failures }));
+console.log(JSON.stringify({
+  event: 'close-fp.done', rule, initialMatching, examined, closed,
+  remainingEstimate: Math.max(0, initialMatching - closed), failures,
+}));
 await api.stop();
 process.exit(Object.keys(failures).length > 0 ? 1 : 0);

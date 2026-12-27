@@ -44,6 +44,10 @@ export interface DlpEndpointRecord {
   readonly agentVersionReportedAt?: Date | null;
   /** Permiso temporal vigente o el último concedido (opcional para stores anteriores). */
   readonly bypass?: DlpBypassRecord | null;
+  /** Cifrado al salir que informó el agente. Opcionales para stores anteriores. */
+  readonly egressProtectionStatus?: string | null;
+  readonly egressProtectionCode?: string | null;
+  readonly egressProtectionCheckedAt?: Date | null;
   readonly enrollmentExpiresAt: Date;
   /**
    * Datos del equipo que declaró el instalador al inscribirse (docs/33). Alias visible separado del
@@ -419,6 +423,8 @@ export interface DlpPolicyStore {
     tenantId: string;
     tokenHash: string;
     at: Date;
+    /** `false`: autentica sin contar como latido (consulta de actualización). */
+    recordHeartbeat?: boolean;
     /** Validados por la API. Sin versión se conserva la última conocida (agentes antiguos). */
     agentVersion?: string | undefined;
     agentPlatform?: string | undefined;
@@ -436,6 +442,13 @@ export interface DlpPolicyStore {
     bypassId?: string;
     at: Date;
   }): Promise<boolean>;
+  recordEgressProtection?(input: {
+    endpointId: string;
+    tenantId: string;
+    status: string;
+    code: string | null;
+    at: Date;
+  }): Promise<void>;
   endpoints(tenantId: string): Promise<readonly DlpEndpointRecord[]>;
   /**
    * Revoca la credencial. Con `uninstallCodeHash` deja además el código de desinstalación de un solo

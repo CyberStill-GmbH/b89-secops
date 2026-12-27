@@ -20,6 +20,8 @@ import {
   parseSocGrouping,
   parseSocLearningApprovers,
   parseLearningEngine,
+  parseLearningAgentAnalysts,
+  type LearningAgentAnalystsConfig,
   type LearningEngineConfig,
   type SocClosurePolicyConfig,
   type SocGroupingConfig,
@@ -33,6 +35,10 @@ import {
   parseDemoAdminLogin,
   type DemoAdminLoginConfig,
 } from './schema/demo-admin-login.schema.js';
+import {
+  parseSocAgentAccounts,
+  type SocAgentAccountsConfig,
+} from './schema/soc-agent-accounts.schema.js';
 import {
   parseApi,
   parseControlPlaneSecretConfig,
@@ -126,6 +132,12 @@ export function loadDemoAdminLoginConfig(
   return deepFreeze(parseDemoAdminLogin(environment, profile, access, now));
 }
 
+export function loadSocAgentAccounts(environment: EnvironmentInput): SocAgentAccountsConfig {
+  const profile = profileFrom(environment);
+  const access = parseAccess(environment, profile);
+  return deepFreeze(parseSocAgentAccounts(environment, profile, access));
+}
+
 /**
  * C-17 — persistencia del estado SOC del BFF. En modo `postgres` exige la contraseña
  * inyectada por el orquestador; nunca se acepta vacía ni se registra.
@@ -201,6 +213,14 @@ export function loadSocLearningApprovers(
 ): SocLearningApproversConfig {
   const profile = profileFrom(environment);
   return deepFreeze(parseSocLearningApprovers(environment, profile));
+}
+
+/** Decisión N20 — agentes SOC como analistas del aprendizaje (apagado por defecto). */
+export function loadLearningAgentAnalysts(
+  environment: EnvironmentInput,
+): LearningAgentAnalystsConfig {
+  const profile = profileFrom(environment);
+  return deepFreeze(parseLearningAgentAnalysts(environment, profile));
 }
 
 /** Aprendizaje SOC · etapa E — motor de decisión (apagado por defecto). */

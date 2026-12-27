@@ -1,0 +1,9 @@
+{
+  "schema": "b89.rabbitdlp.smb-channel/1",
+  "mode": "audit",
+  "previousMode": null,
+  "channel": "smb",
+  "protectOnAllow": false,
+  "simulatedDestinations": [],
+  "exceptions": []
+}

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Paquete MSI de RabbitDLP para Intune y GPO.
+  Las propiedades públicas son rutas y URL, nunca la clave de inscripción.
+  El MSI no está firmado: la firma Authenticode sigue pendiente (fase 1).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RabbitDLP"
+           Manufacturer="B89"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="7C3E9A10-4B2F-4D8A-9E71-2F6B0C5D8A41"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="RabbitDLP endpoint DLP (unsigned MSI for Intune/GPO)" />
+    <MajorUpgrade DowngradeErrorMessage="A newer RabbitDLP is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="B89Folder" Name="B89">
+        <Directory Id="INSTALLFOLDER" Name="RabbitDLP">
+          <Directory Id="MDMFOLDER" Name="mdm">
+            <Component Id="SilentInstallFiles" Guid="2B9F4C11-8A70-4E3D-9C55-1D0A7E6B4F22">
+              <File Id="SilentInstallPs1" Source="$(var.PayloadDir)\silent-install-windows.ps1" KeyPath="yes" />
+              <File Id="SilentInstallPy" Source="$(var.PayloadDir)\silent_install.py" />
+              <File Id="EnrollmentTokenPy" Source="$(var.PayloadDir)\enrollment_token.py" />
+              <File Id="PayloadZip" Source="$(var.PayloadDir)\payload.zip" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Rutas y URL. Hidden evita que msiexec las copie al registro verbose. -->
+    <Property Id="RABBITDLPWATCHROOT" Secure="yes" Hidden="yes" />
+    <Property Id="RABBITDLPCONTROLPLANEURL" Secure="yes" Hidden="yes" />
+    <Property Id="RABBITDLPTOKENFILE" Secure="yes" Hidden="yes" />
+    <Property Id="RABBITDLPWAZUHMANAGER" Secure="yes" Hidden="yes" />
+    <Property Id="RABBITDLPPACKAGE" Secure="yes" Hidden="yes" />
+
+    <Feature Id="Main" Title="RabbitDLP" Level="1">
+      <ComponentRef Id="SilentInstallFiles" />
+    </Feature>
+  </Package>
+</Wix>

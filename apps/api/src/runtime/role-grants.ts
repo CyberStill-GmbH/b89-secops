@@ -7,6 +7,7 @@
 
 import {
   ACCESS_APPROVER_ROLE,
+  AGENT_ROLE_CAPABILITIES,
   SECURITY_APPROVER_ROLE,
   type DirectorySyncState,
   type RoleGrantStore,
@@ -30,11 +31,15 @@ export type RoleGrantResolver = (
 /**
  * Roles que se aceptan del claim `roles` del ID token (app roles de Entra). Los aprobadores
  * nunca: solo los concede la declaración explícita del deploy (`B89_ACCESS_APPROVER_OIDS`,
- * `B89_SECURITY_APPROVER_OIDS`), así que un app role con ese nombre no aporta nada.
+ * `B89_SECURITY_APPROVER_OIDS`), así que un app role con ese nombre no aporta nada. Los roles de
+ * agente (N21, `b89.agent.*`) tampoco: solo los emite la pasarela de agentes.
  */
 export function rolesFromIdToken(roles: readonly string[] | undefined): string[] {
   return (roles ?? []).filter(
-    (role) => role !== ACCESS_APPROVER_ROLE && role !== SECURITY_APPROVER_ROLE,
+    (role) =>
+      role !== ACCESS_APPROVER_ROLE &&
+      role !== SECURITY_APPROVER_ROLE &&
+      !Object.hasOwn(AGENT_ROLE_CAPABILITIES, role),
   );
 }
 

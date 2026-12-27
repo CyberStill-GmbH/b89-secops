@@ -96,21 +96,41 @@ def pdf_text(document: bytes) -> str:
                 raise Unfingerprintable("encrypted_document")
             if len(reader.pages) > MAX_PDF_PAGES:
                 raise Unfingerprintable("limit_exceeded")
-            pages = []
-            chars = 0
-            for page in reader.pages:
-                text = page.extract_text()
-                chars += len(text) + 1
-                if chars > MAX_TEXT_CHARS:
-                    raise Unfingerprintable("limit_exceeded")
-                pages.append(text)
-            return "\n".join(pages)
+            return join_pages([page.extract_text() for page in reader.pages])
     except FileNotDecryptedError:
         raise Unfingerprintable("encrypted_document") from None
     except LimitReachedError:
         raise Unfingerprintable("limit_exceeded") from None
     except PyPdfError:
         raise Unfingerprintable("invalid_document") from None
+
+
+def join_pages(pages: list[str]) -> str:
+    """Join per-page text the way ``pdf_text`` accounts for the character budget.
+
+    Each page contributes its length plus one, including the newline that
+    ``str.join`` inserts. A single page of exactly ``MAX_TEXT_CHARS`` therefore
+    exceeds the budget.
+    """
+    chars = 0
+    for text in pages:
+        chars += len(text) + 1
+        if chars > MAX_TEXT_CHARS:
+            raise Unfingerprintable("limit_exceeded")
+    return "\n".join(pages)
+
+
+def normalize_text(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def fingerprint_text(text: str) -> str:
+    """Hash already extracted text. Raises ``no_text`` when normalization is empty."""
+    normalized = normalize_text(text)
+    if not normalized:
+        raise Unfingerprintable("no_text")
+    encoded = (SCHEME + "\0" + normalized).encode("utf-8")
+    return f"{SCHEME}:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def content_fingerprint(path: Path) -> str:
@@ -129,11 +149,7 @@ def content_fingerprint(path: Path) -> str:
         raise Unfingerprintable("unsupported_format")
     if len(text) > MAX_TEXT_CHARS:
         raise Unfingerprintable("limit_exceeded")
-    normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-    if not normalized:
-        raise Unfingerprintable("no_text")
-    encoded = (SCHEME + "\0" + normalized).encode("utf-8")
-    return f"{SCHEME}:{hashlib.sha256(encoded).hexdigest()}"
+    return fingerprint_text(text)
 
 
 def _worker(path: Path) -> dict[str, str]:

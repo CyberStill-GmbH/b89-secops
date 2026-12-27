@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Ferrispector Unix runner. Reads only configured roots and emits redacted JSONL."""
 import argparse
+import ctypes
 import getpass
 import hashlib
+import hmac
 import json
 import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,11 +32,35 @@ DEFAULT_RULES = {
 }
 POLICY_POLL_SECONDS = 5
 EXTENDED_RULE = "B89_PII_EIGHT_DIGITS"
+# Sent in its own field so that agents that do not know it keep working.
+DETECT_ONLY_RULE = "B89_SECRET_SHORT_PASSWORD"
+# Opt-in rules that import "dlp". Compiled only into Ferrispector CLI packages.
+VALIDATED_RULES = {
+    "B89_CRED_AWS_ACCESS_KEY_ID",
+    "B89_PII_PAYMENT_CARD_LUHN",
+    "B89_PII_PERU_RUC_VALID",
+}
+EXTENDED_RULES = {EXTENDED_RULE} | VALIDATED_RULES
+# Synthetic id, like the exact-file fingerprint: not a YARA rule and not in the policy allow-list.
+TEXT_FINGERPRINT_RULE = "B89_DLP_TEXT_FINGERPRINT"
+# One second past the helper's own 10s limit, so a slow document returns timed_out instead of a kill.
+TEXT_FINGERPRINT_TIMEOUT_SECONDS = 12
+TEXT_FINGERPRINT_PATTERN = re.compile(r"text-v1:[a-fA-F0-9]{64}\Z")
+SOFT_TEXT_FINGERPRINTS = frozenset({"no_text", "encrypted_document", "unsupported_format"})
+HARD_TEXT_FINGERPRINTS = {
+    "limit_exceeded": "TEXT_FINGERPRINT_LIMIT",
+    "invalid_document": "TEXT_FINGERPRINT_INVALID",
+    "timed_out": "TEXT_FINGERPRINT_TIMEOUT",
+    "extractor_failed": "TEXT_FINGERPRINT_FAILED",
+}
 ALLOWED_RULES = DEFAULT_RULES | {
     "B89_CRED_AWS_ACCESS_KEY_PAIR", "B89_SECRET_DATABASE_CONNECTION",
     "B89_SECRET_CREDENTIAL_ASSIGNMENT", "B89_PII_PERU_DNI_CONTEXTUAL",
     "B89_PII_PERU_RUC_CONTEXTUAL",
 }
+# Packages built before policySources recorded compiled ids. They contain the starter
+# policy only, so validator rules are absent until a manifest says otherwise.
+LEGACY_COMPILED_RULES = ALLOWED_RULES | {EXTENDED_RULE, DETECT_ONLY_RULE}
 
 # Local storage limits (config.json keys, all optional). Values outside [min, max] are clamped.
 LIMITS = {
@@ -324,24 +352,58 @@ def atomic_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temp = tempfile.mkstemp(prefix=".ferrispector-", dir=str(path.parent))
     try:
-        os.fchmod(fd, 0o600)
+        # Python 3.12 on Windows has no os.fchmod. Calling it leaves the descriptor open,
+        # and Windows then refuses to delete the temporary file (WinError 32).
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = None
             json.dump(value, stream, separators=(",", ":"), ensure_ascii=True)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+        if not hasattr(os, "fchmod"):
+            os.chmod(temp, 0o600)
         os.replace(temp, path)
         os.chmod(path, 0o600)
     finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(temp)
-        except FileNotFoundError:
+        except OSError:
             pass
 
 
 def load_json(path):
     with open(path, "r", encoding="utf-8") as stream:
         return json.load(stream)
+
+
+def read_compiled_rule_ids(manifest_path=None):
+    """Rule ids this package can scan.
+
+    ``compiledRuleIds`` in manifest.json is authoritative. A manifest without it is a
+    package from before validator rules: every starter rule is present and the
+    ``dlp``-module rules are not. An enabled id that is missing here is unavailable,
+    not a reason to reject the rest of the policy.
+    """
+    path = Path(manifest_path) if manifest_path else Path(__file__).resolve().with_name("manifest.json")
+    try:
+        manifest = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        manifest = None
+    compiled = manifest.get("compiledRuleIds") if isinstance(manifest, dict) else None
+    if isinstance(compiled, list) and compiled and all(isinstance(item, str) and item for item in compiled):
+        return set(compiled)
+    return set(LEGACY_COMPILED_RULES)
+
+
+def compiled_rule_ids():
+    return read_compiled_rule_ids()
 
 
 _AGENT_IDENTITY = None
@@ -402,6 +464,94 @@ def read_fingerprints(path):
     return result
 
 
+def text_fingerprint_catalog_path(config):
+    """Sibling of the SHA-256 catalog. Absent until a policy sends fingerprintsTextV1."""
+    return Path(config["fingerprints_path"]).with_name("fingerprints-text-v1.txt")
+
+
+def normalize_text_fingerprint(value):
+    if not isinstance(value, str) or not TEXT_FINGERPRINT_PATTERN.fullmatch(value):
+        raise ValueError("text fingerprint invalid")
+    return "text-v1:" + value.split(":", 1)[1].lower()
+
+
+def read_text_fingerprints(path):
+    """Full ``text-v1:`` strings. A missing file is an empty catalog, not an error."""
+    result = set()
+    target = Path(path)
+    if not target.is_file():
+        return result
+    with target.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            value = line.strip()
+            if not value or value.startswith("#"):
+                continue
+            if len(result) >= 100000:
+                raise ValueError("text fingerprint catalog invalid")
+            result.add(normalize_text_fingerprint(value))
+    return result
+
+
+def write_text_fingerprints(path, values, revision):
+    body = [f"# Managed by B89 DLP policy revision {revision}", *values]
+    temp_path = str(path) + ".catalog"
+    with open(temp_path, "w", encoding="ascii") as stream:
+        stream.write("\n".join(body) + "\n")
+    os.chmod(temp_path, 0o600)
+    os.replace(temp_path, path)
+
+
+def parse_policy_text_fingerprints(policy):
+    """None when the console omits the field, so an older policy does not wipe the catalog."""
+    if "fingerprintsTextV1" not in policy:
+        return None
+    items = policy.get("fingerprintsTextV1")
+    if not isinstance(items, list) or len(items) > 100000:
+        raise ValueError("policy invalid")
+    return sorted({normalize_text_fingerprint(item) for item in items})
+
+
+def text_fingerprint_candidate(path):
+    try:
+        with open(path, "rb") as stream:
+            header = stream.read(5)
+    except OSError:
+        return False
+    return header.startswith(b"%PDF-") or header.startswith(b"PK\x03\x04")
+
+
+def consider_text_fingerprint(config, path):
+    """Run ``fingerprint --in`` on a file this scan already decided to classify.
+
+    Returns ``(fingerprint, None)`` when the full ``text-v1:`` string is in the catalog,
+    ``(None, error_code)`` on a hard helper failure, and ``(None, None)`` for an empty
+    catalog, a non-document, or a soft miss. A miss is not a reason to encrypt or quarantine.
+    """
+    try:
+        catalog = read_text_fingerprints(text_fingerprint_catalog_path(config))
+    except (OSError, ValueError):
+        catalog = None
+    if catalog is not None and not catalog:
+        return None, None
+    if not text_fingerprint_candidate(path):
+        return None, None
+    if catalog is None:
+        return None, "TEXT_FINGERPRINT_FAILED"
+    answer = protect_tool(config, "fingerprint", "--in", str(path), timeout=TEXT_FINGERPRINT_TIMEOUT_SECONDS)
+    if answer.get("status") == "fingerprinted":
+        try:
+            fingerprint = normalize_text_fingerprint(answer.get("fingerprint"))
+        except ValueError:
+            return None, "TEXT_FINGERPRINT_FAILED"
+        if fingerprint in catalog:
+            return fingerprint, None
+        return None, None
+    code = str(answer.get("code") or "")
+    if code in SOFT_TEXT_FINGERPRINTS:
+        return None, None
+    return None, HARD_TEXT_FINGERPRINTS.get(code, "TEXT_FINGERPRINT_FAILED")
+
+
 def emit(config, event):
     event.update({"integration": "b89_ferrispector", "observed_at": utc_now()})
     path = Path(config["events_path"])
@@ -415,9 +565,14 @@ def emit(config, event):
         STORAGE["events_write_failures"] += 1
 
 
-def policy_hash(config, enabled, fingerprints, version):
+def policy_hash(config, enabled, fingerprints, version, text_fingerprints=()):
     rules_sha = hashlib.sha256(Path(config["rules_path"]).read_bytes()).hexdigest()
-    canonical = "\n".join([rules_sha, version, *sorted(enabled), *sorted(fingerprints)])
+    parts = [rules_sha, version, *sorted(enabled), *sorted(fingerprints)]
+    # Empty catalog keeps the previous canonical form, so an upgrade does not reshuffle the hash.
+    if text_fingerprints:
+        parts.append("text-v1")
+        parts.extend(sorted(text_fingerprints))
+    canonical = "\n".join(parts)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -465,13 +620,19 @@ def quarantine_exact_file(config, path, expected_hash, info):
             "state": "pending-delete",
         }
         atomic_json(record_path, manifest)
-        current = source.stat(follow_symlinks=False)
+        current = source.lstat()
         if (sha256_path(source) != expected_hash or current.st_ino != info.st_ino or
                 current.st_dev != info.st_dev or current.st_size != info.st_size or current.st_mtime_ns != info.st_mtime_ns):
             object_path.unlink(missing_ok=True)
             record_path.unlink(missing_ok=True)
             return {"status": "failed", "id": None, "code": "FILE_CHANGED"}
-        source.unlink()
+        try:
+            source.unlink()
+        except PermissionError:
+            # Deletion was denied. Keep the original and avoid filling the vault on each retry.
+            record_path.unlink()
+            object_path.unlink()
+            raise
         manifest["state"] = "quarantined"
         try:
             atomic_json(record_path, manifest)
@@ -763,6 +924,266 @@ def report_update(config, state):
         emit(config, dict(base, event_type="update_failed", error_code="UPDATE_INSTALL_FAILED"))
 
 
+# ---------------------------------------------------------------- encryption on removable media
+# Linux only. The kernel reports every file closed after writing on a removable filesystem
+# (fanotify), so only what is copied while the agent runs is encrypted: files already on the
+# drive are never touched, and the drive does not have to be walked.
+
+EGRESS = {"status": None, "code": None}
+GUARD = {"thread": None, "recipient": ""}
+REMOVABLE_PREFIXES = ("/media/", "/run/media/")
+SYSTEM_MOUNTS = re.compile(r"/($|boot|usr|var|home|opt|etc|srv)")
+RECIPIENT = re.compile(r"age1[0-9a-z]{58}")
+OPAQUE_CODES = ("DOCUMENT_ENCRYPTED", "ARCHIVE_UNSUPPORTED")
+FAN_CLOSE_WRITE = 0x08
+FAN_EVENT = struct.Struct("=IBBHQii")
+
+
+def protect_tool(config, *arguments, timeout=None):
+    """Run the encryption module. Returns its JSON answer or a stable failure code; never raises."""
+    try:
+        result = subprocess.run([str(Path(config["yara_path"]).with_name("rabbitdlp-protect")), *arguments],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, check=False, timeout=timeout)
+        answer = json.loads(result.stdout.strip().splitlines()[-1])
+        if isinstance(answer, dict) and answer.get("status"):
+            return answer
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "code": "timed_out"}
+    except (OSError, ValueError, IndexError):
+        pass
+    return {"status": "failed", "code": "PROTECT_TOOL_FAILED"}
+
+
+def removable_mounts_in(text, is_usb):
+    """Mount points of removable drives in a /proc/<pid>/mounts listing."""
+    found = set()
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if len(fields) < 3 or not fields[0].startswith("/dev/"):
+            continue
+        target = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[1])
+        if target.startswith(REMOVABLE_PREFIXES) or (not SYSTEM_MOUNTS.match(target) and is_usb(target)):
+            found.add(target)
+    return found
+
+
+def on_usb_bus(mount):
+    try:
+        device = os.stat(mount).st_dev
+        return "/usb" in os.path.realpath(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+    except OSError:
+        return False
+
+
+def rule_ids_in(config, path):
+    """Rule ids found in a file, or None if the engine failed."""
+    result = subprocess.run([config["yara_path"], "scan", "--compiled-rules", "--output-format=ndjson",
+                             "-m", "-g", config["rules_path"], str(path)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, check=False)
+    if result.returncode:
+        return None
+    return {item["identifier"] for line in result.stdout.splitlines() if line.strip()
+            for item in json.loads(line).get("rules", [])}
+
+
+def protect_removable_file(config, state, path):
+    """Review one file just written to a removable drive. Returns True if it should be tried again."""
+    path = Path(path)
+    if path.name.endswith(".rabbit") or path.name.startswith(".rabbitdlp-"):
+        return False
+    text = Path(config["state_path"]).parent / "extract" / (uuid.uuid4().hex + ".txt")
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return False
+        file_hash = sha256_path(path)
+        base = {"endpoint": platform.node(), "file_sha256": file_hash,
+                "file_extension": path.suffix.lower()[:24], "file_size_bytes": info.st_size,
+                "policy_sha256": state.get("policy_sha256", "")}
+        found = rule_ids_in(config, path)
+        if found is None:
+            emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
+                          "file_extension": base["file_extension"], "error_code": "YARA_X_SCAN_FAILED"})
+            return False
+        text.parent.mkdir(mode=0o700, exist_ok=True)
+        extracted = protect_tool(config, "extract-text", "--in", str(path), "--out", str(text))
+        if extracted["status"] == "extracted":
+            found |= rule_ids_in(config, text) or set()
+        found = sorted(found & set(state["enabled_rule_ids"]))
+        if file_hash in read_fingerprints(config["fingerprints_path"]):
+            found.insert(0, "B89_DLP_EXACT_FILE_FINGERPRINT")
+        text_fingerprint, text_error = consider_text_fingerprint(config, path)
+        if text_error:
+            emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
+                          "file_extension": base["file_extension"], "error_code": text_error})
+        elif text_fingerprint:
+            found.append(TEXT_FINGERPRINT_RULE)
+        reasons = [rule for rule in found if rule != DETECT_ONLY_RULE]
+        if reasons:
+            result = protect_tool(config, "protect", "--recipient", GUARD["recipient"],
+                                  "--expect-sha256", file_hash, "--wipe", "--in", str(path))
+            if result.get("code") == "FILE_CHANGED":
+                return True
+            if result.get("code") == "FILE_VANISHED":
+                return False
+            emit(config, {**base, "event_type": "file_protection", "protect_status": result["status"],
+                          "protect_channel": "removable", "action_code": result.get("code", ""),
+                          "yara_rule_id": reasons[0], "matched_rule_ids": ",".join(reasons),
+                          "protected_sha256": result.get("protected_sha256", "")})
+        elif extracted.get("opaque") or extracted.get("code") in OPAQUE_CODES:
+            code = "ARCHIVE_PARTLY_UNREADABLE" if extracted.get("opaque") else extracted["code"]
+            emit(config, {**base, "event_type": "egress_unreadable", "protect_channel": "removable",
+                          "action_code": code})
+        for rule in found:
+            event = {**base, "event_type": "match", "yara_rule_id": rule}
+            if rule == TEXT_FINGERPRINT_RULE:
+                event["text_fingerprint"] = text_fingerprint
+            emit(config, event)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        emit(config, {"event_type": "scan_error", "error_code": "FILE_SCAN_FAILED"})
+    finally:
+        try:
+            text.unlink()
+        except OSError:
+            pass
+    return False
+
+
+class RemovableGuard(threading.Thread):
+    """Marks each removable filesystem and reviews the files written to it."""
+
+    def __init__(self, config, state):
+        super().__init__(name="ferrispector-removable", daemon=True)
+        self.config, self.state = config, state
+        self.stopping = threading.Event()
+        self.marked = {}
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        # FAN_CLOEXEC | FAN_NONBLOCK | FAN_UNLIMITED_QUEUE
+        self.fan = self.libc.fanotify_init(0x1 | 0x2 | 0x10, os.O_RDONLY | os.O_CLOEXEC)
+        if self.fan < 0:
+            raise OSError(ctypes.get_errno(), "fanotify_init")
+        # The system's own list, not this service's: a drive that does not reach the service's
+        # mount namespace must raise an alert instead of going unnoticed.
+        self.mounts = os.open("/proc/1/mounts", os.O_RDONLY | os.O_CLOEXEC)
+
+    def mark(self, mount):
+        # FAN_MARK_ADD | FAN_MARK_FILESYSTEM: also sees writes made from outside the service's
+        # private mount namespace (systemd ProtectSystem).
+        return os.path.ismount(mount) and self.libc.fanotify_mark(
+            self.fan, 0x1 | 0x100, ctypes.c_uint64(FAN_CLOSE_WRITE), -100, os.fsencode(mount)) == 0
+
+    def refresh(self):
+        os.lseek(self.mounts, 0, os.SEEK_SET)
+        chunks = []
+        while chunk := os.read(self.mounts, 65536):
+            chunks.append(chunk)
+        current = removable_mounts_in(os.fsdecode(b"".join(chunks)), on_usb_bus)
+        # Marking again is harmless and covers a different drive mounted at the same path.
+        for mount in current:
+            known, self.marked[mount] = mount in self.marked, self.mark(mount)
+            if not known and not self.marked[mount]:
+                emit(self.config, {"event_type": "protection_unavailable", "endpoint": platform.node(),
+                                   "error_code": "REMOVABLE_WATCH_FAILED"})
+        for mount in self.marked.keys() - current:
+            del self.marked[mount]
+
+    def written(self):
+        """Descriptors of the files just written. Small batches: each one is an open file."""
+        found = []
+        try:
+            data = os.read(self.fan, 4096)
+        except BlockingIOError:
+            return found
+        offset = 0
+        while offset + FAN_EVENT.size <= len(data):
+            length, _, _, _, _, descriptor, _ = FAN_EVENT.unpack_from(data, offset)
+            offset += length
+            if descriptor >= 0:
+                found.append(descriptor)
+        return found
+
+    def review(self, path, retries, attempt=1):
+        if protect_removable_file(self.config, self.state, path) and attempt < 30:
+            retries[path] = (time.monotonic() + 2, attempt + 1)
+
+    def run(self):
+        poller = select.poll()
+        poller.register(self.fan, select.POLLIN)
+        # The kernel flags this file the moment a drive is mounted.
+        poller.register(self.mounts, select.POLLPRI)
+        retries = {}
+        try:
+            self.refresh()
+            while not self.stopping.is_set():
+                ready = dict(poller.poll(1000))
+                if self.mounts in ready:
+                    self.refresh()
+                for descriptor in self.written() if self.fan in ready else ():
+                    # Many programs write a temporary file and rename it at once: the open
+                    # descriptor follows the new name.
+                    link, seen = f"/proc/self/fd/{descriptor}", None
+                    try:
+                        while (path := os.readlink(link)) != seen and not path.endswith(" (deleted)"):
+                            seen = path
+                            self.review(path, retries)
+                    finally:
+                        os.close(descriptor)
+                now = time.monotonic()
+                for path in [path for path, (due, _) in retries.items() if due <= now]:
+                    self.review(path, retries, retries.pop(path)[1])
+        except OSError as error:
+            diagnostic(self.config, "REMOVABLE_WATCH_FAILED", error)
+            EGRESS.update(status="error", code="REMOVABLE_WATCH_FAILED")
+        finally:
+            os.close(self.fan)
+            os.close(self.mounts)
+
+
+def apply_egress_protection(config, state):
+    """Start or stop encryption to match the policy. The first public key received is pinned: later
+    the console cannot replace it, so whoever takes over the console cannot encrypt with their key."""
+    wanted = state.get("egress_protection") or {}
+    status, code = "disabled", None
+    if wanted.get("mode") == "egress" and sys.platform != "linux":
+        status, code = "not-applicable", "MACOS_UNSUPPORTED"
+    elif wanted.get("mode") == "egress":
+        pin = Path(config["state_path"]).parent / "protect-recipient.txt"
+        offered = str(wanted.get("recipient") or "")
+        pinned = pin.read_text(encoding="ascii").strip() if pin.is_file() else ""
+        if not pinned and RECIPIENT.fullmatch(offered):
+            pin.write_text(offered, encoding="ascii")
+            pinned = offered
+        GUARD["recipient"] = pinned
+        if not Path(config["yara_path"]).with_name("rabbitdlp-protect").is_file():
+            code = "PROTECT_TOOL_MISSING"
+        elif not pinned:
+            code = "RECIPIENT_MISSING"
+        elif protect_tool(config, "check", "--recipient", pinned)["status"] != "ok":
+            code = "RECIPIENT_INVALID"
+        else:
+            if GUARD["thread"] is None or not GUARD["thread"].is_alive():
+                try:
+                    GUARD["thread"] = RemovableGuard(config, state)
+                    GUARD["thread"].start()
+                except (OSError, AttributeError) as error:
+                    diagnostic(config, "FANOTIFY_UNAVAILABLE", error)
+                    GUARD["thread"], code = None, "FANOTIFY_UNAVAILABLE"
+            if not code and pinned != offered:
+                code = "RECIPIENT_PIN_MISMATCH"
+        status = "error" if code else "active"
+    if status != "active" and code != "RECIPIENT_PIN_MISMATCH" and GUARD["thread"]:
+        GUARD["thread"].stopping.set()
+        GUARD["thread"].join(timeout=5)
+        GUARD["thread"] = None
+    if status == "error" and code != EGRESS["code"]:
+        emit(config, {"event_type": "protection_unavailable", "endpoint": platform.node(), "error_code": code})
+    EGRESS.update(status=status, code=code)
+
+
 def sync_policy(config, state, known_revision=None):
     # Antes de cualquier llamada de red: sin conexión el permiso vence igual.
     expire_bypass(config, state)
@@ -790,23 +1211,53 @@ def sync_policy(config, state, known_revision=None):
                 or len(enabled) > len(ALLOWED_RULES) or any(rule not in ALLOWED_RULES for rule in enabled)
                 or len(fingerprints) > 100000 or any(not isinstance(item, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", item) for item in fingerprints)):
             raise ValueError("policy invalid")
+        text_fingerprints = parse_policy_text_fingerprints(policy)
         extended = policy.get("extendedEnabledRuleIds", [])
-        if not isinstance(extended, list) or any(rule != EXTENDED_RULE for rule in extended):
+        if not isinstance(extended, list) or any(rule not in EXTENDED_RULES for rule in extended):
             raise ValueError("unsupported extended rule")
-        enabled = sorted(set(enabled + extended))
+        detect_only = policy.get("detectOnlyRuleIds", [])
+        if not isinstance(detect_only, list) or any(rule != DETECT_ONLY_RULE for rule in detect_only):
+            raise ValueError("unsupported detect-only rule")
+        requested = sorted(set(enabled + extended + detect_only))
+        compiled = compiled_rule_ids()
+        # A rule enabled in the console but missing from this package (upstream engine,
+        # or a manifest that predates validator rules) must not fail the sync.
+        absent = [rule for rule in requested if rule not in compiled]
+        enabled = [rule for rule in requested if rule in compiled]
+        if absent and absent != state.get("unavailable_rule_ids"):
+            diagnostic(config, "RULE_NOT_COMPILED")
         fingerprints = sorted(set(item.lower() for item in fingerprints))
         egress = parse_egress_control(policy.get("egressControl"))
+        report_text = text_fingerprints is not None
+        if text_fingerprints is None:
+            text_fingerprints = sorted(read_text_fingerprints(text_fingerprint_catalog_path(config)))
+        if "text_fingerprints" in state:
+            previous_text = state["text_fingerprints"]
+        elif report_text:
+            previous_text = []
+        else:
+            previous_text = text_fingerprints
         changed = (revision != state.get("revision") or version != state.get("policy_version")
-                   or enabled != state.get("enabled_rule_ids"))
+                   or enabled != state.get("enabled_rule_ids") or previous_text != text_fingerprints)
         fingerprint_file = Path(config["fingerprints_path"])
         temp_path = str(fingerprint_file) + ".catalog"
         with open(temp_path, "w", encoding="ascii") as stream:
             stream.write("\n".join(fingerprints) + ("\n" if fingerprints else ""))
         os.chmod(temp_path, 0o600)
         os.replace(temp_path, fingerprint_file)
+        if report_text:
+            write_text_fingerprints(text_fingerprint_catalog_path(config), text_fingerprints, revision)
         state.update({"revision": revision, "policy_version": version, "enabled_rule_ids": enabled,
+                      "unavailable_rule_ids": absent,
+                      "text_fingerprints": text_fingerprints,
                       "quarantine_exact_fingerprints": quarantine, "egress_control": egress,
-                      "policy_sha256": policy_hash(config, enabled, fingerprints, version)})
+                      "egress_protection": policy.get("egressProtection")
+                      if isinstance(policy.get("egressProtection"), dict) else {},
+                      "policy_sha256": policy_hash(config, enabled, fingerprints, version, text_fingerprints)})
+        if report_text:
+            state["text_fingerprints_reported"] = len(text_fingerprints)
+        else:
+            state.pop("text_fingerprints_reported", None)
         # Rescan before acknowledging: if the ack fails, the next sync sees the same revision as
         # "unchanged", so clearing afterwards would leave files unscanned with the new policy.
         if changed:
@@ -814,6 +1265,7 @@ def sync_policy(config, state, known_revision=None):
         # Permiso temporal de este equipo (una API anterior no envía el campo: sin permiso).
         update_bypass(config, state, policy.get("bypass"))
         state["remote_policy_ready"] = True
+        apply_egress_protection(config, state)
         request_json(url.rstrip("/") + "/api/dlp/agent/ack", method="POST", token=token,
                      body=ack_body(state, revision, version))
         # Después del acuse: una API anterior no envía "update".
@@ -859,9 +1311,25 @@ def heartbeat_loop(config, stop):
 def ack_body(state, revision, version):
     body = {"revision": revision, "policyVersion": version,
             "usbControl": {"status": "not-applicable", "code": "NOT_WINDOWS"}}
-    # Optional and backward compatible: older APIs ignore it, invalid summaries never block the ack.
-    if EXTENDED_RULE in state.get("enabled_rule_ids", []):
+    # Optional and backward compatible: older APIs ignore unknown fields, and the
+    # eight-digit acknowledgement stays a one-element list so the current API still
+    # confirms it. Validator rules use their own field. Ids that were enabled but are
+    # not in this package are reported as unavailable instead of applied.
+    enabled_now = set(state.get("enabled_rule_ids") or [])
+    if EXTENDED_RULE in enabled_now:
         body["extendedAppliedRuleIds"] = [EXTENDED_RULE]
+    if DETECT_ONLY_RULE in enabled_now:
+        body["detectOnlyAppliedRuleIds"] = [DETECT_ONLY_RULE]
+    validated = sorted(VALIDATED_RULES & enabled_now)
+    if validated:
+        body["validatedAppliedRuleIds"] = validated
+    unavailable = state.get("unavailable_rule_ids") or []
+    if unavailable:
+        body["unavailableRuleIds"] = list(unavailable)
+    if "text_fingerprints_reported" in state:
+        body["textFingerprintsApplied"] = state["text_fingerprints_reported"]
+    if (state.get("egress_protection") or {}).get("mode") == "egress":
+        body["egressProtection"] = dict(EGRESS)
     if isinstance(state.get("last_scan_summary"), dict):
         body["scanSummary"] = state["last_scan_summary"]
     if BYPASS["id"] and time.monotonic() < BYPASS["deadline"]:
@@ -918,6 +1386,72 @@ def match_evidence(path, strings):
     return evidence
 
 
+# Huella del secreto (1.5.1): HMAC-SHA256 con una clave aleatoria propia de la instalación sobre el
+# valor coincidente normalizado, truncada a 32 hex. Estable en el equipo (el mismo secreto en otro
+# archivo da la misma huella) y no reversible fuera de él (un DNI no se recupera probando valores).
+# B89 la usa para avisar una sola vez por secreto y equipo. Ni la clave ni el valor se emiten.
+SECRET_KEY_FILE = "secret-fingerprint.key"
+MAX_SECRET_FINGERPRINTS = 16
+_SECRET_KEYS = {}
+
+
+def secret_fingerprint_key(config):
+    # Junto al estado; sin state_path (configuraciones antiguas o de prueba), junto al catálogo.
+    path = Path(config.get("state_path") or config["fingerprints_path"]).parent / SECRET_KEY_FILE
+    cached = _SECRET_KEYS.get(str(path))
+    if cached:
+        return cached
+    try:
+        value = path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("invalid key")
+    except (OSError, ValueError):
+        value = secrets.token_hex(32)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, temp = tempfile.mkstemp(prefix=".ferrispector-", dir=str(path.parent))
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                stream.write(value + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+            os.chmod(path, 0o600)
+        finally:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+    key = bytes.fromhex(value)
+    _SECRET_KEYS[str(path)] = key
+    return key
+
+
+def normalize_secret(text):
+    clean = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", text or "")).strip()
+    return clean.strip("\"'`")
+
+
+def secret_fingerprint(key, text):
+    return hmac.new(key, normalize_secret(text).encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def secret_evidence(key, strings):
+    """Huellas distintas de todas las coincidencias de una regla, en orden de aparición."""
+    seen = []
+    for item in strings:
+        if not isinstance(item, dict) or not normalize_secret(str(item.get("match") or "")):
+            continue
+        value = secret_fingerprint(key, str(item.get("match")))
+        if value not in seen:
+            seen.append(value)
+    if not seen:
+        return {}
+    return {"secret_fingerprint": seen[0], "secret_fingerprints": ",".join(seen[:MAX_SECRET_FINGERPRINTS]),
+            "secret_count": len(seen)}
+
+
 def file_facts(path, info):
     return {"file_path": str(path), "file_name": path.name, "file_directory": str(path.parent),
             "file_modified_at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")}
@@ -928,7 +1462,7 @@ def process_file(config, path, state):
     a skip reason from SKIP_REASONS."""
     outcome = "examined"
     try:
-        info = path.stat(follow_symlinks=False)
+        info = path.lstat()
         if path.is_symlink():
             return "symlink"
         if not stat.S_ISREG(info.st_mode):
@@ -978,11 +1512,26 @@ def process_file(config, path, state):
                                          "yara_rule_id": rule_id, "file_sha256": file_hash,
                                          "file_extension": extension, "file_size_bytes": info.st_size,
                                          "policy_sha256": state["policy_sha256"], **file_facts(path, info),
-                                         **match_evidence(path, rules[rule_id].get("strings") or [])})
+                                         **match_evidence(path, rules[rule_id].get("strings") or []),
+                                         **secret_evidence(secret_fingerprint_key(config),
+                                                           rules[rule_id].get("strings") or [])})
                 except (ValueError, TypeError, AttributeError):
                     outcome = "failed"
                     emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
                                   "file_extension": extension, "error_code": "YARA_X_OUTPUT_INVALID"})
+        text_fingerprint, text_error = consider_text_fingerprint(config, path)
+        if text_error:
+            outcome = "failed"
+            emit(config, {"event_type": "scan_error", "file_sha256": file_hash,
+                          "file_extension": extension, "error_code": text_error})
+        if text_fingerprint:
+            # Ferrispector PR #4: solo con catálogo fingerprintsTextV1 (la API de B89 aún no lo envía).
+            # En reposo no va a cuarentena; en una zona de salida sigue la acción de la contención.
+            findings.append({"event_type": "match", "endpoint": platform.node(),
+                             "yara_rule_id": TEXT_FINGERPRINT_RULE, "text_fingerprint": text_fingerprint,
+                             "file_sha256": file_hash, "file_extension": extension,
+                             "file_size_bytes": info.st_size, "policy_sha256": state["policy_sha256"],
+                             **file_facts(path, info)})
         # Zonas de salida (docs/33): un hallazgo que llegó a un USB o a una carpeta sincronizada con la
         # nube se retiene en cuarentena (o solo se alerta, según la política) y cada evento lleva la
         # zona, la acción y el dueño del archivo (regla 101132).
@@ -1019,6 +1568,8 @@ def process_file(config, path, state):
             else:
                 fingerprint_event["quarantine_status"] = "disabled"
             emit(config, fingerprint_event)
+        if fingerprint_event and fingerprint_event.get("quarantine_status") == "failed":
+            return "failed"
         state["files"][key] = signature
         return outcome
     except FileNotFoundError:
@@ -1277,6 +1828,10 @@ def walk(config, state, tick=lambda: None, scan=None):
             scan["roots_inaccessible"] += 1
             continue
         for directory, dirs, files in os.walk(root, topdown=True, onerror=unreadable, followlinks=False):
+            vault = config.get("quarantine_path")
+            if vault and os.path.commonpath([directory, vault]) == vault:
+                dirs.clear()
+                continue
             linked = [name for name in dirs if (Path(directory) / name).is_symlink()]
             scan["skipped"]["symlink"] += len(linked)
             kept = []
@@ -1349,10 +1904,15 @@ def run(config_path):
                  "enabled_rule_ids": sorted(DEFAULT_RULES), "remote_policy_ready": not bool(config.get("control_plane_url"))}
     if not config.get("control_plane_url"):
         fingerprints = read_fingerprints(config["fingerprints_path"])
-        state["policy_sha256"] = policy_hash(config, state["enabled_rule_ids"], fingerprints, state.get("policy_version", "1.0.0"))
+        text_fingerprints = sorted(read_text_fingerprints(text_fingerprint_catalog_path(config)))
+        state["text_fingerprints"] = text_fingerprints
+        state["policy_sha256"] = policy_hash(
+            config, state["enabled_rule_ids"], fingerprints, state.get("policy_version", "1.0.0"), text_fingerprints)
         state["remote_policy_ready"] = True
     os.umask(0o077)
     report_update(config, state)
+    # Last policy received: after a restart without network the drive stays covered.
+    apply_egress_protection(config, state)
     last_sync = [float("-inf")]
     last_full = [float("-inf")]
 
@@ -1418,6 +1978,8 @@ def run(config_path):
         pass
     finally:
         heartbeat_stop.set()
+        if GUARD["thread"]:
+            GUARD["thread"].stopping.set()
         if heartbeat_thread is not None:
             heartbeat_thread.join(timeout=21)
 
@@ -1624,9 +2186,15 @@ def enroll(config_path, url, token_file=None, display_name=None):
         config.update({"schema_version": 2, "control_plane_url": url,
                        "agent_credential": endpoint_credential, "agent_id": agent_id})
         atomic_json(config_path, config)
-    except Exception:
+    except Exception as error:
         token = ""
         endpoint_credential = ""
+        if isinstance(error, urllib.error.HTTPError):
+            if error.code == 404:
+                raise SystemExit("La consola rechazó la clave de inscripción: es incorrecta, ya se usó o venció (dura 30 minutos), o la URL no es la de la consola B89. Crea una clave nueva en DLP de endpoints.")
+            raise SystemExit("La consola B89 respondió HTTP %d y no completó la inscripción." % error.code)
+        if isinstance(error, urllib.error.URLError):
+            raise SystemExit("No se pudo conectar con %s. Revisa la URL, el DNS, el firewall y el certificado." % url)
         raise SystemExit("No se pudo completar la inscripción. Si el equipo aparece en la consola, revócalo; crea una clave nueva e inténtalo otra vez.")
     token = ""
     endpoint_credential = ""

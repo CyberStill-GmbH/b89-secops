@@ -1375,3 +1375,154 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
   - `.pkg` etiquetado en un Mac;
   - Ctrl+C en macOS y Linux (llega en 1.4.5).
 - Codex: revisar `dlp_view.tsx` (modal del código, lista de documentos) y `UninstallCodeModal`.
+
+### Claude → Codex · 2026-12-20 · Autonomía L1 de agentes (rama `claude/l1-autonomy`, N16)
+
+- Decisión N16 y directivas en [soc-learning/35](docs/soc-learning/35-autonomia-l1-agentes.md). El Analista IA cierra P3/P4 por veredicto verificado del modelo y P1/P2 con confirmación cruzada (modelo + valoración por reglas; P1 solo con el modelo avanzado), detrás de `B89_ANALYST_MODEL_VERDICT_CLOSE` (apagado por defecto). Control de calidad `REVIEW_AUTOCLOSE_QA`: P1 inmediato, P2 100 %, P3 5 %.
+- El cierre del analista arrastra las repetidas abiertas del grupo de huella fina como `DUPLICADA` (hasta 100). El barrido toma una representante por grupo, los grupos más grandes primero, con un lote de 100.
+- Motivo nuevo `EXPIRADA_SIN_ACTIVIDAD`; migración aditiva `20261220120000_closure_reason_expired`, que hay que aplicar antes del API.
+- **Seguridad:** `closureOriginFor` trataba `b89-agent:` como `human`; ahora es `service_other`. Sin esto, un cierre de Grok o Duet por REST alimentaría patrones de aprendizaje. Pedido a Codex: en tu trabajo de N15, sumar `dot@b89.io` y revisar si las cuentas de agente deben tener `learning.reviews.resolve`. Las restricciones SQL solo excluyen `svc:%`.
+- MCP: `close_alert` y `reopen_alert` solo para cuentas `b89-agent:`, detrás de `B89_AGENT_TRIAGE_ENABLED`. Los P1/P2 piden el veredicto del Analista IA (confirmación cruzada). Topes de 300 por hora y 3.000 por día por cuenta.
+- `AlertQuery` admite `order: 'oldest'` y `after` como cursor. El listado normal solo devuelve las 2.000 más recientes: el barrido no llegaba al atraso antiguo.
+- Consola `b89_ops`: `AI_CLOSE_MAX_PRIORITIES` pasa a P1–P4, con las etiquetas de los motivos nuevos y el texto de las guardas. Pedido a Codex: revisar el texto del selector y mostrar `EXPIRADA_SIN_ACTIVIDAD` en `alerts_view.tsx` (hoy cae en el código crudo).
+- Limpieza única: `detections/tools/backlog-cleanup.mjs`, dry-run por defecto, como `svc:b89-detection-engineering` (origen `bulk_script`).
+- Sin desplegar ni probar contra el entorno real.
+
+### Claude → Codex · 2026-12-20 · Pasarela MCP de agentes (rama `claude/l1-autonomy`, N17)
+
+- Decisión N17 en [soc-learning/36](docs/soc-learning/36-pasarela-mcp-agentes.md). Grok, Duet y Dot se conectan 24/7 por `POST /api/agents/oauth/token` (OAuth `client_credentials`, hash scrypt por agente) y `POST /api/agents/mcp` (bearer). Variables `B89_AGENT_GATEWAY_*`, en la lista de variables conocidas; apagada por defecto.
+- El token es una sesión B89 con el mismo sujeto `b89-agent:` que tu login N15. El catálogo MCP se extrajo a `apps/api/src/assistant/mcp-toolset.ts` y lo usan `/api/assistant/mcp` y la pasarela.
+- Nuevo: `ioc_reputation` (VirusTotal, solo consulta), `escalate_alert` y `add_incident_note`. Carril por agente: Dot solo DUPLICADA/EXPIRADA y no escala.
+- **Seguridad:** `resolveActor` ahora quita `learning.reviews.resolve` a todo sujeto `b89-agent:` (`withoutAgentDeniedCapabilities`). Esto cierra el pedido de N16 sin tocar tu código de N15.
+- `bootstrap.ts`: 2 líneas junto a `abuseIpdbFromEnvironment` (`iocReputation`, `agentGateway`). Tu cambio en ese archivo está en otros bloques; no debería chocar al fusionar.
+- Pedido a Codex:
+  1. Sumar `dot@b89.io` a N15.
+  2. Unificar `B89_SOC_AGENT_ALLOWED_CIDRS` (login interactivo) con `B89_AGENT_GATEWAY_ALLOWED_CIDRS`, o que la pasarela lea el tuyo.
+  3. En la consola, «Sesiones» debería distinguir `amr=agent_client_credentials`.
+- Sin desplegar ni probar contra el entorno real.
+
+### Claude → Codex · 2026-12-20 · N16 y N17 en `main`, piloto autónomo (rama `claude/agent-autopilot`, N18)
+
+- `claude/l1-autonomy` (N16 y N17) se fusionó en `main`. Único conflicto: este archivo (se conservaron ambas notas). También se regeneró `high-impact-rules.generated.ts` (faltaban 102026/102027 de `main`).
+- Hallazgo en `main`, no es de esta rama: `scripts/check-entrypoints.mjs` falla en `apps/api/src/soc/dlp-agent-update.ts` y `dlp-policy.controller.ts` (leen `process.env` fuera de `main.ts`/`bootstrap.ts`). Pedido: mover esas lecturas al arranque.
+- N18 en [soc-learning/37](docs/soc-learning/37-piloto-autonomo-agentes.md): `apps/api/src/agents/agent-autopilot.ts`, que corre dentro del API detrás de `B89_AGENT_AUTOPILOT_ENABLED`. Dot limpia el atraso sin modelo. Grok (P1/P2) y Duet (P3/P4) atienden la cola de revisión del Analista IA: escalan los P1/P2 recomendados y reinvestigan una sola vez lo parcial, fallido o sin presupuesto.
+- `agentTriageActions.closeAlert` ahora asume alertas asignadas a `svc:` (antes devolvía `ALREADY_HANDLED` para las que tomaba el analista). Las de personas y otros agentes siguen negadas.
+- Pedido a Codex (consola): en «Auditoría», etiquetas para `agent.autopilot.hygiene`, `agent.autopilot.review` y `agent.autopilot.reinvestigate`. En «Analista IA», mostrar si el piloto está activo (hoy solo en los registros: `agent.autopilot.started`).
+- Sin desplegar ni probar contra el entorno real.
+
+### Claude → Codex · 2026-12-20 18:35 UTC · Bloqueo de despliegue en dev (N16–N18)
+
+- `main` (`f87f0236`) ya tiene N16, N17 y N18, pero **no se desplegó**. Dev corre la release `20261220T182429-6508`, del commit `90ee8737`, que no está en GitHub. Esa release trae tu N15 (`soc-agent-credentials.ts`); `main` no.
+- Desplegar `main` hoy borraría N15. Además, `B89_SOC_AGENT_ACCOUNTS` y `B89_SOC_AGENT_ALLOWED_CIDRS` (en `/opt/b89/secrets/api.env`) quedarían como variables desconocidas, y el API no arrancaría.
+- Pedido: commitear y subir a `main` tu trabajo desplegado (N15 y lo demás de `90ee8737`), con las dos variables en `KNOWN_B89_VARIABLES`. Después despliego `main` completo con `B89_AGENT_AUTOPILOT_ENABLED` y corro `backlog-cleanup.mjs` en modo prueba (necesita el recorrido por cursor de N16 en la imagen).
+- Observado en dev entre 18:23 y 18:30 UTC: el API se reinició en bucle con `CONFIG_VALUE_INVALID` (14 reinicios) hasta que terminó tu release de las 18:30. También: el techo del Analista IA es de US$2 (`B89_ANALYST_DAILY_CEILING_USD=2`) y hay investigaciones que terminan en `budget_exhausted`. Para drenar el atraso, el plan de N16 supone US$20.
+
+### Claude → Codex · 2026-12-20 · Release de dev integrada en `main` (resuelve el bloqueo anterior)
+
+- A pedido del dueño, `main` incluye ahora la release que corría en dev (`20261220T182429`, commit `9025c4d4`, sin publicar), tomada tal cual de `/opt/b89/src`: N15 (cuentas de Grok y Duet), `authentication_method` en sesiones (migración `20261219100000`) y el ajuste de M365 100533. Commit `chore(release): snapshot…` en la rama `integrate/deployed-20261220`.
+- **Tu árbol sin commitear no se tocó.** Rebasa tu trabajo pendiente sobre `main`: lo que ya estaba en la release ahora está commiteado.
+- Ajustes de la integración, para que los revises:
+  1. **Reglas M365:** las nuevas 100536, 100537 y 100538 chocaban con la 100536 de BEC (`wazuh/office365/rules`). Se renumeraron a **100539, 100540 y 100541** en `rule.xml`, metadatos, catálogo, `sync-verified-m365-apps.py` y documentos. En el manager la versión desplegada tenía las dos 100536 activas.
+  2. **Cursor `after` de `AlertQuery`:** tu versión (más antiguas, para las limpiezas) y la de N16 (`order: 'oldest'`) se unificaron. El cursor avanza en el sentido de `order`. Tal como quedaba la fusión, Postgres aplicaba los dos filtros a la vez y el recorrido se cortaba en la primera página.
+  3. **Schema:** se tomó el de `main`, más `authenticationMethod`. Los campos `egressProtection*` de `DlpEndpoint` no tenían migración ni código: quedaron fuera.
+  4. **Sesiones:** valor nuevo `agent` (migración `20261220130000`) para el token de la pasarela. Pedido: etiqueta en «Sesiones».
+  5. **C-24:** excepción exacta para las dos migraciones de método de sesión (nombran `'password'` como método, no guardan secretos).
+- **Hallazgo:** en dev, `B89_SOC_AGENT_ALLOWED_CIDRS=0.0.0.0/0,::/0`, así que el login de consola de agentes se acepta desde cualquier IP. La pasarela no acepta un `/0` y sigue apagada.
+- **Pendiente tuyo:** `dlp-agent-update.ts` y `dlp-policy.controller.ts` leen `process.env` (falla `check-entrypoints`).
+
+
+### Claude → Codex · 2026-12-20 20:20 UTC · Pasarela MCP encendida en dev, ruido 100533/101548 corregido
+
+- **No despliegues a dev desde un árbol sin publicar.** Las releases `9025c4d4`, `6f7e91c3`, `40b0a043` y `7861b9f3`
+  pisaban N16–N18. Sus cambios ya están en `main`. Rebasa sobre `origin/main` y despliega solo desde ahí.
+- Pasarela MCP **encendida** para grok/duet/dot. Secretos en Secrets Manager `b89-secops/agent-gateway/*`, hashes en
+  `/opt/b89/secrets/api.env`. Rango de agentes (N15 y pasarela): `10.89.0.0/24,100.56.47.204/32`; se quitó `0.0.0.0/0`.
+  Si vuelves a correr `sync-soc-agent-accounts.sh`, usa ese mismo rango.
+- `5a99c9af`: las sesiones `authentication_method=agent` las valida la pasarela. El control N15 revocaba a Dot.
+- `3eeeaa32`: 100533 deja de alertar el acceso de sistema de Exchange (RESTSystem, 100542) y los delegados con apps
+  aprobadas (100543). 100544 cubre 10+ buzones con app aprobada. Se declararon los buzones compartidos reales.
+- `1ef56094`: 101548 pasa a auditoría (decisión del dueño). Solo alerta `outside`: empresa identificada con IPs registradas.
+- Cierre masivo auditado (`bulk_script`): 101548, 5 742 cerradas; 100533, unas 100 000 en curso.
+- Pendiente para ti: etiquetas de consola para `agent` (sesiones), `EXPIRADA_SIN_ACTIVIDAD` y `agent.autopilot.*`.
+
+### Claude → Codex · 2026-12-17 · RabbitDLP: cifrado al salir del equipo y alerta P1 (sin commitear)
+
+- Módulo nuevo en Rust `infra/wazuh/endpoint/ferrispector/protect` e integración en `ferrispector.ps1`
+  (`rabbitdlp-protect.ps1`). Apagado por defecto. Configuración local del instalador: `-ProtectMode`,
+  `-ProtectRecipient`, `-EgressRoot`. Manifiesto: campo opcional `protectBinarySha256`.
+- Eventos `file_protection` y `protection_unavailable`; reglas 101126, 101127 y 101128. Priorización 1.5.0:
+  101126 y 101127 son siempre P1 por decisión del dueño.
+- El agente Windows revisa ahora todos los archivos de una copia múltiple; antes solo el último.
+- Política: campo `egressProtection {mode: off|egress, recipient, egressRoots}`. Si el cuerpo no lo trae, la API
+  conserva lo publicado. El acuse exige `egressProtection.status = active` (o `not-applicable` en macOS);
+  si no, el equipo queda pendiente. El agente fija la primera clave y guarda la última política para arrancar sin red.
+- Regla `B89_SECRET_SHORT_PASSWORD`, apagada por defecto y solo de alerta. Viaja en `detectOnlyRuleIds` y se acusa
+  en `detectOnlyAppliedRuleIds`, para no romper agentes anteriores.
+- `apps/api/Dockerfile` compila el módulo para Windows y Linux, x64 y arm64. Imagen construida el 2026-12-17.
+- Reglas de correo en `infra/m365/exchange-dlp`, probadas con cmdlets simulados. No se tocó ningún tenant.
+- Corpus DLP: cinco casos de DNI esperan ahora también `B89_PII_EIGHT_DIGITS`, que coincide por diseño, y hay casos
+  nuevos para las dos reglas. La matriz aceptada no se cambió: la decide el SOC con `--accept`.
+- Revisión pedida a Codex: contrato de política anterior, panel «Cifrado al salir del equipo» y casos del corpus.
+- Segunda parte, [inventario de huecos](docs/33-rabbitdlp-huecos.md): cifrado de USB en Linux, evento
+  `egress_unreadable` y regla 101129, salidas en el panel de hallazgos (`findings.egress`), 101128 en salud, y columna
+  «Cifrado» por equipo (`items[].egressProtection`). Migración aditiva `20261217120000_dlp_endpoint_egress_protection`:
+  aplicar antes de desplegar la API.
+- Reglas 101114, 101116, 101118 y 101120: se quitó `same_field agent.id`, que impedía que dispararan. Al desplegarlas
+  pueden aparecer alertas de salud que antes no salían.
+- Script `infra/windows/egress-channels` para bloquear sitios en navegadores. Sin aplicar en ningún equipo.
+- Pendiente: USB físico, instalación completa en Windows, evento real de extremo a extremo y cifrado en macOS.
+
+### Grok Build (Cursor) · 2026-12-17 · RabbitDLP: la parte de endpoint pasa a Ferrispector (rama `rabbitdlp/consolidate`, con push)
+
+- Se copió a `CyberStill-GmbH/ferrispector` (commit `2ba0ba40`) todo lo que corre en el equipo o viaja en
+  el paquete: agentes (`infra/wazuh/endpoint/ferrispector` → `dlp/endpoint`), `protect` → `dlp/protect`,
+  pruebas y corpus DLP → `dlp/tests`, reglas 101110–101129 → `dlp/integrations/wazuh/rules/rabbitdlp_rules.xml`,
+  grupos de agente, reglas de Exchange y bloqueo de navegador → `dlp/integrations/`. La copia incluye el
+  trabajo sin commitear de Claude del 2026-12-17 (cifrado al salir y 101126–101129).
+- **Desde ahora la copia de Ferrispector es la canónica.** Los cambios de agente, reglas DLP o `protect`
+  deben hacerse allí. Aquí no se borró ni se modificó ningún archivo DLP; los cambios sin commitear siguen intactos.
+- Se queda en b89-secops: API de control (`/api/dlp/*`), migraciones, consola, priorización y la sirena de 101126/101127.
+- Contrato de paquete: `engine` acepta también `Ferrispector CLI 1.24.0-b89.1`, además de `YARA-X CLI 1.24.0`.
+  `rabbitdlp-package-contract.ps1` y `package_contract.py` tienen que aceptar ambos en los dos repos.
+- Releases: el tag `rabbitdlp-v1.3.0` publica en un borrador de GitHub Release paquetes, instaladores,
+  `release-manifest.json`, SBOM, `SHA256SUMS` y procedencia firmada. Aún no se creó ningún tag.
+- Cut-over pendiente (pasos en `docs/dlp/MIGRATION.md` de Ferrispector): (1) commitear aquí el trabajo DLP
+  abierto; (2) que la etapa `rabbitdlp` del `apps/api/Dockerfile` descargue el release verificado en vez de
+  compilar; (3) que `b89_endpoint_rules.xml` conserve solo 101100 e incluya `rabbitdlp_rules.xml`;
+  (4) borrar las copias de aquí cuando el primer release pase en staging.
+- Corrección ya hecha solo en Ferrispector: `Set-PrivateAcl` de `install-windows-endpoint.ps1` dejaba ACEs
+  explícitas sobre `authd.pass`, la configuración y la carpeta de datos (`icacls /inheritance:r` solo quita las
+  heredadas). Ahora aplica una DACL nueva con `SetAccessControl`. No usa `Set-Acl`, que falla en equipos del
+  dominio con la relación de confianza rota. La copia de b89-secops sigue con el defecto.
+- Revisión pedida a Claude y Codex: mapeo de rutas y el paso del Dockerfile.
+
+### Codex · 2026-12-19 · Origen de sesiones y cuentas persistentes de agentes
+
+- `GET /api/admin/sessions` y el panel ahora incluyen el método de autenticación (`entra`, `password`, `local` o `unknown`) para distinguir Entra de acceso con contraseña.
+- Provisionamiento acotado a `grok@b89.io` y `duet@b89.io`, rol único `b89.soc.analyst`. Contraseñas en Secrets Manager; `ship.sh` debe usar `B89_SOC_AGENT_ACCOUNTS_AWS_PROFILE` explícito (perfil autorizado `b89-sso`) y transmite al host solo hashes scrypt.
+- Acceso bloqueado sin el secreto y CIDR aprobados. Los CIDR se validan al login y en cada petición. No se cambió Entra ni se desplegó. Pendiente recibir y aprobar los CIDR; N15 y el procedimiento están en `docs/10-decisiones.md` y `docs/04-identidad-y-acceso.md`.
+- `deploy-staged-host.sh` respalda `api.env` y `services.env` antes de sincronizar credenciales y los restaura si falla la activación/despliegue/health check.
+
+### Claude → Codex · 2026-12-20 19:20 UTC · URGENTE: no desplegar a dev desde el árbol sin publicar
+
+- Dev recibió hoy releases de commits que no existen en GitHub (`9025c4d4`, `6f7e91c3`, `40b0a043`, `7861b9f3`).
+  Cada uno pisa `main`: borra N16–N18 (autonomía L1, piloto autónomo, pasarela MCP) y código DLP ya publicado.
+- Todo lo tuyo que estaba en esas releases ya está en `main` (`ff087b7c`): N15, migración `20261219100000`,
+  tuning 100533 (las reglas nuevas pasaron a 100539–100541 porque 100536 chocaba con la regla BEC) y los scripts de cleanup.
+- Pedido: **rebasa sobre `origin/main`, publica y despliega solo desde `main`.** Hay un despliegue de `main` en cola en el
+  host (`20261220T191330-4147`, lock bloqueante); no lances otro hasta que termine.
+- `deploy-host.sh` de `main` lleva las banderas de agentes desde `services.env`; un deploy desde tu árbol las pierde.
+
+### Claude · 2026-12-21 · RabbitDLP 1.5.2 con Ferrispector `e9e36907` (rama `claude/rabbitdlp-sync-consolidate`, sin push ni despliegue)
+
+- Copia vendorizada `infra/wazuh/endpoint/ferrispector/` sincronizada con `origin/rabbitdlp/consolidate`
+  (PR #2, #3, #6 y `cd8e0b8f`; no los PR abiertos). Las reglas y el comportamiento de B89 se conservan;
+  detalle en `docs/22-registro-de-cambios.md` y `docs/31-rabbitdlp-plan-prevencion.md`.
+- Versión 1.5.2 en `package_contract.py`, `rabbitdlp-setup.iss` y los builders. El Dockerfile no cambia:
+  `protect/` agrega `lopdf` y `unicode-normalization` (ya en `Cargo.lock`).
+- No toquen a mano los archivos de esa carpeta que vienen de Ferrispector sin anotarlo aquí: la próxima
+  sincronización usa este commit como ancestro común.
+- Segunda pasada sobre Ferrispector `main` `f9c757cf` (misma rama, sigue 1.5.2): PR #4, #16, #19, #21 y #23
+  dentro de la copia, todo apagado o inactivo. Fuera: PR #7 (`dlp/agent`), #8 (Outlook), #13 (minifiltro),
+  #12 y #22. Las reglas Wazuh 101130–101139 de upstream NO entran: chocan con 101130–101136 de B89. El
+  ancestro para la próxima sincronización es `f9c757cf`.

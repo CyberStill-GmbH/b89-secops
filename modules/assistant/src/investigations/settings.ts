@@ -3,7 +3,9 @@
  *
  * La autonomía la concede el administrador con estos ajustes; el modelo nunca la amplía. Los
  * ajustes solo pueden restringir dentro de las guardas duras de `actions.ts` y de los límites
- * del despliegue: ningún valor aquí habilita cerrar un P1/P2 ni una acción de contención.
+ * del despliegue. Cerrar P1/P2 exige además el interruptor del despliegue
+ * `B89_ANALYST_MODEL_VERDICT_CLOSE` y la confirmación cruzada (docs/soc-learning/35, N16).
+ * Ningún valor habilita una acción de contención.
  */
 
 import {
@@ -50,7 +52,11 @@ export interface AnalystSettings {
     readonly priorities: readonly InvestigationPriority[];
   };
   readonly closeBenign: {
-    readonly maxPriority: 'P3' | 'P4';
+    /**
+     * Prioridad más alta que el analista puede cerrar. `P1`/`P2` solo tienen efecto con la vía del
+     * veredicto del modelo y la confirmación cruzada; la vía determinista sigue limitada a P3/P4.
+     */
+    readonly maxPriority: InvestigationPriority;
     /** 3–50 cierres previos como falso positivo de la misma regla y entidad. */
     readonly minHistory: number;
   };
@@ -250,7 +256,7 @@ export function parseAnalystSettings(input: unknown): AnalystSettingsParseResult
         closeBenign: {
           maxPriority: oneOf(
             closeBenign['maxPriority'],
-            ['P3', 'P4'] as const,
+            INVESTIGATION_PRIORITIES,
             'closeBenign.maxPriority',
           ),
           minHistory: integer(

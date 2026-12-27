@@ -200,6 +200,13 @@ def startup_check(config: dict) -> dict:
             if line and not line.startswith("#") and not re.fullmatch(r"[0-9a-fA-F]{64}", line):
                 problems.append(f"huella inválida en la línea {number} del catálogo")
                 break
+    text_catalog = Path(catalog).with_name("fingerprints-text-v1.txt") if catalog else None
+    if text_catalog and text_catalog.is_file():
+        for number, line in enumerate(text_catalog.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            line = line.strip()
+            if line and not line.startswith("#") and not re.fullmatch(r"text-v1:[0-9a-fA-F]{64}", line):
+                problems.append(f"huella de texto inválida en la línea {number}")
+                break
     events = config.get("events_path")
     if events and not os.access(Path(events).parent, os.W_OK):
         problems.append(f"no se puede escribir en {Path(events).parent}")

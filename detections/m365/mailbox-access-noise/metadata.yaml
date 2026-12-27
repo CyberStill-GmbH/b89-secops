@@ -10,7 +10,7 @@ owner: soc-detection-engineering
 reviewers:
 - b89.soc.lead
 created: '2026-11-25'
-updated: '2026-11-25'
+updated: '2026-12-20'
 hypothesis: >-
   La lectura del buzón por su dueño con un cliente de Microsoft es actividad normal; lo que indica robo de
   correo es una aplicación desconocida con la sesión del dueño, un acceso ajeno fuera de los buzones
@@ -24,7 +24,12 @@ rules:
   - 100532
   - 100533
   - 100534
-  - 100535
+  - 100539
+  - 100540
+  - 100541
+  - 100542
+  - 100543
+  - 100544
   installed_as: etc/rules/b89_soc_m365_mailbox_access_noise.xml
 mitre:
 - technique: T1114.002
@@ -44,26 +49,40 @@ false_positives:
 escalate_when:
 - 'La aplicación de 100532 no es conocida por TI o tiene consentimiento reciente (correlación con consentimiento OAuth).'
 - 'El acceso ajeno (100533) es de alguien sin delegación documentada o desde IP/país inusual.'
-- 'Cualquier 100535 (lectura de muchos buzones) fuera de una migración planificada.'
+- 'Cualquier 100541 o 100544 (muchos buzones con una app) fuera de una migración planificada; 100535 se eliminó (2026-12-20).'
 tuning:
 - '2026-11-25 · 91578 del dueño (LogonType 0) baja de 5 a 3 (100531); sigue indexado y consultable.'
 - 'Dueño con ClientAppId fuera de b89-m365-mail-apps sube a 6 (100532): no se pierde el robo de token o app OAuth.'
+- 'App observada en auditoría de buzón con verifiedPublisher activo y servicio habilitado baja a auditoría (100539); 100 accesos al mismo buzón o 10 buzones ajenos en 15 minutos elevan a 10 (100540/100541).'
 - 'Delegado/administrador conserva 5 (100533) salvo buzón compartido declarado (100534, nivel 3).'
 - 'Acceso masivo a buzones ajenos: 100535 (10) — detección nueva, antes inexistente.'
+- '2026-12-20 · decisión del dueño SOC (todo 100533 era falso positivo): el acceso de sistema de Exchange (ClientInfoString Client=RESTSystem, SID S-1-8-…, app ed2cb067…; 98 % del volumen) baja a auditoría (100542) y el delegado con un cliente de b89-m365-mail-apps (Outlook, OWA, Power Automate) también (100543). 10+ buzones ajenos en 15 min con app aprobada siguen elevando a 10 (100544).'
+- '2026-12-20 · decisión del dueño SOC: 100535 (10+ buzones ajenos en 15 min) se elimina por falsos positivos del SID de sistema de Exchange; el ID queda retirado. 100541/100544 conservan la recolección con apps.'
 measurement:
-  window: 'pendiente: 7 días antes del despliegue (detections/tools/measure-noise.sh)'
-  before: {}
+  window: '2026-12-13 a 2026-12-20 UTC; wazuh-alerts-*, AWS CLI/EIC, consulta read-only'
+  before:
+    rule_100533_events: 78271
+    logon_type_2_events: 78271
+    dominant_actor_events: 76026
+    dominant_mailbox_events_for_dominant_actor: 73808
+    latest_sample: 'AttachmentAccess / Succeeded / ExternalAccess=false / AttachmentAccessType=Bind'
+    client_app_id_unmapped: 'ed2cb067-130c-4bd3-ad09-f1cfd294757a'
+    disposition: 'sin tuning: app y delegación sin verificar; ver runbook 100533'
   expected_after:
-    note: '≈99 % de 91578 pasa a 100531 (nivel 3, sin promoción); medir el top de ClientAppId antes de desplegar.'
+    note: 'pendiente de identificar la aplicación y validar la delegación; no se cambió 100533 ni se cerraron alertas.'
 lists:
 - detections/lists/b89-m365-mail-apps
 - detections/lists/b89-m365-shared-mailboxes
+- detections/lists/b89-m365-verified-mail-apps (dinámica; requiere Application.Read.All con admin consent)
 tests:
   runner: logtest
   fixtures: detections/m365/mailbox-access-noise/fixtures.jsonl
   expected: detections/m365/mailbox-access-noise/expected.txt
 runbook: docs/detection-engineering/runbooks/reglas-estandar-wazuh.md
 tuning_log: docs/detection-engineering/07-ajuste-falsos-positivos.md
+investigation_runbook: docs/detection-engineering/runbooks/100533-m365-delegated-access.md
 notes: >-
   La allowlist de aplicaciones parte de los IDs de primera parte de Microsoft más comunes; antes de desplegar,
-  contrastar con el top de ClientAppId de 91578 en 7 días (measure-noise.sh) y completar por PR.
+  contrastar con el top de ClientAppId de 91578 en 7 días (measure-noise.sh) y completar por PR. Las apps
+  verificadas por publisher se agregan automáticamente a la lista dinámica solo después de aparecer en eventos
+  reales de acceso a buzón y con la aplicación habilitada en Entra.

@@ -5,16 +5,16 @@ title: API de pagos · peticiones desde IPs fuera de la lista blanca de clientes
 source: cloudflare
 use_case: payments-api-allowlist
 status: experimental
-version: 2.0.0
+version: 3.0.0
 owner: soc-detection-engineering
 reviewers:
 - b89.soc.lead
 created: '2026-11-23'
-updated: '2026-11-25'
+updated: '2026-12-20'
 hypothesis: >-
-  Un cliente o proveedor con IPs registradas solo llama a apipayments.b89.io desde esas IPs; una
-  llamada suya (o un login o pago) desde otra IP indica credenciales robadas o una integración no
-  autorizada.
+  Un cliente con IPs registradas solo llama a apipayments.b89.io desde esas IPs; una llamada atribuida
+  expresamente a ese cliente (su identificador en host o ruta) desde otra IP indica credenciales robadas
+  o una integración no autorizada. Una IP no registrada sin empresa identificable es flujo normal.
 data_sources:
 - Cloudflare Logpush (http_requests) enriquecido por el colector con la lista blanca de la consola
 rules:
@@ -38,26 +38,35 @@ mitre:
 - technique: T1110
   tactic: credential-access
 severity:
-  levels: '0, 3, 8, 10, 12, 13'
+  levels: '0, 3, 8, 10, 13'
   priority_hint: P1
   rationale: >-
-    Cliente con IP desde otra IP y aceptado (13) y login o pago aceptado desde una IP desconocida (12)
-    siguen críticas por decisión del dueño (2026-11-23), pero una sola vez por cliente/IP y hora. El mismo
-    intento rechazado por la API o Cloudflare baja a 8 (cliente) o 3 (IP desconocida); diez rechazos en
-    5 min desde la misma IP suben a 10 (102025). Repeticiones, registros históricos, bots verificados y el
-    resto de la API desde IP desconocida quedan indexados en 3 (bajo el umbral de promoción B89).
+    Solo alerta lo atribuible a una empresa con IPs registradas (decisión del dueño 2026-12-20): cliente
+    identificado desde una IP que no es suya y aceptado (101547, 13), una vez por cliente/IP y hora; el
+    mismo intento rechazado por la API o Cloudflare baja a 8 (102020). Una IP fuera de la lista sin empresa
+    identificable (unknown) o una empresa sin IPs registradas (client_without_ip) es flujo normal: 101548
+    (login o pago) baja de 12 a 3 y, como 101549, queda solo como auditoría. Diez rechazos de login o pago
+    en 5 min desde la misma IP siguen subiendo a 10 (102025, fuerza bruta). Repeticiones, registros
+    históricos y bots verificados quedan indexados en 3 (bajo el umbral de promoción B89).
 false_positives:
 - Un cliente cambió de IP o agregó un servidor y no lo avisó (agrega la IP en Cloudflare → Lista blanca).
 - IPs de monitoreo o pruebas de B89 que no están cargadas como «Infraestructura B89».
-- Un cliente «No requiere» que sí llama a la API sin identificador configurado.
+- Un backend o integrador de un cliente que no está cargado como «Proveedor» o «Infraestructura B89».
 false_positives_residual:
-- Un cliente legítimo sin IP ni identificador cargado sigue abriendo una alerta por IP y hora hasta que se
-  registre en Cloudflare → Lista blanca (es la acción correcta, no un ajuste de la regla).
+- 'Un cliente cambió de servidor sin avisar: 101547 sigue abriendo una alerta por cliente/IP y hora hasta
+  que se agregue la IP en Cloudflare → Lista blanca (es la acción correcta, no un ajuste de la regla).'
+false_negatives_accepted:
+- 'Un login o pago aceptado desde una IP desconocida sin identificador de empresa ya no alerta (101548 en
+  3, decisión del dueño 2026-12-20: 193 alertas/24 h y 5 738 abiertas, todas falsas). Se puede buscar por
+  rule.id 101548 y sigue alimentando la fuerza bruta 102025 solo si los intentos son rechazados.'
 escalate_when:
 - La IP no pertenece a ningún proveedor de nube que el cliente use, o el login fue exitoso.
 - Hay pagos o retiros después de la llamada desde la IP desconocida.
 - El cliente confirma que no fue su sistema.
 tuning:
+- '2026-12-20 · revisión 4 (registro en docs/detection-engineering/07): 101548 de 12 a 3 y sin b89_attack.
+  Una IP fuera de la lista blanca solo alerta si la petición se atribuye a una empresa con IPs registradas
+  (identificador del cliente en host o ruta → veredicto outside, 101547/102020).'
 - '2026-11-25 · revisión 2 (registro en docs/detection-engineering/07): «sensible» solo por palabras completas
   de la ruta, nunca por la cadena de consulta (?token=, /authors, /chargers ya no son login o pago).'
 - 'Identificadores de cliente como palabra completa: terrapay ya no coincide dentro de /terrapayments
@@ -75,7 +84,7 @@ measurement:
   window: 'pendiente: 7 días antes del despliegue (detections/tools/measure-noise.sh)'
   before: {}
   expected_after:
-    note: 'Críticas como máximo una por cliente/IP y hora; 101549/102021-102024 en 3 sin promoción.'
+    note: 'Críticas solo por cliente identificado (101547), como máximo una por cliente/IP y hora; 101548/101549/102021-102024 en 3 sin promoción.'
 tests:
   runner: validator
   script: wazuh/provider-ingestion/tests/test_cloudflare_allowlist.py

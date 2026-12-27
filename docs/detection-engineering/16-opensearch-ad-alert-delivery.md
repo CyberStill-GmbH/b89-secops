@@ -1,6 +1,6 @@
 # OpenSearch ML: cobertura y entrega profesional de alertas
 
-Estado: implementado y desplegado en AWS (2026-11-22, hora local de Lima; release registrado en UTC).
+Estado: implementado en el código. La última evidencia de despliegue registrada aquí corresponde al release del 2026-11-23; no acredita el estado actual del entorno.
 
 ## Objetivo y límites
 
@@ -19,13 +19,13 @@ reunir datos suficientes.
 
 ## Diagnóstico y decisiones de diseño
 
-1. El repo tiene nueve detectores versionados (cuatro Cloudflare Logpush y cinco Wazuh/M365);
-   los cuatro Logpush usan `window_delay=15m` y casi todos agregan cada 10–15 minutos. El instalador no actualiza los
-   existentes salvo `B89_AD_UPDATE=true`.
-2. `detections/tools/apply-anomaly-monitors.sh` corría cada diez minutos, consultaba solo tres
-   detectores, exigía grado/confianza mayores a 0.7 y creaba triggers sin acciones.
-3. La API actual no importa resultados de AD; `docs/07` describe esa integración como propuesta.
-   El gateway actual solo expone alertas Wazuh, Cloudflare traffic y salud del clúster.
+1. El repositorio contiene doce detectores versionados. Cuatro consultan Cloudflare Logpush y ocho
+   consultan `wazuh-alerts-*`; el instalador valida todos y solo reemplaza detectores existentes con
+   `B89_AD_UPDATE=true`.
+2. `detections/tools/apply-anomaly-monitors.sh` conserva monitores técnicos de compatibilidad. No
+   es la ruta de notificación al SOC.
+3. La API consulta resultados de Anomaly Detection por el gateway allowlist y promueve los resultados
+   cualificados mediante `apps/api/src/runtime/opensearch-anomaly-ingestion.ts`.
 4. Se mantiene el Indexer detrás del gateway de lectura allowlist. Ni navegador ni API reciben
    DSL arbitrario. La consulta de resultados usa un endpoint fijo, un intervalo corto, un rango
    de tiempo acotado y `search_after`/orden estable.
@@ -46,6 +46,30 @@ reunir datos suficientes.
 8. OpenSearch Alerting no será el segundo sistema de notificación SOC: actualmente no hay acción
    configurada. B89 será el camino único de promoción, deduplicación, auditoría y envío por los
    canales habilitados (Teams, correo, push). OpenSearch conserva la evaluación y el historial ML.
+
+## Revisión de cobertura y aprendizaje SOC (2026-12-19)
+
+La revisión del código encontró una brecha concreta en la lista de presentación del ingestador.
+El detector `b89-waf-blocks-per-zone` está definido en `wazuh/indexer/anomaly-detection/`,
+pero faltaba en `PRESENTATION`. El lector filtra resultados sin una presentación conocida antes de
+llamar a `promote`, por lo que los resultados de ese detector quedaban en OpenSearch sin crear alerta
+B89. Se agregó su mapeo a Cloudflare WAF y categoría web en el código local. La corrección no
+se ha desplegado ni verificado contra el Indexer de AWS.
+Un cotejo estático de los doce nombres en los JSON de detector contra `PRESENTATION` confirmó que
+todos tienen ahora un mapeo. El repositorio no tiene una prueba dedicada del ingestador AD.
+
+La realimentación de falsos positivos es otra ruta distinta al RCF de OpenSearch. El RCF aprende la
+distribución de eventos y no recibe el veredicto de cierre de B89. Los cierres humanos estructurados
+pueden sustentar patrones gobernados de B89, pero `B89_LEARNING_ENABLED` es falso por defecto y las
+reglas permanecen en sombra salvo habilitación específica. Además, la agrupación de alertas anota
+eventos equivalentes y reduce trabajo de presentación, pero no impide que futuras alertas se creen.
+
+Por ello, esta revisión confirma un defecto de cobertura para el detector WAF y explica por qué el
+cierre de una alerta no cambia por sí mismo el comportamiento del RCF ni suprime una repetición. No
+hay evidencia local que confirme la causa del total de más de 100 000 alertas ni el modo efectivo de
+aprendizaje en el entorno desplegado. La aceptación requiere verificar allí la configuración efectiva,
+la cola de trabajos de aprendizaje, los cierres estructurados, el backlog del Indexer y la entrega de
+resultados por detector.
 
 ## Arquitectura objetivo
 

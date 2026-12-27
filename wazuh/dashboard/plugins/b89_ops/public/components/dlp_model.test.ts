@@ -24,6 +24,7 @@ import {
   nextVersion,
   offlineSteps,
   parseFingerprints,
+  egressProtectionError,
   policyDiff,
   rolloutProgress,
   sortEndpoints,
@@ -64,6 +65,8 @@ describe('catálogo de reglas', () => {
       'B89_SECRET_CREDENTIAL_ASSIGNMENT',
       'B89_PII_PERU_DNI_CONTEXTUAL',
       'B89_PII_PERU_RUC_CONTEXTUAL',
+      'B89_PII_EIGHT_DIGITS',
+      'B89_SECRET_SHORT_PASSWORD',
     ]);
     expect(DLP_RULES.filter((rule) => !rule.advanced)).toHaveLength(6);
   });
@@ -73,6 +76,29 @@ describe('catálogo de reglas', () => {
     expect(labels).toContain('Tokens de GitHub');
     expect(labels).toContain('Tokens de Slack');
     expect(labels).not.toMatch(/holgura|Accede a|Principales/iu);
+  });
+});
+
+describe('cifrado al salir', () => {
+  const recipient = `age1${'q'.repeat(58)}`;
+
+  it('exige la clave pública, rechaza la privada y valida las carpetas', () => {
+    const base = { mode: 'egress' as const, recipient, egressRoots: ['C:\\Users\\*\\OneDrive', ' '] };
+    expect(egressProtectionError(base)).toBeNull();
+    expect(egressProtectionError({ ...base, recipient: null })).toContain('clave pública');
+    expect(egressProtectionError({ ...base, recipient: 'AGE-SECRET-KEY-1ABC' })).toContain('privada');
+    expect(egressProtectionError({ ...base, egressRoots: ['\\\\servidor\\x'] })).toContain('carpeta local');
+    expect(egressProtectionError({ mode: 'off', recipient: null, egressRoots: [] })).toBeNull();
+  });
+
+  it('detecta el cambio sin confundir líneas vacías ni un servidor anterior', () => {
+    const policy = { enabledRuleIds: [], fingerprintsSha256: [], quarantineExactFingerprints: false,
+      usbControl: { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] } };
+    const changed = (egress: Parameters<typeof egressProtectionError>[0]) =>
+      policyDiff(policy, [], [], false, policy.usbControl, undefined, undefined, egress)
+        .egressProtectionChanged;
+    expect(changed({ mode: 'off', recipient: null, egressRoots: ['', ' '] })).toBe(false);
+    expect(changed({ mode: 'egress', recipient, egressRoots: [] })).toBe(true);
   });
 });
 
@@ -122,6 +148,7 @@ describe('cambios sin guardar', () => {
       usbControlChanged: false,
       egressControlChanged: false,
       fingerprintNamesChanged: false,
+      egressProtectionChanged: false,
     });
     expect(describeDiff(diff)).toEqual([
       'Activa: Números de DNI',
