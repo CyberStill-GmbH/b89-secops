@@ -32,8 +32,18 @@ import type { SecurityEvent } from '@b89/contracts';
  */
 export const DLP_EXTENSION_NAMESPACE = 'b89.dlp' as const;
 
-export const DLP_AT_REST_RULE_IDS: ReadonlySet<string> = new Set(['101110', '101111', '101112', '101128']);
-export const DLP_EGRESS_RULE_IDS: ReadonlySet<string> = new Set(['101132', '101133', '101134', '101136']);
+export const DLP_AT_REST_RULE_IDS: ReadonlySet<string> = new Set([
+  '101110',
+  '101111',
+  '101112',
+  '101128',
+]);
+export const DLP_EGRESS_RULE_IDS: ReadonlySet<string> = new Set([
+  '101132',
+  '101133',
+  '101134',
+  '101136',
+]);
 const EXACT_COPY_RULE_IDS: ReadonlySet<string> = new Set(['101112', '101128']);
 
 export const DLP_AT_REST_DEDUPE_HORIZON_MS = 365 * 24 * 60 * 60 * 1000;
@@ -59,7 +69,7 @@ export interface DlpDedupePlan {
    * alerta solo si el equipo `endpoint` pertenece a un grupo DLP de desarrollo.
    */
   readonly codeFile?: boolean;
-  /** Identidades del equipo (id de Wazuh, nombre, id RabbitDLP) para buscar su grupo DLP. */
+  /** Identidades del equipo (id del agente, nombre, id RabbitDLP) para buscar su grupo DLP. */
   readonly endpointIds?: readonly string[];
   readonly horizonMs: number;
   /** `fingerprint` (agente ≥ 1.5.1), `document` (copia exacta) o `file` (agente anterior). */
@@ -123,13 +133,21 @@ export function dlpDedupePlan(event: SecurityEvent): DlpDedupePlan | undefined {
   const facts = readFacts(event);
   if (!facts) return undefined;
   const tenant = event.tenant.id;
-  const egress = DLP_EGRESS_RULE_IDS.has(ruleId) || (DLP_AT_REST_RULE_IDS.has(ruleId) && facts.channel !== undefined);
+  const egress =
+    DLP_EGRESS_RULE_IDS.has(ruleId) ||
+    (DLP_AT_REST_RULE_IDS.has(ruleId) && facts.channel !== undefined);
   if (egress) {
     const channel = facts.channel ?? 'unknown';
     const subjects =
       facts.secretFingerprints.length > 0
         ? facts.secretFingerprints.map((fingerprint) => `s:${fingerprint}`)
-        : [facts.fileSha256 ? `f:${facts.fileSha256}` : facts.fileKey ? `p:${facts.fileKey}` : undefined];
+        : [
+            facts.fileSha256
+              ? `f:${facts.fileSha256}`
+              : facts.fileKey
+                ? `p:${facts.fileKey}`
+                : undefined,
+          ];
     if (subjects.some((subject) => subject === undefined)) return undefined;
     return {
       mode: 'egress',
@@ -157,10 +175,15 @@ export function dlpDedupePlan(event: SecurityEvent): DlpDedupePlan | undefined {
   }
   // Secreto en un archivo de entorno: inventario, sin alerta (la salida ya se resolvió arriba).
   const mode = facts.envFile ? 'inventory_only' : 'at_rest';
-  const code = mode === 'at_rest' && facts.codeFile ? {
+  const code =
+    mode === 'at_rest' && facts.codeFile
+      ? {
           codeFile: true,
-          endpointIds: [facts.endpoint, facts.host, facts.dlpEndpoint].filter((id): id is string => !!id),
-        } : {};
+          endpointIds: [facts.endpoint, facts.host, facts.dlpEndpoint].filter(
+            (id): id is string => !!id,
+          ),
+        }
+      : {};
   if (facts.secretFingerprints.length > 0) {
     return {
       mode,

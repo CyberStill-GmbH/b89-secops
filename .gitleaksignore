@@ -25,6 +25,8 @@ cbdd0661c45a95d84b4fc67f72920e24ef186623:platform/configuration/src/control-plan
 48529ce74ed2fe5c6492b281252cb33fbe10bb80:b89-respond/runtime/shuffle-worker-moby-v29.patch:generic-api-key:102
 # False positive: the OpenSearch smoke healthcheck passes a runtime env variable, not a literal password.
 2deecc085522db22f502fce031de52963bb6668e:b89-respond/runtime/opensearch-smoke.compose.yml:curl-auth-user:10
+# Synthetic GitHub PAT fixture in the Ferrispector fingerprint unit test; not a live credential.
+acac17f8000cecef0d33af558b8f460da88cfd75:infra/wazuh/endpoint/tests/test_ferrispector_secret_fingerprint.py:github-pat:24
 
 # Historical synthetic fixtures and false positives still present in fetched history.
 # Exact fingerprints only; values are not credentials in use.

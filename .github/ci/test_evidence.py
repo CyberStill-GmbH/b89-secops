@@ -34,7 +34,7 @@ class EvidenceGeneratorTests(unittest.TestCase):
                 "GITHUB_TOKEN": "synthetic-test-token-not-in-output",
                 "GITHUB_EVENT_PATH": str(self.event_file),
                 "NODE_VERSION": "24.21.0",
-                "PNPM_VERSION": "12.4.2",
+                "PNPM_VERSION": "12.10.0",
                 "GITLEAKS_VERSION": "8.30.1",
             },
         )

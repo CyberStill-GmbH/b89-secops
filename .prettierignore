@@ -18,3 +18,7 @@ modules/detection/src/high-impact-rules.generated.ts
 # El job de detections regenera estos archivos y compara el diff; Prettier no debe reescribirlos.
 detections/reports/mitre-coverage.json
 detections/reports/mitre-coverage.md
+
+# generate-rule-sources.mjs exige mapas en línea en id_ranges (`- {from: N, to: N, ...}`).
+# Prettier parte esas líneas y el check de rule-sources falla.
+detections/catalog.yaml

@@ -59,7 +59,7 @@ FROM --platform=linux/amd64 node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21
 ENV COREPACK_HOME=/corepack
 WORKDIR /workspace
 
-RUN corepack enable && corepack prepare pnpm@12.4.2 --activate
+RUN corepack enable && corepack prepare pnpm@12.10.0 --activate
 
 # Copy workspace manifests first so dependency installation is cached across source edits.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc .nvmrc ./
