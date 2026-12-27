@@ -3,6 +3,7 @@
   Hallazgos de correo RabbitDLP ingeridos desde message trace (integration=b89_mail_dlp).
   El collector omite asunto, cuerpo, adjuntos y rutas. 101160 auditoría de credencial,
   101161 rechazo, 101162 posible contraseña corta (siempre auditoría).
+  El campo JSON es mail_action: Wazuh reserva action como campo estático.
   Se instala como b89_soc_dlp_mail_credential_external.xml.
 -->
 <group name="b89_dlp,b89_mail_dlp,">
@@ -11,7 +12,7 @@
     <field name="integration">^b89_mail_dlp$</field>
     <field name="event_type">^credential_mail_external$</field>
     <field name="rule_kind">^credential$</field>
-    <field name="action">^audit$</field>
+    <field name="mail_action">^audit$</field>
     <field name="recipient_scope">^external$</field>
     <description>B89 DLP: correo con credencial hacia $(recipient) desde $(sender) (auditoría, regla $(rule_name)).</description>
     <options>no_full_log</options>
@@ -26,7 +27,7 @@
     <field name="integration">^b89_mail_dlp$</field>
     <field name="event_type">^credential_mail_external$</field>
     <field name="rule_kind">^credential$</field>
-    <field name="action">^blocked$</field>
+    <field name="mail_action">^blocked$</field>
     <field name="recipient_scope">^external$</field>
     <description>B89 DLP: Exchange rechazó un correo con credencial hacia $(recipient) desde $(sender) (regla $(rule_name)).</description>
     <options>no_full_log</options>
@@ -41,7 +42,7 @@
     <field name="integration">^b89_mail_dlp$</field>
     <field name="event_type">^credential_mail_external$</field>
     <field name="rule_kind">^short_password$</field>
-    <field name="action">^audit$</field>
+    <field name="mail_action">^audit$</field>
     <field name="recipient_scope">^external$</field>
     <description>B89 DLP: correo con posible contraseña hacia $(recipient) desde $(sender) (solo auditoría).</description>
     <options>no_full_log</options>

@@ -58,7 +58,7 @@ class MappingTests(unittest.TestCase):
         self.events = mt.events_from_fixture(self.payload, self.payload["org_domains"])
 
     def test_maps_audit_block_and_short_password_and_skips_internal_and_benign(self):
-        kinds = {(event["rule_kind"], event["action"], event["trace_id"][:8]) for event in self.events}
+        kinds = {(event["rule_kind"], event["mail_action"], event["trace_id"][:8]) for event in self.events}
         self.assertEqual(len(self.events), 3)
         self.assertIn(("credential", "audit", "11111111"), kinds)
         self.assertIn(("credential", "blocked", "22222222"), kinds)
@@ -78,6 +78,9 @@ class MappingTests(unittest.TestCase):
             self.assertTrue(event["message_id_sha256"])
             self.assertNotIn("subject", event)
             self.assertNotIn("body", event)
+            # Wazuh trata action/status/data/id como campos estáticos: el JSON no puede usarlos.
+            for static_name in ("action", "status", "data", "id"):
+                self.assertNotIn(static_name, event)
 
 
 class RuntimeConfigTests(unittest.TestCase):
