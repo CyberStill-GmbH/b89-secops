@@ -224,6 +224,9 @@ lists:
     purpose: "ClientAppId de clientes de correo reconocidos (Outlook, OWA, Teams…): la lectura del dueño con ellos queda en 3"
   - name: b89-m365-verified-mail-apps
     path: etc/lists/b89-m365-verified-mail-apps
+    # Lista de entorno: la recalcula sync-verified-m365-apps.py. El ejemplo deja un centinela
+    # para que el manager desechable pueda cargar las reglas 100532/100539.
+    example: detections/lists/b89-m365-verified-mail-apps.example
     used_by: [100532, 100539]
     purpose: "ClientAppId observado en auditoría de buzón y con verifiedPublisher activo en Entra; lista dinámica sincronizada desde Graph"
   - name: b89-m365-shared-mailboxes
