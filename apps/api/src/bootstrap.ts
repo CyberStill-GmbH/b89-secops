@@ -812,9 +812,11 @@ export async function buildApi(
     ...(onAnalystEvent ? { log: onAnalystEvent } : {}),
   });
   // Sin base, el entorno sigue sirviendo (nunca se pierde un agente por un deploy).
-  await agentRegistry.seed().catch(() =>
-    onAnalystEvent?.('agent.registry.seed_failed', { code: 'AGENT_REGISTRY_UNAVAILABLE' }),
-  );
+  await agentRegistry
+    .seed()
+    .catch(() =>
+      onAnalystEvent?.('agent.registry.seed_failed', { code: 'AGENT_REGISTRY_UNAVAILABLE' }),
+    );
   // Cupos de los agentes (N19): contadores en PostgreSQL, comunes a todos los procesos y
   // persistentes entre reinicios; en memoria solo sin PostgreSQL o en modo degradado.
   const agentRateLimits = loadAgentRateLimits(environment);

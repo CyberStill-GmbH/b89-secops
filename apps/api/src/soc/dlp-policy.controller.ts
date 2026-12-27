@@ -1111,7 +1111,9 @@ export class DlpPolicyController {
     const id = groupIdOf(rawId, correlationId);
     const store = this.store(correlationId);
     const draft = parsePolicyDraft(
-      await withPublishedProtection(body, correlationId, () => store.groupPolicy(actor.tenantId, id)),
+      await withPublishedProtection(body, correlationId, () =>
+        store.groupPolicy(actor.tenantId, id),
+      ),
       correlationId,
     );
     const [row, detail, endpoints] = await Promise.all([

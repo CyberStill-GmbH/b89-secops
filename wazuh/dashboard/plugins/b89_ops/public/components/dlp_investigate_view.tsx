@@ -159,9 +159,14 @@ function Evidence({
     ['Cuarentena', hit.quarantine ?? 'No aplica'],
     [
       'Huella del secreto',
-      hit.secretFingerprints.length
-        ? <><Mono>{hit.secretFingerprints[0]}</Mono>{hit.secretFingerprints.length > 1 ? ` y ${hit.secretFingerprints.length - 1} más` : ''}</>
-        : 'Sin dato (agente anterior a 1.5.1)',
+      hit.secretFingerprints.length ? (
+        <>
+          <Mono>{hit.secretFingerprints[0]}</Mono>
+          {hit.secretFingerprints.length > 1 ? ` y ${hit.secretFingerprints.length - 1} más` : ''}
+        </>
+      ) : (
+        'Sin dato (agente anterior a 1.5.1)'
+      ),
     ],
   ];
   if (hit.egressZone) {
@@ -440,7 +445,9 @@ export function DlpInvestigateView({ basePath }: { basePath: string }) {
             />
           </div>
 
-          {filters.host && <DlpSecretsPanel basePath={basePath} host={filters.host} window={filters.window} />}
+          {filters.host && (
+            <DlpSecretsPanel basePath={basePath} host={filters.host} window={filters.window} />
+          )}
 
           <div className="b89Investigate__results">
             <div className="b89Investigate__resultsHead">

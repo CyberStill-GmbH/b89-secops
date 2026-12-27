@@ -214,7 +214,9 @@ export function egressProtectionError(edited: DlpEgressProtection): string | nul
   }
   if (value.egressRoots.length > 20) return 'Indica como máximo 20 carpetas.';
   const bad = value.egressRoots.find((root) => !/^[A-Za-z]:\\[^<>:"/|?]+$/u.test(root));
-  return bad ? `«${bad}» no es una carpeta local de Windows, por ejemplo C:\\Users\\*\\OneDrive.` : null;
+  return bad
+    ? `«${bad}» no es una carpeta local de Windows, por ejemplo C:\\Users\\*\\OneDrive.`
+    : null;
 }
 
 export interface PolicyDiff {

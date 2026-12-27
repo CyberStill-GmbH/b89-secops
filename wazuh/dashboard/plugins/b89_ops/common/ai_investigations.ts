@@ -1097,7 +1097,8 @@ export const AI_ACTION_REASON_LABEL: Record<string, string> = {
   ESCALATE_CORRELATED_P1: 'P1 correlacionada con otras alertas',
   CLOSE_KNOWN_BENIGN: 'Patrón benigno conocido que cumple todas las condiciones de cierre',
   CLOSE_MODEL_VERIFIED: 'Falso positivo verificado por el análisis con IA, sin señales de riesgo',
-  CLOSE_CROSS_CONFIRMED: 'Confirmación cruzada: IA y reglas concluyeron falso positivo por separado',
+  CLOSE_CROSS_CONFIRMED:
+    'Confirmación cruzada: IA y reglas concluyeron falso positivo por separado',
   REVIEW_AUTOCLOSE_QA: 'Control de calidad de un cierre automático',
   ACKNOWLEDGE_INVESTIGATED: 'El analista ya investigó la alerta',
   REPORT_PER_RUN: 'Informe de cada investigación',
