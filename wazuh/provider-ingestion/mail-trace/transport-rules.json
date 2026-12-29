@@ -44,9 +44,7 @@
       "rule_kind": "short_password",
       "can_block": false,
       "audit_severity": "Medium",
-      "patterns": [
-        "(contraseña|contrasena|password|clave)\\s*(=|:)\\s*\\S\\S\\S\\S\\S\\S"
-      ]
+      "patterns": ["(contraseña|contrasena|password|clave)\\s*(=|:)\\s*\\S\\S\\S\\S\\S\\S"]
     },
     {
       "name": "RabbitDLP - Posible contraseña en adjuntos",
