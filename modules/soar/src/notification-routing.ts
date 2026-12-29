@@ -6,12 +6,15 @@
  * `RecipientDirectory`, que implementa el composition root con el padrón del grupo de admisión
  * y el rol efectivo de cada persona. Quien queda «sin acceso asignado» nunca recibe nada.
  *
- * | Evento                                | Roles                       | Motivo              |
- * | ------------------------------------- | --------------------------- | ------------------- |
- * | `soc.alert.created` P1                | analista, lead              | triage inmediato    |
- * | `soc.alert.escalated` P1              | lead, admin de plataforma   | decisión de caso    |
- * | `soc.incident.opened` crítico         | lead, admin de plataforma   | conducción del caso |
- * | `soc.alert.review_requested`          | analista, lead              | revisión pedida (IA) |
+ * | Evento                             | Responsable    | Apoyo                      |
+ * | ---------------------------------- | -------------- | -------------------------- |
+ * | `soc.alert.created` P1/P2          | analista, lead | admin de plataforma        |
+ * | `soc.alert.escalated` P1/P2        | lead           | admin de plataforma        |
+ * | `soc.incident.opened` crítico      | lead           | admin de plataforma        |
+ * | `soc.alert.review_requested` (IA)  | analista, lead | —                          |
+ *
+ * Cada fila dice además qué se espera de ese rol (`task`): la tarjeta agrupa las menciones por
+ * rol con esa instrucción, para que nadie tenga que adivinar por qué lo etiquetaron.
  *
  * Cualquier otro evento no se notifica. Los avisos generales van al canal Teams con menciones;
  * las reglas de Remittance se separan en una tarjeta y un acuse por destinatario.
@@ -36,45 +39,156 @@ export function requiresIndividualPaging(
   return message.messageType === 'soc.alert.created' && isIndividualPagingRule(ruleId);
 }
 
+/** Nombre visible de cada rol en los avisos. */
+export const ROLE_LABELS: Readonly<Record<NotifiedRole, string>> = Object.freeze({
+  'b89.soc.analyst': 'Analista SOC',
+  'b89.soc.lead': 'Líder SOC',
+  'b89.platform.admin': 'Administrador de plataforma',
+});
+
+export type AudienceDuty = 'responsible' | 'support';
+
+export const DUTY_LABELS: Readonly<Record<AudienceDuty, string>> = Object.freeze({
+  responsible: 'Responsable',
+  support: 'Apoyo',
+});
+
+/** Un rol al que se avisa, con qué papel y qué se espera de él. */
+export interface AudienceEntry {
+  readonly role: NotifiedRole;
+  readonly duty: AudienceDuty;
+  readonly task: string;
+}
+
 interface Route {
   readonly messageType: OutboxMessageDraft['messageType'];
   readonly matches: (payload: Readonly<Record<string, unknown>>) => boolean;
-  readonly roles: readonly NotifiedRole[];
+  readonly audience: readonly AudienceEntry[];
 }
+
+const isUrgent = (payload: Readonly<Record<string, unknown>>): boolean =>
+  payload['priority'] === 'P1' || payload['priority'] === 'P2';
 
 export const NOTIFICATION_ROUTES: readonly Route[] = Object.freeze([
   {
     messageType: 'soc.alert.created',
-    matches: (payload) => payload['priority'] === 'P1' || payload['priority'] === 'P2',
-    roles: ['b89.soc.analyst', 'b89.soc.lead'],
+    matches: isUrgent,
+    audience: [
+      {
+        role: 'b89.soc.analyst',
+        duty: 'responsible',
+        task: 'Investiga la alerta, acusa recibo y registra el triaje.',
+      },
+      {
+        role: 'b89.soc.lead',
+        duty: 'responsible',
+        task: 'Asegura que alguien la atienda y decide si se escala a incidente.',
+      },
+      {
+        role: 'b89.platform.admin',
+        duty: 'support',
+        task: 'Confirma si el cambio o acceso era esperado y prepara bloqueos o permisos si el SOC los pide.',
+      },
+    ],
   },
   {
     messageType: 'soc.alert.escalated',
-    matches: (payload) => payload['priority'] === 'P1' || payload['priority'] === 'P2',
-    roles: ['b89.soc.lead', 'b89.platform.admin'],
+    matches: isUrgent,
+    audience: [
+      {
+        role: 'b89.soc.lead',
+        duty: 'responsible',
+        task: 'Toma el caso, define el alcance y decide la contención.',
+      },
+      {
+        role: 'b89.platform.admin',
+        duty: 'support',
+        task: 'Ejecuta la contención que apruebe el líder y confirma el impacto en los servicios.',
+      },
+    ],
   },
   {
     messageType: 'soc.incident.opened',
     matches: (payload) => payload['severity'] === 'critical',
-    roles: ['b89.soc.lead', 'b89.platform.admin'],
+    audience: [
+      {
+        role: 'b89.soc.lead',
+        duty: 'responsible',
+        task: 'Conduce el incidente, asigna tareas y comunica el estado.',
+      },
+      {
+        role: 'b89.platform.admin',
+        duty: 'support',
+        task: 'Ejecuta la contención que apruebe el líder y confirma el impacto en los servicios.',
+      },
+    ],
   },
   {
     // Analista IA: pide a una persona que revise (inmediato o en el resumen, según `urgency`).
     messageType: 'soc.alert.review_requested',
     matches: () => true,
-    roles: ['b89.soc.analyst', 'b89.soc.lead'],
+    audience: [
+      {
+        role: 'b89.soc.analyst',
+        duty: 'responsible',
+        task: 'Revisa el análisis de la IA y confirma o corrige su conclusión.',
+      },
+      {
+        role: 'b89.soc.lead',
+        duty: 'responsible',
+        task: 'Decide el caso si la conclusión de la IA no es clara.',
+      },
+    ],
   },
 ]);
+
+/** Roles y papel de cada uno para un mensaje del outbox; vacío = el mensaje no se notifica. */
+export function audienceFor(
+  message: Pick<OutboxMessageDraft, 'messageType' | 'payload'>,
+): readonly AudienceEntry[] {
+  const route = NOTIFICATION_ROUTES.find(
+    (candidate) =>
+      candidate.messageType === message.messageType && candidate.matches(message.payload),
+  );
+  return route?.audience ?? [];
+}
 
 /** Roles a notificar para un mensaje del outbox; vacío = el mensaje no se notifica. */
 export function rolesToNotify(
   message: Pick<OutboxMessageDraft, 'messageType' | 'payload'>,
 ): readonly NotifiedRole[] {
-  const route = NOTIFICATION_ROUTES.find(
-    (candidate) =>
-      candidate.messageType === message.messageType && candidate.matches(message.payload),
-  );
-  return route?.roles ?? [];
+  return audienceFor(message).map((entry) => entry.role);
+}
+
+export interface AudienceGroup {
+  /** «Responsable · Líder SOC»; `null` si no se conoce el rol de la persona. */
+  readonly label: string | null;
+  readonly task: string | null;
+  readonly recipients: readonly NotificationRecipient[];
+}
+
+/**
+ * Agrupa a los mencionados por rol, en el orden de la ruta. Quien tiene varios roles aparece una
+ * sola vez, en el primero. Nadie se pierde: sin rol conocido va a un grupo final sin etiqueta.
+ */
+export function groupByAudience(
+  audience: readonly AudienceEntry[],
+  recipients: readonly NotificationRecipient[],
+): readonly AudienceGroup[] {
+  let rest = recipients;
+  const groups: AudienceGroup[] = [];
+  for (const entry of audience) {
+    const matched = rest.filter((recipient) => recipient.roles?.includes(entry.role));
+    if (matched.length === 0) continue;
+    rest = rest.filter((recipient) => !matched.includes(recipient));
+    groups.push({
+      label: `${DUTY_LABELS[entry.duty]} · ${ROLE_LABELS[entry.role]}`,
+      task: entry.task,
+      recipients: matched,
+    });
+  }
+  if (rest.length > 0) groups.push({ label: null, task: null, recipients: rest });
+  return groups;
 }
 
 export interface NotificationRecipient {
@@ -83,6 +197,8 @@ export interface NotificationRecipient {
   readonly displayName: string;
   /** Clave de la persona para sus dispositivos (OID de Entra). */
   readonly subjectKey?: string;
+  /** Roles efectivos: deciden en qué grupo de la tarjeta aparece la mención. */
+  readonly roles?: readonly string[];
 }
 
 /** Destinatarios por rol; lo implementa el composition root con el padrón del grupo. */

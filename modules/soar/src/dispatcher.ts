@@ -47,6 +47,7 @@ import {
 } from './notification.js';
 import {
   MAXIMUM_MENTIONS,
+  audienceFor,
   requiresIndividualPaging,
   rolesToNotify,
   type NotificationRecipient,
@@ -522,6 +523,7 @@ async function dispatchIndividualPages(
         reminder: notice.reminder,
         late: notice.late,
         mentions: [recipient],
+        audience: audienceFor(message),
         attemptId: attempt.id,
       };
       const payload = buildAlertCard({
@@ -1005,6 +1007,7 @@ export async function dispatchMessage(
     reminder: notice.reminder,
     late: notice.late,
     mentions,
+    audience: audienceFor(message),
     attemptId: sending.id,
   };
   const payload = buildAlertCard({

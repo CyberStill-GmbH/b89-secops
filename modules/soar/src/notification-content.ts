@@ -17,7 +17,11 @@ import {
   type NotificationContext,
   type NotificationPriority,
 } from './notification-context.js';
-import type { NotificationRecipient } from './notification-routing.js';
+import {
+  groupByAudience,
+  type AudienceEntry,
+  type NotificationRecipient,
+} from './notification-routing.js';
 
 export const NOTIFICATION_CONTENT_VERSION = '2.0.0' as const;
 
@@ -121,6 +125,8 @@ export interface AlertNotificationInput {
   /** El evento ocurrió hace tiempo (atraso tras una caída). */
   readonly late: boolean;
   readonly mentions?: readonly NotificationRecipient[];
+  /** Papel de cada rol en este aviso; agrupa las menciones. */
+  readonly audience?: readonly AudienceEntry[];
   /** Identificador del aviso, para la trazabilidad en la consola. */
   readonly attemptId: string;
 }
@@ -135,6 +141,11 @@ export function notificationSections(input: AlertNotificationInput): {
   readonly correlation: readonly string[];
   readonly evidence: string;
   readonly nextStep: string;
+  readonly team: readonly {
+    readonly label: string;
+    readonly names: string;
+    readonly task: string | null;
+  }[];
 } {
   const { context } = input;
   const priority = context.priority ?? (context.kind === 'incident' ? 'P1' : null);
@@ -155,6 +166,9 @@ export function notificationSections(input: AlertNotificationInput): {
       : []),
     ...(context.ruleId ? [{ title: 'Regla', value: clean(context.ruleId, 80) }] : []),
     ...(context.score === null ? [] : [{ title: 'Puntaje', value: `${context.score}/100` }]),
+    ...(context.reasons.length > 0
+      ? [{ title: 'Motivos de prioridad', value: clean(context.reasons.join('; '), 240) }]
+      : []),
     { title: 'Detectada', value: formatLocal(context.occurredAt, input.timeZone) },
   ];
   const mitre = context.mitre
@@ -198,6 +212,11 @@ export function notificationSections(input: AlertNotificationInput): {
     correlation,
     evidence: `${occurrences}${related}.`,
     nextStep,
+    team: groupByAudience(input.audience ?? [], input.mentions ?? []).map((group) => ({
+      label: group.label ?? 'Para',
+      names: group.recipients.map((recipient) => clean(recipient.displayName, 120)).join(', '),
+      task: group.task,
+    })),
   };
 }
 
@@ -313,10 +332,30 @@ export function buildAlertCard(
     ...(mentions.length > 0
       ? [
           {
-            type: 'TextBlock',
-            wrap: true,
+            type: 'Container',
             spacing: 'Medium',
-            text: `Para: ${mentions.map(mentionText).join(', ')}`,
+            separator: true,
+            items: [
+              {
+                type: 'TextBlock',
+                text: 'Quién debe actuar',
+                weight: 'Bolder',
+                size: 'Small',
+                isSubtle: true,
+                wrap: true,
+              },
+              ...groupByAudience(input.audience ?? [], mentions).flatMap((group) => [
+                {
+                  type: 'TextBlock',
+                  wrap: true,
+                  spacing: 'Small',
+                  text: `${group.label ? `**${group.label}**` : 'Para'}: ${group.recipients.map(mentionText).join(', ')}`,
+                },
+                ...(group.task
+                  ? [{ type: 'TextBlock', text: group.task, wrap: true, spacing: 'None' }]
+                  : []),
+              ]),
+            ],
           },
         ]
       : []),
@@ -434,6 +473,14 @@ export function buildAlertEmail(input: AlertNotificationInput): RenderedEmail {
       : '',
     block('Evidencia', paragraph(parts.evidence)),
     block('Siguiente paso recomendado', paragraph(parts.nextStep)),
+    parts.team.length > 0
+      ? block(
+          'Quién debe actuar',
+          parts.team
+            .map((group) => paragraph(`${group.label}: ${group.names}${group.task ? `. ${group.task}` : ''}`))
+            .join(''),
+        )
+      : '',
     '<div style="margin-top:20px">',
     button(links.primary.url, links.primary.title, true),
     links.incident ? button(links.incident, 'Ver incidente', false) : '',
@@ -455,6 +502,9 @@ export function buildAlertEmail(input: AlertNotificationInput): RenderedEmail {
     ...(parts.correlation.length > 0 ? ['Correlación:', ...parts.correlation.map((line) => `  - ${line}`)] : []),
     `Evidencia: ${parts.evidence}`,
     `Siguiente paso: ${parts.nextStep}`,
+    ...parts.team.map(
+      (group) => `${group.label}: ${group.names}${group.task ? `. ${group.task}` : ''}`,
+    ),
     '',
     `${links.primary.title}: ${links.primary.url}`,
     ...(links.incident ? [`Ver incidente: ${links.incident}`] : []),

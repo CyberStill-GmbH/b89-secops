@@ -7,13 +7,26 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { buildTeamsMessage, FORBIDDEN_PAYLOAD_KEYS, rolesToNotify } from '../src/index.js';
+import {
+  audienceFor,
+  buildTeamsMessage,
+  FORBIDDEN_PAYLOAD_KEYS,
+  groupByAudience,
+  rolesToNotify,
+} from '../src/index.js';
 
 describe('política de ruteo por rol', () => {
-  it('P1 nueva → analista y lead; escalada → lead y admin; incidente crítico → lead y admin', () => {
+  it('P1/P2 nueva → analista, lead y admin; escalada → lead y admin; incidente crítico → lead y admin', () => {
     expect(
       rolesToNotify({ messageType: 'soc.alert.created', payload: { priority: 'P1' } }),
-    ).toEqual(['b89.soc.analyst', 'b89.soc.lead']);
+    ).toEqual(['b89.soc.analyst', 'b89.soc.lead', 'b89.platform.admin']);
+    expect(
+      rolesToNotify({ messageType: 'soc.alert.created', payload: { priority: 'P2' } }),
+    ).toEqual(['b89.soc.analyst', 'b89.soc.lead', 'b89.platform.admin']);
+    expect(rolesToNotify({ messageType: 'soc.alert.review_requested', payload: {} })).toEqual([
+      'b89.soc.analyst',
+      'b89.soc.lead',
+    ]);
     expect(
       rolesToNotify({ messageType: 'soc.alert.escalated', payload: { priority: 'P1' } }),
     ).toEqual(['b89.soc.lead', 'b89.platform.admin']);
@@ -32,6 +45,22 @@ describe('política de ruteo por rol', () => {
     expect(
       rolesToNotify({ messageType: 'soc.incident.opened', payload: { severity: 'high' } }),
     ).toEqual([]);
+  });
+});
+
+describe('grupos por rol', () => {
+  it('cada persona sale una vez, con su papel, y nadie se pierde', () => {
+    const audience = audienceFor({ messageType: 'soc.alert.created', payload: { priority: 'P2' } });
+    const groups = groupByAudience(audience, [
+      { upn: 'a@x', displayName: 'Admin', roles: ['b89.platform.admin'] },
+      { upn: 'l@x', displayName: 'Lider', roles: ['b89.platform.admin', 'b89.soc.lead'] },
+      { upn: 's@x', displayName: 'Sin rol' },
+    ]);
+    expect(groups.map((group) => [group.label, group.recipients.map((item) => item.upn)])).toEqual([
+      ['Responsable · Líder SOC', ['l@x']],
+      ['Apoyo · Administrador de plataforma', ['a@x']],
+      [null, ['s@x']],
+    ]);
   });
 });
 

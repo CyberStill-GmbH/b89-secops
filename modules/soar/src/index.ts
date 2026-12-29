@@ -113,6 +113,10 @@ export type {
 } from './ports.js';
 export {
   MAXIMUM_MENTIONS,
+  audienceFor,
+  groupByAudience,
+  type AudienceEntry,
+  type AudienceGroup,
   NOTIFICATION_ROUTES,
   NOTIFIED_ROLES,
   isIndividualPagingRule,

@@ -984,6 +984,7 @@ export async function buildApi(
     recipients: directoryRecipients({
       directory: () => runtime.directory,
       sessions: () => runtime.sessions,
+      assignments: () => roleAdministration?.grants,
       grants: roleGrants,
       now: () => runtime.now(),
     }),

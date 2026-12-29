@@ -332,6 +332,21 @@ por canal. `PUT …/teams` y `POST …/{id}/enable|disable` aceptan `expectedRev
 cambió responden `STATE_CONFLICT` sin escribir. Los resultados de envío (salud) se guardan
 aparte y no cambian la revisión. Con el canal `push` apagado no se avisa a ningún dispositivo.
 
+**A quién se etiqueta en Teams:** depende del rol B89, no de una lista de nombres. La tabla vive en
+`modules/soar/src/notification-routing.ts` (`NOTIFICATION_ROUTES`).
+
+| Aviso | Responsable | Apoyo |
+| --- | --- | --- |
+| Alerta nueva P1 o P2 | Analista SOC, Líder SOC | Administrador de plataforma |
+| Alerta P1 o P2 escalada | Líder SOC | Administrador de plataforma |
+| Incidente crítico | Líder SOC | Administrador de plataforma |
+| Revisión pedida por el Analista IA | Analista SOC, Líder SOC | — |
+
+La tarjeta los agrupa en «Quién debe actuar», con la tarea de cada rol. Para etiquetar a otra persona
+se le asigna el rol en la consola; cuenta desde el siguiente aviso, aunque no haya iniciado sesión.
+Los mismos destinatarios reciben el correo de P1 e incidentes y el aviso del navegador, si esos
+canales están activos. Las reglas 102071–102074 envían una tarjeta aparte a cada persona.
+
 Procedimiento paso a paso: [06 · Operación](06-operacion.md#inicialización-de-canales-de-aviso).
 
 ## Integraciones instaladas sin activar

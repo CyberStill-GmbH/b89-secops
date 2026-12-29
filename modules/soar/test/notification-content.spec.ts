@@ -14,6 +14,7 @@ import {
   sourceFromTitle,
   type NotificationContext,
 } from '../src/notification-context.js';
+import { audienceFor } from '../src/notification-routing.js';
 import { maskWebhookUrl, validateTeamsWebhookUrl } from '../src/notification-channels.js';
 
 const BASE = 'https://dev.security.b89.io';
@@ -59,6 +60,35 @@ function input(overrides: Partial<NotificationContext> = {}): AlertNotificationI
     attemptId: '0199bf33-0000-7000-8000-000000000001',
   };
 }
+
+describe('quién debe actuar', () => {
+  it('la tarjeta y el correo agrupan por rol con su tarea y etiquetan a todos', () => {
+    const notice = {
+      ...input(),
+      audience: audienceFor({ messageType: 'soc.alert.created', payload: { priority: 'P1' } }),
+      mentions: [
+        { upn: 'admin@b89-lab.example', displayName: 'Ada', roles: ['b89.platform.admin'] },
+        { upn: 'lider@b89-lab.example', displayName: 'Leo', roles: ['b89.soc.lead'] },
+      ],
+    };
+    const card = buildAlertCard({ ...notice, clientRequestId: 'r', aggregateId: ALERT });
+    const content = card.attachments[0].content as {
+      msteams: { entities: { text: string; mentioned: { id: string } }[] };
+      body: unknown[];
+    };
+    const body = JSON.stringify(content.body);
+    expect(body).toContain('**Responsable · Líder SOC**: <at>Leo</at>');
+    expect(body).toContain('**Apoyo · Administrador de plataforma**: <at>Ada</at>');
+    expect(body).toContain('Motivos de prioridad');
+    // Teams rechaza la tarjeta si una entidad no aparece en el texto.
+    for (const entity of content.msteams.entities) expect(body).toContain(entity.text);
+    expect(content.msteams.entities).toHaveLength(2);
+    const email = buildAlertEmail(notice);
+    expect(email.text).toContain('Responsable · Líder SOC: Leo. ');
+    expect(email.html).toContain('Quién debe actuar');
+    expect(email.html).not.toContain('<at>');
+  });
+});
 
 describe('enmascarado y fuente', () => {
   it('enmascara correos e IPs en texto libre y en la entidad', () => {

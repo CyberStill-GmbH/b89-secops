@@ -125,7 +125,7 @@ alerta también para las respuestas generadas allí.
    agregado y salud del pipeline. No satisface por sí sola la entrega de una alerta humana por cada llamada.
 
 La implementación local de SOAR crea una tarjeta Teams con una sola mención por destinatario activo del padrón
-con rol `b89.soc.analyst` o `b89.soc.lead`, y un intento/acuse separado. La bandeja presenta filas distintas y solo
+con rol `b89.soc.analyst`, `b89.soc.lead` o `b89.platform.admin`, y un intento/acuse separado. La bandeja presenta filas distintas y solo
 la persona cuyo Object ID de Entra está ligado al intento puede acusar recibo; si la sesión carece de OID, se
 requiere coincidencia exacta con el UPN de la sesión. Los destinos actuales son el Workflow Teams compartido y,
 si Graph está configurado, un correo dirigido a cada destinatario; una aceptación HTTP no prueba que esa persona
@@ -147,7 +147,7 @@ El AWS actual de B89 no ingiere los logs de CloudWatch de otra cuenta: su colect
 gestión CloudTrail de la cuenta B89, y `POST /api/ingest/wazuh` recibe referencias firmadas de alertas Wazuh, no
 eventos JSON arbitrarios de remittance. En B89 ya se preparó la excepción local: las reglas alertables 102071–102074
 se promueven a P1, no admiten supresión por mantenimiento/regla benigna y crean una página por persona del padrón
-SOC (analistas y líderes), con clave por `aggregateId` y destinatario. Cada aviso dirigido tiene su propio intento y acuse;
+SOC (analistas, líderes y administradores de plataforma), con clave por `aggregateId` y destinatario. Cada aviso dirigido tiene su propio intento y acuse;
 los reintentos conservan la clave idempotente y personas/llamadas distintas no comparten el grupo de aviso.
 Esto no configura un destino externo. El adaptador directo Wazuh→Teams está desactivado. La tarjeta Teams estándar
 limita el título y excluye identidades/IPs por diseño; por ello no puede cumplir la lista completa de campos del

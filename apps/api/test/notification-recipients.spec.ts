@@ -12,6 +12,8 @@ import {
   InMemoryDirectoryStore,
   InMemorySessionStore,
   openSession,
+  type RoleGrant,
+  type RoleGrantStore,
 } from '@b89/access';
 import { loadRoleGrantsConfig, loadTeamsWorkflowUrl } from '@b89/configuration';
 
@@ -95,6 +97,54 @@ describe('destinatarios por rol', () => {
       'dueno@b89-lab.example',
       'lider@b89-lab.example',
     ]);
+  });
+
+  it('el rol asignado en la consola cuenta sin sesión reciente y un fallo del store no calla el aviso', async () => {
+    const store = new InMemoryDirectoryStore();
+    const claim = await store.claimSync(TENANT, GROUP, NOW, 60_000);
+    await store.commitSync(claim!, {
+      at: NOW,
+      fullRead: true,
+      deltaLink: 'https://graph.microsoft.com/d',
+      owners: [],
+      changes: [
+        { kind: 'upsert', person: person(ANALYST, 'Analista') },
+        { kind: 'upsert', person: person(LEAD, 'Admin') },
+        { kind: 'upsert', person: { ...person(NOBODY, 'Baja'), accountEnabled: false } },
+      ],
+    });
+    const grant = (oid: string) => ({
+      tenantId: TENANT,
+      oid,
+      roles: ['b89.platform.admin'] as const,
+      revision: 1,
+      updatedAt: NOW,
+      updatedBy: 'x',
+    });
+    const resolver = (list: () => Promise<readonly RoleGrant[]>) =>
+      directoryRecipients({
+        directory: () => ({ mode: 'graph', groupId: GROUP, intervalMs: 900_000, store }),
+        sessions: () => new InMemorySessionStore(),
+        assignments: () => ({ list }) as unknown as RoleGrantStore,
+        grants: loadRoleGrantsConfig({
+          B89_PROFILE: 'test',
+          B89_ROLE_BINDINGS: `${ANALYST}=b89.soc.analyst`,
+        }),
+        now: () => NOW,
+      });
+    const roles = ['b89.soc.analyst', 'b89.platform.admin'] as const;
+    const found = await resolver(async () => [grant(LEAD), grant(NOBODY), grant(GONE)]).recipientsFor(
+      TENANT,
+      roles,
+    );
+    expect(found.map((recipient) => [recipient.upn, recipient.roles])).toEqual([
+      ['admin@b89-lab.example', ['b89.platform.admin']],
+      ['analista@b89-lab.example', ['b89.soc.analyst']],
+    ]);
+    const degraded = await resolver(async () => {
+      throw new Error('db');
+    }).recipientsFor(TENANT, roles);
+    expect(degraded.map((recipient) => recipient.upn)).toEqual(['analista@b89-lab.example']);
   });
 
   it('sin padrón no hay a quién avisar', async () => {

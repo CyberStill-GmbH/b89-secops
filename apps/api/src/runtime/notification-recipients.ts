@@ -2,7 +2,8 @@
  * Sprint 5 — destinatarios de Teams por rol, desde el padrón del grupo de admisión.
  *
  * Para cada persona del padrón (miembros activos y dueños) calcula el rol efectivo con la misma
- * regla que la administración (`explainRole`): dueño del grupo → admin; asignación del deploy;
+ * regla que la administración (`explainRole`): dueño o grupo admin → admin; rol asignado en la
+ * consola (vale aunque la persona no haya iniciado sesión hace poco); asignación del deploy;
  * app role observado en su última sesión. Quien queda «sin acceso asignado», está dado de baja
  * o tiene la cuenta deshabilitada no recibe nada. La mención usa el UPN del padrón.
  *
@@ -11,7 +12,7 @@
  * individual fallan de forma visible y mantienen el outbox en reintento hasta resolver personas.
  */
 
-import type { DirectoryPerson, SessionStore } from '@b89/access';
+import type { DirectoryPerson, RoleGrantStore, SessionStore } from '@b89/access';
 import type { RoleGrantsConfig } from '@b89/configuration';
 import type { NotificationRecipient, NotifiedRole, RecipientDirectory } from '@b89/soar';
 
@@ -25,13 +26,15 @@ export function directoryRecipients(input: {
   readonly directory: () => RuntimeDirectory | undefined;
   readonly grants: RoleGrantsConfig;
   readonly sessions: () => SessionStore;
+  /** Roles asignados en la consola. */
+  readonly assignments?: () => RoleGrantStore | undefined;
   readonly now: () => Date;
 }): RecipientDirectory {
   return {
     async recipientsFor(tenantId: string, roles: readonly NotifiedRole[]) {
       const directory = input.directory();
       if (!directory || directory.mode !== 'graph') return [];
-      const [members, owners, sessions] = await Promise.all([
+      const [members, owners, sessions, assignments] = await Promise.all([
         directory.store.members(tenantId, directory.groupId),
         directory.store.owners(tenantId, directory.groupId),
         input
@@ -41,7 +44,16 @@ export function directoryRecipients(input: {
             new Date(input.now().getTime() - SESSION_WINDOW_MS),
             SESSION_LIMIT,
           ),
+        // Si esta lectura falla quedan los roles de deploy y sesión: mejor avisar a quien se pueda.
+        Promise.resolve(input.assignments?.()?.list(tenantId) ?? []).catch(() => []),
       ]);
+      const assigned = new Map(assignments.map((grant) => [grant.oid.toLowerCase(), grant.roles]));
+      const adminGroup = input.grants.adminGroupIds.includes(directory.groupId.toLowerCase());
+      const memberIds = new Set(
+        members
+          .filter((member) => member.membership === 'member')
+          .map((member) => member.oid.toLowerCase()),
+      );
       const ownerIds = new Set(owners.map((owner) => owner.oid.toLowerCase()));
       // Roles observados por UPN: los de la sesión más reciente de cada persona.
       const observed = new Map<string, readonly string[]>();
@@ -62,12 +74,22 @@ export function directoryRecipients(input: {
         const upn = person.upn?.toLowerCase();
         if (!upn || seen.has(upn)) continue;
         seen.add(upn);
-        const effective = explainRole(input.grants, ownerIds, person.oid, observed.get(upn) ?? []);
+        const oid = person.oid.toLowerCase();
+        const isMember = memberIds.has(oid);
+        const effective = explainRole(
+          input.grants,
+          ownerIds,
+          oid,
+          observed.get(upn) ?? [],
+          adminGroup && isMember,
+          isMember ? (assigned.get(oid) ?? []) : [],
+        );
         if (effective.roles.some((role) => (roles as readonly string[]).includes(role))) {
           recipients.push({
             upn,
             displayName: person.displayName ?? upn,
-            subjectKey: person.oid.toLowerCase(),
+            subjectKey: oid,
+            roles: effective.roles,
           });
         }
       }
