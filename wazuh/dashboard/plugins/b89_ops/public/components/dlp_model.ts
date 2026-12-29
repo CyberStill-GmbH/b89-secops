@@ -128,6 +128,7 @@ export function ruleLabel(id: string): string {
 export function detectorLabel(id: string | null): string {
   if (!id) return 'Tipo desconocido';
   if (id === 'B89_DLP_EXACT_FILE_FINGERPRINT') return 'Copia de un documento protegido';
+  if (id === 'B89_DLP_TEXT_FINGERPRINT') return 'Mismo texto que un documento registrado';
   return RULE_LABEL.get(id) ?? 'Otro dato sensible';
 }
 
@@ -136,7 +137,9 @@ export function detectorLabel(id: string | null): string {
 const HASH = /^[0-9a-f]{64}$/iu;
 
 /** Una huella SHA-256 por línea; `#` comenta. Devuelve los números de línea inválidos. */
-export async function fingerprintDocument(file: Pick<File, 'size' | 'arrayBuffer'>): Promise<string> {
+export async function fingerprintDocument(
+  file: Pick<File, 'size' | 'arrayBuffer'>,
+): Promise<string> {
   if (file.size === 0 || file.size > 25 * 1024 * 1024) {
     throw new Error('Selecciona un documento de entre 1 byte y 25 MiB.');
   }
@@ -145,7 +148,9 @@ export async function fingerprintDocument(file: Pick<File, 'size' | 'arrayBuffer
   }
   try {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
+      '',
+    );
   } catch {
     throw new Error('No se pudo leer el documento o calcular su huella.');
   }
@@ -210,7 +215,9 @@ export function egressProtectionError(edited: DlpEgressProtection): string | nul
   }
   if (value.egressRoots.length > 20) return 'Indica como máximo 20 carpetas.';
   const bad = value.egressRoots.find((root) => !/^[A-Za-z]:\\[^<>:"/|?]+$/u.test(root));
-  return bad ? `«${bad}» no es una carpeta local de Windows, por ejemplo C:\\Users\\*\\OneDrive.` : null;
+  return bad
+    ? `«${bad}» no es una carpeta local de Windows, por ejemplo C:\\Users\\*\\OneDrive.`
+    : null;
 }
 
 export interface PolicyDiff {
@@ -218,12 +225,15 @@ export interface PolicyDiff {
   readonly disabled: readonly string[];
   readonly fingerprintsAdded: number;
   readonly fingerprintsRemoved: number;
+  readonly textFingerprintsAdded: number;
+  readonly textFingerprintsRemoved: number;
   readonly quarantineChanged: boolean;
   readonly usbControlChanged: boolean;
   readonly egressControlChanged: boolean;
   /** Cambió el nombre de un documento que ya estaba (las altas y bajas cuentan aparte). */
   readonly fingerprintNamesChanged: boolean;
   readonly egressProtectionChanged: boolean;
+  readonly textFingerprintNamesChanged: boolean;
 }
 
 /** Nombres solo de las huellas presentes (los de huellas quitadas no se envían). */
@@ -246,6 +256,8 @@ export function policyDiff(
     | 'egressControl'
     | 'fingerprintNames'
     | 'egressProtection'
+    | 'fingerprintsTextV1'
+    | 'fingerprintTextNames'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
@@ -254,11 +266,15 @@ export function policyDiff(
   egressControl: DlpEgressControl = policy.egressControl ?? DISABLED_EGRESS_CONTROL,
   fingerprintNames: Readonly<Record<string, string>> = policy.fingerprintNames ?? {},
   egressProtection: DlpEgressProtection = policy.egressProtection ?? NO_EGRESS_PROTECTION,
+  textFingerprints: readonly string[] = policy.fingerprintsTextV1 ?? [],
+  textFingerprintNames: Readonly<Record<string, string>> = policy.fingerprintTextNames ?? {},
 ): PolicyDiff {
   const before = new Set(policy.enabledRuleIds);
   const after = new Set(rules);
   const hashesBefore = new Set(policy.fingerprintsSha256);
   const hashesAfter = new Set(fingerprints);
+  const textBefore = new Set(policy.fingerprintsTextV1 ?? []);
+  const textAfter = new Set(textFingerprints);
   const order = (ids: string[]) =>
     DLP_RULES.map((rule) => rule.id).filter((id) => ids.includes(id));
   return {
@@ -266,31 +282,56 @@ export function policyDiff(
     disabled: order([...before].filter((id) => !after.has(id))),
     fingerprintsAdded: [...hashesAfter].filter((hash) => !hashesBefore.has(hash)).length,
     fingerprintsRemoved: [...hashesBefore].filter((hash) => !hashesAfter.has(hash)).length,
+    textFingerprintsAdded: [...textAfter].filter((fingerprint) => !textBefore.has(fingerprint))
+      .length,
+    textFingerprintsRemoved: [...textBefore].filter((fingerprint) => !textAfter.has(fingerprint))
+      .length,
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
-    egressControlChanged: !sameEgress(egressControl, policy.egressControl ?? DISABLED_EGRESS_CONTROL),
+    egressControlChanged: !sameEgress(
+      egressControl,
+      policy.egressControl ?? DISABLED_EGRESS_CONTROL,
+    ),
     fingerprintNamesChanged: policy.fingerprintsSha256.some(
-      (hash) => fingerprints.includes(hash) && (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
+      (hash) =>
+        fingerprints.includes(hash) &&
+        (fingerprintNames[hash] ?? '') !== (policy.fingerprintNames?.[hash] ?? ''),
     ),
     egressProtectionChanged:
       protectionKey(egressProtection) !==
       protectionKey(policy.egressProtection ?? NO_EGRESS_PROTECTION),
+    textFingerprintNamesChanged: (policy.fingerprintsTextV1 ?? []).some(
+      (fingerprint) =>
+        textFingerprints.includes(fingerprint) &&
+        (textFingerprintNames[fingerprint] ?? '') !==
+          (policy.fingerprintTextNames?.[fingerprint] ?? ''),
+    ),
   };
 }
 
 function sameEgress(a: DlpEgressControl, b: DlpEgressControl): boolean {
-  return a.enabled === b.enabled && a.action === b.action && [...a.zones].sort().join(',') === [...b.zones].sort().join(',');
+  return (
+    a.enabled === b.enabled &&
+    a.action === b.action &&
+    [...a.zones].sort().join(',') === [...b.zones].sort().join(',')
+  );
 }
 
 export function hasChanges(diff: PolicyDiff): boolean {
   return (
-    diff.enabled.length + diff.disabled.length + diff.fingerprintsAdded + diff.fingerprintsRemoved >
+    diff.enabled.length +
+      diff.disabled.length +
+      diff.fingerprintsAdded +
+      diff.fingerprintsRemoved +
+      diff.textFingerprintsAdded +
+      diff.textFingerprintsRemoved >
       0 ||
     diff.quarantineChanged ||
     diff.usbControlChanged ||
     diff.egressControlChanged ||
     diff.fingerprintNamesChanged ||
-    diff.egressProtectionChanged
+    diff.egressProtectionChanged ||
+    diff.textFingerprintNamesChanged
   );
 }
 
@@ -307,12 +348,56 @@ export function describeDiff(diff: PolicyDiff): string[] {
     lines.push(`Agrega ${plural(diff.fingerprintsAdded, 'documento', 'documentos')}`);
   if (diff.fingerprintsRemoved)
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
+  if (diff.textFingerprintsAdded)
+    lines.push(
+      `Agrega ${plural(diff.textFingerprintsAdded, 'documento por contenido', 'documentos por contenido')}`,
+    );
+  if (diff.textFingerprintsRemoved)
+    lines.push(
+      `Quita ${plural(diff.textFingerprintsRemoved, 'documento por contenido', 'documentos por contenido')}`,
+    );
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
-  if (diff.egressControlChanged) lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
+  if (diff.egressControlChanged)
+    lines.push('Cambia las zonas de salida (USB, nube y portapapeles)');
   if (diff.fingerprintNamesChanged) lines.push('Cambia nombres de documentos');
   if (diff.egressProtectionChanged) lines.push('Cambia el cifrado de archivos al salir');
+  if (diff.textFingerprintNamesChanged) lines.push('Cambia nombres de documentos por contenido');
   return lines;
+}
+
+/** PDF o Word que el comando de los equipos acepta. El tope es el del extractor (8 MiB). */
+export const TEXT_FINGERPRINT_MAX_BYTES = 8 * 1024 * 1024;
+
+export function textFingerprintFileError(file: { readonly size: number }): string | null {
+  if (file.size <= 0) return 'El archivo está vacío.';
+  if (file.size > TEXT_FINGERPRINT_MAX_BYTES)
+    return 'Elige un PDF o un documento Word de hasta 8 MiB.';
+  return null;
+}
+
+/** Qué decirle a quien registra, a partir del código del comando. El archivo no se menciona. */
+export function textFingerprintError(code: string): string {
+  switch (code) {
+    case 'no_text':
+      return 'Ese archivo no tiene texto que se pueda comparar (por ejemplo, un PDF solo de imágenes).';
+    case 'unsupported_format':
+      return 'Solo se registran PDF y documentos Word (.docx).';
+    case 'encrypted_document':
+      return 'El documento está protegido con contraseña. Quítala y vuelve a intentarlo.';
+    case 'limit_exceeded':
+      return 'El documento supera el límite (8 MiB, 100 páginas o el texto extraíble).';
+    case 'invalid_document':
+      return 'El archivo no es un PDF o un Word válido.';
+    case 'unreadable_document':
+      return 'No se pudo leer el archivo.';
+    case 'timed_out':
+      return 'Tardó demasiado. Prueba con un documento más pequeño.';
+    case 'extractor_unavailable':
+      return 'El servidor no tiene el comando de huellas de los equipos. Avisa a quien administra B89.';
+    default:
+      return 'No se pudo calcular la huella por contenido.';
+  }
 }
 
 // ------------------------------------------------------------------ control USB
@@ -333,7 +418,12 @@ export function usbModeOf(policy: DlpUsbControlPolicy): UsbMode {
 export function usbPolicyForMode(mode: UsbMode, current: DlpUsbControlPolicy): DlpUsbControlPolicy {
   if (mode === 'defender') return { ...current, enabled: true, engine: 'defender' };
   if (mode === 'off') {
-    return { ...current, enabled: false, engine: 'windows-local', access: current.access ?? 'read-only' };
+    return {
+      ...current,
+      enabled: false,
+      engine: 'windows-local',
+      access: current.access ?? 'read-only',
+    };
   }
   return { ...current, enabled: true, engine: 'windows-local', access: mode };
 }
@@ -352,7 +442,8 @@ export function usbStatusLabel(
   mode: UsbMode,
 ): { text: string; tone: 'success' | 'primary' | 'warning' | 'danger' | 'subdued' } | null {
   if (mode === 'off') return null;
-  const target = mode === 'read-only' ? 'solo lectura' : mode === 'block' ? 'bloqueado' : 'Defender';
+  const target =
+    mode === 'read-only' ? 'solo lectura' : mode === 'block' ? 'bloqueado' : 'Defender';
   switch (status) {
     case 'active':
       return { text: `USB ${target}`, tone: 'success' };
@@ -494,7 +585,7 @@ export function agentVersionLabel(
 ): { text: string; outdated: boolean } {
   const agent = endpoint.agent;
   if (!agent) return { text: 'Versión no informada', outdated: false };
-  const platform = agent.platform ? PLATFORM_LABEL[agent.platform] ?? agent.platform : null;
+  const platform = agent.platform ? (PLATFORM_LABEL[agent.platform] ?? agent.platform) : null;
   return {
     text: `RabbitDLP ${agent.version}${platform ? ` · ${platform}` : ''}`,
     outdated: newest !== null && compareAgentVersions(agent.version, newest) < 0,
@@ -541,7 +632,7 @@ export function offlineSteps(endpoint: DlpEndpoint, now: number): string[] {
   const health = endpointHealth(endpoint);
   if (health !== 'offline' && health !== 'never') return [];
   const lastSeen = endpoint.lastSeenAt ? Date.parse(endpoint.lastSeenAt) : Number.NaN;
-  const days = Number.isFinite(lastSeen) ? Math.floor((now - lastSeen) / 86_400_000) : null;
+  const days = Number.isFinite(lastSeen) ? Math.floor((now - lastSeen) / 86400000) : null;
   const steps = [
     'Confirma que el equipo está encendido, con red y, si es portátil, conectado al cargador o con la versión actual instalada (las versiones anteriores no arrancaban con batería).',
     'En el equipo, abre «Diagnosticar RabbitDLP» como administrador (menú Inicio). Indica si la tarea está detenida, si el agente es antiguo o si no llega al servidor, y con «-Repair» corrige la tarea programada.',
@@ -706,7 +797,8 @@ export function groupRollout(members: readonly DlpEndpoint[]): GroupRollout {
 
 /** «12 equipos · 8 confirmados · 3 pendientes · 1 con error» (omite los ceros). */
 export function groupRolloutSentence(rollout: GroupRollout): string {
-  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
   const parts = [plural(rollout.total, 'equipo', 'equipos')];
   if (rollout.total === 0) return parts[0]!;
   if (rollout.confirmed) parts.push(plural(rollout.confirmed, 'confirmado', 'confirmados'));
@@ -717,7 +809,9 @@ export function groupRolloutSentence(rollout: GroupRollout): string {
 }
 
 /** Estado de un equipo dentro de su grupo, en texto (no solo color). */
-export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' | 'Sin conexión' | 'Con error' {
+export function memberState(
+  endpoint: DlpEndpoint,
+): 'Confirmada' | 'Pendiente' | 'Sin conexión' | 'Con error' {
   const one = groupRollout([endpoint]);
   if (one.failed) return 'Con error';
   if (one.confirmed) return 'Confirmada';
@@ -729,10 +823,12 @@ export function memberState(endpoint: DlpEndpoint): 'Confirmada' | 'Pendiente' |
 
 /** Lo que incluye un documento de política, en la forma que devuelve la lista de grupos. */
 export function policyMapOf(policy: DlpPolicyDocument): DlpPolicyMap {
+  const textFingerprintCount = policy.fingerprintsTextV1?.length ?? 0;
   return {
     policyVersion: policy.policyVersion,
     enabledRuleIds: [...policy.enabledRuleIds],
     fingerprintCount: policy.fingerprintsSha256.length,
+    ...(textFingerprintCount > 0 ? { textFingerprintCount } : {}),
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
     usbControl: {
       enabled: policy.usbControl.enabled,
@@ -760,18 +856,29 @@ export function usbModeOfMap(map: DlpPolicyMap): UsbMode {
 }
 
 export function documentsLabel(map: DlpPolicyMap): string {
-  if (map.fingerprintCount === 0) return 'Ninguno';
-  return `${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`;
+  const text = map.textFingerprintCount ?? 0;
+  if (map.fingerprintCount === 0 && text === 0) return 'Ninguno';
+  const parts: string[] = [];
+  if (map.fingerprintCount > 0) {
+    parts.push(
+      `${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`,
+    );
+  }
+  if (text > 0) parts.push(`${text} por contenido`);
+  return parts.join(', ');
 }
 
 /** «7 de 11 reglas · 2 documentos (cuarentena) · USB: Solo lectura». */
 export function policyIncludesSentence(map: DlpPolicyMap): string {
   const rules = DLP_RULES.filter((rule) => map.enabledRuleIds.includes(rule.id)).length;
   const parts = [`${rules} de ${DLP_RULES.length} reglas`];
-  if (map.fingerprintCount > 0) {
-    parts.push(
-      `${documentsLabel(map)} ${map.quarantineExactFingerprints ? '(cuarentena)' : '(solo alerta)'}`,
-    );
+  const textDocuments = map.textFingerprintCount ?? 0;
+  if (map.fingerprintCount > 0 || textDocuments > 0) {
+    const quarantine =
+      map.fingerprintCount > 0 && map.quarantineExactFingerprints
+        ? '(cuarentena)'
+        : '(solo alerta)';
+    parts.push(`${documentsLabel(map)} ${quarantine}`);
   }
   parts.push(`USB: ${USB_MODE_LABEL[usbModeOfMap(map)]}`);
   return parts.join(' · ');
@@ -910,7 +1017,7 @@ export async function checkEnrollment(api: B89ApiClient, id: string): Promise<En
 }
 
 export function minutesLeft(expiresAt: string, now: number): number {
-  return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 60_000));
+  return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 60000));
 }
 
 // ------------------------------------------------------------------ instalación de un clic (docs/33)
@@ -925,9 +1032,24 @@ export interface InstallerChoice {
 
 /** Un instalador por sistema: cada uno lleva x64 y ARM64 e instala la versión nativa del equipo. */
 export const INSTALLER_CHOICES: readonly InstallerChoice[] = [
-  { target: 'windows', label: 'Windows', kind: '.exe', detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64' },
-  { target: 'macos', label: 'macOS', kind: '.pkg', detail: 'Un solo instalador .pkg para Apple Silicon e Intel' },
-  { target: 'linux', label: 'Linux', kind: '.run', detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64' },
+  {
+    target: 'windows',
+    label: 'Windows',
+    kind: '.exe',
+    detail: 'Un solo instalador .exe para 64 bits (Intel/AMD) y ARM64',
+  },
+  {
+    target: 'macos',
+    label: 'macOS',
+    kind: '.pkg',
+    detail: 'Un solo instalador .pkg para Apple Silicon e Intel',
+  },
+  {
+    target: 'linux',
+    label: 'Linux',
+    kind: '.run',
+    detail: 'Un solo asistente .run para 64 bits (Intel/AMD) y ARM64',
+  },
 ];
 
 /**
@@ -940,14 +1062,18 @@ export function suggestedInstaller(agent: {
   readonly platform?: string;
   readonly userAgentData?: { readonly platform?: string } | undefined;
 }): DlpProvisioningTarget {
-  const platform = `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
+  const platform =
+    `${agent.userAgentData?.platform ?? ''} ${agent.platform ?? ''} ${agent.userAgent ?? ''}`.toLowerCase();
   if (/mac|iphone|ipad/u.test(platform)) return 'macos';
   if (/linux|x11|cros/u.test(platform) && !/android/u.test(platform)) return 'linux';
   return 'windows';
 }
 
 /** Validez de la autorización que se ofrece al descargar (la API admite 1 h – 7 días). */
-export const PROVISIONING_TTL_OPTIONS: readonly { readonly hours: number; readonly label: string }[] = [
+export const PROVISIONING_TTL_OPTIONS: readonly {
+  readonly hours: number;
+  readonly label: string;
+}[] = [
   { hours: 8, label: '8 horas' },
   { hours: 24, label: '1 día' },
   { hours: 72, label: '3 días' },
@@ -960,14 +1086,16 @@ export const ENROLLMENT_LIMIT_OPTIONS: readonly number[] = [1, 10, 50, 200, 1000
 /** «21,7 MB»; «—» si no se conoce. */
 export function formatBytes(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '—';
-  const megabytes = bytes / 1_000_000;
+  const megabytes = bytes / 1000000;
   return megabytes >= 1
     ? `${megabytes.toLocaleString('es-PE', { maximumFractionDigits: 1 })} MB`
-    : `${Math.max(1, Math.round(bytes / 1_000)).toLocaleString('es-PE')} kB`;
+    : `${Math.max(1, Math.round(bytes / 1000)).toLocaleString('es-PE')} kB`;
 }
 
 /** Estado legible de una clave de instalación. */
-export function provisioningKeyLabel(key: { readonly state: 'active' | 'exhausted' | 'expired' | 'revoked' }): string {
+export function provisioningKeyLabel(key: {
+  readonly state: 'active' | 'exhausted' | 'expired' | 'revoked';
+}): string {
   switch (key.state) {
     case 'active':
       return 'Activo';
@@ -981,13 +1109,23 @@ export function provisioningKeyLabel(key: { readonly state: 'active' | 'exhauste
 }
 
 /** Nombre que se muestra: el alias si lo hay; el hostname real siempre queda visible aparte. */
-export function endpointDisplayName(endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>): string {
+export function endpointDisplayName(
+  endpoint: Pick<DlpEndpoint, 'hostname' | 'displayName'>,
+): string {
   const alias = endpoint.displayName?.trim();
   return alias ? alias : endpoint.hostname;
 }
 
-const OS_LABEL: Readonly<Record<string, string>> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
-const ARCH_LABEL: Readonly<Record<string, string>> = { x64: '64 bits', arm64: 'ARM64', x86: '32 bits' };
+const OS_LABEL: Readonly<Record<string, string>> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+};
+const ARCH_LABEL: Readonly<Record<string, string>> = {
+  x64: '64 bits',
+  arm64: 'ARM64',
+  x86: '32 bits',
+};
 const CHASSIS_LABEL: Readonly<Record<string, string>> = {
   desktop: 'Escritorio',
   laptop: 'Portátil',
@@ -1003,8 +1141,12 @@ export function deviceSummary(endpoint: Pick<DlpEndpoint, 'device'>): string | n
   const os = device.osFamily && OS_LABEL[device.osFamily];
   const parts = [
     os ? (device.osVersion ? `${os} ${device.osVersion}` : os) : 'Sistema desconocido',
-    device.architecture && ARCH_LABEL[device.architecture] ? ARCH_LABEL[device.architecture] : 'Arquitectura desconocida',
-    device.chassisType && CHASSIS_LABEL[device.chassisType] ? CHASSIS_LABEL[device.chassisType] : 'Tipo de equipo desconocido',
+    device.architecture && ARCH_LABEL[device.architecture]
+      ? ARCH_LABEL[device.architecture]
+      : 'Arquitectura desconocida',
+    device.chassisType && CHASSIS_LABEL[device.chassisType]
+      ? CHASSIS_LABEL[device.chassisType]
+      : 'Tipo de equipo desconocido',
   ];
   return parts.join(' · ');
 }
@@ -1017,10 +1159,16 @@ export function connectionNoticeLabel(
   if (!notice) return null;
   if (notice.state === 'sent') return { tone: 'ok', text: 'Aviso de conexión enviado a Teams' };
   if (notice.state === 'failed') {
-    return { tone: 'warn', text: `Aviso de conexión no entregado a Teams (${notice.lastError ?? 'sin detalle'})` };
+    return {
+      tone: 'warn',
+      text: `Aviso de conexión no entregado a Teams (${notice.lastError ?? 'sin detalle'})`,
+    };
   }
   return {
     tone: 'muted',
-    text: notice.attempts > 0 ? `Aviso de conexión pendiente (reintento ${notice.attempts})` : 'Aviso de conexión pendiente',
+    text:
+      notice.attempts > 0
+        ? `Aviso de conexión pendiente (reintento ${notice.attempts})`
+        : 'Aviso de conexión pendiente',
   };
 }

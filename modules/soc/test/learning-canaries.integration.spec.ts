@@ -278,6 +278,15 @@ describe.skipIf(!databaseUrl)('canarios del motor sobre PostgreSQL real (doc 16)
     parsed.pathname = `/${name}`;
     database = { admin, name, url: parsed.toString() };
     await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: database.url } },
+    );
+    await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
       {

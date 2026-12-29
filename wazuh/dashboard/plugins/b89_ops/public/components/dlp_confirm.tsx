@@ -54,12 +54,14 @@ export function protectionReductions(
     | 'quarantineExactFingerprints'
     | 'usbControl'
     | 'egressProtection'
+    | 'fingerprintsTextV1'
   >,
   rules: readonly string[],
   fingerprints: readonly string[],
   quarantineExactFingerprints: boolean,
   usbControl: DlpUsbControlPolicy,
   egressProtection: DlpEgressProtection = policy.egressProtection ?? NO_EGRESS_PROTECTION,
+  textFingerprints: readonly string[] = policy.fingerprintsTextV1 ?? [],
 ): string[] {
   const lines: string[] = [];
   const after = new Set(rules);
@@ -74,6 +76,15 @@ export function protectionReductions(
   if (removed) {
     lines.push(
       `Deja de proteger ${plural(removed, 'documento registrado', 'documentos registrados')} por huella.`,
+    );
+  }
+  const textKept = new Set(textFingerprints);
+  const textRemoved = (policy.fingerprintsTextV1 ?? []).filter(
+    (fingerprint) => !textKept.has(fingerprint),
+  ).length;
+  if (textRemoved) {
+    lines.push(
+      `Deja de proteger ${plural(textRemoved, 'documento por contenido', 'documentos por contenido')}.`,
     );
   }
   if (policy.quarantineExactFingerprints && !quarantineExactFingerprints) {

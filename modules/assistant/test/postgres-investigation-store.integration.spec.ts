@@ -76,6 +76,15 @@ describe.skipIf(!databaseUrl)('Analista IA · almacén PostgreSQL', () => {
     target.pathname = `/${name}`;
     url = target.toString();
     await exec(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../platform/database/ensure-migration-roles.mjs', import.meta.url),
+        ),
+      ],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
+    await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
       {
@@ -366,7 +375,9 @@ describe.skipIf(!databaseUrl)('Analista IA · almacén PostgreSQL', () => {
     const at = (ms: number) => new Date(BASE + ms);
     const waiting = await store.enqueue(draft({ priority: 'P3', createdAt: at(-5_000) }));
     const urgent = await store.enqueue(draft({ priority: 'P1' }));
-    await store.enqueue(draft({ tenantId: 'tenant-ajeno', priority: 'P4', idempotencyKey: 'ajena' }));
+    await store.enqueue(
+      draft({ tenantId: 'tenant-ajeno', priority: 'P4', idempotencyKey: 'ajena' }),
+    );
     const job = (await store.claim(at(0), 60_000, 3))!;
     expect(job.id).toBe(urgent.job.id);
     let counts = await store.activityCounts(TENANT, at(-1), at(86_400_000));
@@ -383,8 +394,19 @@ describe.skipIf(!databaseUrl)('Analista IA · almacén PostgreSQL', () => {
       kind: 'completed',
       detail: { action: 'escalate', incident: 'created' },
     });
-    await store.appendEvent(lease, { at: at(11), stage: 'acting', kind: 'completed', detail: { action: 'report' } });
-    await store.finish(lease, { at: at(20), status: 'failed', result: null, inference: 'none', errorCode: 'X_FAILED' });
+    await store.appendEvent(lease, {
+      at: at(11),
+      stage: 'acting',
+      kind: 'completed',
+      detail: { action: 'report' },
+    });
+    await store.finish(lease, {
+      at: at(20),
+      status: 'failed',
+      result: null,
+      inference: 'none',
+      errorCode: 'X_FAILED',
+    });
     counts = await store.activityCounts(TENANT, at(-1), at(86_400_000));
     expect(counts.finished).toEqual({
       total: 1,

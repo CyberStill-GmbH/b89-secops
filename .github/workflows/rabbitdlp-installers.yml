@@ -1,0 +1,66 @@
+name: RabbitDLP installer regressions
+
+on:
+  pull_request:
+    paths:
+      - 'infra/wazuh/endpoint/ferrispector/**'
+      - 'infra/wazuh/endpoint/tests/test_rabbitdlp_installer_regressions.py'
+      - '.github/workflows/rabbitdlp-installers.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/wazuh/endpoint/ferrispector/**'
+      - 'infra/wazuh/endpoint/tests/test_rabbitdlp_installer_regressions.py'
+      - '.github/workflows/rabbitdlp-installers.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rabbitdlp-installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  posix-installers:
+    name: POSIX installer checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and inspect synthetic Linux/macOS installers
+        run: python3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_rabbitdlp_installers.py' -v
+      - name: Test installer rollback and security regressions with temporary paths
+        run: python3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_rabbitdlp_installer_regressions.py' -v
+
+  windows-installers:
+    name: Windows installer checks (PowerShell 5.1 and 7)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify PowerShell hosts and parse both installer entry points
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = 'infra/wazuh/endpoint/ferrispector/install-windows-endpoint.ps1'
+          foreach ($hostPath in @((Get-Command powershell.exe).Source, (Get-Command pwsh.exe).Source)) {
+            & $hostPath -NoProfile -NonInteractive -Command "`$tokens=`$null; `$errors=`$null; [System.Management.Automation.Language.Parser]::ParseFile('$source', [ref]`$tokens, [ref]`$errors) | Out-Null; if (`$errors.Count) { `$errors; exit 1 }"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Write-Host "Parsed with $hostPath"
+          }
+      - name: Run package and rollback regression tests
+        shell: pwsh
+        run: |
+          py -3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_rabbitdlp_installers.py' -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          py -3 -m unittest discover -s infra/wazuh/endpoint/tests -p 'test_rabbitdlp_installer_regressions.py' -v
+          exit $LASTEXITCODE

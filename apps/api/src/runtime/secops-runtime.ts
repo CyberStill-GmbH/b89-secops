@@ -202,10 +202,7 @@ import { CONNECTED_SOURCE_SIGNAL_CATALOG } from './signal-catalog.js';
 import { ANOMALY_DETECTION_PROVIDER } from './opensearch-anomaly-ingestion.js';
 import type { IpReputationLookup } from './abuseipdb.js';
 import type { IocReputationLookup } from './virustotal-ioc.js';
-import {
-  DISABLED_AGENT_GATEWAY,
-  type AgentGatewayConfig,
-} from '../agents/agent-gateway-config.js';
+import { DISABLED_AGENT_GATEWAY, type AgentGatewayConfig } from '../agents/agent-gateway-config.js';
 import { environmentAgentRegistry, type AgentRegistry } from '../agents/agent-registry.js';
 import type { AgentAccountAdministration } from '../agents/agent-accounts.js';
 
@@ -325,6 +322,8 @@ export interface LearningConfigFingerprint {
 const LEARNING_COVERAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface RuntimeOptions {
+  /** Entorno ya resuelto por `buildApi`. Los controladores no leen `process`. */
+  readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly caseFieldReveal?: boolean;
   readonly access: AccessConfig;
   /** Clave CSRF compartida entre réplicas; solo efímera en perfiles de memoria/tests. */
@@ -473,7 +472,14 @@ const DLP_DEDUPE_READ_LIMIT = 200;
 /** «2 secretos en el archivo (1 nuevo)»: cuántos trae el archivo y cuántos no conocía el equipo. */
 export function dlpSecretSummary(total: number, fresh: number): string {
   const secrets = total === 1 ? '1 secreto en el archivo' : `${total} secretos en el archivo`;
-  const news = fresh === total ? (total === 1 ? 'nuevo' : 'todos nuevos') : fresh === 1 ? '1 nuevo' : `${fresh} nuevos`;
+  const news =
+    fresh === total
+      ? total === 1
+        ? 'nuevo'
+        : 'todos nuevos'
+      : fresh === 1
+        ? '1 nuevo'
+        : `${fresh} nuevos`;
   return `${secrets} (${news})`;
 }
 /**
@@ -880,13 +886,19 @@ export class SecOpsRuntime {
   }
 
   /** Equipos (agentId y hostname en minúsculas) de grupos DLP de desarrollo, por tenant; 60 s. */
-  private readonly dlpDeveloperEndpoints = new Map<string, { at: number; ids: Promise<ReadonlySet<string>> }>();
+  private readonly dlpDeveloperEndpoints = new Map<
+    string,
+    { at: number; ids: Promise<ReadonlySet<string>> }
+  >();
 
   /**
    * `true` si el equipo pertenece a un grupo DLP de desarrollo (docs/10 · N22): su código fuente
    * se inventaría sin alertar. Sin store o ante un error, `false` (alerta: falla cerrado).
    */
-  private async isDlpDeveloperEndpoint(tenantId: string, endpointIds: readonly string[]): Promise<boolean> {
+  private async isDlpDeveloperEndpoint(
+    tenantId: string,
+    endpointIds: readonly string[],
+  ): Promise<boolean> {
     const store = this.options.dlpPolicyStore;
     if (!store) return false;
     const now = Date.now();
@@ -894,7 +906,9 @@ export class SecOpsRuntime {
     if (!entry || now - entry.at > 60_000) {
       const ids = (async (): Promise<ReadonlySet<string>> => {
         const groups = await store.groups(tenantId);
-        const developer = new Set(groups.filter((group) => isDlpDeveloperGroupName(group.name)).map((group) => group.id));
+        const developer = new Set(
+          groups.filter((group) => isDlpDeveloperGroupName(group.name)).map((group) => group.id),
+        );
         const out = new Set<string>();
         if (developer.size === 0) return out;
         for (const record of await store.endpoints(tenantId)) {
@@ -1141,7 +1155,10 @@ export class SecOpsRuntime {
     let dlpNewKeys: readonly string[] = [];
     if (dlpPlan?.mode === 'inventory_only') return 'suppressed';
     // Código fuente en un equipo de un grupo DLP de desarrollo: inventario, sin alerta (N22).
-    if (dlpPlan?.codeFile && (await this.isDlpDeveloperEndpoint(tenantId, dlpPlan.endpointIds ?? []))) {
+    if (
+      dlpPlan?.codeFile &&
+      (await this.isDlpDeveloperEndpoint(tenantId, dlpPlan.endpointIds ?? []))
+    ) {
       return 'suppressed';
     }
     if (dlpPlan?.mode === 'at_rest' && knownStore) {
@@ -1589,6 +1606,10 @@ export class SecOpsRuntime {
 
   public get consoleBaseUrl(): string {
     return this.options.access.consoleBaseUrl;
+  }
+
+  public get environment(): Readonly<Record<string, string | undefined>> {
+    return this.options.environment ?? {};
   }
 
   public get mailChannel(): MailChannel | undefined {
@@ -2522,5 +2543,7 @@ export class SecOpsRuntime {
  * del 2026-12-21, «Seguridad y Riesgos».
  */
 export function isDlpDeveloperGroupName(name: string): boolean {
-  return /desarroll|developer|\bdevs?\b|devops|\bti\b|\bit\b|tecnolog|sistemas|infraestructura|soporte|\bqa\b|seguridad y riesgos/iu.test(name);
+  return /desarroll|developer|\bdevs?\b|devops|\bti\b|\bit\b|tecnolog|sistemas|infraestructura|soporte|\bqa\b|seguridad y riesgos/iu.test(
+    name,
+  );
 }

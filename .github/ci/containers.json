@@ -14,5 +14,21 @@
   {
     "dockerfile": "platform/database/Dockerfile.migrator",
     "context": "."
+  },
+  {
+    "dockerfile": "b89-respond/sso/Dockerfile",
+    "context": "b89-respond/sso"
+  },
+  {
+    "dockerfile": "infra/local/wazuh-dashboard/Dockerfile",
+    "context": "infra/local/wazuh-dashboard"
+  },
+  {
+    "dockerfile": "services/b89-correlator/Dockerfile",
+    "context": "."
+  },
+  {
+    "dockerfile": "services/b89-reports/Dockerfile",
+    "context": "services/b89-reports"
   }
 ]

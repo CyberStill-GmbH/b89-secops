@@ -839,3 +839,15 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   `/run` y `/Volumes` están excluidos como rutas de sistema. Ahora ahí solo valen las exclusiones explícitas.
 - Los agentes 1.4.4 a 1.5.3 siguen probando una sola vez; por eso la comprobación del paquete nuevo espera
   antes a que el archivo de la tarea quede libre (hasta un minuto). Si aun así falla, basta abrir el instalador.
+
+## 2026-12-29 · RabbitDLP 1.5.6: instaladores, y ramas pendientes en `main`
+
+- **Windows:** si la instalación falla, la reversión sigue paso a paso aunque uno falle, informa cuáles y conserva
+  el respaldo. Antes de tocar nada comprueba versión de Windows, espacio, reloj y scripts firmados obligatorios.
+- **Linux y macOS:** el paquete de Wazuh se acepta solo con la huella o el Team ID de Wazuh; las descargas se
+  reintentan; `ossec.conf` se reemplaza de una vez; el registro conserva los intentos anteriores.
+- **No adoptado de la rama de instaladores:** quitar `-ExecutionPolicy` (con la directiva por defecto de Windows el
+  agente no arranca), bloquear por reinicio pendiente, volver al modo manual de macOS y conservar Wazuh al
+  desinstalar (los dos últimos contradicen docs/33). La reversión de actualizaciones en Linux/macOS queda pendiente.
+- **Integradas:** #20, #37, #38, #39, #41 y #42. El correo (#41) y los detectores (#42) quedan apagados hasta
+  configurarlos. #40 no se integra: descarga una versión 1.3.0 que no existe.

@@ -330,7 +330,11 @@ function IncludesCell({ map }: { readonly map: DlpPolicyMap | null }) {
 }
 
 /** Categorías del mapa: cada regla cae en una según su prefijo. */
-const MAP_CATEGORIES: readonly { readonly key: string; readonly title: string; readonly ids: readonly string[] }[] = [
+const MAP_CATEGORIES: readonly {
+  readonly key: string;
+  readonly title: string;
+  readonly ids: readonly string[];
+}[] = [
   {
     key: 'credentials',
     title: 'Credenciales',
@@ -349,9 +353,20 @@ const MAP_CATEGORIES: readonly { readonly key: string; readonly title: string; r
 ];
 
 /** «7 de 7», «2 de 7» o «Ninguna», con marca cuando están todas activas. */
-function CategoryCell({ map, ids }: { readonly map: DlpPolicyMap; readonly ids: readonly string[] }) {
+function CategoryCell({
+  map,
+  ids,
+}: {
+  readonly map: DlpPolicyMap;
+  readonly ids: readonly string[];
+}) {
   const on = ids.filter((id) => map.enabledRuleIds.includes(id)).length;
-  const tone = on === 0 ? '' : on === ids.length ? ' b89Dlp__policyMapCell--on' : ' b89Dlp__policyMapCell--partial';
+  const tone =
+    on === 0
+      ? ''
+      : on === ids.length
+        ? ' b89Dlp__policyMapCell--on'
+        : ' b89Dlp__policyMapCell--partial';
   return (
     <td className={`b89Dlp__policyMapCell${tone}`}>
       {on === ids.length && <span aria-hidden="true">✓ </span>}
@@ -371,7 +386,11 @@ function RuleDetail({ map }: { readonly map: DlpPolicyMap }) {
             {DLP_RULES.filter((rule) => category.ids.includes(rule.id)).map((rule) => {
               const on = map.enabledRuleIds.includes(rule.id);
               return (
-                <li key={rule.id} className={on ? 'b89Dlp__policyMapCell--on' : 'b89Dlp__policyMapCell'} title={rule.hint}>
+                <li
+                  key={rule.id}
+                  className={on ? 'b89Dlp__policyMapCell--on' : 'b89Dlp__policyMapCell'}
+                  title={rule.hint}
+                >
                   {on ? '✓ ' : '— '}
                   {rule.label}
                   <span className="b89VisuallyHidden">{on ? ': activa' : ': no'}</span>
@@ -448,7 +467,9 @@ export function PolicyMapTable({
                         size="xs"
                         flush="left"
                         onClick={() => onOpen(group)}
-                        aria-label={group ? `Abrir la política de ${group.name}` : 'Abrir la política base'}
+                        aria-label={
+                          group ? `Abrir la política de ${group.name}` : 'Abrir la política base'
+                        }
                       >
                         {name}
                       </EuiButtonEmpty>
@@ -465,17 +486,25 @@ export function PolicyMapTable({
                         {MAP_CATEGORIES.map((category) => (
                           <CategoryCell key={category.key} map={map} ids={category.ids} />
                         ))}
-                        <td className={`b89Dlp__policyMapCell${map.fingerprintCount > 0 ? ' b89Dlp__policyMapCell--on' : ''}`}>
+                        <td
+                          className={`b89Dlp__policyMapCell${map.fingerprintCount + (map.textFingerprintCount ?? 0) > 0 ? ' b89Dlp__policyMapCell--on' : ''}`}
+                        >
                           {documentsLabel(map)}
                         </td>
                         <td
                           className={`b89Dlp__policyMapCell${
-                            map.quarantineExactFingerprints && map.fingerprintCount > 0 ? ' b89Dlp__policyMapCell--on' : ''
+                            map.quarantineExactFingerprints && map.fingerprintCount > 0
+                              ? ' b89Dlp__policyMapCell--on'
+                              : ''
                           }`}
                         >
-                          {map.quarantineExactFingerprints && map.fingerprintCount > 0 ? 'Activa' : 'No'}
+                          {map.quarantineExactFingerprints && map.fingerprintCount > 0
+                            ? 'Activa'
+                            : 'No'}
                         </td>
-                        <td className={`b89Dlp__policyMapCell${usbModeOfMap(map) !== 'off' ? ' b89Dlp__policyMapCell--on' : ''}`}>
+                        <td
+                          className={`b89Dlp__policyMapCell${usbModeOfMap(map) !== 'off' ? ' b89Dlp__policyMapCell--on' : ''}`}
+                        >
                           {USB_MODE_LABEL[usbModeOfMap(map)]}
                         </td>
                         <td>
@@ -485,9 +514,7 @@ export function PolicyMapTable({
                             iconSide="right"
                             aria-expanded={open}
                             aria-label={`${open ? 'Ocultar' : 'Ver'} los controles de ${name}`}
-                            onClick={() =>
-                              setExpanded((previous) => toggled(previous, key))
-                            }
+                            onClick={() => setExpanded((previous) => toggled(previous, key))}
                           >
                             {open ? 'Ocultar' : 'Ver controles'}
                           </EuiButtonEmpty>
@@ -531,7 +558,8 @@ export interface PolicyChoice {
 export function choiceOf(template: DlpPolicyDocument): PolicyChoice {
   return {
     rules: DLP_RULES.map((rule) => rule.id).filter((id) => template.enabledRuleIds.includes(id)),
-    keepDocuments: template.fingerprintsSha256.length > 0,
+    keepDocuments:
+      template.fingerprintsSha256.length > 0 || (template.fingerprintsTextV1?.length ?? 0) > 0,
     quarantine: template.quarantineExactFingerprints,
     usb: usbModeOf(template.usbControl),
   };
@@ -543,10 +571,19 @@ export function documentFromChoice(
   choice: PolicyChoice,
 ): DlpPolicyDocument {
   const fingerprints = choice.keepDocuments ? [...template.fingerprintsSha256] : [];
+  // Siempre se envía el arreglo: si falta, el equipo conserva el catálogo que ya tenía.
+  const textFingerprints = choice.keepDocuments ? [...(template.fingerprintsTextV1 ?? [])] : [];
+  const textNames: Record<string, string> = {};
+  for (const fingerprint of textFingerprints) {
+    const name = template.fingerprintTextNames?.[fingerprint];
+    if (name) textNames[fingerprint] = name;
+  }
   return {
     policyVersion: template.policyVersion,
     enabledRuleIds: [...choice.rules],
     fingerprintsSha256: fingerprints,
+    fingerprintsTextV1: textFingerprints,
+    ...(Object.keys(textNames).length > 0 ? { fingerprintTextNames: textNames } : {}),
     quarantineExactFingerprints: choice.quarantine && fingerprints.length > 0,
     usbControl: usbPolicyForMode(choice.usb, template.usbControl),
   };
@@ -645,6 +682,7 @@ export function GroupCreateWizard(props: GroupCreateWizardProps) {
         document &&
         document.enabledRuleIds.length === 0 &&
         document.fingerprintsSha256.length === 0 &&
+        (document.fingerprintsTextV1?.length ?? 0) === 0 &&
         !document.usbControl.enabled
       ) {
         return 'Activa al menos una regla, conserva documentos o restringe el USB.';
@@ -830,7 +868,7 @@ export function PolicyPicker({
   readonly sourceName: string;
   readonly onChange: (next: Partial<PolicyChoice>) => void;
 }) {
-  const documents = template.fingerprintsSha256.length;
+  const documents = template.fingerprintsSha256.length + (template.fingerprintsTextV1?.length ?? 0);
   const toggle = (id: string, on: boolean) =>
     onChange({
       rules: DLP_RULES.map((rule) => rule.id).filter((rule) =>

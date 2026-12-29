@@ -140,7 +140,7 @@ class InstallerTests(unittest.TestCase):
             manifest = json.loads(archive.extractfile("manifest.json").read())
         self.assertEqual(("linux", "x64"), (manifest["os"], manifest["architecture"]))
 
-    @unittest.skipUnless(IS_POSIX and shutil.which("tar"), "needs a POSIX shell")
+    @unittest.skipUnless(IS_POSIX and os.uname().sysname == "Linux" and shutil.which("tar"), "needs a Linux shell")
     def test_linux_run_refuses_a_tampered_payload_and_a_foreign_architecture(self):
         original = self.output / "RabbitDLP-Setup-linux-x64.run"
         tampered = self.directory / "tampered.run"

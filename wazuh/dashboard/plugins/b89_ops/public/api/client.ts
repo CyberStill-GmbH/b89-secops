@@ -126,6 +126,41 @@ export class B89ApiClient {
     return this.request<T>('POST', path, body, session.csrfToken);
   }
 
+  /** POST del archivo en crudo. Lo usa el registro de huella por contenido (hasta 8 MiB). */
+  public async postOctet<T>(path: string, bytes: Uint8Array): Promise<T> {
+    const session = await this.session();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.options.apiPrefix}${path}`, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/octet-stream',
+          'x-csrf-token': session.csrfToken,
+        },
+        credentials: 'same-origin',
+        body: bytes,
+      });
+    } catch {
+      throw new B89ApiError('DEPENDENCY_DEGRADED', 0, null);
+    }
+    let parsed: unknown = null;
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+    if (!response.ok) {
+      const error = errorFrom(response.status, parsed);
+      if (error.code === 'AUTH_REQUIRED' || error.code === 'SESSION_EXPIRED') {
+        this.sessionPromise = null;
+        this.options.redirect?.(this.loginUrl());
+      }
+      throw error;
+    }
+    return parsed as T;
+  }
+
   /** POST with CSRF for APIs that return a streaming body instead of JSON. */
   public async postStream(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
     const session = await this.session();
@@ -186,7 +221,9 @@ export class B89ApiClient {
   }
 
   /** Descarga protegida de un archivo binario servido por la API B89. */
-  public async download(path: string): Promise<{ readonly blob: Blob; readonly filename: string; readonly sha256: string }> {
+  public async download(
+    path: string,
+  ): Promise<{ readonly blob: Blob; readonly filename: string; readonly sha256: string }> {
     const { blob, filename, sha256 } = await this.binary('GET', path);
     return { blob, filename, sha256 };
   }
@@ -247,7 +284,12 @@ export class B89ApiClient {
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
     const extension = filename?.slice(filename.lastIndexOf('.') + 1).toLowerCase() ?? '';
     const expectedType = DOWNLOAD_MEDIA_TYPES[extension];
-    if (!filename || !expectedType || !/^[0-9a-f]{64}$/iu.test(sha256) || !contentType.includes(expectedType)) {
+    if (
+      !filename ||
+      !expectedType ||
+      !/^[0-9a-f]{64}$/iu.test(sha256) ||
+      !contentType.includes(expectedType)
+    ) {
       throw new B89ApiError('DEPENDENCY_DEGRADED', response.status, null);
     }
     const provisioningId = response.headers.get('x-rabbitdlp-provisioning-id');
@@ -256,7 +298,8 @@ export class B89ApiClient {
       blob: await response.blob(),
       filename,
       sha256: sha256.toLowerCase(),
-      provisioningId: provisioningId && /^[0-9a-f-]{36}$/iu.test(provisioningId) ? provisioningId : null,
+      provisioningId:
+        provisioningId && /^[0-9a-f-]{36}$/iu.test(provisioningId) ? provisioningId : null,
       expiresAt: expiresAt && !Number.isNaN(Date.parse(expiresAt)) ? expiresAt : null,
     };
   }

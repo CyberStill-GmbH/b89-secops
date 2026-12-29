@@ -156,10 +156,7 @@ const MAX_TRAFFIC_HISTOGRAM_BUCKETS = 48;
 /** Intervalo fijo derivado del rango: evita que el gráfico multiplique buckets sin límite. */
 function trafficHistogramInterval(filters: TrafficFilters): string {
   const rangeMs = Date.parse(filters.to) - Date.parse(filters.from);
-  const intervalMinutes = Math.max(
-    1,
-    Math.ceil(rangeMs / (MAX_TRAFFIC_HISTOGRAM_BUCKETS * 60_000)),
-  );
+  const intervalMinutes = Math.max(1, Math.ceil(rangeMs / (MAX_TRAFFIC_HISTOGRAM_BUCKETS * 60000)));
   return `${intervalMinutes}m`;
 }
 
@@ -440,10 +437,7 @@ function isTooManyBucketsError(error: unknown): boolean {
     visited.add(current);
     const value = current as Json;
     if (value.type === 'too_many_buckets_exception') return true;
-    if (
-      typeof value.message === 'string' &&
-      value.message.includes('too_many_buckets_exception')
-    ) {
+    if (typeof value.message === 'string' && value.message.includes('too_many_buckets_exception')) {
       return true;
     }
     for (const key of ['body', 'error', 'meta', 'caused_by']) {

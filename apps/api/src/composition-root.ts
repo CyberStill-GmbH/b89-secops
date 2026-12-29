@@ -5,6 +5,10 @@ import type { ApiConfig } from '@b89/configuration';
 import { AppModule } from './app.module.js';
 import type { ApiLifecycle } from './lifecycle.js';
 import type { SecOpsRuntime } from './runtime/secops-runtime.js';
+import {
+  installTextFingerprintTransport,
+  type TextFingerprintTransport,
+} from './soc/dlp-text-fingerprint.js';
 
 export async function composeApi(
   _config: ApiConfig,
@@ -31,9 +35,13 @@ export async function composeApi(
           ),
       ]
     : [];
-  return NestFactory.create<NestFastifyApplication>(
+  const application = await NestFactory.create<NestFastifyApplication>(
     AppModule.compose(lifecycle, contributors, runtime),
     adapter,
     { logger: false, abortOnError: false },
   );
+  installTextFingerprintTransport(
+    application.getHttpAdapter().getInstance() as unknown as TextFingerprintTransport,
+  );
+  return application;
 }

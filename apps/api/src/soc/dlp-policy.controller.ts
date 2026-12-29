@@ -47,6 +47,7 @@ import {
   type DlpEgressControl,
   type DlpPolicyDocument,
 } from './dlp-policy-preview.js';
+import { DISABLED_DETECTION_DEPTH, parseDetectionDepth } from './dlp-detection-depth.js';
 import {
   AGENT_PACKAGE_MEDIA_TYPE,
   AgentPackageSource,
@@ -79,6 +80,11 @@ import { lastScanView, scanSummaryOf } from './dlp-scan-summary.js';
 import { needsRecentAuth } from './notification-channels.controller.js';
 import { mutatingActor, readingActor } from './session-actor.js';
 import { SECOPS_RUNTIME } from './tokens.js';
+import {
+  DLP_TEXT_FINGERPRINT_COMMAND,
+  fingerprintWithProtect,
+  textCatalogOf,
+} from './dlp-text-fingerprint.js';
 
 const DLP_EIGHT_DIGITS_RULE_ID = 'B89_PII_EIGHT_DIGITS';
 /** Solo alerta: el agente nunca cifra un archivo únicamente por esta regla. */
@@ -332,6 +338,9 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
   }
   if (typeof quarantineExactFingerprints !== 'boolean')
     return invalid('quarantineExactFingerprints');
+  // EDM, shingling y OCR: ausente = apagados. Un catálogo o una ruta invalidan el documento.
+  const detectionDepth = parseDetectionDepth(value['detectionDepth']);
+  if (!detectionDepth) return invalid('detectionDepth');
   // Contención en zonas de salida (docs/33). Ausente = apagada (documentos anteriores).
   const rawEgress = value['egressControl'];
   let egressControl: DlpEgressControl = DISABLED_EGRESS_CONTROL;
@@ -373,6 +382,11 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       if (fingerprints.has(hash) && clean) fingerprintNames[hash] = clean;
     }
   }
+  const textCatalog = textCatalogOf(
+    value['fingerprintsTextV1'],
+    value['fingerprintTextNames'],
+    invalid,
+  );
   if (
     !isRecord(usbControl) ||
     typeof usbControl['enabled'] !== 'boolean' ||
@@ -451,8 +465,10 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
     enabledRuleIds: [...rules].sort(),
     fingerprintsSha256: [...fingerprints].sort(),
     ...(Object.keys(fingerprintNames).length > 0 ? { fingerprintNames } : {}),
+    ...(textCatalog !== undefined ? textCatalog : {}),
     quarantineExactFingerprints,
     egressControl,
+    detectionDepth,
     usbControl: {
       enabled: usbControl['enabled'],
       engine: engine as DlpUsbEngine,
@@ -479,8 +495,11 @@ function parsePolicyUpdate(
       enabledRuleIds: body['enabledRuleIds'],
       fingerprintsSha256: body['fingerprintsSha256'],
       fingerprintNames: body['fingerprintNames'],
+      fingerprintsTextV1: body['fingerprintsTextV1'],
+      fingerprintTextNames: body['fingerprintTextNames'],
       quarantineExactFingerprints: body['quarantineExactFingerprints'],
       egressControl: body['egressControl'],
+      detectionDepth: body['detectionDepth'],
       usbControl: body['usbControl'],
       egressProtection: body['egressProtection'],
     },
@@ -501,6 +520,26 @@ function parsePolicyDraft(
   return {
     basedOnRevision,
     document: parsePolicyUpdate({ ...body, expectedRevision: 0 }, correlationId).document,
+  };
+}
+
+/**
+ * Un cliente anterior no envía `fingerprintsTextV1`. El PUT reemplaza el documento entero:
+ * si se omite el campo, se conserva el catálogo ya publicado (incluido `[]`). Enviarlo,
+ * aunque vacío, es la forma de vaciar el catálogo que reciben los equipos.
+ */
+function carryTextCatalog(
+  document: DlpPolicyDocument,
+  body: unknown,
+  previous: DlpPolicyDocument | undefined,
+): DlpPolicyDocument {
+  if (isRecord(body) && Object.hasOwn(body, 'fingerprintsTextV1')) return document;
+  if (!previous || previous.fingerprintsTextV1 === undefined) return document;
+  const names = previous.fingerprintTextNames;
+  return {
+    ...document,
+    fingerprintsTextV1: [...previous.fingerprintsTextV1],
+    ...(names && Object.keys(names).length > 0 ? { fingerprintTextNames: { ...names } } : {}),
   };
 }
 
@@ -530,6 +569,7 @@ function policyAuditMetadata(
     enabledRuleIds: policy.enabledRuleIds.join(',').slice(0, 1_000),
     enabledRuleCount: policy.enabledRuleIds.length,
     fingerprintCount: policy.fingerprintsSha256.length,
+    textFingerprintCount: policy.fingerprintsTextV1?.length ?? 0,
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
     usbControlEnabled: policy.usbControl.enabled,
     usbControlEngine: policy.usbControl.engine,
@@ -541,6 +581,9 @@ function policyAuditMetadata(
     egressProtectionMode: policy.egressProtection.mode,
     egressProtectionRecipient: policy.egressProtection.recipient,
     egressRootCount: policy.egressProtection.egressRoots.length,
+    detectionDepthEdm: policy.detectionDepth?.edm.enabled ?? false,
+    detectionDepthShingling: policy.detectionDepth?.shingling.enabled ?? false,
+    detectionDepthOcr: policy.detectionDepth?.ocr.enabled ?? false,
   };
 }
 
@@ -553,6 +596,7 @@ function policyMap(policy: DlpPolicyDocument) {
     policyVersion: policy.policyVersion,
     enabledRuleIds: [...policy.enabledRuleIds],
     fingerprintCount: policy.fingerprintsSha256.length,
+    textFingerprintCount: policy.fingerprintsTextV1?.length ?? 0,
     quarantineExactFingerprints: policy.quarantineExactFingerprints,
     egressControl: policy.egressControl ?? DISABLED_EGRESS_CONTROL,
     usbControl: {
@@ -570,6 +614,7 @@ function defaultPolicy(): DlpPolicyDocument {
     fingerprintsSha256: [],
     quarantineExactFingerprints: false,
     egressControl: DISABLED_EGRESS_CONTROL,
+    detectionDepth: DISABLED_DETECTION_DEPTH,
     usbControl: { ...DISABLED_USB_CONTROL, allowedGroups: [] },
     egressProtection: { ...DISABLED_EGRESS_PROTECTION, egressRoots: [] },
   };
@@ -813,14 +858,25 @@ export class DlpPolicyController {
   private readonly packages: AgentPackageSource;
   /** Directorio de instaladores (el de la imagen; las pruebas lo sustituyen). */
   private readonly installerDirectory: string;
+  private readonly textFingerprintCommand: string;
+  private readonly protectEnv: { readonly PATH: string; readonly SYSTEMROOT?: string };
   private readonly downloadTickets = new Map<string, DownloadTicket>();
 
   public constructor(
     @Inject(SECOPS_RUNTIME) private readonly runtime: SecOpsRuntime,
     @Optional() @Inject(DLP_PACKAGES_DIRECTORY) packagesDirectory?: string,
+    @Optional() @Inject(DLP_TEXT_FINGERPRINT_COMMAND) textFingerprintCommand?: string,
   ) {
     this.installerDirectory = packagesDirectory ?? INSTALLER_DIR;
     this.packages = new AgentPackageSource(this.installerDirectory, () => this.runtime.now());
+    this.textFingerprintCommand =
+      textFingerprintCommand ?? runtime.environment['RABBITDLP_PROTECT'] ?? 'rabbitdlp-protect';
+    this.protectEnv = {
+      PATH: runtime.environment['PATH'] ?? '',
+      ...(runtime.environment['SYSTEMROOT']
+        ? { SYSTEMROOT: runtime.environment['SYSTEMROOT'] }
+        : {}),
+    };
   }
 
   private store(correlationId: string) {
@@ -1123,7 +1179,8 @@ export class DlpPolicyController {
     ]);
     if (!row || !detail) throw new ApiError('RESOURCE_UNAVAILABLE', correlationId);
     const published = currentPolicy(row, correlationId);
-    const changes = policyDiff(published, draft.document);
+    const document = carryTextCatalog(draft.document, body, published);
+    const changes = policyDiff(published, document);
     return {
       correlationId,
       scope: detail.scope,
@@ -1154,10 +1211,27 @@ export class DlpPolicyController {
       correlationId,
     );
     const expectedDraftRevision = draftRevisionOf(body, correlationId);
-    const saved = await this.store(correlationId).saveGroupDraft({
+    const store = this.store(correlationId);
+    const [row, detail] = await Promise.all([
+      store.groupPolicy(actor.tenantId, id),
+      store.groupDetail(actor.tenantId, id),
+    ]);
+    let previous: DlpPolicyDocument | undefined = row
+      ? currentPolicy(row, correlationId)
+      : undefined;
+    if (detail?.draft != null) {
+      try {
+        const storedDraft = documentOf(detail.draft, correlationId);
+        if (storedDraft.fingerprintsTextV1 !== undefined) previous = storedDraft;
+      } catch {
+        // Un borrador ilegible no borra el catálogo publicado.
+      }
+    }
+    const document = carryTextCatalog(draft.document, body, previous);
+    const saved = await store.saveGroupDraft({
       tenantId: actor.tenantId,
       id,
-      document: draft.document,
+      document,
       expectedDraftRevision,
     });
     if (!saved) throw new ApiError('STATE_CONFLICT', correlationId);
@@ -1179,14 +1253,17 @@ export class DlpPolicyController {
     }
     const inherit = body['inherit'] === true;
     const store = this.store(correlationId);
+    const current = inherit ? undefined : await store.groupPolicy(actor.tenantId, id);
     const document = inherit
       ? null
-      : parsePolicyUpdate(
-          await withPublishedProtection(body, correlationId, () =>
-            store.groupPolicy(actor.tenantId, id),
-          ),
-          correlationId,
-        ).document;
+      : carryTextCatalog(
+          parsePolicyUpdate(
+            await withPublishedProtection(body, correlationId, async () => current ?? undefined),
+            correlationId,
+          ).document,
+          body,
+          current ? currentPolicy(current, correlationId) : undefined,
+        );
     const published = await store.publishGroup({
       tenantId: actor.tenantId,
       id,
@@ -1311,9 +1388,11 @@ export class DlpPolicyController {
       if (error instanceof ApiError) throw error;
       throw new ApiError('VALIDATION_FAILED', correlationId, ['policy']);
     }
+    const previous = currentPolicy(await store.policy(actor.tenantId), correlationId);
+    const document = carryTextCatalog(update.document, body, previous);
     const saved = await store.putPolicy(
       actor.tenantId,
-      update.document,
+      document,
       update.expectedRevision,
       actor.subjectId,
       this.runtime.now(),
@@ -1334,6 +1413,45 @@ export class DlpPolicyController {
       policyAuditMetadata(policy),
     );
     return { correlationId, ...policy, propagationIntervalSeconds: 5 };
+  }
+
+  /**
+   * Registra un PDF o un Word para la coincidencia por texto. El cuerpo es el archivo en crudo
+   * (`application/octet-stream`, hasta 8 MiB). No se guarda el archivo ni su nombre: la respuesta
+   * trae `text-v1:…` para que la consola lo publique en `fingerprintsTextV1`.
+   */
+  @Post('policy/text-fingerprint')
+  public async registerTextFingerprint(@Req() request: IncomingRequest, @Body() body: unknown) {
+    const { actor, correlationId } = await this.authorized(request, 'dlp.configure', true);
+    const bytes = Buffer.isBuffer(body)
+      ? body
+      : body instanceof Uint8Array
+        ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+        : undefined;
+    if (!bytes) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
+    const result = await fingerprintWithProtect(
+      bytes,
+      this.textFingerprintCommand,
+      this.protectEnv,
+    );
+    await this.audit(
+      actor,
+      correlationId,
+      'dlp.policy.text_fingerprint_computed',
+      { type: 'dlp_policy', id: actor.tenantId },
+      {
+        status: result.status,
+        code: result.status === 'failed' ? result.code : null,
+        bytes: bytes.byteLength,
+      },
+    );
+    return {
+      correlationId,
+      status: result.status,
+      ...(result.status === 'fingerprinted'
+        ? { fingerprint: result.fingerprint }
+        : { code: result.code }),
+    };
   }
 
   /**
@@ -1361,7 +1479,8 @@ export class DlpPolicyController {
       store.endpoints(actor.tenantId),
     ]);
     const published = currentPolicy(row, correlationId);
-    const changes = policyDiff(published, draft.document);
+    const document = carryTextCatalog(draft.document, body, published);
+    const changes = policyDiff(published, document);
     return {
       correlationId,
       published: {
@@ -1641,7 +1760,7 @@ export class DlpPolicyController {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['maxEnrollments']);
     }
     const origin = controlPlaneOrigin(
-      process.env['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
+      this.runtime.environment['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
     );
     if (!origin) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     // Solo un instalador que figura como aceptado en el catálogo verificado (SHA-256 de la release
@@ -1651,7 +1770,7 @@ export class DlpPolicyController {
     if (!catalog || !artifact?.accepted || !artifact.fileName || !artifact.sha256) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
-    if (process.env['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
+    if (this.runtime.environment['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
     const delivery = isRecord(body) ? body['delivery'] : undefined;
@@ -2074,7 +2193,9 @@ export class DlpPolicyController {
       valid: true,
       expiresAt: pending.expiresAt.toISOString(),
       remaining: pending.remaining,
-      ...(wazuhEnrollment() ? { wazuh: wazuhEnrollment() } : {}),
+      ...(wazuhEnrollment(this.runtime.environment)
+        ? { wazuh: wazuhEnrollment(this.runtime.environment) }
+        : {}),
     };
   }
 
@@ -2258,7 +2379,7 @@ export class DlpPolicyController {
         endpointId: endpoint.id,
         agentVersion: reported?.agentVersion,
         platform: reported?.agentPlatform,
-        settings: agentUpdateSettings(),
+        settings: agentUpdateSettings(this.runtime.environment),
       })
       .catch(() => null);
     const bypass = activeBypass(endpoint.bypass, now);
@@ -2560,22 +2681,19 @@ const WAZUH_GROUP = /^[A-Za-z0-9._,-]{1,128}$/u;
  * `manager` es la primera (instaladores anteriores) y `managers` todas, para que el agente Wazuh
  * tenga a dónde conmutar si un nombre no resuelve o una ruta no responde.
  */
-export function wazuhEnrollment(): {
-  manager: string;
-  managers: string[];
-  group: string;
-  registrationPassword: string;
-} | null {
+export function wazuhEnrollment(
+  env: Readonly<Record<string, string | undefined>>,
+): { manager: string; managers: string[]; group: string; registrationPassword: string } | null {
   const managers = [
     ...new Set(
-      (process.env['B89_DLP_WAZUH_MANAGER'] ?? '')
+      (env['B89_DLP_WAZUH_MANAGER'] ?? '')
         .split(',')
         .map((entry) => entry.trim())
         .filter((entry) => WAZUH_MANAGER.test(entry)),
     ),
   ].slice(0, 4);
-  const registrationPassword = process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
-  const group = process.env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
+  const registrationPassword = env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
+  const group = env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
   const manager = managers[0];
   if (!manager || !WAZUH_GROUP.test(group)) return null;
   if (

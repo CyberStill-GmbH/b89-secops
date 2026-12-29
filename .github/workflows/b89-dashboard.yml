@@ -72,6 +72,8 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test dashboard build tools
+        run: node --test wazuh/dashboard/tools/*.test.cjs
       - name: Build B89 SIEM dashboard package without AWS credentials
         run: bash wazuh/dashboard/build.sh "$RUNNER_TEMP/out"
       - name: Verify dashboard package

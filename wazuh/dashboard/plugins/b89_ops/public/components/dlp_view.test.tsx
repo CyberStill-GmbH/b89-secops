@@ -51,7 +51,13 @@ describe('DLP · estado de los equipos primero', () => {
   it('responde si hay algo que atender, sin relleno', () => {
     const fleet = [endpoint({ id: 'PC-OK' }), endpoint({ id: 'PC-OFF', status: 'offline' })];
     const markup = renderToStaticMarkup(
-      <FleetStatus summary={summarizeFleet(fleet)} policy={POLICY} endpointsError={null} stale={false} onRetry={noop} />,
+      <FleetStatus
+        summary={summarizeFleet(fleet)}
+        policy={POLICY}
+        endpointsError={null}
+        stale={false}
+        onRetry={noop}
+      />,
     );
     expect(markup).toContain('1 de 2 equipos necesita atención');
     expect(markup).toContain('1 con política al día');
@@ -64,7 +70,13 @@ describe('DLP · estado de los equipos primero', () => {
 
   it('estado desconocido cuando la lista no responde', () => {
     const markup = renderToStaticMarkup(
-      <FleetStatus summary={null} policy={POLICY} endpointsError={new Error('x')} stale={false} onRetry={noop} />,
+      <FleetStatus
+        summary={null}
+        policy={POLICY}
+        endpointsError={new Error('x')}
+        stale={false}
+        onRetry={noop}
+      />,
     );
     expect(markup).toContain('No se pudo consultar el estado de los equipos');
     expect(markup).toContain('Reintentar');
@@ -72,7 +84,13 @@ describe('DLP · estado de los equipos primero', () => {
 
   it('degradado: conserva los últimos datos y lo dice', () => {
     const markup = renderToStaticMarkup(
-      <FleetStatus summary={summarizeFleet([endpoint({ id: 'A' })])} policy={POLICY} endpointsError={new Error('x')} stale onRetry={noop} />,
+      <FleetStatus
+        summary={summarizeFleet([endpoint({ id: 'A' })])}
+        policy={POLICY}
+        endpointsError={new Error('x')}
+        stale
+        onRetry={noop}
+      />,
     );
     expect(markup).toContain('El equipo tiene la política al día');
     expect(markup).toContain('se muestran los últimos datos recibidos');
@@ -80,7 +98,13 @@ describe('DLP · estado de los equipos primero', () => {
 
   it('una política nunca guardada no muestra «revisión 0»', () => {
     const markup = renderToStaticMarkup(
-      <FleetStatus summary={summarizeFleet([])} policy={{ ...POLICY, revision: 0, updatedAt: null }} endpointsError={null} stale={false} onRetry={noop} />,
+      <FleetStatus
+        summary={summarizeFleet([])}
+        policy={{ ...POLICY, revision: 0, updatedAt: null }}
+        endpointsError={null}
+        stale={false}
+        onRetry={noop}
+      />,
     );
     expect(markup).toContain('Ningún equipo conectado');
     expect(markup).toContain('Política inicial del paquete');
@@ -90,7 +114,15 @@ describe('DLP · estado de los equipos primero', () => {
 
 describe('DLP · lista de equipos', () => {
   it('vacía: una línea y el atajo para conectar el primero', () => {
-    const markup = renderToStaticMarkup(<EndpointList endpoints={[]} policyRevision={7} canConfigure onRevoke={noop} onConnect={noop} />);
+    const markup = renderToStaticMarkup(
+      <EndpointList
+        endpoints={[]}
+        policyRevision={7}
+        canConfigure
+        onRevoke={noop}
+        onConnect={noop}
+      />,
+    );
     expect(markup).toContain('Aún no hay equipos conectados.');
     expect(markup).toContain('Conectar el primero');
     expect(markup).not.toContain('<table');
@@ -123,9 +155,22 @@ describe('DLP · lista de equipos', () => {
       renderToStaticMarkup(
         <EndpointList
           endpoints={[
-            endpoint({ id: 'A', egressProtection: { status: 'active', code: null, checkedAt: null } }),
-            endpoint({ id: 'B', egressProtection: { status: 'error', code: 'PROTECT_TOOL_MISSING', checkedAt: null } }),
-            endpoint({ id: 'C', egressProtection: { status: 'not-applicable', code: 'MACOS_UNSUPPORTED', checkedAt: null } }),
+            endpoint({
+              id: 'A',
+              egressProtection: { status: 'active', code: null, checkedAt: null },
+            }),
+            endpoint({
+              id: 'B',
+              egressProtection: { status: 'error', code: 'PROTECT_TOOL_MISSING', checkedAt: null },
+            }),
+            endpoint({
+              id: 'C',
+              egressProtection: {
+                status: 'not-applicable',
+                code: 'MACOS_UNSUPPORTED',
+                checkedAt: null,
+              },
+            }),
             endpoint({ id: 'D' }),
           ]}
           policyRevision={7}
@@ -136,7 +181,9 @@ describe('DLP · lista de equipos', () => {
       );
     const markup = list(true);
     expect(markup).toContain('Cifra al salir');
-    expect(markup).toContain('No cifra bien: falta el módulo de cifrado; reinstala el paquete actual');
+    expect(markup).toContain(
+      'No cifra bien: falta el módulo de cifrado; reinstala el paquete actual',
+    );
     expect(markup).toContain('No cifra: macOS aún no lo admite');
     expect(markup).toContain('No informa cifrado; actualiza el agente');
     expect(list(false)).not.toContain('Cifrado');
@@ -165,14 +212,25 @@ describe('DLP · lista de equipos', () => {
 
   it('un equipo sin conexión también se puede revocar (portátil perdido)', () => {
     const markup = renderToStaticMarkup(
-      <EndpointList endpoints={[endpoint({ id: 'LOST', status: 'offline' })]} policyRevision={7} canConfigure onRevoke={noop} />,
+      <EndpointList
+        endpoints={[endpoint({ id: 'LOST', status: 'offline' })]}
+        policyRevision={7}
+        canConfigure
+        onRevoke={noop}
+      />,
     );
     expect(markup).toContain('aria-label="Revocar LOST"');
   });
 
   it('en pantallas angostas cada celda lleva su rótulo para la vista apilada', () => {
     const markup = renderToStaticMarkup(
-      <EndpointList endpoints={[endpoint({ id: 'A' })]} policyRevision={7} usbMode="block" canConfigure onRevoke={noop} />,
+      <EndpointList
+        endpoints={[endpoint({ id: 'A' })]}
+        policyRevision={7}
+        usbMode="block"
+        canConfigure
+        onRevoke={noop}
+      />,
     );
     expect(markup).toContain('b89Dlp__endpointTable');
     expect(markup).toContain('data-label="Estado"');
@@ -182,10 +240,17 @@ describe('DLP · lista de equipos', () => {
 
   it('solo lectura: sin revocar ni conectar', () => {
     const markup = renderToStaticMarkup(
-      <EndpointList endpoints={[endpoint({ id: 'A' })]} policyRevision={7} canConfigure={false} onRevoke={noop} />,
+      <EndpointList
+        endpoints={[endpoint({ id: 'A' })]}
+        policyRevision={7}
+        canConfigure={false}
+        onRevoke={noop}
+      />,
     );
     expect(markup).not.toContain('Revocar');
-    const empty = renderToStaticMarkup(<EndpointList endpoints={[]} policyRevision={7} canConfigure={false} onRevoke={noop} />);
+    const empty = renderToStaticMarkup(
+      <EndpointList endpoints={[]} policyRevision={7} canConfigure={false} onRevoke={noop} />,
+    );
     expect(empty).not.toContain('Conectar');
   });
 });
@@ -223,7 +288,9 @@ describe('DLP · qué detecta', () => {
     expect(markup).toContain('<summary>Avanzado: pegar o importar huellas SHA-256</summary>');
     expect(markup).not.toMatch(/<details[^>]*open/u);
     // Con una avanzada activa, su grupo se abre para que se vea.
-    expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(/<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 7/u);
+    expect(render(true, [...POLICY.enabledRuleIds, 'B89_PII_PERU_DNI_CONTEXTUAL'])).toMatch(
+      /<details[^>]*open=""[^>]*><summary>Reglas avanzadas · 1 de 7/u,
+    );
   });
 
   it('solo lectura: interruptores deshabilitados y sin importar', () => {
@@ -246,11 +313,19 @@ describe('DLP · guardar', () => {
   };
 
   it('no aparece sin cambios', () => {
-    expect(renderToStaticMarkup(<SaveBar diff={policyDiff(POLICY, POLICY.enabledRuleIds, [])} {...props} />)).toBe('');
+    expect(
+      renderToStaticMarkup(
+        <SaveBar diff={policyDiff(POLICY, POLICY.enabledRuleIds, [])} {...props} />,
+      ),
+    ).toBe('');
   });
 
   it('dice exactamente qué cambiará', () => {
-    const diff = policyDiff(POLICY, POLICY.enabledRuleIds.filter((id) => id !== 'B89_CRED_SLACK_TOKEN'), ['a'.repeat(64)]);
+    const diff = policyDiff(
+      POLICY,
+      POLICY.enabledRuleIds.filter((id) => id !== 'B89_CRED_SLACK_TOKEN'),
+      ['a'.repeat(64)],
+    );
     const markup = renderToStaticMarkup(<SaveBar diff={diff} {...props} />);
     expect(markup).toContain('Desactiva: Tokens de Slack');
     expect(markup).toContain('Agrega 1 documento');
@@ -266,20 +341,32 @@ describe('DLP · guardar', () => {
   });
 
   it('conflicto: ofrece cargar la versión nueva', () => {
-    const markup = renderToStaticMarkup(<SaveBar diff={policyDiff(POLICY, POLICY.enabledRuleIds, [])} {...props} conflict />);
+    const markup = renderToStaticMarkup(
+      <SaveBar diff={policyDiff(POLICY, POLICY.enabledRuleIds, [])} {...props} conflict />,
+    );
     expect(markup).toContain('Alguien guardó otra versión');
     expect(markup).not.toContain('Guardar y enviar');
   });
 
   it('tras guardar: qué cambió y cuántos equipos ya aplicaron la revisión', () => {
     const progress = renderToStaticMarkup(
-      <RolloutNotice revision={8} changes={['Desactiva: Tokens de Slack']} applied={1} total={3} onDismiss={noop} />,
+      <RolloutNotice
+        revision={8}
+        changes={['Desactiva: Tokens de Slack']}
+        applied={1}
+        total={3}
+        onDismiss={noop}
+      />,
     );
     expect(progress).toContain('Revisión 8 guardada · 1 de 3 equipos la aplicaron');
     expect(progress).toContain('Desactiva: Tokens de Slack');
-    const done = renderToStaticMarkup(<RolloutNotice revision={8} changes={[]} applied={3} total={3} onDismiss={noop} />);
+    const done = renderToStaticMarkup(
+      <RolloutNotice revision={8} changes={[]} applied={3} total={3} onDismiss={noop} />,
+    );
     expect(done).toContain('Revisión 8 aplicada en los 3 equipos');
-    const none = renderToStaticMarkup(<RolloutNotice revision={8} changes={[]} applied={0} total={0} onDismiss={noop} />);
+    const none = renderToStaticMarkup(
+      <RolloutNotice revision={8} changes={[]} applied={0} total={0} onDismiss={noop} />,
+    );
     expect(none).toContain('No hay equipos conectados que la reciban');
   });
 });
@@ -294,14 +381,23 @@ describe('DLP · asistente de conexión', () => {
     onCancel: noop,
     onClose: noop,
   };
-  const token = { id: '11111111-1111-4111-8111-111111111111', token: 'SECRETO_DE_PRUEBA_0123456789abcdefghijklmnop', expiresAt: '2026-11-22T15:30:00.000Z' };
+  const token = {
+    id: '11111111-1111-4111-8111-111111111111',
+    token: 'SECRETO_DE_PRUEBA_0123456789abcdefghijklmnop',
+    expiresAt: '2026-11-22T15:30:00.000Z',
+  };
 
   it('cerrado no ocupa espacio', () => {
     expect(renderToStaticMarkup(<ConnectWizard state={{ step: 'closed' }} {...props} />)).toBe('');
   });
 
   it('paso 1: crear la clave, en 3 pasos numerados', () => {
-    const markup = renderToStaticMarkup(<ConnectWizard state={{ step: 'create', busy: false, error: null, stepUp: false }} {...props} />);
+    const markup = renderToStaticMarkup(
+      <ConnectWizard
+        state={{ step: 'create', busy: false, error: null, stepUp: false }}
+        {...props}
+      />,
+    );
     expect(markup).toContain('Crear una clave');
     expect(markup).toContain('Instalar en el equipo');
     expect(markup).toContain('Esperar a que aparezca');
@@ -311,12 +407,19 @@ describe('DLP · asistente de conexión', () => {
   });
 
   it('paso 1 con step-up: el aviso aparece en el paso que lo pidió', () => {
-    const markup = renderToStaticMarkup(<ConnectWizard state={{ step: 'create', busy: false, error: null, stepUp: true }} {...props} />);
+    const markup = renderToStaticMarkup(
+      <ConnectWizard
+        state={{ step: 'create', busy: false, error: null, stepUp: true }}
+        {...props}
+      />,
+    );
     expect(markup).toContain('Para crear la clave, vuelve a iniciar sesión');
   });
 
   it('pasos 2 y 3: abrir el asistente, URL y clave para pegar, espera automática', () => {
-    const markup = renderToStaticMarkup(<ConnectWizard state={{ step: 'waiting', token }} {...props} />);
+    const markup = renderToStaticMarkup(
+      <ConnectWizard state={{ step: 'waiting', token }} {...props} />,
+    );
     expect(markup).toContain('asistente de Windows (.exe)');
     expect(markup).toContain('doble clic');
     expect(markup).toContain('https://dev.security.b89.io<');
@@ -332,19 +435,32 @@ describe('DLP · asistente de conexión', () => {
 
   it('macOS y Linux reciben su propio instalador', () => {
     const mac = renderToStaticMarkup(
-      <ConnectWizard state={{ step: 'waiting', token }} {...props} install={{ ...INSTALL, os: 'macos' }} />,
+      <ConnectWizard
+        state={{ step: 'waiting', token }}
+        {...props}
+        install={{ ...INSTALL, os: 'macos' }}
+      />,
     );
     expect(mac).toContain('Instalador de macOS (.pkg)');
     expect(mac).toContain('aria-pressed="true"');
     const linux = renderToStaticMarkup(
-      <ConnectWizard state={{ step: 'waiting', token }} {...props} install={{ ...INSTALL, os: 'linux' }} />,
+      <ConnectWizard
+        state={{ step: 'waiting', token }}
+        {...props}
+        install={{ ...INSTALL, os: 'linux' }}
+      />,
     );
     expect(linux).toContain('asistente de Linux (.run)');
     expect(linux).not.toContain('sudo');
   });
 
   it('conectado y vencido', () => {
-    const connected = renderToStaticMarkup(<ConnectWizard state={{ step: 'connected', hostname: 'PC-01', endpointId: token.id }} {...props} />);
+    const connected = renderToStaticMarkup(
+      <ConnectWizard
+        state={{ step: 'connected', hostname: 'PC-01', endpointId: token.id }}
+        {...props}
+      />,
+    );
     expect(connected).toContain('PC-01 se conectó');
     expect(connected).toContain('Conectar otro equipo');
     const expired = renderToStaticMarkup(<ConnectWizard state={{ step: 'expired' }} {...props} />);
@@ -355,7 +471,9 @@ describe('DLP · asistente de conexión', () => {
 
 describe('DLP · reautenticación', () => {
   it('lleva a cerrar sesión y permite posponer', () => {
-    const markup = renderToStaticMarkup(<StepUpNotice action="revocar un equipo" logoutHref="/b89/logout" onDismiss={noop} />);
+    const markup = renderToStaticMarkup(
+      <StepUpNotice action="revocar un equipo" logoutHref="/b89/logout" onDismiss={noop} />,
+    );
     expect(markup).toContain('Para revocar un equipo, vuelve a iniciar sesión');
     expect(markup).toContain('Ahora no');
   });
@@ -393,7 +511,13 @@ describe('DLP · USB sin Active Directory', () => {
   it('ofrece tres modos locales y no pide SIDs ni licencia de Defender', () => {
     const markup = renderToStaticMarkup(
       <UsbControlPanel
-        policy={{ enabled: true, engine: 'windows-local', access: 'read-only', supportedPlanConfirmed: false, allowedGroups: [] }}
+        policy={{
+          enabled: true,
+          engine: 'windows-local',
+          access: 'read-only',
+          supportedPlanConfirmed: false,
+          allowedGroups: [],
+        }}
         canConfigure
         validationError={null}
         onChange={noop}
@@ -468,5 +592,35 @@ describe('DLP · documentos protegidos con nombre', () => {
     expect(markup).toContain('Contrato confidencial.pdf');
     expect(markup).toContain('aaaaaaaaaaaa…');
     expect(markup).toContain('Quitar Contrato confidencial.pdf del monitoreo');
+  });
+
+  it('ofrece registrar por contenido y lista la huella text-v1 sin activar la cuarentena', () => {
+    const fingerprint = `text-v1:${'ab'.repeat(32)}`;
+    const markup = renderToStaticMarkup(
+      <RulesPanel
+        rules={[]}
+        fingerprintsText=""
+        fingerprintError={null}
+        quarantineExactFingerprints={false}
+        canConfigure
+        onToggle={() => undefined}
+        onFingerprintsChange={() => undefined}
+        onQuarantineChange={() => undefined}
+        onImport={() => undefined}
+        onRegister={() => undefined}
+        registering={false}
+        textFingerprints={[fingerprint]}
+        textFingerprintNames={{ [fingerprint]: 'Anexo.docx' }}
+        textFingerprintErrorMessage={null}
+        registeringText={false}
+        onRegisterText={() => undefined}
+        onRemoveTextFingerprint={() => undefined}
+      />,
+    );
+    expect(markup).toContain('Registrar por contenido');
+    expect(markup).toContain('Anexo.docx');
+    expect(markup).toContain('no mueve el archivo a cuarentena');
+    expect(markup).toContain('Quitar Anexo.docx del monitoreo por contenido');
+    expect(markup).toContain('Poner en cuarentena copias exactas');
   });
 });

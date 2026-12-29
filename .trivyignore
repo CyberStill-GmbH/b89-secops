@@ -1,0 +1,2 @@
+# glibc en la imagen base distroless: Debian 13 aún no publica corrección (2026-12-29). Al caducar, revisar.
+CVE-2026-146838 exp:2027-01-31

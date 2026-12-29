@@ -43,7 +43,7 @@ locals {
       cpu          = 0.5
       memory       = "1Gi"
       env = {
-        NODE_ENV                = "production"
+        NODE_ENV              = "production"
         B89_PROFILE           = "production"
         B89_API_HOST          = "0.0.0.0"
         B89_API_PORT          = "3000"
@@ -63,7 +63,7 @@ locals {
       cpu          = 0.5
       memory       = "1Gi"
       env = {
-        NODE_ENV      = "production"
+        NODE_ENV    = "production"
         B89_PROFILE = "production"
       }
     }

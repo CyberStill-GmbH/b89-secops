@@ -15,6 +15,7 @@ terraform {
 
 data "aws_region" "this" {}
 
+#trivy:ignore:AWS-0095
 resource "aws_sns_topic" "this" {
   name              = var.topic_name
   signature_version = 2

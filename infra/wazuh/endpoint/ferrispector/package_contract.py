@@ -27,7 +27,7 @@ from typing import Any, Mapping
 
 MANIFEST_SCHEMA = "b89.rabbitdlp.package-manifest/1"
 PRODUCT = "RabbitDLP"
-PRODUCT_VERSION = "1.5.5"
+PRODUCT_VERSION = "1.5.6"
 ENGINE = "YARA-X CLI"
 ENGINE_VERSION = "1.25.0"
 # `yr` built from this repository (YARA-X 1.25.0 plus the `dlp` module and `--scan-archives`).

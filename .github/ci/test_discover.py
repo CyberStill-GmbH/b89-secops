@@ -33,7 +33,7 @@ class DiscoverTests(unittest.TestCase):
     def test_complete_pnpm_workspace_is_detected(self):
         files = {
             ".nvmrc": "24.21.0\n",
-            "package.json": json.dumps({"packageManager": "pnpm@12.4.2"}),
+            "package.json": json.dumps({"packageManager": "pnpm@12.10.0"}),
             "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
             "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
             "apps/api/package.json": json.dumps({"name": "api"}),
@@ -61,7 +61,7 @@ class DiscoverTests(unittest.TestCase):
         self.assertEqual(["javascript-typescript", "python"], result["languages"])
 
     def test_incomplete_pnpm_workspace_fails_closed(self):
-        files = {"package.json": json.dumps({"packageManager": "pnpm@12.4.2"})}
+        files = {"package.json": json.dumps({"packageManager": "pnpm@12.10.0"})}
         temporary, root = self.create_repository(files)
         self.addCleanup(temporary.cleanup)
 
@@ -71,7 +71,7 @@ class DiscoverTests(unittest.TestCase):
     def test_npm_lockfile_is_rejected(self):
         files = {
             ".nvmrc": "24.21.0\n",
-            "package.json": json.dumps({"packageManager": "pnpm@12.4.2"}),
+            "package.json": json.dumps({"packageManager": "pnpm@12.10.0"}),
             "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
             "pnpm-workspace.yaml": "packages: []\n",
             "package-lock.json": "{}\n",
@@ -92,7 +92,7 @@ class DiscoverTests(unittest.TestCase):
         temporary, root = self.create_repository(files)
         self.addCleanup(temporary.cleanup)
 
-        with self.assertRaisesRegex(ValueError, "packageManager must be pnpm@12.4.2"):
+        with self.assertRaisesRegex(ValueError, "packageManager must be pnpm@12.10.0"):
             discover(list(files) + [".github/ci/containers.json"], root)
 
     def test_unregistered_dockerfile_fails_closed(self):

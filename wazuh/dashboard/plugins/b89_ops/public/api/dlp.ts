@@ -23,6 +23,19 @@ export interface DlpPolicy {
   readonly fingerprintNames?: Readonly<Record<string, string>>;
   /** Cifrado al salir. Servidores anteriores no lo envían: equivale a apagado. */
   readonly egressProtection?: DlpEgressProtection;
+  /** EDM, shingling y OCR. APIs anteriores no lo envían: equivale a los tres apagados. */
+  readonly detectionDepth?: {
+    readonly edm: { readonly enabled: boolean };
+    readonly shingling: { readonly enabled: boolean };
+    readonly ocr: { readonly enabled: boolean };
+  };
+  /**
+   * Huellas `text-v1:` (mismo texto en PDF y Word). Ausente en políticas anteriores.
+   * La consola siempre la envía al guardar, aunque sea `[]`, para que el equipo reemplace su catálogo.
+   */
+  readonly fingerprintsTextV1?: readonly string[];
+  /** `text-v1:…` → nombre del archivo registrado. */
+  readonly fingerprintTextNames?: Readonly<Record<string, string>>;
   readonly updatedAt: string | null;
 }
 
@@ -39,7 +52,11 @@ export interface DlpEgressControl {
   readonly action: 'quarantine' | 'alert';
 }
 
-export const DISABLED_EGRESS_CONTROL: DlpEgressControl = { enabled: false, zones: ['cloud', 'usb'], action: 'quarantine' };
+export const DISABLED_EGRESS_CONTROL: DlpEgressControl = {
+  enabled: false,
+  zones: ['cloud', 'usb'],
+  action: 'quarantine',
+};
 
 /** Cifrado de archivos sensibles al salir por USB o por `egressRoots`. Solo Windows. */
 export interface DlpEgressProtection {
@@ -75,9 +92,17 @@ export interface DlpUsbControlPolicy {
 }
 
 export type DlpUsbControlStatus =
-  | 'unknown' | 'disabled' | 'active' | 'pending' | 'unsupported' | 'conflict' | 'error' | 'not-applicable';
+  | 'unknown'
+  | 'disabled'
+  | 'active'
+  | 'pending'
+  | 'unsupported'
+  | 'conflict'
+  | 'error'
+  | 'not-applicable';
 
-export type DlpEndpointStatus = 'current' | 'offline' | 'updating' | 're-enrollment-required' | 'revoked';
+export type DlpEndpointStatus =
+  'current' | 'offline' | 'updating' | 're-enrollment-required' | 'revoked';
 
 /** Paquete RabbitDLP que el agente declaró en su última petición (manifest.json instalado). */
 export interface DlpAgentVersion {
@@ -277,9 +302,24 @@ export async function saveDlpPolicy(
     readonly fingerprintNames?: Readonly<Record<string, string>>;
     /** Sin él la API conserva el cifrado publicado (consolas anteriores no lo envían). */
     readonly egressProtection?: DlpEgressProtection;
+    readonly detectionDepth?: DlpPolicy['detectionDepth'];
+    readonly fingerprintsTextV1?: readonly string[];
+    readonly fingerprintTextNames?: Readonly<Record<string, string>>;
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
+}
+
+export type DlpTextFingerprintResult =
+  | { readonly status: 'fingerprinted'; readonly fingerprint: string }
+  | { readonly status: 'failed'; readonly code: string };
+
+/** El servidor calcula la huella con `rabbitdlp-protect fingerprint`. El archivo no se guarda. */
+export async function registerDlpTextFingerprint(
+  api: B89ApiClient,
+  bytes: Uint8Array,
+): Promise<DlpTextFingerprintResult> {
+  return api.postOctet<DlpTextFingerprintResult>('/dlp/policy/text-fingerprint', bytes);
 }
 
 export async function getDlpEndpoints(api: B89ApiClient): Promise<DlpEndpointsResponse> {
@@ -294,7 +334,10 @@ export async function createDlpEnrollmentToken(
   return api.post<DlpEnrollmentToken>('/dlp/enrollment-tokens', groupId ? { groupId } : {});
 }
 
-export async function getDlpEnrollmentStatus(api: B89ApiClient, id: string): Promise<DlpEnrollmentStatus> {
+export async function getDlpEnrollmentStatus(
+  api: B89ApiClient,
+  id: string,
+): Promise<DlpEnrollmentStatus> {
   return api.get<DlpEnrollmentStatus>(`/dlp/enrollment-tokens/${encodeURIComponent(id)}`);
 }
 
@@ -320,16 +363,22 @@ export async function revokeDlpEndpoint(
   id: string,
   confirmHostname: string,
 ): Promise<DlpUninstallCode | null> {
-  const answer = await api.post<Partial<DlpUninstallCode>>(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, {
-    confirmHostname,
-  });
+  const answer = await api.post<Partial<DlpUninstallCode>>(
+    `/dlp/endpoints/${encodeURIComponent(id)}/revoke`,
+    {
+      confirmHostname,
+    },
+  );
   return answer?.uninstallCode && answer.uninstallCodeExpiresAt
     ? { uninstallCode: answer.uninstallCode, uninstallCodeExpiresAt: answer.uninstallCodeExpiresAt }
     : null;
 }
 
 /** Código nuevo para un equipo ya revocado: el anterior deja de valer. */
-export async function reissueDlpUninstallCode(api: B89ApiClient, id: string): Promise<DlpUninstallCode> {
+export async function reissueDlpUninstallCode(
+  api: B89ApiClient,
+  id: string,
+): Promise<DlpUninstallCode> {
   return api.post<DlpUninstallCode>(`/dlp/endpoints/${encodeURIComponent(id)}/uninstall-code`, {});
 }
 
@@ -343,12 +392,15 @@ export async function grantDlpBypass(
   confirmHostname: string,
   grant: DlpBypassGrant,
 ): Promise<{ readonly bypass: DlpBypass }> {
-  return api.post<{ readonly bypass: DlpBypass }>(`/dlp/endpoints/${encodeURIComponent(id)}/bypass`, {
-    controls: [...grant.controls],
-    durationMinutes: grant.durationMinutes,
-    reason: grant.reason,
-    confirmHostname,
-  });
+  return api.post<{ readonly bypass: DlpBypass }>(
+    `/dlp/endpoints/${encodeURIComponent(id)}/bypass`,
+    {
+      controls: [...grant.controls],
+      durationMinutes: grant.durationMinutes,
+      reason: grant.reason,
+      confirmHostname,
+    },
+  );
 }
 
 /** Termina antes de tiempo el permiso temporal `bypassId` del equipo. */
@@ -370,7 +422,9 @@ export async function getDlpFindings(
     const params = new URLSearchParams({ window });
     // Preserve FIM history for revoked enrollments during the selected lookback window.
     const scope = normalizeDlpScope(
-      enrolledEndpoints.filter((endpoint) => !endpoint.agentId).map((endpoint) => endpoint.hostname),
+      enrolledEndpoints
+        .filter((endpoint) => !endpoint.agentId)
+        .map((endpoint) => endpoint.hostname),
       enrolledEndpoints.map((endpoint) => endpoint.agentId).filter(Boolean),
     );
     if (scope.hosts.length) params.set('hosts', scope.hosts.join(','));
@@ -436,6 +490,8 @@ export interface DlpPolicyMap {
   readonly policyVersion: string;
   readonly enabledRuleIds: readonly string[];
   readonly fingerprintCount: number;
+  /** Documentos registrados por contenido (`text-v1`). Ausente en APIs anteriores: cero. */
+  readonly textFingerprintCount?: number;
   readonly quarantineExactFingerprints: boolean;
   readonly usbControl: Pick<DlpUsbControlPolicy, 'enabled' | 'engine' | 'access'>;
 }
@@ -456,6 +512,9 @@ export type DlpPolicyDocument = Pick<
   | 'egressControl'
   | 'fingerprintNames'
   | 'egressProtection'
+  | 'detectionDepth'
+  | 'fingerprintsTextV1'
+  | 'fingerprintTextNames'
 >;
 
 export interface DlpGroupPublication {
@@ -585,7 +644,9 @@ export interface DlpProvisioningKey {
   readonly state: 'active' | 'exhausted' | 'expired' | 'revoked';
 }
 
-export async function listDlpProvisioningKeys(api: B89ApiClient): Promise<readonly DlpProvisioningKey[]> {
+export async function listDlpProvisioningKeys(
+  api: B89ApiClient,
+): Promise<readonly DlpProvisioningKey[]> {
   return (await api.get<{ items: readonly DlpProvisioningKey[] }>('/dlp/provisioning-keys')).items;
 }
 

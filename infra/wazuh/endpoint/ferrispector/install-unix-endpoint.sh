@@ -37,9 +37,27 @@ WAZUH_AGENT_VERSION=4.14.8
 WAZUH_INSTALLED_NOW=false
 
 fetch_url() { # URL DESTINO
-  "$PYTHON" -I -c 'import shutil, sys, urllib.request
-with urllib.request.urlopen(sys.argv[1], timeout=120) as response, open(sys.argv[2], "wb") as handle:
-    shutil.copyfileobj(response, handle)' "$1" "$2"
+  "$PYTHON" -I -c 'import os, pathlib, shutil, sys, time, urllib.request
+target = pathlib.Path(sys.argv[2])
+partial = target.with_name(target.name + ".partial")
+for attempt in range(1, 4):
+    try:
+        with urllib.request.urlopen(sys.argv[1], timeout=60) as response, partial.open("wb") as handle:
+            shutil.copyfileobj(response, handle)
+        if partial.stat().st_size == 0: raise OSError("empty response")
+        os.replace(partial, target)
+        break
+    except Exception as error:
+        if attempt == 3: raise SystemExit("No se pudo descargar tras 3 intentos: " + str(error))
+        time.sleep(attempt * 2)' "$1" "$2"
+}
+
+# Huella publicada por Wazuh para su clave de firma de paquetes. Se comprueba si el equipo tiene gpg.
+WAZUH_KEY_FINGERPRINT=0DCFCA5547B19D2A6099506096B3EE5F29111145
+wazuh_key_is_trusted() { # ARCHIVO
+  command -v gpg >/dev/null 2>&1 || return 0
+  gpg --batch --show-keys --with-colons "$1" 2>/dev/null |
+    awk -F: -v want="$WAZUH_KEY_FINGERPRINT" '$1 == "pub" { keys++; primary=1; next } $1 == "sub" { primary=0 } $1 == "fpr" && primary { if ($10 == want) ok=1; primary=0 } END { exit !(keys == 1 && ok) }'
 }
 
 install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
@@ -51,8 +69,9 @@ install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
   if [ "$OS" = macos ]; then
     if [ "$ARCH" = arm64 ]; then pkg_arch=arm64; else pkg_arch=intel64; fi
     pkg="$work/wazuh-agent.pkg"
-    fetch_url "https://packages.wazuh.com/4.x/macos/wazuh-agent-$WAZUH_AGENT_VERSION-1.$pkg_arch.pkg" "$pkg"
-    pkgutil --check-signature "$pkg" | grep -q 'Wazuh' || { rm -rf "$work"; echo "La firma del paquete de Wazuh no es válida." >&2; return 1; }
+    fetch_url "https://packages.wazuh.com/4.x/macos/wazuh-agent-$WAZUH_AGENT_VERSION-1.$pkg_arch.pkg" "$pkg" || { rm -rf "$work"; return 1; }
+    # Firma válida y del equipo de desarrollo de Wazuh (Team ID), no solo un nombre parecido.
+    signature="$(pkgutil --check-signature "$pkg" 2>&1)" && printf '%s\n' "$signature" | grep -Fq '(KLZK8P68R5)' || { rm -rf "$work"; echo "La firma del paquete de Wazuh no es válida." >&2; return 1; }
     ( umask 077; printf 'WAZUH_MANAGER=%s\nWAZUH_AGENT_GROUP=%s\nWAZUH_AGENT_NAME=%s\nWAZUH_REGISTRATION_PASSWORD=%s\n' \
         "$manager" "$group" "$agent_name" "$password" > /tmp/wazuh_envs )
     installer -pkg "$pkg" -target / || { rm -f /tmp/wazuh_envs; rm -rf "$work"; return 1; }
@@ -62,7 +81,8 @@ install_wazuh_agent() { # ARCHIVO_CON_ADMINISTRADOR_GRUPO_CONTRASEÑA
     /Library/Ossec/bin/wazuh-control restart >/dev/null 2>&1 || /Library/Ossec/bin/wazuh-control start
   else
     key="$work/wazuh.key"
-    fetch_url https://packages.wazuh.com/key/GPG-KEY-WAZUH "$key"
+    fetch_url https://packages.wazuh.com/key/GPG-KEY-WAZUH "$key" || { rm -rf "$work"; return 1; }
+    wazuh_key_is_trusted "$key" || { rm -rf "$work"; echo "La huella de la clave de firma de Wazuh no coincide." >&2; return 1; }
     if command -v apt-get >/dev/null 2>&1; then
       command -v gpg >/dev/null 2>&1 || { rm -rf "$work"; echo "Falta gpg para verificar el paquete de Wazuh (instala gnupg)." >&2; return 1; }
       mkdir -p /usr/share/keyrings; chmod 0755 /usr/share/keyrings
@@ -123,7 +143,7 @@ remove_localfile() {
   cfg="$(wazuh_config)"
   [ -f "$cfg" ] || return 0
   "$PYTHON" - "$cfg" "$MARK_BEGIN" "$MARK_END" <<'PY'
-import pathlib, re, sys, xml.etree.ElementTree as ET
+import os, pathlib, re, shutil, sys, xml.etree.ElementTree as ET
 path=pathlib.Path(sys.argv[1]); text=path.read_text(encoding='utf-8'); begin,end=sys.argv[2:]
 updated=re.sub(re.escape(begin)+r".*?"+re.escape(end), "", text, flags=re.S)
 def valid(value):
@@ -132,7 +152,10 @@ def valid(value):
     except ET.ParseError: return False
 if updated != text:
     if valid(text) and not valid(updated): raise SystemExit("La edición de ossec.conf no es válida; no se modificó.")
-    path.write_text(updated, encoding='utf-8')
+    # Copia completa y cambio de nombre: un corte de luz no deja a Wazuh con un archivo a medias.
+    temporary=path.with_name(path.name+".b89-new"); shutil.copy2(path, temporary)
+    owner=path.stat(); os.chown(temporary, owner.st_uid, owner.st_gid)
+    temporary.write_text(updated, encoding='utf-8'); os.replace(temporary, path)
 PY
 }
 
@@ -440,7 +463,7 @@ chmod 0600 "$CONFIG" "$DATA/fingerprints.sha256" "$DATA/events.jsonl"
 CFG="$(wazuh_config)"
 # Un fallo aquí no detiene la instalación: el equipo ya está inscrito y el servicio debe arrancar.
 "$PYTHON" - "$CFG" "$DATA/events.jsonl" "$MARK_BEGIN" "$MARK_END" <<'PY' || echo "Aviso: Wazuh no quedó leyendo los eventos de RabbitDLP; revisa ossec.conf." >&2
-import pathlib, re, sys, xml.etree.ElementTree as ET
+import os, pathlib, re, shutil, sys, xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 path=pathlib.Path(sys.argv[1]); original=text=path.read_text(encoding='utf-8'); begin,end=sys.argv[3:]
 def valid(value):
@@ -453,7 +476,9 @@ if begin not in text:
     text=text.replace("</ossec_config>", block+"</ossec_config>", 1)
 if valid(original) and not valid(text): raise SystemExit("La edición de ossec.conf no es válida; no se modificó.")
 path.with_suffix(path.suffix+".b89-backup").write_text(original, encoding='utf-8')
-path.write_text(text, encoding='utf-8')
+temporary=path.with_name(path.name+".b89-new"); shutil.copy2(path, temporary)
+owner=path.stat(); os.chown(temporary, owner.st_uid, owner.st_gid)
+temporary.write_text(text, encoding='utf-8'); os.replace(temporary, path)
 PY
 
 if [ "$OS" = macos ]; then

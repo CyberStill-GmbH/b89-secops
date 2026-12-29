@@ -136,7 +136,10 @@ describe('TypedConfirmModalView', () => {
 describe('protectionReductions', () => {
   it('avisa al apagar el cifrado o quitar una carpeta, no al activarlo', () => {
     const on = { mode: 'egress' as const, recipient: 'age1x', egressRoots: ['C:\\Nube'] };
-    const lines = (before: typeof on | undefined, after: Parameters<typeof protectionReductions>[5]) =>
+    const lines = (
+      before: typeof on | undefined,
+      after: Parameters<typeof protectionReductions>[5],
+    ) =>
       protectionReductions(
         { ...POLICY, egressProtection: before },
         POLICY.enabledRuleIds,
@@ -146,7 +149,9 @@ describe('protectionReductions', () => {
         after,
       );
     expect(lines(undefined, on)).toEqual([]);
-    expect(lines(on, { ...on, egressRoots: [] })).toEqual(['Deja de cifrar lo que se copie en: C:\\Nube.']);
+    expect(lines(on, { ...on, egressRoots: [] })).toEqual([
+      'Deja de cifrar lo que se copie en: C:\\Nube.',
+    ]);
     expect(lines(on, { ...on, mode: 'off' })[0]).toContain('Apaga el cifrado');
   });
 
@@ -197,5 +202,32 @@ describe('protectionReductions', () => {
       'Deja de proteger 2 documentos registrados por huella.',
       'Relaja el control de USB: de «Bloquear» a «Sin restricción».',
     ]);
+  });
+
+  it('quitar un documento por contenido es reducir protección; agregarlo no', () => {
+    const fingerprint = `text-v1:${'ab'.repeat(32)}`;
+    const policy = { ...POLICY, fingerprintsTextV1: [fingerprint] };
+    expect(
+      protectionReductions(
+        policy,
+        policy.enabledRuleIds,
+        policy.fingerprintsSha256,
+        true,
+        policy.usbControl,
+        undefined,
+        [],
+      ),
+    ).toEqual(['Deja de proteger 1 documento por contenido.']);
+    expect(
+      protectionReductions(
+        POLICY,
+        POLICY.enabledRuleIds,
+        POLICY.fingerprintsSha256,
+        POLICY.quarantineExactFingerprints,
+        POLICY.usbControl,
+        undefined,
+        [fingerprint],
+      ),
+    ).toEqual([]);
   });
 });

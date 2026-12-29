@@ -183,11 +183,7 @@ export function atlassianActivityQuery(source?: AtlassianSource): Record<string,
                 top_hits: {
                   size: 1,
                   sort: [{ timestamp: { order: 'desc' } }],
-                  _source: [
-                    'timestamp',
-                    'data.b89.heartbeat.outcome',
-                    'data.b89.heartbeat.auth',
-                  ],
+                  _source: ['timestamp', 'data.b89.heartbeat.outcome', 'data.b89.heartbeat.auth'],
                 },
               },
             },
@@ -230,7 +226,9 @@ export function atlassianActivityQuery(source?: AtlassianSource): Record<string,
         aggs: { kinds: { terms: { field: 'data.jira.audit.kind', size: 12 } } },
       },
       repos: {
-        filter: { bool: { filter: [bitbucket, notMetric, { range: { 'rule.level': { gte: 5 } } }] } },
+        filter: {
+          bool: { filter: [bitbucket, notMetric, { range: { 'rule.level': { gte: 5 } } }] },
+        },
         aggs: { names: { terms: { field: 'data.bitbucket.repo.name', size: TOP } } },
       },
       authors: {
@@ -249,7 +247,17 @@ export function atlassianActivityQuery(source?: AtlassianSource): Record<string,
         aggs: { names: { terms: { field: 'data.bitbucket.repo.name', size: 50 } } },
       },
       recent: {
-        filter: { bool: { filter: [source ? { term: { 'rule.groups': source } } : { bool: { should: [bitbucket, jira] } }, notMetric, { range: { 'rule.level': { gte: 5 } } }] } },
+        filter: {
+          bool: {
+            filter: [
+              source
+                ? { term: { 'rule.groups': source } }
+                : { bool: { should: [bitbucket, jira] } },
+              notMetric,
+              { range: { 'rule.level': { gte: 5 } } },
+            ],
+          },
+        },
         aggs: {
           hits: {
             top_hits: {
@@ -288,12 +296,18 @@ function text(value: unknown, max = 300): string {
 }
 /** Wazuh guarda los campos JSON decodificados como texto: se aceptan número o texto numérico. */
 function num(value: unknown): number | null {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  const n =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? Number(value)
+        : NaN;
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 function iso(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
-  if (typeof value === 'string' && !Number.isNaN(Date.parse(value))) return new Date(value).toISOString();
+  if (typeof value === 'string' && !Number.isNaN(Date.parse(value)))
+    return new Date(value).toISOString();
   return null;
 }
 function firstHit(aggregation: unknown): { id: string; source: Record<string, unknown> } | null {
@@ -466,7 +480,7 @@ export function collectorState(
   if (collector.auth === 'denied' || collector.auth === 'expired')
     return { tone: 'fail', label: 'Credencial rechazada' };
   if (collector.outcome === 'failed') return { tone: 'fail', label: 'Falla' };
-  const ageMinutes = (now - Date.parse(collector.lastRunAt)) / 60_000;
+  const ageMinutes = (now - Date.parse(collector.lastRunAt)) / 60000;
   if (ageMinutes > scheduleMinutes * 3) return { tone: 'warn', label: 'Atrasado' };
   if (collector.outcome === 'partial') return { tone: 'warn', label: 'Parcial' };
   return { tone: 'ok', label: 'Al día' };
