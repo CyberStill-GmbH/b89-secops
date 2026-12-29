@@ -157,10 +157,11 @@ fn docx_text(document: &[u8]) -> Result<String, Failure> {
         let entry = archive
             .by_index_raw(index)
             .map_err(|_| Failure("invalid_document"))?;
-        if entry.name() == "[Content_Types].xml" {
+        let name = entry.name().map_err(|_| Failure("invalid_document"))?;
+        if name == "[Content_Types].xml" {
             content_types = true;
         }
-        if entry.name() == "word/document.xml" {
+        if name == "word/document.xml" {
             bodies.push((
                 index,
                 entry.encrypted(),
@@ -269,7 +270,7 @@ impl DocxWalk {
             Event::GeneralRef(entity) => {
                 let text = match entity.resolve_char_ref() {
                     Ok(Some(character)) => character.to_string(),
-                    Ok(None) | Err(_) => match entity.as_ref() {
+                    Ok(None) | Err(_) => match &*entity {
                         b"amp" => "&".to_string(),
                         b"lt" => "<".to_string(),
                         b"gt" => ">".to_string(),

@@ -143,8 +143,19 @@ fn read_zip<R: Read + Seek, W: Write>(
                 continue;
             }
         };
-        if entry.is_dir() || (office && !entry.name().ends_with(".xml")) {
+        if entry.is_dir() {
             continue;
+        }
+        if office {
+            match entry.name() {
+                Ok(name) if name.ends_with(".xml") => {}
+                Ok(_) => continue,
+                // Un nombre ilegible en un documento de Office cuenta como revisión incompleta.
+                Err(_) => {
+                    done.truncated = true;
+                    continue;
+                }
+            }
         }
         let mut limited = entry.take(*left);
         if office {
@@ -214,7 +225,7 @@ fn xml_text(input: impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                 if let Ok(Some(character)) = entity.resolve_char_ref() {
                     write!(out, "{character}")?;
                 } else {
-                    let plain: &[u8] = match entity.as_ref() {
+                    let plain: &[u8] = match &*entity {
                         b"amp" => b"&",
                         b"lt" => b"<",
                         b"gt" => b">",

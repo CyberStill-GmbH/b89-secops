@@ -4,8 +4,15 @@ set -euo pipefail
 bash .github/ci/install-scanner.sh trivy
 export PATH="$RUNNER_TEMP/scanners:$PATH"
 
+# La versión menor la fija el digest de la imagen base; aquí solo se exige la rama LTS 24.
+expect_node_24() {
+  local version
+  version="$(docker run --rm "$1" --version)"
+  [[ "$version" == v24.* ]] || { echo "Node inesperado en $1: $version" >&2; exit 1; }
+}
+
 docker build --file apps/api/Dockerfile --build-arg B89_BUILD_COMMIT="${GITHUB_SHA:-unknown}" --tag b89-ci:api .
-test "$(docker run --rm b89-ci:api --version)" = v24.21.0
+expect_node_24 b89-ci:api
 
 docker run --detach --name b89-ci-api \
   --publish 127.0.0.1:3000:3000 \
@@ -49,7 +56,7 @@ test "$(docker inspect --format '{{.State.ExitCode}}' b89-ci-api)" = 0
 trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --no-progress b89-ci:api
 
 docker build --file apps/worker/Dockerfile --tag b89-ci:worker .
-test "$(docker run --rm b89-ci:worker --version)" = v24.21.0
+expect_node_24 b89-ci:worker
 docker run --detach --name b89-ci-worker b89-ci:worker
 sleep 3
 test "$(docker inspect --format '{{.State.Running}}' b89-ci-worker)" = true
