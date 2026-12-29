@@ -212,6 +212,7 @@ describe('protectionReductions', () => {
         POLICY.fingerprintsSha256,
         POLICY.quarantineExactFingerprints,
         POLICY.usbControl,
+        undefined,
         [fingerprint],
       ),
     ).toEqual([]);

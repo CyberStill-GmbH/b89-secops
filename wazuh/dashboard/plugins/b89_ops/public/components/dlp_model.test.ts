@@ -181,6 +181,7 @@ describe('cambios sin guardar', () => {
       { enabled: false, supportedPlanConfirmed: false, allowedGroups: [] },
       undefined,
       {},
+      undefined,
       [other],
     );
     expect(diff.textFingerprintsAdded).toBe(1);
