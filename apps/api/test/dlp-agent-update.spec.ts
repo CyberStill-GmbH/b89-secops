@@ -120,6 +120,24 @@ describe('autoactualización del agente RabbitDLP', () => {
     expect(auditActions).toContain('dlp.endpoint.update_downloaded');
   });
 
+  it('tras la descarga no repite la oferta al mismo equipo hasta 6 horas después', async () => {
+    await writeRelease('1.3.0');
+    const { controller, credential, advance } = await enrolled();
+    const offer = async () =>
+      (await controller.getAgentPolicy(versioned(credential, '1.2.0'))).update;
+    await controller.downloadAgentPackage(versioned(credential, '1.2.0'), reply().reply);
+    expect(await offer()).toBeNull();
+    advance(6 * 3_600_000 - 1_000);
+    expect(await offer()).toBeNull();
+    advance(2_000);
+    expect(await offer()).toMatchObject({ productVersion: '1.3.0' });
+    // Un paquete distinto se ofrece enseguida.
+    await controller.downloadAgentPackage(versioned(credential, '1.2.0'), reply().reply);
+    await writeRelease('1.4.0');
+    advance(120_000);
+    expect(await offer()).toMatchObject({ productVersion: '1.4.0' });
+  });
+
   it('no ofrece la misma versión, una anterior ni a un agente que no declara versión', async () => {
     await writeRelease('1.3.0');
     const { controller, credential } = await enrolled();

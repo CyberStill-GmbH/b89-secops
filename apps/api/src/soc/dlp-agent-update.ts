@@ -9,6 +9,9 @@
  *   declara. Nunca se ofrece una versión igual o anterior (sin degradaciones).
  * - `B89_DLP_AUTO_UPDATE=off` lo apaga para todo el tenant; `B89_DLP_AUTO_UPDATE_PERCENT` (0-100,
  *   100 por defecto) limita el despliegue a un porcentaje estable de equipos (hash del id).
+ * - Tras descargar un paquete, el equipo no vuelve a recibir esa misma oferta durante 6 horas. Los
+ *   agentes Windows hasta la 1.5.3 siguen consultando la política mientras acaban un escaneo y, sin
+ *   esta pausa, descargaban e instalaban el mismo paquete cada 40 segundos en vez de reiniciarse.
  * - Límite: el paquete no lleva firma de código; la confianza es la de la API (TLS y credencial del
  *   equipo). El agente comprueba además los hashes del manifiesto interno antes de cambiar nada.
  */
@@ -30,6 +33,8 @@ export const AGENT_PACKAGE_MEDIA_TYPE = 'application/zip';
 const VERSIONED_FILE =
   /^RabbitDLP-[0-9A-Za-z.-]{1,48}-(?:windows|macos|linux)-(?:x64|arm64)-[0-9a-f]{8,64}\.zip$/u;
 const CATALOG_TTL_MS = 60_000;
+/** El agente ya espera 6 horas tras un fallo: la pausa del servidor no retrasa ningún reintento. */
+export const REOFFER_AFTER_DOWNLOAD_MS = 6 * 60 * 60 * 1_000;
 
 export interface AgentUpdateSettings {
   readonly enabled: boolean;
@@ -92,6 +97,8 @@ export interface AgentPackage {
 }
 
 export class AgentPackageSource {
+  /** Última descarga por equipo, en memoria: si la API se reinicia, solo cuesta una descarga más. */
+  private readonly downloads = new Map<string, { readonly sha256: string; readonly at: number }>();
   private cached: { readonly at: number; readonly catalog: DlpPackageCatalog } | null = null;
 
   public constructor(
@@ -135,6 +142,20 @@ export class AgentPackageSource {
     };
   }
 
+  public recordDownload(endpointId: string, sha256: string): void {
+    this.downloads.set(endpointId, { sha256, at: this.clock().getTime() });
+  }
+
+  private recentlyDownloaded(endpointId: string, sha256: string): boolean {
+    const last = this.downloads.get(endpointId);
+    if (!last) return false;
+    if (last.sha256 === sha256 && this.clock().getTime() - last.at < REOFFER_AFTER_DOWNLOAD_MS) {
+      return true;
+    }
+    this.downloads.delete(endpointId);
+    return false;
+  }
+
   /** Oferta para un equipo, o `null` si está al día, fuera del despliegue o sin paquete. */
   public async offer(input: {
     readonly endpointId: string;
@@ -150,6 +171,7 @@ export class AgentPackageSource {
     if (!available) return null;
     const newer = compareAgentVersions(available.item.productVersion, agentVersion);
     if (newer === null || newer <= 0) return null;
+    if (this.recentlyDownloaded(endpointId, available.item.packageSha256)) return null;
     return {
       productVersion: available.item.productVersion,
       platform,
