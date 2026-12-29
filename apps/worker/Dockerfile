@@ -29,7 +29,7 @@ RUN pnpm --filter '@b89/worker...' run build \
     && pnpm --filter @b89/worker deploy --prod --legacy /runtime \
     && node scripts/docker/prune-deploy.mjs /runtime
 
-FROM --platform=linux/amd64 gcr.io/distroless/nodejs24-debian13:nonroot@sha256:088a01637f22908632ba09018be2e0b516f2fa6f7869c191d29491139db43c78 AS runtime
+FROM --platform=linux/amd64 gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe AS runtime
 
 ENV NODE_ENV=production \
     B89_PROFILE=production

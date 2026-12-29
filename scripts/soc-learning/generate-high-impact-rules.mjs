@@ -77,12 +77,15 @@ export function collect() {
     const { ids, tactics, hint } = parseMetadata(readFileSync(path, 'utf8'), path);
     const reasons = [
       ...new Set([
-        ...tactics.filter((tactic) => HIGH_IMPACT_TACTICS.includes(tactic)).map((tactic) => `tactic:${tactic}`),
+        ...tactics
+          .filter((tactic) => HIGH_IMPACT_TACTICS.includes(tactic))
+          .map((tactic) => `tactic:${tactic}`),
         ...(/\bP[12]\b/u.test(hint) ? ['priority_hint:P1-P2'] : []),
       ]),
     ].sort();
     if (reasons.length === 0) continue;
-    for (const id of ids) rules.set(id, [...new Set([...(rules.get(id) ?? []), ...reasons])].sort());
+    for (const id of ids)
+      rules.set(id, [...new Set([...(rules.get(id) ?? []), ...reasons])].sort());
   }
   return [...rules.entries()].sort((left, right) => left[0] - right[0]);
 }
@@ -104,7 +107,9 @@ if (invokedDirectly) {
   if (process.argv.includes('--check')) {
     const current = readFileSync(GENERATED_PATH, 'utf8').replace(/\r\n/gu, '\n');
     if (current !== expected) {
-      process.stderr.write('high-impact-rules.generated.ts desactualizado: ejecute el generador.\n');
+      process.stderr.write(
+        'high-impact-rules.generated.ts desactualizado: ejecute el generador.\n',
+      );
       process.exit(1);
     }
   } else {
