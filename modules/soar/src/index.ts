@@ -121,6 +121,7 @@ export {
   NOTIFIED_ROLES,
   isIndividualPagingRule,
   requiresIndividualPaging,
+  TEAMS_P1_ONLY,
   rolesToNotify,
   type NotificationRecipient,
   type NotifiedRole,

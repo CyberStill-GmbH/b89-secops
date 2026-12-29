@@ -153,7 +153,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "101136"
    ],
    "useCases": [],
-   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101136 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede dejar el almacenamiento USB en solo lectura o\nbloquearlo con la directiva local de Windows, sin Active Directory ni licencias de Defender. El control USB\nestá apagado por defecto y no bloquea el inicio de sesión. macOS y Linux solo reportan; no aplican la\npolítica USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Cifrado al salir del equipo (101133–101136)\n\nCon el cifrado activo, RabbitDLP cifra el archivo sensible que llega a un punto de salida: USB en Windows y\nLinux, y además carpetas de nube en Windows. macOS todavía no cifra.\nLa copia `claves.xlsx` pasa a ser `claves.xlsx.rabbit` (formato age, X25519 + ChaCha20-Poly1305), ilegible\nsin la clave privada de la empresa. El original de trabajo en el equipo no se toca en modo `egress`.\n\n| Modo | Qué cifra |\n|---|---|\n| `off` | Nada. Valor por defecto. |\n| `egress` | Memorias y discos USB, y las carpetas de salida indicadas. |\n| `all` (solo desde el instalador) | Además, las carpetas vigiladas. Lo adjuntado a un correo o un chat ya va cifrado, pero el usuario tampoco puede abrir su archivo. |\n\n- **101133 (P1):** quedó cifrado. Habla con el usuario; si llevaba una credencial, rótala igual.\n- **101134 (P1):** salió **sin cifrar**. Recupera el USB o borra la copia ahora. `FILE_BUSY` significa que seguía\n  abierto: el agente reintenta 8 horas y envía 101133 si lo logra.\n- **101135:** el cifrado está activado pero no funciona en ese equipo (módulo ausente, clave inválida, o `RECIPIENT_PIN_MISMATCH`: la consola envió una clave pública distinta de la que el equipo recordaba). Si nadie cambió la clave, investiga el acceso a la consola.\n- **101136:** salió un archivo que no se puede revisar: ZIP, Office o PDF con contraseña, RAR o 7z. No se cifra ni se\n  toca. Pregunta qué contiene; si no hay motivo de trabajo, recupera la copia y abre un incidente.\n\n**Crear la clave, una sola vez y fuera de los equipos:** `rabbitdlp-protect.exe keygen --out clave.txt` muestra la\nclave pública `age1...`. Guarda `clave.txt` en la bóveda con una segunda copia: **si se pierde, los archivos\ncifrados no se recuperan.** Quien la tenga puede abrir todos los archivos.\n\n**Activar desde la consola:** en **DLP de endpoints → Política → Cifrado al salir del equipo**, activa el\ninterruptor, pega la clave pública y guarda. Sirve para la política base o para un grupo: empieza por un grupo\npiloto. El USB se cubre siempre; las carpetas son opcionales y admiten `*`, por ejemplo `C:\\Users\\*\\OneDrive`.\nNo pongas el OneDrive de la empresa si sincroniza Escritorio y Documentos: se cifraría el trabajo diario.\nUn equipo figura pendiente hasta que confirma que cifra. La columna **Cifrado** de la lista de equipos dice cuál cifra,\ncuál no y por qué; uno con un agente anterior necesita la versión nueva.\n\nCada equipo recuerda la primera clave pública que recibe. Para cambiarla, reinstala con `-ProtectRecipient`.\nLa consola no puede apagar el cifrado que se activó con el instalador. Sin red, el equipo usa la última política.\n\n**Activar con el instalador:** agrega `-ProtectMode egress -ProtectRecipient age1... -EgressRoot <carpeta>` al instalador.\nLas actualizaciones conservan estos valores.\n\n**Abrir un archivo:** `rabbitdlp-protect.exe open --identity clave.txt --in claves.xlsx.rabbit --out claves.xlsx`.\nLa apertura no queda registrada en B89.\n\nLímites: no intercepta correo, navegador, mensajería, impresión, portapapeles ni Bluetooth. Solo cifra lo que las\nreglas activas detectan. Lee Word, Excel, PowerPoint, PDF con texto y ZIP, también un ZIP dentro de otro (hasta tres\nniveles). Un PDF escaneado o una imagen no se leen y no avisan. La regla de contraseñas cortas (apagada por defecto) alerta pero no\ncifra, porque puede acertar por error. Para el navegador hay un\n[bloqueo de sitios](../../../infra/windows/egress-channels/README.md) aparte. La copia es legible unos segundos\nhasta que se cifra, y una nube puede conservar esa versión en su historial. Solo actúa sobre archivos creados,\ncambiados o movidos con el agente en marcha. El archivo original se sobrescribe en USB, aunque una memoria flash\npuede conservar bloques antiguos. Mientras el agente vigila un USB, «Expulsar» puede decir que está en uso.\n\n**Licencias:** RabbitDLP no depende de Microsoft 365. Funciona igual con Business Standard, Business Premium, E3 y E5.\nPara el correo hay reglas de Exchange aparte, válidas en los cuatro planes: [reglas de correo](../../../infra/m365/exchange-dlp/README.md).\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Memorias y discos USB** el SOC elige uno de tres modos para todos los equipos Windows:\n\n| Modo | Efecto en el equipo |\n|---|---|\n| Sin restricción | El USB funciona; cada conexión se registra (101119). |\n| Solo lectura | Se pueden abrir archivos desde el USB, no copiar hacia él. Recomendado. |\n| Bloquear | Sin lectura ni escritura en discos extraíbles, teléfonos (MTP/WPD) y CD/DVD. |\n\nRabbitDLP escribe la directiva local «Acceso a almacenamiento extraíble»\n(`HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\RemovableStorageDevices`, motor `windows-local`). Aplica a\ntodas las cuentas del equipo, administradores incluidos, y no necesita AD, SIDs ni Defender for Endpoint.\nUn USB ya conectado toma la regla al reconectarlo. Si otra GPO, Intune u otra herramienta ya escribió esa\ndirectiva, el agente no la sobrescribe e informa `conflict` (`LOCAL_POLICY_CONFLICT`); un fallo de escritura\nes `error` (`LOCAL_APPLY_FAILED`) y genera 101121. `active` (`LOCAL_POLICY_ACTIVE`) significa que la\ndirectiva quedó escrita tal como se pidió.\n\nEl modo anterior por SID (Device Control de Microsoft Defender, motor `defender`) sigue aceptándose para\npolíticas que ya lo usaban, pero requiere AD/Entra y licencia MDE P1/P2. Sin AD, cambia a un modo local.\n\n## 101119–101122 · USB y carpetas vigiladas\n\n1. 101119 (nivel 3): llegada de un USB con modelo, serie, bus, tamaño y política vigente. Contexto; no se\n   envían nombres de archivo. Un dispositivo bloqueado puede no llegar a montarse y no generar el evento.\n2. 101120 (nivel 7, T1052.001): tres o más series distintas en una hora en el mismo agente. Pregunta si fue\n   soporte o una entrega autorizada y busca hallazgos DLP o cambios FIM en la misma ventana.\n3. 101121 (nivel 6): la política USB pedida no quedó aplicada. Ejecuta el diagnóstico en el equipo y decide\n   qué política debe mandar.\n4. 101122 (nivel 5): una carpeta vigilada no existe o no se pudo vigilar. El agente reintenta cada minuto y\n   repite el aviso como máximo una vez por hora.\n\n## Equipo «Sin conexión»\n\nCausas encontradas en campo, de la más frecuente a la menos:\n\n1. **Portátil con batería**: las versiones anteriores registraban la tarea programada con los valores de\n   Windows (no arranca ni sigue con batería) y solo al iniciar. La versión actual permite batería, reinicia\n   la tarea si se detiene y la revisa cada 5 minutos.\n2. **Agente de una versión anterior**: el instalador de 32 bits dejaba el agente en `Program Files (x86)`\n   y una versión no arrancaba en .NET Framework. La versión actual instala en `Program Files\\B89\\RabbitDLP`\n   y limpia las rutas antiguas.\n3. **Servidor inaccesible o credencial rechazada**: DNS, proxy, TLS o un equipo revocado.\n\nQué hacer: abre el **diagnóstico de RabbitDLP** en el equipo. Es una ventana que marca cada comprobación\ncomo correcta, aviso o problema y explica cómo resolverla; pide permisos de administrador al abrirse.\n\n| Sistema | Cómo abrirlo | Informe |\n| --- | --- | --- |\n| Windows | **Inicio → Diagnosticar RabbitDLP** (o `diagnose-windows-endpoint.ps1 -Gui`; sin `-Gui`, texto) | `%PUBLIC%\\Documents\\RabbitDLP-diagnostico.txt` |\n| macOS | **Aplicaciones → Diagnóstico de RabbitDLP** | `/var/tmp/RabbitDLP-diagnostico.txt` |\n| Linux | Menú de aplicaciones → **Diagnóstico de RabbitDLP** (zenity o kdialog); sin escritorio, `sudo python3 /opt/b89/ferrispector/diagnose-unix-endpoint.py` | `/var/tmp/RabbitDLP-diagnostico.txt` |\n\nRevisa el servicio o la tarea, si el agente corre, la configuración (sin mostrar la credencial), carpetas\nvigiladas, motor y reglas, versión, una **prueba de arranque** (la misma validación que hace el agente antes de\nvigilar), el latido (404 = equipo desconocido, 401/403 = credencial rechazada), los últimos eventos, Wazuh y el\núltimo error de instalación. **Reparar** vuelve a registrar la tarea (Windows) o reinicia el servicio\n(macOS/Linux). **Copiar** o **Guardar informe** produce un texto para el SOC sin la credencial ni rutas de\narchivos analizados. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de la consola es la\nmisma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay que revocar el equipo y\nconectarlo con una clave nueva.\n\nDesde la versión 1.2.0 el instalador de Windows ejecuta esa prueba de arranque antes de iniciar la tarea: si\nfalla, el error muestra la causa real en lugar de «task result 0».\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\nCuándo abre alerta el SOC ([10 · N22](../../10-decisiones.md)):\n\n- **Una alerta por archivo, y solo con secretos nuevos.** El equipo tiene un conjunto de secretos\n  conocidos (tabla `dlp_known_secrets`, por huella HMAC). Un reescaneo, un archivo tocado o el mismo\n  secreto copiado en otro archivo no vuelven a alertar. Si el archivo trae un secreto que el equipo no\n  tenía, se abre UNA alerta para ese archivo; el título dice cuántos secretos trae y cuántos son nuevos\n  («· 3 secretos en el archivo (1 nuevo)»). Las demás reglas del mismo archivo y nivel que llegan dentro\n  de la hora se suman a esa alerta.\n- **Archivos de entorno** (`.env`, `.env.*` como `.env.local` o `.env.production`, y `*.env` como\n  `prod.env`): sus secretos en reposo se inventarían y no alertan. Si el mismo secreto aparece en un\n  archivo que no es de entorno, alerta una vez.\n- **La salida del equipo** (101132–101136: USB, nube, portapapeles) alerta siempre, también desde un `.env`.\n- Lo que no alerta sigue en Wazuh y en **Secretos encontrados** (por secreto y por archivo, con tipo,\n  formato, proveedor y extracto enmascarado). Revísalo ahí antes de pedir que se reabra una alerta.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos,\n   101113–101118 detectan errores de sincronización, escaneo y latido, 101119–101121 cubren el USB y\n   101122 las carpetas vigiladas no disponibles.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos. Desde la priorización\n   1.3.0, cada hallazgo (101110–101112) suma el motivo «exposición de datos» y siempre abre alerta:\n   dato sensible como P3; credencial o copia exacta como P2, con aviso inmediato y análisis con modelo\n   del Analista IA. En Bunny o por MCP, `find_alerts` con `provider=dlp` las lista.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos (solo la cuarentena opcional de huellas exactas).\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
+   "markdown": "# Runbook · DLP de endpoints (RabbitDLP)\n\nReglas 101110–101136 (`infra/wazuh/endpoint/rules/b89_endpoint_rules.xml`). Las coincidencias de reglas de\ncontenido generan alertas y no cambian el archivo. La política puede poner en cuarentena una coincidencia\nSHA-256 exacta de la lista aprobada. En Windows también puede dejar el almacenamiento USB en solo lectura o\nbloquearlo con la directiva local de Windows, sin Active Directory ni licencias de Defender. El control USB\nestá apagado por defecto y no bloquea el inicio de sesión. macOS y Linux solo reportan; no aplican la\npolítica USB.\nLos eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca envían ruta ni contenido.\n\n## Instalar un equipo\n\n1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.\n   Los paquetes contienen el motor YARA-X v1.25.0, las reglas iniciales y sus avisos de licencia; cada\n   archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`\n   y queda auditada como `dlp.installer.requested`.\n2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la\n   carpeta aprobada y los datos del servidor que pida el asistente. En Windows, el SHA-256 del ZIP se\n   completa al descargarlo y el instalador lo compara antes de instalar.\n3. Crea una clave de un solo uso, vence en 30 minutos. Pégala cuando el instalador la solicite; no la pongas\n   en el comando ni en el historial de la terminal. En Windows ejecuta PowerShell como administrador; en\n   macOS o Linux usa `sudo`.\n4. Espera a que la consola muestre el equipo conectado. La primera conexión recibe la política activa en\n   menos de un minuto. Si no aparece, comprueba red, permisos de la carpeta y la URL de la consola.\n\nLa API entrega paquetes solo a quien tenga `dlp.configure`; la ruta de descarga responde sin caché. Si la\nclave no se puede guardar, la consola muestra la referencia para Plataforma. Si falla el registro de\nauditoría después de crearla, la API anula la clave para que no quede un secreto activo sin seguimiento.\n\n## Triage de 10 minutos\n\n1. Abre la alerta y mira «Por qué saltó»: qué tipo de dato se encontró y en qué equipo.\n2. Abre **DLP de endpoints** y revisa si el equipo está «Protegido» y con la revisión vigente.\n3. Revisa el estado de la acción. Si una huella exacta aparece como `quarantined`, anota su ID; el archivo quedó en la cuarentena local protegida. Si aparece `failed`, coordina una revisión local como administrador.\n4. Para restaurar un archivo, usa la herramienta de RabbitDLP en Windows (`restore-quarantined-file.ps1 -List` y luego `-Id <id>`) o los comandos que muestra el desinstalador en macOS/Linux. La restauración valida el hash y no sobrescribe un archivo existente.\n5. Credencial real: rótala o revócala en el servicio de origen y revisa su uso reciente; si no se aplicó cuarentena, elimina el archivo según el procedimiento de respuesta.\n6. Dato personal o documento protegido: confirma si ese equipo y esa carpeta pueden guardarlo; si no, muévelo a la ubicación aprobada.\n7. Clasifica la alerta con la conclusión y una nota de lo que hiciste.\n\n## Cifrado al salir del equipo (101133–101136)\n\nCon el cifrado activo, RabbitDLP cifra el archivo sensible que llega a un punto de salida: USB en Windows y\nLinux, y además carpetas de nube en Windows. macOS todavía no cifra.\nLa copia `claves.xlsx` pasa a ser `claves.xlsx.rabbit` (formato age, X25519 + ChaCha20-Poly1305), ilegible\nsin la clave privada de la empresa. El original de trabajo en el equipo no se toca en modo `egress`.\n\n| Modo | Qué cifra |\n|---|---|\n| `off` | Nada. Valor por defecto. |\n| `egress` | Memorias y discos USB, y las carpetas de salida indicadas. |\n| `all` (solo desde el instalador) | Además, las carpetas vigiladas. Lo adjuntado a un correo o un chat ya va cifrado, pero el usuario tampoco puede abrir su archivo. |\n\n- **101133 (P1):** quedó cifrado. Habla con el usuario; si llevaba una credencial, rótala igual.\n- **101134 (P1):** salió **sin cifrar**. Recupera el USB o borra la copia ahora. `FILE_BUSY` significa que seguía\n  abierto: el agente reintenta 8 horas y envía 101133 si lo logra.\n- **101135:** el cifrado está activado pero no funciona en ese equipo (módulo ausente, clave inválida, o `RECIPIENT_PIN_MISMATCH`: la consola envió una clave pública distinta de la que el equipo recordaba). Si nadie cambió la clave, investiga el acceso a la consola.\n- **101136:** salió un archivo que no se puede revisar: ZIP, Office o PDF con contraseña, RAR o 7z. No se cifra ni se\n  toca. Pregunta qué contiene; si no hay motivo de trabajo, recupera la copia y abre un incidente.\n\n**Crear la clave, una sola vez y fuera de los equipos:** `rabbitdlp-protect.exe keygen --out clave.txt` muestra la\nclave pública `age1...`. Guarda `clave.txt` en la bóveda con una segunda copia: **si se pierde, los archivos\ncifrados no se recuperan.** Quien la tenga puede abrir todos los archivos.\n\n**Activar desde la consola:** en **DLP de endpoints → Política → Cifrado al salir del equipo**, activa el\ninterruptor, pega la clave pública y guarda. Sirve para la política base o para un grupo: empieza por un grupo\npiloto. El USB se cubre siempre; las carpetas son opcionales y admiten `*`, por ejemplo `C:\\Users\\*\\OneDrive`.\nNo pongas el OneDrive de la empresa si sincroniza Escritorio y Documentos: se cifraría el trabajo diario.\nUn equipo figura pendiente hasta que confirma que cifra. La columna **Cifrado** de la lista de equipos dice cuál cifra,\ncuál no y por qué; uno con un agente anterior necesita la versión nueva.\n\nCada equipo recuerda la primera clave pública que recibe. Para cambiarla, reinstala con `-ProtectRecipient`.\nLa consola no puede apagar el cifrado que se activó con el instalador. Sin red, el equipo usa la última política.\n\n**Activar con el instalador:** agrega `-ProtectMode egress -ProtectRecipient age1... -EgressRoot <carpeta>` al instalador.\nLas actualizaciones conservan estos valores.\n\n**Abrir un archivo:** `rabbitdlp-protect.exe open --identity clave.txt --in claves.xlsx.rabbit --out claves.xlsx`.\nLa apertura no queda registrada en B89.\n\nLímites: no intercepta correo, navegador, mensajería, impresión, portapapeles ni Bluetooth. Solo cifra lo que las\nreglas activas detectan. Lee Word, Excel, PowerPoint, PDF con texto y ZIP, también un ZIP dentro de otro (hasta tres\nniveles). Un PDF escaneado o una imagen no se leen y no avisan. La regla de contraseñas cortas (apagada por defecto) alerta pero no\ncifra, porque puede acertar por error. Para el navegador hay un\n[bloqueo de sitios](../../../infra/windows/egress-channels/README.md) aparte. La copia es legible unos segundos\nhasta que se cifra, y una nube puede conservar esa versión en su historial. Solo actúa sobre archivos creados,\ncambiados o movidos con el agente en marcha. El archivo original se sobrescribe en USB, aunque una memoria flash\npuede conservar bloques antiguos. Mientras el agente vigila un USB, «Expulsar» puede decir que está en uso.\n\n**Licencias:** RabbitDLP no depende de Microsoft 365. Funciona igual con Business Standard, Business Premium, E3 y E5.\nPara el correo hay reglas de Exchange aparte, válidas en los cuatro planes: [reglas de correo](../../../infra/m365/exchange-dlp/README.md).\n\n## Configurar y resolver el control USB\n\nEn **DLP de endpoints → Memorias y discos USB** el SOC elige uno de tres modos para todos los equipos Windows:\n\n| Modo | Efecto en el equipo |\n|---|---|\n| Sin restricción | El USB funciona; cada conexión se registra (101119). |\n| Solo lectura | Se pueden abrir archivos desde el USB, no copiar hacia él. Recomendado. |\n| Bloquear | Sin lectura ni escritura en discos extraíbles, teléfonos (MTP/WPD) y CD/DVD. |\n\nRabbitDLP escribe la directiva local «Acceso a almacenamiento extraíble»\n(`HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\RemovableStorageDevices`, motor `windows-local`). Aplica a\ntodas las cuentas del equipo, administradores incluidos, y no necesita AD, SIDs ni Defender for Endpoint.\nUn USB ya conectado toma la regla al reconectarlo. Si otra GPO, Intune u otra herramienta ya escribió esa\ndirectiva, el agente no la sobrescribe e informa `conflict` (`LOCAL_POLICY_CONFLICT`); un fallo de escritura\nes `error` (`LOCAL_APPLY_FAILED`) y genera 101121. `active` (`LOCAL_POLICY_ACTIVE`) significa que la\ndirectiva quedó escrita tal como se pidió.\n\nEl modo anterior por SID (Device Control de Microsoft Defender, motor `defender`) sigue aceptándose para\npolíticas que ya lo usaban, pero requiere AD/Entra y licencia MDE P1/P2. Sin AD, cambia a un modo local.\n\n## 101119–101122 · USB y carpetas vigiladas\n\n1. 101119 (nivel 3): llegada de un USB con modelo, serie, bus, tamaño y política vigente. Contexto; no se\n   envían nombres de archivo. Un dispositivo bloqueado puede no llegar a montarse y no generar el evento.\n2. 101120 (nivel 7, T1052.001): tres o más series distintas en una hora en el mismo agente. Pregunta si fue\n   soporte o una entrega autorizada y busca hallazgos DLP o cambios FIM en la misma ventana.\n3. 101121 (nivel 6): la política USB pedida no quedó aplicada. Ejecuta el diagnóstico en el equipo y decide\n   qué política debe mandar.\n4. 101122 (nivel 5): una carpeta vigilada no existe o no se pudo vigilar. El agente reintenta cada minuto y\n   repite el aviso como máximo una vez por hora.\n\n## Equipo «Sin conexión»\n\nCausas encontradas en campo, de la más frecuente a la menos:\n\n1. **Portátil con batería**: las versiones anteriores registraban la tarea programada con los valores de\n   Windows (no arranca ni sigue con batería) y solo al iniciar. La versión actual permite batería, reinicia\n   la tarea si se detiene y la revisa cada 5 minutos.\n2. **Agente de una versión anterior**: el instalador de 32 bits dejaba el agente en `Program Files (x86)`\n   y una versión no arrancaba en .NET Framework. La versión actual instala en `Program Files\\B89\\RabbitDLP`\n   y limpia las rutas antiguas.\n3. **Servidor inaccesible o credencial rechazada**: DNS, proxy, TLS o un equipo revocado.\n\nQué hacer: abre el **diagnóstico de RabbitDLP** en el equipo. Es una ventana que marca cada comprobación\ncomo correcta, aviso o problema y explica cómo resolverla; pide permisos de administrador al abrirse.\n\n| Sistema | Cómo abrirlo | Informe |\n| --- | --- | --- |\n| Windows | **Inicio → Diagnosticar RabbitDLP** (o `diagnose-windows-endpoint.ps1 -Gui`; sin `-Gui`, texto) | `%PUBLIC%\\Documents\\RabbitDLP-diagnostico.txt` |\n| macOS | **Aplicaciones → Diagnóstico de RabbitDLP** | `/var/tmp/RabbitDLP-diagnostico.txt` |\n| Linux | Menú de aplicaciones → **Diagnóstico de RabbitDLP** (zenity o kdialog); sin escritorio, `sudo python3 /opt/b89/ferrispector/diagnose-unix-endpoint.py` | `/var/tmp/RabbitDLP-diagnostico.txt` |\n\nRevisa el servicio o la tarea, si el agente corre, la configuración (sin mostrar la credencial), carpetas\nvigiladas, motor y reglas, versión, una **prueba de arranque** (la misma validación que hace el agente antes de\nvigilar), el latido (404 = equipo desconocido, 401/403 = credencial rechazada), los últimos eventos, Wazuh y el\núltimo error de instalación. **Reparar** vuelve a registrar la tarea (Windows) o reinicia el servicio\n(macOS/Linux). **Copiar** o **Guardar informe** produce un texto para el SOC sin la credencial ni rutas de\narchivos analizados. Si el agente es antiguo, ejecuta el instalador actual encima: si la URL de la consola es la\nmisma, reutiliza la conexión existente y no pide clave. Solo con credencial rechazada hay que revocar el equipo y\nconectarlo con una clave nueva.\n\nDesde la versión 1.2.0 el instalador de Windows ejecuta esa prueba de arranque antes de iniciar la tarea: si\nfalla, el error muestra la causa real en lugar de «task result 0».\n\n## 101110–101112 · Hallazgos\n\n- 101110 (nivel 5): dato sensible de una regla avanzada (DNI, RUC, contraseñas en texto).\n- 101111 (nivel 8): credencial reconocible (clave privada, token de GitHub, Slack, Google, Azure, OpenAI, AWS, base de datos).\n- 101112 (nivel 10): copia exacta de un documento protegido por huella.\n\nCuándo abre alerta el SOC ([10 · N22](../../10-decisiones.md)):\n\n- **Una alerta por archivo, y solo con secretos nuevos.** El equipo tiene un conjunto de secretos\n  conocidos (tabla `dlp_known_secrets`, por huella HMAC). Un reescaneo, un archivo tocado o el mismo\n  secreto copiado en otro archivo no vuelven a alertar. Si el archivo trae un secreto que el equipo no\n  tenía, se abre UNA alerta para ese archivo; el título dice cuántos secretos trae y cuántos son nuevos\n  («· 3 secretos en el archivo (1 nuevo)»). Las demás reglas del mismo archivo y nivel que llegan dentro\n  de la hora se suman a esa alerta.\n- **Archivos de entorno** (`.env`, `.env.*` como `.env.local` o `.env.production`, y `*.env` como\n  `prod.env`): sus secretos en reposo se inventarían y no alertan. Si el mismo secreto aparece en un\n  archivo que no es de entorno, alerta una vez.\n- **La salida del equipo** (101132–101136: USB, nube, portapapeles) alerta siempre, también desde un `.env`.\n- Lo que no alerta sigue en Wazuh y en **Secretos encontrados** (por secreto y por archivo, con tipo,\n  formato, proveedor y extracto enmascarado). Revísalo ahí antes de pedir que se reabra una alerta.\n\n## 101113–101118 · Salud del agente\n\n1. 101114 (sin política más de 5 minutos): revisa si el equipo fue revocado a propósito. Si no, comprueba la red del equipo y que la consola responda.\n2. 101116 (muchos archivos sin revisar): revisa permisos de las carpetas aprobadas y archivos bloqueados por otro programa.\n3. 101118 (latido sostenidamente fallido): compara la hora del último latido en DLP de endpoints con el estado del agente Wazuh; verifica DNS, TLS y conectividad HTTPS hacia la consola. Si el equipo fue revocado, la desconexión es esperada.\n\nLa consola muestra los conteos por regla y host. 101113, 101115 y 101117 son eventos diagnósticos de nivel 3;\n101114, 101116 y 101118 son las alertas sostenidas que requieren atención. Un evento aislado no es una alerta\nde caída confirmada.\n\n## Integridad de archivos (FIM)\n\nLa tarjeta FIM de **DLP de endpoints** correlaciona las reglas estándar de Wazuh con los agentes enrolados:\n550 (integridad modificada), 553 (archivo eliminado) y 554 (archivo agregado). Muestra el volumen por regla,\nlos cambios recientes, la ruta y SHA-256 reportados por syscheck, además de un enlace al monitor FIM nativo.\nEl periodo es el mismo que el selector de hallazgos (24 h, 7 o 30 días). Se consulta por ID de agente Wazuh;\nsi el enrolamiento no tiene ID, usa el nombre registrado. La consulta se limita a 200 equipos para mantener\nun tiempo de respuesta estable y la pantalla señala si hay más equipos enrolados.\n\nFIM no es lo mismo que Ferrispector: syscheck puede vigilar rutas que DLP no analiza. Revisa el cambio en FIM\ny el contexto del equipo antes de concluir que el contenido del archivo fue expuesto; las alertas DLP no\nincluyen ni envían el contenido.\n\n## Flujo operativo\n\n1. Ferrispector analiza exclusivamente las carpetas aprobadas y escribe eventos JSONL redactados.\n2. El agente Wazuh los lleva al manager; las reglas locales 101110–101112 clasifican hallazgos,\n   101113–101118 detectan errores de sincronización, escaneo y latido, 101119–101121 cubren el USB y\n   101122 las carpetas vigiladas no disponibles.\n3. Wazuh Indexer conserva la alerta; la ingesta B89 la normaliza y la convierte en alerta de la cola\n   del SOC. La prioridad de B89 y el nivel SIEM de Wazuh son campos distintos. Desde la priorización\n   1.3.0, cada hallazgo (101110–101112) suma el motivo «exposición de datos» y siempre abre alerta:\n   dato sensible como P3; credencial o copia exacta como P2, con aviso inmediato y análisis con modelo\n   del Analista IA. En Bunny o por MCP, `find_alerts` con `provider=dlp` las lista.\n4. El analista revisa el detalle, decide si es real y registra conclusión, evidencia y acciones. La\n   contención de una credencial o archivo se ejecuta en el servicio o equipo de origen y se registra\n   en el expediente; Ferrispector no bloquea archivos (solo la cuarentena opcional de huellas exactas).\n5. Las reglas base de salud son señales de diagnóstico. La regla de frecuencia de cada clase crea\n   aviso cuando la falla persiste; un fallo aislado no debe generar paging.\n\nEl latido del control plane se envía aparte cada 30 segundos, incluso mientras el motor revisa un\narchivo grande. La consola considera conectado al agente si lo recibió en los últimos 120 segundos.\nUn error puntual queda como señal de nivel 3 (101117) en el SIEM; diez errores en diez minutos del\nmismo agente producen la alerta de nivel 7 (101118), que B89 promueve a la cola del SOC."
   },
   {
    "id": "escalada-de-privilegios",
@@ -9881,6 +9881,332 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "remittance-edge-logs"
    ]
   },
+  "102200": {
+   "id": "102200",
+   "level": 10,
+   "description": "B89 DLP: se bloqueó una subida o un pegado con datos sensibles en el navegador de $(endpoint) ($(site_class), regla $(yara_rule_id)).",
+   "mitre": [
+    "T1567"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_browser"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102201": {
+   "id": "102201",
+   "level": 6,
+   "description": "B89 DLP: una excepción vigente permitió una subida o un pegado clasificado en el navegador de $(endpoint) ($(site_class), regla $(yara_rule_id)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_browser"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102202": {
+   "id": "102202",
+   "level": 8,
+   "description": "B89 DLP: el canal del navegador registró disposition encrypted en $(endpoint) ($(site_class), regla $(yara_rule_id)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_browser"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102203": {
+   "id": "102203",
+   "level": 8,
+   "description": "B89 DLP: se detectó una copia sensible hacia $(protect_channel) en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102204": {
+   "id": "102204",
+   "level": 12,
+   "description": "B89 DLP: se bloqueó una copia sensible hacia $(protect_channel) en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102205": {
+   "id": "102205",
+   "level": 6,
+   "description": "B89 DLP: una excepción vigente permitió una copia sensible hacia $(protect_channel) en $(endpoint).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102206": {
+   "id": "102206",
+   "level": 8,
+   "description": "B89 DLP: se detectó una copia sensible hacia $(protect_channel) en el Mac $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102207": {
+   "id": "102207",
+   "level": 12,
+   "description": "B89 DLP: se bloqueó una copia sensible hacia $(protect_channel) en el Mac $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102208": {
+   "id": "102208",
+   "level": 6,
+   "description": "B89 DLP: una excepción vigente permitió una copia sensible hacia $(protect_channel) en el Mac $(endpoint).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102209": {
+   "id": "102209",
+   "level": 12,
+   "description": "B89 DLP: el canal macOS cifró una copia sensible hacia $(protect_channel) en $(endpoint) porque no pudo denegar la escritura (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_protection"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102210": {
+   "id": "102210",
+   "level": 5,
+   "description": "B89 DLP: el canal SMB detectó una copia sensible en $(endpoint) (regla $(yara_rule_id)); el modo es auditoría.",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_smb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102211": {
+   "id": "102211",
+   "level": 10,
+   "description": "B89 DLP: el canal SMB bloqueó una copia sensible en $(endpoint) (regla $(yara_rule_id)); el destino no recibió bytes.",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_smb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102212": {
+   "id": "102212",
+   "level": 6,
+   "description": "B89 DLP: una excepción vigente permitió una copia SMB clasificada en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_smb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102213": {
+   "id": "102213",
+   "level": 12,
+   "description": "B89 DLP: el canal SMB dejó cifrada una copia sensible en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1052.001"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_smb"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102214": {
+   "id": "102214",
+   "level": 6,
+   "description": "B89 DLP: RabbitDLP permitió una transferencia en $(endpoint) por $(protect_channel) con la excepción $(exception_id).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_exception"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102215": {
+   "id": "102215",
+   "level": 5,
+   "description": "B89 DLP: una excepción administrada caducó o fue revocada en $(endpoint) ($(exception_reason)); se mantiene la política.",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_exception"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102216": {
+   "id": "102216",
+   "level": 8,
+   "description": "B89 DLP: RabbitDLP rechazó una excepción en $(endpoint) porque la firma no es válida ($(exception_reason)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_exception"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102217": {
+   "id": "102217",
+   "level": 7,
+   "description": "B89 DLP: una excepción no cubre este equipo, documento, regla o canal en $(endpoint) ($(exception_reason)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint",
+    "b89_dlp_exception"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102218": {
+   "id": "102218",
+   "level": 8,
+   "description": "B89 DLP: se recuperó un archivo .rabbit con control dual (generación $(generation)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_keys"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102219": {
+   "id": "102219",
+   "level": 10,
+   "description": "B89 DLP: se denegó la recuperación de un archivo .rabbit ($(reason)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_keys"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102220": {
+   "id": "102220",
+   "level": 8,
+   "description": "B89 DLP: rotación de la identidad age en solape (generación $(generation)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_keys"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102221": {
+   "id": "102221",
+   "level": 6,
+   "description": "B89 DLP: se cerró el solape de rotación de la identidad age (generación $(generation)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_dlp_keys"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102222": {
+   "id": "102222",
+   "level": 5,
+   "description": "B89 DLP: el adaptador ICAP detectó una carga sensible en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102223": {
+   "id": "102223",
+   "level": 8,
+   "description": "B89 DLP: el adaptador ICAP bloqueó una carga sensible en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1567"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102224": {
+   "id": "102224",
+   "level": 5,
+   "description": "B89 DLP: el milter de correo detectó un mensaje sensible en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
+  "102225": {
+   "id": "102225",
+   "level": 8,
+   "description": "B89 DLP: el milter de correo rechazó un mensaje sensible en $(endpoint) (regla $(yara_rule_id)).",
+   "mitre": [
+    "T1048"
+   ],
+   "groups": [
+    "b89_dlp",
+    "b89_endpoint"
+   ],
+   "file": "infra/wazuh/endpoint/rules/b89_endpoint_rules.xml"
+  },
   "19003": {
    "id": "19003",
    "level": 5,
@@ -10327,6 +10653,15 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     {
      "id": "TA0007",
      "name": "Descubrimiento"
+    }
+   ]
+  },
+  "T1048": {
+   "name": "Exfiltration Over Alternative Protocol",
+   "tactics": [
+    {
+     "id": "TA0010",
+     "name": "Exfiltración"
     }
    ]
   },

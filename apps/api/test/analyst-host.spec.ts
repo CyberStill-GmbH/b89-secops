@@ -408,7 +408,7 @@ describe('acciones del analista sobre el SOC', () => {
 });
 
 describe('pedidos de revisión: outbox y resumen agrupado', () => {
-  it('los diferidos no abren tarjetas: el resumen sale en UN mensaje por ventana', async () => {
+  it('los diferidos no llegan a Teams, ni como tarjeta ni como resumen', async () => {
     const a = putAlert({ priority: 'P2' });
     const b = putAlert({ priority: 'P2' });
     const c = putAlert({ priority: 'P3', ruleId: 'otra' });
@@ -465,13 +465,7 @@ describe('pedidos de revisión: outbox y resumen agrupado', () => {
     await drainOutbox(dependencies, 5, 1);
     expect(sent).toHaveLength(0);
     const suppressed = await attempts.listUndigested(T, 50);
-    expect(suppressed).toHaveLength(3);
-    expect(new Set(suppressed.map((item) => item.groupKey))).toEqual(
-      new Set([
-        'ai-review:rule:rule-100|entity:ent_abcdef123456',
-        'ai-review:rule:otra|entity:ent_abcdef123456',
-      ]),
-    );
+    expect(suppressed).toHaveLength(0);
     clock = new Date(clock.getTime() + 20 * 60_000);
     const digest = await runSuppressedDigest({
       tenantId: T,
@@ -481,9 +475,8 @@ describe('pedidos de revisión: outbox y resumen agrupado', () => {
       clock: { now: () => clock },
       consoleBaseUrl: 'https://soc.example',
     });
-    expect(digest?.status).toBe('sent');
-    expect(sent).toHaveLength(1);
-    expect(JSON.stringify(sent[0])).toContain('Revisión pedida por el Analista IA');
+    expect(digest).toBeUndefined();
+    expect(sent).toHaveLength(0);
   });
 
   it('un pedido inmediato sigue la vía normal del despacho (una tarjeta)', async () => {

@@ -803,3 +803,20 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   (atestación de releases, solo workflows) ni PR #22 (ADR). Tampoco las reglas Wazuh 101130–101139 de
   upstream: chocan con las 101130–101136 de B89 (salida, portapapeles, USB). El motor de los paquetes sigue
   siendo YARA-X CLI 1.24.0; el contrato acepta además Ferrispector CLI 1.25.0.
+
+## 2026-12-29 · RabbitDLP 1.5.3 y Teams solo con P1
+
+- **Motor:** YARA-X CLI 1.25.0 en los seis paquetes. Ferrispector `main` `030d5e95` solo añade a `c38ac2dd`
+  mejoras del motor de VirusTotal posteriores a 1.25.0, aún sin release; no se incluyen.
+- **Windows no se actualizaba solo:** el actualizador de 1.4.4 a 1.5.2 copia una lista fija de archivos en la
+  que falta `rabbitdlp-protect.ps1`, así que toda versión desde 1.5.0 fallaba su comprobación
+  (`UPDATE_FAILED`). El paquete lleva ahora una segunda copia en `bin/` y el agente la repone al arrancar;
+  el actualizador nuevo copia todos los archivos. Prueba: `test-ferrispector-legacy-update.ps1`.
+- **macOS y Linux quedaban inscritos y sin servicio:** el instalador trataba `ossec.conf` como XML de una
+  raíz, pero Wazuh trae varios bloques `<ossec_config>`. Corregido. En un equipo a medias basta volver a
+  abrir un instalador nuevo; crea otra fila en la consola y la anterior se revoca a mano. Prueba real en
+  GitHub Actions: `e2e_unix_install.py`.
+- **1.5.2 se publicó dos veces** con contenido distinto (`1895a051` y `297d66ff`). Todo cambio del paquete debe
+  subir la versión: con el mismo número, los equipos no lo reciben.
+- **Teams:** solo P1, y etiquetas a analistas y administradores de plataforma; al líder solo en un incidente
+  crítico. Detalle en [18](18-integraciones.md).

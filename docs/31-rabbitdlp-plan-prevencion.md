@@ -86,7 +86,7 @@ Referencias del proveedor: [actividades Endpoint DLP](https://learn.microsoft.co
   `policy/validated-identifiers.yar`, solo con Ferrispector CLI), PR #3 (`rabbitdlp-protect fingerprint`
   text-v1), PR #6 (EDM, shingling y negativa de OCR, apagados por defecto y sin conexión al agente) y la
   corrección `cd8e0b8f` de `Set-PrivateAcl`. PR #1 (ADR y requisitos) se cita desde Ferrispector.
-- Pendiente: los paquetes que construye `apps/api/Dockerfile` usan YARA-X CLI 1.24.0, así que no compilan
+- Pendiente: los paquetes que construye `apps/api/Dockerfile` usan YARA-X CLI 1.25.0, así que no compilan
   las reglas validadas. Para ofrecerlas hay que compilar `yr` del fork y pasarlo con `RABBITDLP_ENGINE_DIR`,
   y que la API las ofrezca en `extendedEnabledRuleIds` con aprobación de Privacidad. Si la consola activa
   una regla que el paquete no trae, el agente sigue con el resto y la informa en `unavailableRuleIds`.

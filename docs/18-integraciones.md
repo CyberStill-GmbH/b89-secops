@@ -335,12 +335,15 @@ aparte y no cambian la revisión. Con el canal `push` apagado no se avisa a ning
 **A quién se etiqueta en Teams:** depende del rol B89, no de una lista de nombres. La tabla vive en
 `modules/soar/src/notification-routing.ts` (`NOTIFICATION_ROUTES`).
 
-| Aviso | Responsable | Apoyo |
-| --- | --- | --- |
-| Alerta nueva P1 o P2 | Analista SOC, Líder SOC | Administrador de plataforma |
-| Alerta P1 o P2 escalada | Líder SOC | Administrador de plataforma |
-| Incidente crítico | Líder SOC | Administrador de plataforma |
-| Revisión pedida por el Analista IA | Analista SOC, Líder SOC | — |
+| Aviso | A quién se etiqueta |
+| --- | --- |
+| Alerta nueva P1 | Analista SOC, Administrador de plataforma |
+| Alerta P1 escalada | Administrador de plataforma |
+| Incidente crítico | Líder SOC, Administrador de plataforma |
+| Revisión inmediata de una P1 pedida por el Analista IA | Analista SOC, Administrador de plataforma |
+
+A Teams solo llega P1 (decisión del dueño, 2026-12-29). Las P2 y menores, los resúmenes y los avisos de
+«equipo conectado» de RabbitDLP se ven solo en la consola (`TEAMS_P1_ONLY`).
 
 La tarjeta los agrupa en «Quién debe actuar», con la tarea de cada rol. Para etiquetar a otra persona
 se le asigna el rol en la consola; cuenta desde el siguiente aviso, aunque no haya iniciado sesión.

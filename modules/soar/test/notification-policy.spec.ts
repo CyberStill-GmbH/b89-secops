@@ -150,7 +150,8 @@ describe('ráfaga tras una caída (incidente 2026-11-10)', () => {
       idempotencyKey: `k-${index}`,
       payload: {
         title: `B89 Plataforma: servicio esencial caído b89-api-1 (${ruleId})`,
-        priority: 'P2',
+        // El evento se rutea como P1; el contexto P2 del enriquecedor ejercita atraso y resumen.
+        priority: 'P1',
         ruleId,
         occurredAt: at.toISOString(),
       },
@@ -322,9 +323,9 @@ describe('una misma acción con varias reglas (incidente 2026-11-13)', () => {
 
   it('tres reglas del mismo usuario y fuente salen como un solo aviso y no se repiten en el resumen', async () => {
     const results = [
-      await dispatchMessage(dependencies(), message(1, '100710', 'P2', ['user:fr@b89.io', 'ip:203.0.113.7'])),
-      await dispatchMessage(dependencies(), message(2, '100711', 'P2', ['ip:203.0.113.8', 'user:fr@b89.io'])),
-      await dispatchMessage(dependencies(), message(3, '100712', 'P2', ['user:fr@b89.io'])),
+      await dispatchMessage(dependencies(), message(1, '100710', 'P1', ['user:fr@b89.io', 'ip:203.0.113.7'])),
+      await dispatchMessage(dependencies(), message(2, '100711', 'P1', ['ip:203.0.113.8', 'user:fr@b89.io'])),
+      await dispatchMessage(dependencies(), message(3, '100712', 'P1', ['user:fr@b89.io'])),
     ];
     expect(results.map((result) => result.code)).toEqual(['delivered', 'suppressed', 'suppressed']);
     expect(results[1]!.attempt).toMatchObject({ suppressionReason: 'grouped', supersededBy: results[0]!.attempt?.id });
@@ -343,11 +344,11 @@ describe('una misma acción con varias reglas (incidente 2026-11-13)', () => {
     expect(transport.calls).toHaveLength(1);
   });
 
-  it('una P1 del mismo usuario sí avisa aunque ya saliera una P2 (escalada)', async () => {
+  it('una P2 no sale a Teams y la P1 del mismo usuario sí', async () => {
     await dispatchMessage(dependencies(), message(1, '100710', 'P2', ['user:fr@b89.io']));
     const p1 = await dispatchMessage(dependencies(), message(2, '100799', 'P1', ['user:fr@b89.io']));
     expect(p1.code).toBe('delivered');
-    expect(transport.calls).toHaveLength(2);
+    expect(transport.calls).toHaveLength(1);
   });
 
   it('otro usuario u otra fuente forman su propio grupo', () => {

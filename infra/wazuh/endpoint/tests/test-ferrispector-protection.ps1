@@ -57,7 +57,7 @@ try {
   Assert-That ([IO.File]::ReadAllText("$root\abierto.txt") -eq $secret) 'la empresa lo recupera con su clave'
   $events = @(Get-Events 'file_protection')
   Assert-That ($events.Count -eq 14 -and @($events | Where-Object { $_.protect_status -ne 'encrypted' -or $_.protect_channel -ne 'shared-folder' }).Count -eq 0) 'hay un evento de alerta por archivo'
-  Assert-That (-not (Select-String -LiteralPath "$data\events.jsonl" -Pattern 'claves|copia|ghp_' -Quiet)) 'los eventos no llevan nombres ni contenido'
+  Assert-That (-not (Select-String -LiteralPath "$data\events.jsonl" -SimpleMatch $secret -Quiet)) 'los eventos no llevan el secreto en claro (la ruta sí: docs/33)'
 
   # Word: el dato está dentro de un archivo comprimido.
   Add-Type -AssemblyName System.IO.Compression

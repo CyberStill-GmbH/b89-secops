@@ -68,7 +68,7 @@ describe('quién debe actuar', () => {
       audience: audienceFor({ messageType: 'soc.alert.created', payload: { priority: 'P1' } }),
       mentions: [
         { upn: 'admin@b89-lab.example', displayName: 'Ada', roles: ['b89.platform.admin'] },
-        { upn: 'lider@b89-lab.example', displayName: 'Leo', roles: ['b89.soc.lead'] },
+        { upn: 'lider@b89-lab.example', displayName: 'Leo', roles: ['b89.soc.analyst'] },
       ],
     };
     const card = buildAlertCard({ ...notice, clientRequestId: 'r', aggregateId: ALERT });
@@ -77,14 +77,14 @@ describe('quién debe actuar', () => {
       body: unknown[];
     };
     const body = JSON.stringify(content.body);
-    expect(body).toContain('**Responsable · Líder SOC**: <at>Leo</at>');
-    expect(body).toContain('**Apoyo · Administrador de plataforma**: <at>Ada</at>');
+    expect(body).toContain('**Responsable · Analista SOC**: <at>Leo</at>');
+    expect(body).toContain('**Responsable · Administrador de plataforma**: <at>Ada</at>');
     expect(body).toContain('Motivos de prioridad');
     // Teams rechaza la tarjeta si una entidad no aparece en el texto.
     for (const entity of content.msteams.entities) expect(body).toContain(entity.text);
     expect(content.msteams.entities).toHaveLength(2);
     const email = buildAlertEmail(notice);
-    expect(email.text).toContain('Responsable · Líder SOC: Leo. ');
+    expect(email.text).toContain('Responsable · Analista SOC: Leo. ');
     expect(email.html).toContain('Quién debe actuar');
     expect(email.html).not.toContain('<at>');
   });

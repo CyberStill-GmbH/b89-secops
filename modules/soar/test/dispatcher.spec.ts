@@ -526,7 +526,7 @@ describe('C-20 · plazas P2 y destinatarios push', () => {
     ).toBe(true);
   });
 
-  it('no aplica el cupo P2 a un aviso P1; limita los avisos P2 siguientes', async () => {
+  it('a Teams solo sale P1: una P2 no abre aviso', async () => {
     const transport = new ScriptedTransport([{ delivered: true, httpStatus: 202 }]);
     const policy = { ...DEFAULT_NOTIFICATION_POLICY, maxImmediatePerHour: 1 };
     const deps = { ...dependencies(transport), policy };
@@ -547,9 +547,8 @@ describe('C-20 · plazas P2 y destinatarios push', () => {
     });
 
     expect((await dispatchMessage(deps, p1)).code).toBe('delivered');
-    expect((await dispatchMessage(deps, p2('p2-first'))).code).toBe('delivered');
-    expect((await dispatchMessage(deps, p2('p2-second'))).code).toBe('suppressed');
-    expect(transport.calls).toHaveLength(2);
+    expect((await dispatchMessage(deps, p2('p2-first'))).code).toBe('skipped_not_critical');
+    expect(transport.calls).toHaveLength(1);
   });
 
   it('envía push a todos los destinatarios aunque Teams mencione como máximo 25', async () => {
@@ -577,62 +576,6 @@ describe('C-20 · plazas P2 y destinatarios push', () => {
     const content = transport.calls[0]!.message.attachments[0].content;
     const msteams = content['msteams'] as { entities: readonly unknown[] };
     expect(msteams.entities).toHaveLength(25);
-  });
-
-  it('libera el cupo P2 al fallar el canal y permite otra alerta', async () => {
-    const policy = { ...DEFAULT_NOTIFICATION_POLICY, maxImmediatePerHour: 1 };
-    const transport = new ScriptedTransport([
-      {
-        delivered: false,
-        httpStatus: 503,
-        failure: { class: 'transient', code: 'UNAVAILABLE', detail: 'No disponible.' },
-      },
-      { delivered: true, httpStatus: 202 },
-    ]);
-    const deps = { ...dependencies(transport), policy };
-    const p2 = (id: string): OutboxMessageDraft => ({
-      ...criticalMessage(),
-      messageId: id,
-      aggregateType: 'alert',
-      aggregateId: id,
-      messageType: 'soc.alert.created',
-      idempotencyKey: `${id}-key`,
-      payload: { title: 'Alerta P2', priority: 'P2', ruleId: id },
-    });
-    const failed = p2('p2-failed');
-    const next = p2('p2-next');
-    outbox.enqueue(failed);
-    outbox.enqueue(next);
-
-    expect((await dispatchMessage(deps, failed)).code).toBe('retry_scheduled');
-    expect((await dispatchMessage(deps, next)).code).toBe('delivered');
-  });
-
-  it('renueva idempotentemente el cupo de una alerta P2 al reintentar', async () => {
-    const policy = { ...DEFAULT_NOTIFICATION_POLICY, maxImmediatePerHour: 1 };
-    const transport = new ScriptedTransport([
-      {
-        delivered: false,
-        httpStatus: 503,
-        failure: { class: 'transient', code: 'UNAVAILABLE', detail: 'No disponible.' },
-      },
-      { delivered: true, httpStatus: 202 },
-    ]);
-    const deps = { ...dependencies(transport), policy };
-    const message: OutboxMessageDraft = {
-      ...criticalMessage(),
-      aggregateType: 'alert',
-      messageType: 'soc.alert.created',
-      payload: { title: 'Alerta P2', priority: 'P2', ruleId: 'r-p2-retry' },
-    };
-    outbox.enqueue(message);
-
-    expect((await dispatchMessage(deps, message)).code).toBe('retry_scheduled');
-    expect((await dispatchMessage(deps, message)).code).toBe('delivered');
-    expect(transport.calls).toHaveLength(2);
-    expect(await attempts.reserveP2ImmediateSlot('tenant-1', 'p2-after-confirmed', AT, 1)).toBe(
-      false,
-    );
   });
 
   it('acota las plazas ambiguas a dos minutos y mantiene las confirmadas una hora', async () => {

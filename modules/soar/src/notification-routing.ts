@@ -8,10 +8,13 @@
  *
  * | Evento                             | Responsable    | Apoyo                      |
  * | ---------------------------------- | -------------- | -------------------------- |
- * | `soc.alert.created` P1/P2          | analista, lead | admin de plataforma        |
- * | `soc.alert.escalated` P1/P2        | lead           | admin de plataforma        |
- * | `soc.incident.opened` crítico      | lead           | admin de plataforma        |
- * | `soc.alert.review_requested` (IA)  | analista, lead | —                          |
+ * | `soc.alert.created` P1             | analista, admin de plataforma | —           |
+ * | `soc.alert.escalated` P1           | admin de plataforma           | —           |
+ * | `soc.incident.opened` crítico      | lead, admin de plataforma     | —           |
+ * | `soc.alert.review_requested` P1    | analista, admin de plataforma | —           |
+ *
+ * Decisión del dueño (2026-12-29): a Teams solo llega P1 (`TEAMS_P1_ONLY` apaga además los
+ * resúmenes y los avisos de equipos) y al líder solo se le etiqueta en un incidente crítico.
  *
  * Cada fila dice además qué se espera de ese rol (`task`): la tarjeta agrupa las menciones por
  * rol con esa instrucción, para que nadie tenga que adivinar por qué lo etiquetaron.
@@ -66,13 +69,15 @@ interface Route {
   readonly audience: readonly AudienceEntry[];
 }
 
-const isUrgent = (payload: Readonly<Record<string, unknown>>): boolean =>
-  payload['priority'] === 'P1' || payload['priority'] === 'P2';
+/** Teams recibe solo P1: sin resúmenes P3/P4 ni del Analista IA, ni avisos de equipo conectado. */
+export const TEAMS_P1_ONLY = true;
+
+const isP1 = (payload: Readonly<Record<string, unknown>>): boolean => payload['priority'] === 'P1';
 
 export const NOTIFICATION_ROUTES: readonly Route[] = Object.freeze([
   {
     messageType: 'soc.alert.created',
-    matches: isUrgent,
+    matches: isP1,
     audience: [
       {
         role: 'b89.soc.analyst',
@@ -80,30 +85,20 @@ export const NOTIFICATION_ROUTES: readonly Route[] = Object.freeze([
         task: 'Investiga la alerta, acusa recibo y registra el triaje.',
       },
       {
-        role: 'b89.soc.lead',
-        duty: 'responsible',
-        task: 'Asegura que alguien la atienda y decide si se escala a incidente.',
-      },
-      {
         role: 'b89.platform.admin',
-        duty: 'support',
-        task: 'Confirma si el cambio o acceso era esperado y prepara bloqueos o permisos si el SOC los pide.',
+        duty: 'responsible',
+        task: 'Confirma si el cambio o acceso era esperado, acusa recibo y decide si se escala a incidente.',
       },
     ],
   },
   {
     messageType: 'soc.alert.escalated',
-    matches: isUrgent,
+    matches: isP1,
     audience: [
       {
-        role: 'b89.soc.lead',
+        role: 'b89.platform.admin',
         duty: 'responsible',
         task: 'Toma el caso, define el alcance y decide la contención.',
-      },
-      {
-        role: 'b89.platform.admin',
-        duty: 'support',
-        task: 'Ejecuta la contención que apruebe el líder y confirma el impacto en los servicios.',
       },
     ],
   },
@@ -118,15 +113,15 @@ export const NOTIFICATION_ROUTES: readonly Route[] = Object.freeze([
       },
       {
         role: 'b89.platform.admin',
-        duty: 'support',
+        duty: 'responsible',
         task: 'Ejecuta la contención que apruebe el líder y confirma el impacto en los servicios.',
       },
     ],
   },
   {
-    // Analista IA: pide a una persona que revise (inmediato o en el resumen, según `urgency`).
+    // Analista IA: pide a una persona que revise. Lo no inmediato se ve solo en la consola.
     messageType: 'soc.alert.review_requested',
-    matches: () => true,
+    matches: (payload) => isP1(payload) && payload['urgency'] === 'immediate',
     audience: [
       {
         role: 'b89.soc.analyst',
@@ -134,7 +129,7 @@ export const NOTIFICATION_ROUTES: readonly Route[] = Object.freeze([
         task: 'Revisa el análisis de la IA y confirma o corrige su conclusión.',
       },
       {
-        role: 'b89.soc.lead',
+        role: 'b89.platform.admin',
         duty: 'responsible',
         task: 'Decide el caso si la conclusión de la IA no es clara.',
       },

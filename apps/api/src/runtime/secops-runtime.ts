@@ -192,6 +192,7 @@ import {
   runAnalystDigest,
   runLowPriorityDigest,
   runSuppressedDigest,
+  TEAMS_P1_ONLY,
   type AnalystDigestInput,
   type MailChannel,
   type NotificationEnricher,
@@ -744,7 +745,7 @@ export class SecOpsRuntime {
         destinationRef: 'teams:canal-soc',
       });
     const dlpStore = options.dlpPolicyStore;
-    if (dlpStore) {
+    if (dlpStore && !TEAMS_P1_ONLY) {
       const notifier = new DlpLifecycleNotifier({
         store: dlpStore,
         transport: this.transport,
@@ -1644,11 +1645,12 @@ export class SecOpsRuntime {
       },
     };
     await runSuppressedDigest(dependencies);
-    await runLowPriorityDigest(dependencies);
+    if (!TEAMS_P1_ONLY) await runLowPriorityDigest(dependencies);
   }
 
   /** Resumen diario del Analista IA por el mismo canal y evidencia que los demás resúmenes. */
   public async sendAnalystDigest(input: AnalystDigestInput): Promise<void> {
+    if (TEAMS_P1_ONLY) return;
     await runAnalystDigest(
       {
         tenantId: this.tenantId,

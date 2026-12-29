@@ -16,23 +16,35 @@ import {
 } from '../src/index.js';
 
 describe('política de ruteo por rol', () => {
-  it('P1/P2 nueva → analista, lead y admin; escalada → lead y admin; incidente crítico → lead y admin', () => {
+  it('P1 → analista y admin; al líder solo en un incidente crítico', () => {
+    const withoutLead = ['b89.soc.analyst', 'b89.platform.admin'];
     expect(
       rolesToNotify({ messageType: 'soc.alert.created', payload: { priority: 'P1' } }),
-    ).toEqual(['b89.soc.analyst', 'b89.soc.lead', 'b89.platform.admin']);
+    ).toEqual(withoutLead);
     expect(
-      rolesToNotify({ messageType: 'soc.alert.created', payload: { priority: 'P2' } }),
-    ).toEqual(['b89.soc.analyst', 'b89.soc.lead', 'b89.platform.admin']);
-    expect(rolesToNotify({ messageType: 'soc.alert.review_requested', payload: {} })).toEqual([
-      'b89.soc.analyst',
-      'b89.soc.lead',
-    ]);
+      rolesToNotify({
+        messageType: 'soc.alert.review_requested',
+        payload: { priority: 'P1', urgency: 'immediate' },
+      }),
+    ).toEqual(withoutLead);
     expect(
       rolesToNotify({ messageType: 'soc.alert.escalated', payload: { priority: 'P1' } }),
-    ).toEqual(['b89.soc.lead', 'b89.platform.admin']);
+    ).toEqual(['b89.platform.admin']);
     expect(
       rolesToNotify({ messageType: 'soc.incident.opened', payload: { severity: 'critical' } }),
     ).toEqual(['b89.soc.lead', 'b89.platform.admin']);
+  });
+
+  it('P2 no llega a Teams por ninguna vía', () => {
+    for (const messageType of [
+      'soc.alert.created',
+      'soc.alert.escalated',
+      'soc.alert.review_requested',
+    ] as const) {
+      expect(
+        rolesToNotify({ messageType, payload: { priority: 'P2', urgency: 'immediate' } }),
+      ).toEqual([]);
+    }
   });
 
   it('lo que no es crítico no se notifica', () => {
@@ -50,7 +62,10 @@ describe('política de ruteo por rol', () => {
 
 describe('grupos por rol', () => {
   it('cada persona sale una vez, con su papel, y nadie se pierde', () => {
-    const audience = audienceFor({ messageType: 'soc.alert.created', payload: { priority: 'P2' } });
+    const audience = audienceFor({
+      messageType: 'soc.incident.opened',
+      payload: { severity: 'critical' },
+    });
     const groups = groupByAudience(audience, [
       { upn: 'a@x', displayName: 'Admin', roles: ['b89.platform.admin'] },
       { upn: 'l@x', displayName: 'Lider', roles: ['b89.platform.admin', 'b89.soc.lead'] },
@@ -58,7 +73,7 @@ describe('grupos por rol', () => {
     ]);
     expect(groups.map((group) => [group.label, group.recipients.map((item) => item.upn)])).toEqual([
       ['Responsable · Líder SOC', ['l@x']],
-      ['Apoyo · Administrador de plataforma', ['a@x']],
+      ['Responsable · Administrador de plataforma', ['a@x']],
       [null, ['s@x']],
     ]);
   });

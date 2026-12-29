@@ -104,6 +104,7 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP/rabbitdlp.zip" "$env:RUNNER_TEMP/rabbitdlp"
           & infra/wazuh/endpoint/tests/test-ferrispector-protection.ps1 -PackageDirectory "$env:RUNNER_TEMP/rabbitdlp"
       - name: Agents 1.4.4 to 1.5.2 can update to this package
+        if: ${{ !cancelled() }}
         shell: powershell
         run: ./infra/wazuh/endpoint/tests/test-ferrispector-legacy-update.ps1 -PackageDirectory "$env:RUNNER_TEMP/rabbitdlp"
       - name: Exchange mail rules (offline, simulated cmdlets)

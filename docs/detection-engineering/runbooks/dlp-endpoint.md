@@ -11,7 +11,7 @@ Los eventos incluyen equipo, regla, extensión, tamaño y huella SHA-256; nunca 
 ## Instalar un equipo
 
 1. En **DLP de endpoints**, abre una ficha de Windows, macOS o Linux y descarga la arquitectura del equipo.
-   Los paquetes contienen el motor YARA-X v1.24.0, las reglas iniciales y sus avisos de licencia; cada
+   Los paquetes contienen el motor YARA-X v1.25.0, las reglas iniciales y sus avisos de licencia; cada
    archivo de origen se comprueba con SHA-256 durante la compilación. La descarga requiere `dlp.configure`
    y queda auditada como `dlp.installer.requested`.
 2. Extrae el ZIP en el equipo y abre **Conectar un equipo** en la consola. Selecciona el sistema, indica la

@@ -29,7 +29,7 @@ import {
   type NotificationPolicyConfig,
 } from './notification-policy.js';
 import { createAttempt, type DeliveryEvidence, type NotificationAttempt } from './notification.js';
-import type { NotificationRecipient, RecipientDirectory } from './notification-routing.js';
+import type { NotificationRecipient, NotifiedRole, RecipientDirectory } from './notification-routing.js';
 import type { AttemptStore, MailChannel } from './ports.js';
 import type { NotificationTransport } from './teams-adapter.js';
 import { contextOf } from './dispatcher.js';
@@ -70,7 +70,7 @@ async function send(
   dependencies: DigestDependencies,
   digest: NotificationAttempt,
   input: DigestInput,
-  roles: readonly ('b89.soc.lead' | 'b89.soc.analyst')[],
+  roles: readonly NotifiedRole[],
 ): Promise<NotificationAttempt> {
   const at = dependencies.clock.now();
   const outcome = await dependencies.transport.send(
@@ -255,7 +255,7 @@ export async function runSuppressedDigest(
     consoleBaseUrl: dependencies.consoleBaseUrl,
     timeZone: policy.timeZone,
   };
-  const saved = await send(dependencies, digest, input, ['b89.soc.analyst', 'b89.soc.lead']);
+  const saved = await send(dependencies, digest, input, ['b89.soc.analyst', 'b89.platform.admin']);
   if (saved.status === 'pending') {
     await dependencies.attempts.save({
       ...saved,

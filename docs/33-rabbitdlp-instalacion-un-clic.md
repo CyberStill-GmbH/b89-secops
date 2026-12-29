@@ -324,6 +324,8 @@ Para poner en cuarentena se usan carpetas aprobadas.
 
 ## Aviso de Teams «equipo conectado»
 
+> Apagado desde 2026-12-29: a Teams solo llega P1 (`TEAMS_P1_ONLY`, [18](18-integraciones.md)).
+
 - Se encola en el **primer contacto autenticado** con la credencial propia del equipo (latido,
   política o acuse), no al inscribirse. `recordFirstContact` fija `first_contact_at` y, en la
   misma sentencia, inserta la fila en `dlp_lifecycle_notices`. La clave primaria

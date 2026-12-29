@@ -9,7 +9,7 @@ El paquete usa la política `policy/starter-credentials.yar`: seis detectores de
 ## Motores y reglas validadas (1.5.2)
 
 Desde 1.5.2 (sincronizado con Ferrispector `e9e36907`) el contrato de paquete acepta dos motores:
-YARA-X CLI 1.24.0 (el que descarga el Dockerfile de la API) y Ferrispector CLI 1.24.0-b89.1 (el
+YARA-X CLI 1.25.0 (el que descarga el Dockerfile de la API) y Ferrispector CLI 1.24.0-b89.1 (el
 `yr` compilado del fork, con el módulo `dlp`, vía `RABBITDLP_ENGINE_DIR`). `policy/validated-identifiers.yar`
 (tarjeta con Luhn, RUC con dígito verificador, ID de clave AWS) solo se compila con Ferrispector CLI;
 el manifiesto registra `policySources` y `compiledRuleIds`. Si la consola activa una regla que el
@@ -67,7 +67,7 @@ Cada evento reporta el ID de regla, hostname, SHA-256 del archivo, extensión, t
 
 ## Crear paquetes para macOS o Linux
 
-Ejecuta el builder en un equipo macOS o Linux con `curl`, `tar`, `python3`, `zip` y `shasum` o `sha256sum`. Los activos YARA-X v1.24.0 se descargan del [release oficial](https://github.com/VirusTotal/yara-x/releases/tag/v1.24.0); el builder rechaza cualquier SHA-256 que no coincida con el pin de esa plataforma y arquitectura.
+Ejecuta el builder en un equipo macOS o Linux con `curl`, `tar`, `python3`, `zip` y `shasum` o `sha256sum`. Los activos YARA-X v1.25.0 se descargan del [release oficial](https://github.com/VirusTotal/yara-x/releases/tag/v1.25.0); el builder rechaza cualquier SHA-256 que no coincida con el pin de esa plataforma y arquitectura.
 
 ```sh
 ./build-unix-package.sh arm64 ./RabbitDLP-macos-arm64.zip
