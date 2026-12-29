@@ -1016,32 +1016,24 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
   },
   {
    "id": "B89-DET-CF-003",
-   "title": "Escaneo de rutas sensibles e intentos de ataque en WAF",
+   "title": "Sondeo de rutas sensibles en el log HTTP de Cloudflare",
    "source": "cloudflare",
    "useCase": "night-scan-containment",
    "status": "testing",
    "ruleIds": [
-    "101515",
     "101516",
-    "101517",
-    "101518",
-    "101519",
-    "101520",
-    "101521"
+    "101517"
    ],
    "mitre": [
-    "T1595.003",
-    "T1499",
-    "T1595"
+    "T1595.003"
    ],
    "priorityHint": "P2; el lease nocturno lo decide B89 Respond con su propia política",
    "falsePositives": [
-    "Pentest/escáner con autorización vigente; mantener su IP en b89-authorized-scanners.",
-    "IPs de clientes, pagos, proveedores o administración; mantenerlas en b89-cloudflare-no-auto-block.",
-    "Etiqueta de regla WAF no concluyente; revisar evidencia y afinar el catálogo de firmas."
+    "Escáner autorizado o pentest; la exclusión vive en el SOAR y en las listas Cloudflare, no en 101517.",
+    "Un sondeo aislado de bot de Internet; queda en 101516 y no dispara la contención."
    ],
    "dataSources": [
-    "Cloudflare firewall events (acción, IP, host, ruta y descripción de regla)"
+    "Cloudflare http_requests por Logpush (b89.source=logpush)"
    ]
   },
   {
@@ -4568,10 +4560,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "groups": [
     "b89_http"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
-   "useCases": [
-    "B89-DET-CF-003"
-   ]
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
   },
   "101516": {
    "id": "101516",
@@ -4614,10 +4603,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "groups": [
     "b89_http"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
-   "useCases": [
-    "B89-DET-CF-003"
-   ]
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
   },
   "101519": {
    "id": "101519",
@@ -4630,10 +4616,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_http",
     "b89_attack"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
-   "useCases": [
-    "B89-DET-CF-003"
-   ]
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
   },
   "101520": {
    "id": "101520",
@@ -4643,10 +4626,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
    "groups": [
     "b89_http"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
-   "useCases": [
-    "B89-DET-CF-003"
-   ]
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
   },
   "101521": {
    "id": "101521",
@@ -4659,10 +4639,7 @@ export const SOC_KNOWLEDGE: SocKnowledge = {
     "b89_http",
     "b89_availability"
    ],
-   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml",
-   "useCases": [
-    "B89-DET-CF-003"
-   ]
+   "file": "wazuh/provider-ingestion/rules/b89_cloudflare_rules.xml"
   },
   "101522": {
    "id": "101522",

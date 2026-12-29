@@ -10,7 +10,7 @@ param(
   [string] $PolicyVersion = '1.0.0',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $ProductVersion = '1.5.5',
+  [string] $ProductVersion = '1.5.6',
 
   # rabbitdlp-protect.exe ya compilado para $Architecture (carpeta protect). Opcional.
   [string] $ProtectBinaryPath,

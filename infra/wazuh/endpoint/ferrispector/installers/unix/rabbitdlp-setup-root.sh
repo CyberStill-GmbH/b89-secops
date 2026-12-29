@@ -20,7 +20,9 @@ case "$MODE" in install|upgrade) ;; *) echo "Modo no admitido: $MODE" >&2; exit 
 
 if [ "$(uname -s)" = Darwin ]; then LOG=/Library/Logs/B89/rabbitdlp-setup.log; else LOG=/var/log/b89-rabbitdlp-setup.log; fi
 mkdir -p "$(dirname "$LOG")"
-: > "$LOG"; chmod 0600 "$LOG"
+# Conserva los intentos anteriores (hasta 4 MiB) para poder diagnosticar un fallo repetido.
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" | tr -d '[:space:]')" -gt 4194304 ]; then mv -f "$LOG" "$LOG.1"; fi
+: >> "$LOG"; chmod 0600 "$LOG"
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
