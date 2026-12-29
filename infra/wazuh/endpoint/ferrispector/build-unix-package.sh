@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-VERSION=1.24.0
+VERSION=1.25.0
 ARCH="${1:-}"
 OUT="${2:-}"
 # Opcional y solo en Linux: módulo de cifrado ya compilado (protect/).
@@ -21,10 +21,10 @@ case "$ARCH" in arm64) TARGET=aarch64 ;; x64) TARGET=x86_64 ;; esac
 case "$(uname -m)-$TARGET" in aarch64-aarch64|arm64-aarch64|x86_64-x86_64|amd64-x86_64) ;; *) echo "La arquitectura del paquete debe coincidir con la máquina que ejecuta el builder." >&2; exit 1 ;; esac
 ASSET="yara-x-v$VERSION-$TARGET-$OS.tar.gz"
 case "$OS-$ARCH" in
-  apple-darwin-arm64) EXPECTED=20f8231df466a24e2c15db82dc4001c76dd52c3d38ef9cda72e04b4f50d9e0a6 ;;
-  apple-darwin-x64) EXPECTED=20edd3f0a6ace6cbd5d5302b77ddca51f22abaae0153bc26dfde9aded561a6fc ;;
-  unknown-linux-gnu-arm64) EXPECTED=65ec287b7acb8fd815fe2ff4097f35937abeefe93427f49f68686e1394acecd8 ;;
-  unknown-linux-gnu-x64) EXPECTED=b98628160a5dcbb6afcbba6886b0f4a275df930923ae3bb3553d83115744fb29 ;;
+  apple-darwin-arm64) EXPECTED=67d44ab94d746a1f493315764a60b1c17f5aeb2bd0bc2ad7848545a572a3f099 ;;
+  apple-darwin-x64) EXPECTED=a18674b2412a332a86fd3821a63a99f067d84ecb73d39a4d7965d9b6d86d8b08 ;;
+  unknown-linux-gnu-arm64) EXPECTED=06d73202cfccaa842c883083988812fe1e484241f563f41a2c0bfcd2d33a51c4 ;;
+  unknown-linux-gnu-x64) EXPECTED=d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3cd8 ;;
 esac
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/b89-ferrispector-build.XXXXXX")"

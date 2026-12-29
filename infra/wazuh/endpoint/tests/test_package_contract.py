@@ -187,7 +187,7 @@ class ReleaseTraceabilityTests(unittest.TestCase):
         release = self.release(output)
         self.assertEqual(builder.RELEASE_MANIFEST_SCHEMA, release["releaseManifestSchema"])
         self.assertEqual(contract.PRODUCT_VERSION, release["productVersion"])
-        self.assertEqual("1.24.0", release["engine"]["version"])
+        self.assertEqual("1.25.0", release["engine"]["version"])
         self.assertEqual(POLICY_SHA, release["policy"]["sourceSha256"])
         self.assertTrue(release["source"]["commit"])
         self.assertEqual(sorted(PLATFORMS), sorted(item["platform"] for item in release["packages"]))

@@ -27,9 +27,9 @@ from typing import Any, Mapping
 
 MANIFEST_SCHEMA = "b89.rabbitdlp.package-manifest/1"
 PRODUCT = "RabbitDLP"
-PRODUCT_VERSION = "1.5.2"
+PRODUCT_VERSION = "1.5.3"
 ENGINE = "YARA-X CLI"
-ENGINE_VERSION = "1.24.0"
+ENGINE_VERSION = "1.25.0"
 # `yr` built from this repository (YARA-X 1.25.0 plus the `dlp` module and `--scan-archives`).
 # Must equal [workspace.package].version in the root Cargo.toml; CI checks it.
 FORK_ENGINE = "Ferrispector CLI"
@@ -45,6 +45,8 @@ ACCEPTED_INSTALL_MODES = (
     "detection, exact-fingerprint quarantine and optional Defender device control; "
     "monitored roots are operator supplied",
 )
+# Scripts that ferrispector.ps1 needs and that updaters up to 1.5.2 do not copy; also shipped in bin/.
+WINDOWS_COMPANION_SCRIPTS = ("rabbitdlp-protect.ps1", "rabbitdlp-clipboard-guard.ps1")
 OPERATING_SYSTEMS = ("windows", "macos", "linux")
 ARCHITECTURES = ("x64", "arm64")
 UPSTREAM_TARGET = {

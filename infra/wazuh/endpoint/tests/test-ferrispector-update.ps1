@@ -42,7 +42,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $root 'policy\dlp-rules.yarc'), "rules $Name")
     [IO.File]::WriteAllText((Join-Path $root 'policy\fingerprints.sha256'), "# none`n")
     [IO.File]::WriteAllText((Join-Path $root 'ferrispector.ps1'), "param(`$Mode, `$ConfigPath) if (`$Mode -eq 'Check') { Write-Output 'RABBITDLP_CHECK_OK'; exit $CheckExit }")
-    foreach ($n in 'rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'restore-quarantined-file.ps1') { [IO.File]::WriteAllText((Join-Path $root $n), '# ok') }
+    foreach ($n in 'rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'rabbitdlp-protect.ps1', 'rabbitdlp-clipboard-guard.ps1', 'restore-quarantined-file.ps1') { [IO.File]::WriteAllText((Join-Path $root $n), '# ok') }
     [IO.File]::WriteAllText((Join-Path $root 'THIRD-PARTY-NOTICES.txt'), 'YARA-X Authors')
     $manifest = [ordered]@{
       productVersion = $Version; platform = 'windows-x64'; engineVersion = '1.25.0'
@@ -111,7 +111,7 @@ try {
   $script:ServedZip = $good
   if (-not (Invoke-FerrispectorUpdate -Offer (Offer $good) -Headers $headers)) { throw "la actualización debe aplicarse: $((Get-Events)[-1] | ConvertTo-Json -Compress)" }
   $newRelease = Join-Path $releases ('yara-x-1.25.0-x64-' + (Get-Sha $good).Substring(0, 16))
-  foreach ($n in 'manifest.json', 'ferrispector.ps1', 'bin\yr.exe', 'policy\dlp-rules.yarc', 'restore-quarantined-file.ps1') {
+  foreach ($n in 'manifest.json', 'ferrispector.ps1', 'bin\yr.exe', 'policy\dlp-rules.yarc', 'restore-quarantined-file.ps1', 'rabbitdlp-protect.ps1', 'rabbitdlp-clipboard-guard.ps1') {
     if (-not (Test-Path -LiteralPath (Join-Path $newRelease $n))) { throw "falta $n en la release nueva" }
   }
   $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json

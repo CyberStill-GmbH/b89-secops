@@ -70,12 +70,12 @@ POLICY_VERSION = "1.0.0"
 MINIMUM_MACOS = "12.0"  # Same floor as package_contract.MINIMUM_OS["macos"].
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ASSETS = {
-    "windows-x64": ("yara-x-v1.24.0-x86_64-pc-windows-msvc.zip", "8b68b49e051b2d2787a74df5588fcf65d41bd21b27689061fd16a80516cb9336", "windows"),
-    "windows-arm64": ("yara-x-v1.24.0-aarch64-pc-windows-msvc.zip", "aa1a8986ac7b06f33a8f0941ca1482acf31eb1b158c7f9a517ec940fffa84311", "windows"),
-    "macos-x64": ("yara-x-v1.24.0-x86_64-apple-darwin.tar.gz", "20edd3f0a6ace6cbd5d5302b77ddca51f22abaae0153bc26dfde9aded561a6fc", "unix"),
-    "macos-arm64": ("yara-x-v1.24.0-aarch64-apple-darwin.tar.gz", "20f8231df466a24e2c15db82dc4001c76dd52c3d38ef9cda72e04b4f50d9e0a6", "unix"),
-    "linux-x64": ("yara-x-v1.24.0-x86_64-unknown-linux-gnu.tar.gz", "b98628160a5dcbb6afcbba6886b0f4a275df930923ae3bb3553d83115744fb29", "unix"),
-    "linux-arm64": ("yara-x-v1.24.0-aarch64-unknown-linux-gnu.tar.gz", "65ec287b7acb8fd815fe2ff4097f35937abeefe93427f49f68686e1394acecd8", "unix"),
+    "windows-x64": ("yara-x-v1.25.0-x86_64-pc-windows-msvc.zip", "9798c3bcb81652df005f00b9b72e92732c998e925a2973dbd2558ad6f5ccc0ea", "windows"),
+    "windows-arm64": ("yara-x-v1.25.0-aarch64-pc-windows-msvc.zip", "63f477a6e462ef96a32950adf1beb6ca428eb261e458318ac067fc61191e997c", "windows"),
+    "macos-x64": ("yara-x-v1.25.0-x86_64-apple-darwin.tar.gz", "a18674b2412a332a86fd3821a63a99f067d84ecb73d39a4d7965d9b6d86d8b08", "unix"),
+    "macos-arm64": ("yara-x-v1.25.0-aarch64-apple-darwin.tar.gz", "67d44ab94d746a1f493315764a60b1c17f5aeb2bd0bc2ad7848545a572a3f099", "unix"),
+    "linux-x64": ("yara-x-v1.25.0-x86_64-unknown-linux-gnu.tar.gz", "d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3cd8", "unix"),
+    "linux-arm64": ("yara-x-v1.25.0-aarch64-unknown-linux-gnu.tar.gz", "06d73202cfccaa842c883083988812fe1e484241f563f41a2c0bfcd2d33a51c4", "unix"),
 }
 # B89-authored Windows scripts shipped in the ZIP; these are what the signing hook signs.
 WINDOWS_SCRIPTS = (
@@ -233,6 +233,11 @@ def package_files(kind: str, binary: pathlib.Path, compiled_policy: pathlib.Path
     for name, path in (sources or {}).items():
         if name in files:
             files[name] = path
+    if is_windows:
+        # Agents up to 1.5.2 update themselves by copying bin/, policy/ and a fixed list of scripts
+        # that lacks these two. The second copy travels in bin/ and ferrispector.ps1 restores it.
+        for name in contract.WINDOWS_COMPANION_SCRIPTS:
+            files["bin/" + name] = files[name]
     return files
 
 

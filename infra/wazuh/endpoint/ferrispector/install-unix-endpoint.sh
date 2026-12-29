@@ -126,8 +126,12 @@ remove_localfile() {
 import pathlib, re, sys, xml.etree.ElementTree as ET
 path=pathlib.Path(sys.argv[1]); text=path.read_text(encoding='utf-8'); begin,end=sys.argv[2:]
 updated=re.sub(re.escape(begin)+r".*?"+re.escape(end), "", text, flags=re.S)
+def valid(value):
+    # ossec.conf admite varios bloques <ossec_config>: no es un XML de una sola raíz.
+    try: ET.fromstring("<b89>" + re.sub(r"<\?xml.*?\?>", "", value, flags=re.S) + "</b89>"); return True
+    except ET.ParseError: return False
 if updated != text:
-    ET.fromstring(updated)
+    if valid(text) and not valid(updated): raise SystemExit("La edición de ossec.conf no es válida; no se modificó.")
     path.write_text(updated, encoding='utf-8')
 PY
 }
@@ -288,7 +292,12 @@ stop_service() {
 
 start_service() {
   if [ "$OS" = macos ]; then
-    launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist
+    # bootout termina en segundo plano: bootstrap puede fallar hasta que el servicio anterior sale.
+    attempt=1
+    until launchctl bootstrap system /Library/LaunchDaemons/io.b89.ferrispector.plist; do
+      [ "$attempt" -lt 10 ] || return 1
+      attempt=$((attempt + 1)); sleep 2
+    done
   else
     # The sandbox is read-only except for agent state, explicitly enrolled watch roots, removable
     # media (encryption on exit replaces a sensitive copy with its encrypted version; egress control
@@ -366,7 +375,14 @@ case "$SCOPE" in
   fixed-volumes) [ -z "$WATCH_ROOTS" ] || { echo "--watch-root no se combina con --scope fixed-volumes." >&2; exit 2; } ;;
   *) echo "Alcance no admitido: $SCOPE" >&2; exit 2 ;;
 esac
-[ ! -e "$CONFIG" ] || { echo "Ferrispector ya tiene configuración. Usa 'remove' antes de reinstalar." >&2; exit 1; }
+if [ "$OS" = macos ]; then SERVICE_FILE=/Library/LaunchDaemons/io.b89.ferrispector.plist; else SERVICE_FILE=/etc/systemd/system/b89-ferrispector.service; fi
+# Hasta 1.5.2 el instalador podía detenerse después de inscribir el equipo y antes de crear el
+# servicio. Ese intento nunca protegió el equipo: con una autorización nueva se empieza de cero.
+UNFINISHED=false
+if [ -e "$CONFIG" ]; then
+  if [ ! -e "$SERVICE_FILE" ] && [ -n "$TOKEN_FILE" ]; then UNFINISHED=true
+  else echo "Ferrispector ya tiene configuración. Usa 'remove' antes de reinstalar." >&2; exit 1; fi
+fi
 
 [ -z "$TOKEN_FILE" ] || [ -n "$CONTROL_URL" ] || { echo "--enrollment-token-file requiere --control-plane-url." >&2; exit 2; }
 # La autorización se comprueba (sin consumirla) antes de tocar el equipo: una autorización usada,
@@ -391,6 +407,10 @@ if [ ! -f "$(wazuh_config)" ]; then
   fi
 fi
 rm -f "$WAZUH_FILE"
+if [ "$UNFINISHED" = true ]; then
+  echo "Se completa una instalación anterior de RabbitDLP que no llegó a terminar."
+  rm -f "$CONFIG" "$DATA/state.json"
+fi
 DATA_CREATED=false
 [ -d "$DATA" ] || DATA_CREATED=true
 install -d -o root -g wheel -m 0700 "$DATA" 2>/dev/null || install -d -o root -g root -m 0700 "$DATA"
@@ -418,16 +438,21 @@ fi
 chmod 0600 "$CONFIG" "$DATA/fingerprints.sha256" "$DATA/events.jsonl"
 
 CFG="$(wazuh_config)"
-"$PYTHON" - "$CFG" "$DATA/events.jsonl" "$MARK_BEGIN" "$MARK_END" <<'PY'
-import pathlib, sys, xml.etree.ElementTree as ET
+# Un fallo aquí no detiene la instalación: el equipo ya está inscrito y el servicio debe arrancar.
+"$PYTHON" - "$CFG" "$DATA/events.jsonl" "$MARK_BEGIN" "$MARK_END" <<'PY' || echo "Aviso: Wazuh no quedó leyendo los eventos de RabbitDLP; revisa ossec.conf." >&2
+import pathlib, re, sys, xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
-path=pathlib.Path(sys.argv[1]); text=path.read_text(encoding='utf-8'); begin,end=sys.argv[3:]
+path=pathlib.Path(sys.argv[1]); original=text=path.read_text(encoding='utf-8'); begin,end=sys.argv[3:]
+def valid(value):
+    # ossec.conf admite varios bloques <ossec_config>: no es un XML de una sola raíz.
+    try: ET.fromstring("<b89>" + re.sub(r"<\?xml.*?\?>", "", value, flags=re.S) + "</b89>"); return True
+    except ET.ParseError: return False
 if begin not in text:
     block=f"\n  {begin}\n  <localfile><location>{escape(sys.argv[2])}</location><log_format>json</log_format></localfile>\n  {end}\n"
     if "</ossec_config>" not in text: raise SystemExit("Wazuh ossec.conf no contiene el cierre esperado.")
     text=text.replace("</ossec_config>", block+"</ossec_config>", 1)
-ET.fromstring(text)
-path.with_suffix(path.suffix+".b89-backup").write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
+if valid(original) and not valid(text): raise SystemExit("La edición de ossec.conf no es válida; no se modificó.")
+path.with_suffix(path.suffix+".b89-backup").write_text(original, encoding='utf-8')
 path.write_text(text, encoding='utf-8')
 PY
 
@@ -471,7 +496,7 @@ WantedBy=multi-user.target
 UNIT
 fi
 start_service
-restart_wazuh
+restart_wazuh || echo "Aviso: no se pudo reiniciar Wazuh; reinicia el equipo para que lea los eventos." >&2
 if [ "$SCOPE" = fixed-volumes ]; then
   echo "RabbitDLP está instalado en modo detección y revisa los volúmenes locales fijos, sin sistema, programas ni cachés. El servicio opera como administrador para poder leerlos."
 else

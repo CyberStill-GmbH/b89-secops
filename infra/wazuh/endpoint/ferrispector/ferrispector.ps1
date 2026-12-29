@@ -13,6 +13,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# El actualizador de los agentes hasta 1.5.2 copia bin\, policy\ y una lista fija de scripts en la que
+# faltan estos dos. El paquete los repite en bin\ y aquí se reponen antes de cargarlos.
+foreach ($companion in @('rabbitdlp-protect.ps1', 'rabbitdlp-clipboard-guard.ps1')) {
+  $companionTarget = Join-Path $PSScriptRoot $companion
+  $companionSource = Join-Path (Join-Path $PSScriptRoot 'bin') $companion
+  if (-not (Test-Path -LiteralPath $companionTarget -PathType Leaf) -and (Test-Path -LiteralPath $companionSource -PathType Leaf)) {
+    Copy-Item -LiteralPath $companionSource -Destination $companionTarget
+  }
+}
 . (Join-Path $PSScriptRoot 'rabbitdlp-device-control.ps1')
 . (Join-Path $PSScriptRoot 'rabbitdlp-quarantine.ps1')
 . (Join-Path $PSScriptRoot 'rabbitdlp-protect.ps1')
@@ -1333,7 +1342,7 @@ function Update-FerrispectorBypass {
 # versión nueva. Un fallo deja intacta la instalación vigente y se reintenta a las 6 horas.
 $script:UpdateRetryAt = [DateTime]::MinValue
 $script:RestartForUpdate = $false
-$script:UpdateRequiredFiles = @('ferrispector.ps1', 'rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1',
+$script:UpdateRequiredFiles = @('ferrispector.ps1', 'rabbitdlp-device-control.ps1', 'rabbitdlp-quarantine.ps1', 'rabbitdlp-protect.ps1',
   'restore-quarantined-file.ps1', 'THIRD-PARTY-NOTICES.txt', 'manifest.json')
 
 function ConvertTo-FerrispectorVersion {
@@ -1455,10 +1464,8 @@ function Invoke-FerrispectorUpdate {
       New-Item -ItemType Directory -Path $staging -Force | Out-Null
       Copy-Item -LiteralPath (Join-Path $stage 'bin') -Destination $staging -Recurse
       Copy-Item -LiteralPath (Join-Path $stage 'policy') -Destination $staging -Recurse
-      foreach ($name in $script:UpdateRequiredFiles + @('remove-windows-endpoint.ps1')) {
-        $source = Join-Path $stage $name
-        if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-Item -LiteralPath $source -Destination $staging }
-      }
+      # Todos los archivos del paquete: una lista fija dejó fuera scripts nuevos (1.5.0 a 1.5.2).
+      foreach ($source in Get-ChildItem -LiteralPath $stage -File) { Copy-Item -LiteralPath $source.FullName -Destination $staging }
       Move-Item -LiteralPath $staging -Destination $releasePath
       $releaseCreated = $true
     }

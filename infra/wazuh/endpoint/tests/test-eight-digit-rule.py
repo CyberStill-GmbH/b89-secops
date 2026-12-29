@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scan synthetic cases with YARA-X 1.24.0, the version used by Ferrispector packages."""
+"""Scan synthetic cases with YARA-X 1.25.0, the version used by Ferrispector packages."""
 
 import importlib.util
 import tempfile

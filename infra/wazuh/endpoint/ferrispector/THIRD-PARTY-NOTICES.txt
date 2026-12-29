@@ -5,7 +5,7 @@ distributed under the same license. manifest.json names the engine in this packa
 YARA-X
 Copyright (c) 2024. The YARA-X Authors. All Rights Reserved.
 Source: https://github.com/VirusTotal/yara-x
-Release: v1.24.0
+Release: v1.25.0
 License: BSD 3-Clause License
 
 Redistribution and use in source and binary forms, with or without modification,

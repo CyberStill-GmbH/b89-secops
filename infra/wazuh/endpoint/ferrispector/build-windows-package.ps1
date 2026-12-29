@@ -10,7 +10,7 @@ param(
   [string] $PolicyVersion = '1.0.0',
 
   [ValidatePattern('^\d+\.\d+\.\d+$')]
-  [string] $ProductVersion = '1.5.2',
+  [string] $ProductVersion = '1.5.3',
 
   # rabbitdlp-protect.exe ya compilado para $Architecture (carpeta protect). Opcional.
   [string] $ProtectBinaryPath,
@@ -22,15 +22,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$Version = '1.24.0'
+$Version = '1.25.0'
 $Assets = @{
   x64 = @{
     Name = "yara-x-v$Version-x86_64-pc-windows-msvc.zip"
-    Sha256 = '8b68b49e051b2d2787a74df5588fcf65d41bd21b27689061fd16a80516cb9336'
+    Sha256 = '9798c3bcb81652df005f00b9b72e92732c998e925a2973dbd2558ad6f5ccc0ea'
   }
   arm64 = @{
     Name = "yara-x-v$Version-aarch64-pc-windows-msvc.zip"
-    Sha256 = 'aa1a8986ac7b06f33a8f0941ca1482acf31eb1b158c7f9a517ec940fffa84311'
+    Sha256 = '63f477a6e462ef96a32950adf1beb6ca428eb261e458318ac067fc61191e997c'
   }
 }
 
@@ -152,6 +152,11 @@ try {
     $parseErrors = $null
     [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$parseErrors)
     if ($parseErrors.Count -gt 0) { throw "$($script.Name) does not parse: $($parseErrors[0].Message)" }
+  }
+
+  # Second copy for the self-updater of agents up to 1.5.2 (see ferrispector.ps1).
+  foreach ($name in @('rabbitdlp-protect.ps1', 'rabbitdlp-clipboard-guard.ps1')) {
+    Copy-Item -LiteralPath (Join-Path $stagePath $name) -Destination $binPath
   }
 
   $compiledIds = [string[]]@(

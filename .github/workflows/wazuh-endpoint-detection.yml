@@ -103,6 +103,9 @@ jobs:
           & "$source/build-windows-package.ps1" -Architecture x64 -OutputPath "$env:RUNNER_TEMP/rabbitdlp.zip" -ProtectBinaryPath "$source/protect/target/release/rabbitdlp-protect.exe"
           Expand-Archive "$env:RUNNER_TEMP/rabbitdlp.zip" "$env:RUNNER_TEMP/rabbitdlp"
           & infra/wazuh/endpoint/tests/test-ferrispector-protection.ps1 -PackageDirectory "$env:RUNNER_TEMP/rabbitdlp"
+      - name: Agents 1.4.4 to 1.5.2 can update to this package
+        shell: powershell
+        run: ./infra/wazuh/endpoint/tests/test-ferrispector-legacy-update.ps1 -PackageDirectory "$env:RUNNER_TEMP/rabbitdlp"
       - name: Exchange mail rules (offline, simulated cmdlets)
         shell: powershell
         run: ./infra/m365/exchange-dlp/test-exchange-dlp-rules.ps1
@@ -126,3 +129,26 @@ jobs:
       - name: Encrypt what is copied to a real (loop) removable drive
         working-directory: infra/wazuh/endpoint/tests
         run: sudo RABBITDLP_PACKAGE="$RUNNER_TEMP/rabbitdlp" python3 -m unittest test_linux_egress_protection -v
+
+  # Real install, update and recovery with the official Wazuh agent and a simulated console.
+  endpoint-install-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, architecture: x64 }
+          - { runner: ubuntu-24.04-arm, architecture: arm64 }
+          - { runner: macos-15, architecture: arm64 }
+          - { runner: macos-15-intel, architecture: x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the package
+        run: |
+          sh infra/wazuh/endpoint/ferrispector/build-unix-package.sh ${{ matrix.architecture }} "$RUNNER_TEMP/rabbitdlp.zip"
+          unzip -q "$RUNNER_TEMP/rabbitdlp.zip" -d "$RUNNER_TEMP/rabbitdlp"
+      - name: Install, update and recover
+        run: sudo python3 infra/wazuh/endpoint/tests/e2e_unix_install.py "$RUNNER_TEMP/rabbitdlp"
