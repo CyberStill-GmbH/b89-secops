@@ -197,3 +197,26 @@ describe('B89ApiClient.downloadProvisioned (instalación de un clic)', () => {
     expect(download.init?.body).toBe('{"ttlHours":8}');
   });
 });
+
+describe('B89ApiClient.postOctet', () => {
+  it('envía el archivo en crudo con CSRF y sin convertirlo a JSON', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return url.endsWith('/auth/session')
+        ? jsonResponse(200, SESSION)
+        : jsonResponse(200, { status: 'fingerprinted' });
+    }) as unknown as typeof fetch;
+    const client = new B89ApiClient({ apiPrefix: '/api', basePath: '', fetchImpl });
+    await client.postOctet('/dlp/policy/text-fingerprint', bytes);
+    const post = calls[1]!;
+    expect(post.url).toBe('/api/dlp/policy/text-fingerprint');
+    expect(post.init?.method).toBe('POST');
+    expect(post.init?.credentials).toBe('same-origin');
+    expect(post.init?.body).toBe(bytes);
+    const headers = post.init?.headers as Record<string, string>;
+    expect(headers['content-type']).toBe('application/octet-stream');
+    expect(headers['x-csrf-token']).toBe('csrf-123');
+  });
+});

@@ -219,6 +219,7 @@ describe('DLP · crear un grupo con su política', () => {
       policyVersion: '1.2.0',
       enabledRuleIds: ['B89_CRED_SLACK_TOKEN'],
       fingerprintsSha256: [],
+      fingerprintsTextV1: [],
       quarantineExactFingerprints: false,
       usbControl: {
         ...TEMPLATE.usbControl,
@@ -228,6 +229,21 @@ describe('DLP · crear un grupo con su política', () => {
       },
     });
     expect(documentFromChoice(TEMPLATE, choiceOf(TEMPLATE)).fingerprintsSha256).toHaveLength(2);
+  });
+
+  it('conserva el catálogo por contenido cuando se mantienen los documentos', () => {
+    const fingerprint = `text-v1:${'cd'.repeat(32)}`;
+    const template = {
+      ...TEMPLATE,
+      fingerprintsTextV1: [fingerprint],
+      fingerprintTextNames: { [fingerprint]: 'Anexo.docx' },
+    };
+    expect(choiceOf(template).keepDocuments).toBe(true);
+    expect(documentFromChoice(template, choiceOf(template)).fingerprintsTextV1).toEqual([fingerprint]);
+    expect(documentFromChoice(template, choiceOf(template)).fingerprintTextNames).toEqual({
+      [fingerprint]: 'Anexo.docx',
+    });
+    expect(documentFromChoice(template, { ...choiceOf(template), keepDocuments: false }).fingerprintsTextV1).toEqual([]);
   });
 });
 

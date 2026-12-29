@@ -837,6 +837,7 @@ export function harness(
     sessionAgeMs?: number;
     roles?: readonly string[];
     packagesDirectory?: string;
+    textFingerprintCommand?: string;
   } = {},
 ) {
   let now = new Date('2026-11-22T15:00:00.000Z');
@@ -877,6 +878,7 @@ export function harness(
     controller: new DlpPolicyController(
       runtime,
       options.packagesDirectory ?? '/nonexistent-b89-packages',
+      options.textFingerprintCommand,
     ),
     store,
     audit,

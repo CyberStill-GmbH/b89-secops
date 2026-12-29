@@ -29,6 +29,13 @@ export interface DlpPolicy {
     readonly shingling: { readonly enabled: boolean };
     readonly ocr: { readonly enabled: boolean };
   };
+  /**
+   * Huellas `text-v1:` (mismo texto en PDF y Word). Ausente en políticas anteriores.
+   * La consola siempre la envía al guardar, aunque sea `[]`, para que el equipo reemplace su catálogo.
+   */
+  readonly fingerprintsTextV1?: readonly string[];
+  /** `text-v1:…` → nombre del archivo registrado. */
+  readonly fingerprintTextNames?: Readonly<Record<string, string>>;
   readonly updatedAt: string | null;
 }
 
@@ -284,9 +291,23 @@ export async function saveDlpPolicy(
     /** Sin él la API conserva el cifrado publicado (consolas anteriores no lo envían). */
     readonly egressProtection?: DlpEgressProtection;
     readonly detectionDepth?: DlpPolicy['detectionDepth'];
+    readonly fingerprintsTextV1?: readonly string[];
+    readonly fingerprintTextNames?: Readonly<Record<string, string>>;
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
+}
+
+export type DlpTextFingerprintResult =
+  | { readonly status: 'fingerprinted'; readonly fingerprint: string }
+  | { readonly status: 'failed'; readonly code: string };
+
+/** El servidor calcula la huella con `rabbitdlp-protect fingerprint`. El archivo no se guarda. */
+export async function registerDlpTextFingerprint(
+  api: B89ApiClient,
+  bytes: Uint8Array,
+): Promise<DlpTextFingerprintResult> {
+  return api.postOctet<DlpTextFingerprintResult>('/dlp/policy/text-fingerprint', bytes);
 }
 
 export async function getDlpEndpoints(api: B89ApiClient): Promise<DlpEndpointsResponse> {
@@ -443,6 +464,8 @@ export interface DlpPolicyMap {
   readonly policyVersion: string;
   readonly enabledRuleIds: readonly string[];
   readonly fingerprintCount: number;
+  /** Documentos registrados por contenido (`text-v1`). Ausente en APIs anteriores: cero. */
+  readonly textFingerprintCount?: number;
   readonly quarantineExactFingerprints: boolean;
   readonly usbControl: Pick<DlpUsbControlPolicy, 'enabled' | 'engine' | 'access'>;
 }
@@ -464,6 +487,8 @@ export type DlpPolicyDocument = Pick<
   | 'fingerprintNames'
   | 'egressProtection'
   | 'detectionDepth'
+  | 'fingerprintsTextV1'
+  | 'fingerprintTextNames'
 >;
 
 export interface DlpGroupPublication {
