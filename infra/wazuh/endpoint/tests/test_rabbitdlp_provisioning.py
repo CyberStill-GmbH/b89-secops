@@ -454,6 +454,23 @@ class EgressContainmentTest(unittest.TestCase):
         self.assertTrue(secret.exists())
         self.assertEqual(self.events()[0]["egress_action"], "alerted")
 
+    def test_usb_under_a_system_mount_point_is_reviewed(self):
+        # Los USB se montan en /media, /run/media o /Volumes, que el modo fixed-volumes excluye.
+        system = ferrispector.host_os()
+        saved = ferrispector.UNIX_SYSTEM_EXCLUSIONS
+        ferrispector.UNIX_SYSTEM_EXCLUSIONS = {**saved, system: (str(self.usb.parent),)}
+        try:
+            secret = self.usb / "claves.txt"
+            secret.write_text("token", encoding="utf-8")
+            self.config["exclude_paths"] = [str(self.usb)]
+            ferrispector.walk_egress(self.config, self.state)
+            self.assertTrue(secret.exists(), "una exclusión del administrador se respeta")
+            self.config["exclude_paths"] = []
+            ferrispector.walk_egress(self.config, self.state)
+            self.assertFalse(secret.exists(), "el archivo debe salir del USB")
+        finally:
+            ferrispector.UNIX_SYSTEM_EXCLUSIONS = saved
+
     def test_disabled_policy_walks_nothing(self):
         self.state["egress_control"]["enabled"] = False
         (self.usb / "claves.txt").write_text("token", encoding="utf-8")

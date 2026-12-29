@@ -827,7 +827,15 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   acaban un escaneo, y aceptaban la misma oferta cada 40 segundos en vez de reiniciarse. La API no repite
   a un equipo un paquete que descargó hace menos de 6 horas (`dlp-agent-update.ts`); el agente 1.5.4 deja
   el escaneo y termina en cuanto instala.
-- **`UPDATE_TASK_FAILED`:** en algunos equipos `Set-ScheduledTask` falla y el agente sigue en su versión.
-  Causa sin confirmar. El 1.5.4 prueba además la API COM del Programador e informa el código de Windows
-  (`UPDATE_TASK_FAILED_<HRESULT>`). Cuando un agente anterior comprueba este paquete, el código llega como
-  `scan_error` (`UPDATE_TASK_FALLBACK_…` o `UPDATE_TASK_FAILED_…`). Salida manual: abrir el instalador nuevo.
+- **`UPDATE_TASK_FAILED`:** el 1.5.4 informó la causa en un equipo real: `0x80070020`, otro programa tenía
+  abierto el archivo de la tarea en ese instante. Es pasajero, pero el agente probaba una sola vez y esperaba
+  6 horas.
+
+## 2026-12-29 · RabbitDLP 1.5.5: reintento del cambio de tarea
+
+- El agente reintenta el cambio de la tarea durante medio minuto y, si no cede, informa
+  `UPDATE_TASK_FAILED_<HRESULT>`. Sustituye a la vía COM del 1.5.4, que tropezaba con el mismo bloqueo.
+- **USB en Linux y macOS:** en modo de disco completo la zona de salida «USB» no revisaba nada, porque `/media`,
+  `/run` y `/Volumes` están excluidos como rutas de sistema. Ahora ahí solo valen las exclusiones explícitas.
+- Los agentes 1.4.4 a 1.5.3 siguen probando una sola vez; por eso la comprobación del paquete nuevo espera
+  antes a que el archivo de la tarea quede libre (hasta un minuto). Si aun así falla, basta abrir el instalador.

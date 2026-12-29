@@ -143,8 +143,8 @@ try {
   Invoke-FerrispectorReconciliation
   if ($script:Visited -ne 2 -or $script:Completed -ne 0) { throw "el escaneo debía parar en el segundo archivo (vio $script:Visited)" }
 
-  # 8. Programador de tareas real, con una tarea propia sin privilegios: si Set-ScheduledTask falla, la
-  # segunda vía cambia la acción y conserva lo demás; sin tarea, el error lleva el código de Windows.
+  # 8. Programador de tareas real, con una tarea propia sin privilegios: un bloqueo pasajero del
+  # archivo se reintenta y solo cambia la acción; si no cede, el error lleva el código de Windows.
   Remove-Item Function:\New-ScheduledTaskAction, Function:\Set-ScheduledTask
   $task = 'rabbitdlp-prueba-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
   $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
@@ -152,16 +152,24 @@ try {
     Register-ScheduledTask -TaskName $task -Action (New-ScheduledTaskAction -Execute $cmd -Argument '/c exit 0') `
       -Trigger (New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddDays(20)) -RepetitionInterval (New-TimeSpan -Minutes 5)) `
       -Settings (New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)) -ErrorAction Stop | Out-Null
-    if (Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 1') { throw 'la vía normal no devuelve código' }
-    function Set-ScheduledTask { throw 'fallo simulado HRESULT 0x80070005' }
-    if ((Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 2') -ne '80070005') { throw 'la segunda vía debe devolver el código de Windows' }
+    $script:Tries = 0
+    function Set-ScheduledTask { $script:Tries++; if ($script:Tries -lt 3) { throw 'archivo en uso HRESULT 0x80070020' }; ScheduledTasks\Set-ScheduledTask @args }
+    Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 2' -WaitMilliseconds 10
     $changed = Get-ScheduledTask -TaskName $task
-    if ($changed.Actions[0].Arguments -ne '/c exit 2' -or $changed.Settings.RestartCount -ne 999 -or $changed.Triggers[0].Repetition.Interval -ne 'PT5M') { throw 'la segunda vía debe cambiar solo la acción' }
+    if ($script:Tries -ne 3 -or $changed.Actions[0].Arguments -ne '/c exit 2' -or $changed.Settings.RestartCount -ne 999 -or $changed.Triggers[0].Repetition.Interval -ne 'PT5M') { throw 'tras el bloqueo debe cambiar solo la acción' }
+    $script:Tries = -100
+    $message = ''
+    try { Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 3' -Attempts 4 -WaitMilliseconds 10 } catch { $message = [string]$_.Exception.Message }
+    if ($message -ne 'UPDATE_TASK_FAILED_80070020' -or $script:Tries -ne -96) { throw "error esperado con código tras 4 intentos: $message" }
   }
   finally { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue }
-  $message = ''
-  try { $null = Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 3' } catch { $message = [string]$_.Exception.Message }
-  if ($message -ne 'UPDATE_TASK_FAILED_80070005') { throw "error esperado con código: $message" }
+
+  # 9. La comprobación del paquete espera a que el archivo de la tarea quede libre.
+  $taskFile = Join-Path $tmp 'tarea'; [IO.File]::WriteAllText($taskFile, 'x')
+  if (-not (Wait-FerrispectorTaskFile -Path $taskFile -Seconds 10)) { throw 'un archivo libre no hace esperar' }
+  $held = [IO.File]::Open($taskFile, 'Open', 'Read', 'Read')
+  try { if (Wait-FerrispectorTaskFile -Path $taskFile -Seconds 2) { throw 'un archivo en uso no está libre' } } finally { $held.Dispose() }
+  if (Wait-FerrispectorTaskFile -Path "$taskFile-no-existe" -Seconds 10) { throw 'sin tarea no se espera' }
   Write-Output 'PASS test-ferrispector-update'
 }
 finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }

@@ -1704,7 +1704,9 @@ def file_owner(info):
 def walk_egress(config, state, tick=lambda: None):
     """Recorre las zonas de salida (cada 30 s): lo que llega a un USB o a la nube se revisa enseguida.
     La caché por archivo hace que solo se lea lo nuevo o lo modificado."""
-    exclusions = scope_exclusions(config)
+    # /media, /run y /Volumes están excluidos como rutas de sistema en modo fixed-volumes, y ahí se montan
+    # los USB: aquí solo valen las exclusiones explícitas y las carpetas del propio agente.
+    exclusions = scope_exclusions({**config, "scope_mode": "folders"})
     budget = limit(config, "max_files_per_cycle")
     EGRESS_CACHE["at"] = float("-inf")
     for root, _zone in egress_roots(state):
