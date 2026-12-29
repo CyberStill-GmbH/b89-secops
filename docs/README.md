@@ -51,6 +51,7 @@ nodo), [AGENTS.md](../infra/aws-poweruser/AGENTS.md) (enrolar agentes), [infra/l
 ## Ingeniería de detección y Blue Team
 
 - [31 · RabbitDLP y prevención de transferencias](31-rabbitdlp-plan-prevencion.md) · brechas, sesiones de implementación y criterios de aceptación por canal.
+- [34 · RabbitDLP fase 1: correo y message trace](34-rabbitdlp-mail-fase1.md) · reglas de transporte en auditoría, ingesta de solo lectura y criterio de tenant real pendiente.
 - [30 · Alertas de rutas críticas de remittance-api](30-alertas-endpoints-criticos-remittance.md): contrato de eventos, detecciones B89, baseline AWS de 30 días y gates de activación.
 
 - [Ciclo de vida, ramas/PR y estándar de metadatos](detection-engineering/01-ciclo-de-vida.md) · contenido en [`detections/`](../detections/README.md)
@@ -58,7 +59,7 @@ nodo), [AGENTS.md](../infra/aws-poweruser/AGENTS.md) (enrolar agentes), [infra/l
 - [Modelo operativo: turnos, SLA P1–P4, escalamiento y métricas](detection-engineering/03-modelo-operativo.md)
 - [Ajuste y reducción de falsos positivos (registro)](detection-engineering/07-ajuste-falsos-positivos.md) · allowlists en [`detections/lists/`](../detections/lists/)
 - [Playbooks de B89 Respond](detection-engineering/04-playbooks-b89-respond.md) · [Backlog y hoja de ruta](detection-engineering/05-backlog.md) · [Vistas de análisis](detection-engineering/06-vistas-de-analisis.md)
-- [Runbooks](detection-engineering/runbooks/README.md): incluye [DLP de endpoints (RabbitDLP)](detection-engineering/runbooks/dlp-endpoint.md) con funciones, límites, latidos y alertas; credenciales, escalada de privilegios, malware/EDR, vulnerabilidad expuesta, oleada WAF y CloudTrail
+- [Runbooks](detection-engineering/runbooks/README.md): incluye [DLP de endpoints (RabbitDLP)](detection-engineering/runbooks/dlp-endpoint.md) con funciones, límites, latidos y alertas; [DLP de correo](detection-engineering/runbooks/dlp-mail.md); credenciales, escalada de privilegios, malware/EDR, vulnerabilidad expuesta, oleada WAF y CloudTrail
 
 ## Diseño objetivo (no desplegado; requiere IAM)
 

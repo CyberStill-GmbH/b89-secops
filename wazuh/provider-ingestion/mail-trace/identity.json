@@ -1,0 +1,25 @@
+{
+  "schema": "b89.mail-trace.identity/1",
+  "kind": "entra-application",
+  "auth": "client_credentials",
+  "read_only": true,
+  "permission": "ExchangeMessageTrace.Read.All",
+  "permission_type": "application",
+  "graph_scope": "https://graph.microsoft.com/.default",
+  "token_endpoint_host": "login.microsoftonline.com",
+  "graph_host": "graph.microsoft.com",
+  "message_traces_path": "/v1.0/admin/exchange/tracing/messageTraces",
+  "env": {
+    "tenant_id": "B89_MAIL_TRACE_TENANT_ID",
+    "client_id": "B89_MAIL_TRACE_CLIENT_ID",
+    "client_secret_file": "B89_MAIL_TRACE_CLIENT_SECRET_FILE",
+    "org_domains": "B89_MAIL_TRACE_ORG_DOMAINS",
+    "output": "B89_MAIL_TRACE_OUTPUT"
+  },
+  "forbidden_permissions": [
+    "Mail.ReadWrite",
+    "Mail.Send",
+    "Exchange.ManageAsApp",
+    "full_access_as_app"
+  ]
+}

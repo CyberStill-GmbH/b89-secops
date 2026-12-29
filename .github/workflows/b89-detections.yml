@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'detections/**'
+      - 'wazuh/provider-ingestion/mail-trace/**'
       - 'wazuh/office365/rules/**'
       - 'wazuh/office365/tests/**'
       - 'wazuh/provider-ingestion/rules/**'
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - 'detections/**'
+      - 'wazuh/provider-ingestion/mail-trace/**'
       - 'wazuh/dashboard/saved-objects/detection/**'
       - 'b89-respond/playbooks/**'
       - '.github/workflows/b89-detections.yml'

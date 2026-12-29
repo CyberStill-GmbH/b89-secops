@@ -293,12 +293,22 @@ describe('C-16 · promoción 1.3.0: hallazgos DLP de endpoint', () => {
     ['101110', 'medium', 'P3'],
     ['101111', 'high', 'P2'],
     ['101112', 'high', 'P2'],
+    ['101160', 'high', 'P2'],
+    ['101162', 'high', 'P2'],
   ] as const)('la regla %s (%s) abre alerta %s sin otro contexto', (ruleId, severity, priority) => {
     const decision = decidePromotion(dlpEvent(ruleId, severity), NO_CONTEXT, undefined, NOW);
 
     expect(decision.evaluation.reasons.map((r) => r.code)).toContain('DATA_EXPOSURE');
     expect(decision.outcome).toBe('promoted');
     expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe(priority);
+  });
+
+  it('la regla 101161 (crítica) abre alerta P1 por exposición de datos', () => {
+    const decision = decidePromotion(dlpEvent('101161', 'critical'), NO_CONTEXT, undefined, NOW);
+
+    expect(decision.evaluation.reasons.map((r) => r.code)).toContain('DATA_EXPOSURE');
+    expect(decision.outcome).toBe('promoted');
+    expect(decision.outcome === 'promoted' && decision.candidate.priority).toBe('P1');
   });
 
   it.each(['101133', '101134'])('la salida de un archivo sensible (%s) es P1 y no se silencia', (ruleId) => {

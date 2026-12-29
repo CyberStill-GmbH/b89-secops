@@ -1,5 +1,5 @@
 /**
- * Texto legible de los hallazgos RabbitDLP (reglas Wazuh 101110–101112, 101133, 101134 y 101136) para los avisos de
+ * Texto legible de los hallazgos RabbitDLP (reglas Wazuh 101110–101112, 101133, 101134, 101136 y 101160–101162) para los avisos de
  * Teams/correo y para Bunny. La regla Wazuh describe el hallazgo con el ID técnico del detector
  * («regla B89_CRED_GITHUB_TOKEN») y con el nombre interno del agente (Ferrispector); el analista
  * necesita saber qué tipo de dato se encontró, por qué importa y qué hacer primero.
@@ -49,13 +49,25 @@ const FINDINGS: Readonly<Record<string, { why: string; next: string }>> = Object
     why: 'Salió del equipo un archivo que RabbitDLP no puede leer por dentro (con contraseña, RAR o 7z): puede llevar datos sensibles y no se cifró.',
     next: 'Pregunta al usuario qué contiene y por qué lo protegió así. Si no hay motivo de trabajo, recupera el USB o borra la copia de la carpeta compartida y abre un incidente.',
   },
+  '101160': {
+    why: 'Un correo hacia un destinatario externo coincidió con una regla de credenciales. En auditoría el mensaje salió; la credencial debe tratarse como expuesta.',
+    next: 'Rota o revoca la credencial, confirma el destinatario y revisa si las reglas de transporte deben pasar a Block.',
+  },
+  '101161': {
+    why: 'Exchange rechazó un correo con credencial hacia un destinatario externo. El intento de salida ya ocurrió.',
+    next: 'Rota o revoca la credencial y confirma con el remitente el canal aprobado (bóveda).',
+  },
+  '101162': {
+    why: 'Un correo externo coincidió con el patrón de contraseña corta. Ese patrón nunca bloquea: puede ser un falso positivo.',
+    next: 'Confirma si el texto era una contraseña real; si lo era, rótala. No pases esta regla a Block.',
+  },
 });
 
 export function isDlpFindingRule(ruleId: string | null | undefined): boolean {
   return Boolean(ruleId && FINDINGS[ruleId]);
 }
 
-/** Por qué importa y primer paso de un hallazgo DLP, o `undefined` si la regla no es 101110–101112, 101133, 101134 ni 101136. */
+/** Por qué importa y primer paso de un hallazgo DLP, o `undefined` si la regla no es 101110–101112, 101133, 101134, 101136 ni 101160–101162. */
 export function dlpFindingExplanation(
   ruleId: string | null | undefined,
 ): { why: string; next: string } | undefined {
@@ -90,7 +102,15 @@ const sha256 = (value: unknown): string | null => {
 /** Datos estructurados de un hallazgo DLP para Bunny: solo metadatos, nunca contenido. */
 export interface DlpFindingFacts {
   readonly ruleId: string;
-  readonly kind: 'dato sensible' | 'credencial' | 'copia de documento protegido' | 'archivo sensible cifrado al salir' | 'archivo sensible salió sin cifrar' | 'archivo que no se puede revisar al salir';
+  readonly kind:
+    | 'dato sensible'
+    | 'credencial'
+    | 'copia de documento protegido'
+    | 'archivo sensible cifrado al salir'
+    | 'archivo sensible salió sin cifrar'
+    | 'archivo que no se puede revisar al salir'
+    | 'credencial en correo'
+    | 'posible contraseña en correo';
   readonly detector: string | null;
   readonly detectorLabel: string | null;
   readonly endpoint: string | null;
@@ -116,10 +136,13 @@ const KIND: Readonly<Record<string, DlpFindingFacts['kind']>> = {
   '101133': 'archivo sensible cifrado al salir',
   '101134': 'archivo sensible salió sin cifrar',
   '101136': 'archivo que no se puede revisar al salir',
+  '101160': 'credencial en correo',
+  '101161': 'credencial en correo',
+  '101162': 'posible contraseña en correo',
 };
 
 /**
- * Hechos de un hallazgo a partir del documento Wazuh (`rule.id` 101110–101112, 101133, 101134, 101136 y `data.*` de
+ * Hechos de un hallazgo a partir del documento Wazuh (`rule.id` 101110–101112, 101133, 101134, 101136, 101160–101162 y `data.*` de
  * b89_ferrispector). `raw` puede faltar (rol sin events.read_raw o evento no encontrado): entonces
  * solo se devuelve lo que da la regla.
  */
@@ -141,7 +164,7 @@ export function dlpFindingFacts(
   if (!ruleId || !explanation) return null;
   const data = obj(obj(raw)['data']);
   const integration = text(data['integration']);
-  const usable = !integration || integration === 'b89_ferrispector';
+  const usable = !integration || integration === 'b89_ferrispector' || integration === 'b89_mail_dlp';
   const pick = <T>(value: T | null): T | null => (usable ? value : null);
   const detector = pick(text(data['yara_rule_id'], 80));
   const rawSize = data['file_size_bytes'];

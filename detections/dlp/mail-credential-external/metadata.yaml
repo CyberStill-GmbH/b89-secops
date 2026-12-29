@@ -1,0 +1,54 @@
+# B89 SOC · metadatos de detección (estándar: docs/detection-engineering/01-ciclo-de-vida.md#metadatos)
+id: B89-DET-DLP-006
+title: DLP de correo · credencial hacia un destinatario externo
+source: dlp
+use_case: mail-credential-external
+status: experimental
+version: 1.0.0
+owner: soc-detection-engineering
+reviewers:
+- b89.soc.lead
+created: '2026-12-18'
+updated: '2026-12-18'
+hypothesis: >-
+  Si una persona envía una credencial reconocible a un destinatario fuera de la organización,
+  la regla de transporte de Exchange la marca (auditoría) o la rechaza, y el message trace
+  deja un rastro que el collector de solo lectura convierte en alerta SOC.
+data_sources:
+- Microsoft Graph message trace (ExchangeMessageTrace.Read.All) vía collector mail_trace.py
+- Definiciones de reglas de transporte RabbitDLP en modo Audit por defecto
+rules:
+  file: detections/dlp/mail-credential-external/rule.xml
+  ids:
+  - 101160
+  - 101161
+  - 101162
+  installed_as: etc/rules/b89_soc_dlp_mail_credential_external.xml
+mitre:
+- technique: T1048
+  tactic: exfiltration
+- technique: T1552.001
+  tactic: credential-access
+severity:
+  levels: '8 auditoría de credencial o contraseña corta · 12 rechazo de credencial'
+  priority_hint: P2 (101160, 101162) / P1 (101161)
+  rationale: >-
+    Una credencial que sale por correo es exposición confirmada. El rechazo (nivel 12) es el
+    criterio de salida de la fase 1; la auditoría (nivel 8) abre alerta mientras se miden falsos positivos.
+false_positives:
+- Secretos sintéticos de laboratorio o documentación enviados a un buzón externo de prueba.
+- Cadenas que coinciden con el patrón de contraseña corta en un texto de negocio.
+escalate_when:
+- 101161: el correo se rechazó; rotar la credencial igual, porque el intento existió.
+- El mismo remitente acumula 101160 o 101162 en el turno.
+tuning:
+- Las contraseñas cortas nunca pasan a Block; se afinan con el recuento de 101162.
+tests:
+  runner: validator
+  script: detections/dlp/mail-credential-external/validate-mail-fixtures.py
+  fixtures: detections/dlp/mail-credential-external/fixtures.jsonl
+  expected: detections/dlp/mail-credential-external/expected.txt
+runbook: docs/detection-engineering/runbooks/dlp-mail.md
+notes: >-
+  Los eventos no llevan asunto, cuerpo, adjunto ni ruta. La prueba contra un tenant real
+  sigue pendiente: es el criterio de salida 3 de la fase 1 del roadmap RabbitDLP.
