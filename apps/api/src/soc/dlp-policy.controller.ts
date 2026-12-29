@@ -382,7 +382,11 @@ function documentOf(value: unknown, correlationId: string, updating = false): Dl
       if (fingerprints.has(hash) && clean) fingerprintNames[hash] = clean;
     }
   }
-  const textCatalog = textCatalogOf(value['fingerprintsTextV1'], value['fingerprintTextNames'], invalid);
+  const textCatalog = textCatalogOf(
+    value['fingerprintsTextV1'],
+    value['fingerprintTextNames'],
+    invalid,
+  );
   if (
     !isRecord(usbControl) ||
     typeof usbControl['enabled'] !== 'boolean' ||
@@ -866,10 +870,12 @@ export class DlpPolicyController {
     this.installerDirectory = packagesDirectory ?? INSTALLER_DIR;
     this.packages = new AgentPackageSource(this.installerDirectory, () => this.runtime.now());
     this.textFingerprintCommand =
-      textFingerprintCommand ?? process.env['RABBITDLP_PROTECT'] ?? 'rabbitdlp-protect';
+      textFingerprintCommand ?? runtime.environment['RABBITDLP_PROTECT'] ?? 'rabbitdlp-protect';
     this.protectEnv = {
-      PATH: process.env['PATH'] ?? '',
-      ...(process.env['SYSTEMROOT'] ? { SYSTEMROOT: process.env['SYSTEMROOT'] } : {}),
+      PATH: runtime.environment['PATH'] ?? '',
+      ...(runtime.environment['SYSTEMROOT']
+        ? { SYSTEMROOT: runtime.environment['SYSTEMROOT'] }
+        : {}),
     };
   }
 
@@ -1210,7 +1216,9 @@ export class DlpPolicyController {
       store.groupPolicy(actor.tenantId, id),
       store.groupDetail(actor.tenantId, id),
     ]);
-    let previous: DlpPolicyDocument | undefined = row ? currentPolicy(row, correlationId) : undefined;
+    let previous: DlpPolicyDocument | undefined = row
+      ? currentPolicy(row, correlationId)
+      : undefined;
     if (detail?.draft != null) {
       try {
         const storedDraft = documentOf(detail.draft, correlationId);
@@ -1250,7 +1258,7 @@ export class DlpPolicyController {
       ? null
       : carryTextCatalog(
           parsePolicyUpdate(
-            await withPublishedProtection(body, correlationId, async () => current ?? null),
+            await withPublishedProtection(body, correlationId, async () => current ?? undefined),
             correlationId,
           ).document,
           body,
@@ -1421,7 +1429,11 @@ export class DlpPolicyController {
         ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
         : undefined;
     if (!bytes) throw new ApiError('VALIDATION_FAILED', correlationId, ['body']);
-    const result = await fingerprintWithProtect(bytes, this.textFingerprintCommand, this.protectEnv);
+    const result = await fingerprintWithProtect(
+      bytes,
+      this.textFingerprintCommand,
+      this.protectEnv,
+    );
     await this.audit(
       actor,
       correlationId,
@@ -1436,7 +1448,9 @@ export class DlpPolicyController {
     return {
       correlationId,
       status: result.status,
-      ...(result.status === 'fingerprinted' ? { fingerprint: result.fingerprint } : { code: result.code }),
+      ...(result.status === 'fingerprinted'
+        ? { fingerprint: result.fingerprint }
+        : { code: result.code }),
     };
   }
 

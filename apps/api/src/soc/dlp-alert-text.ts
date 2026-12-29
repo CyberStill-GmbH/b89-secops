@@ -164,7 +164,8 @@ export function dlpFindingFacts(
   if (!ruleId || !explanation) return null;
   const data = obj(obj(raw)['data']);
   const integration = text(data['integration']);
-  const usable = !integration || integration === 'b89_ferrispector' || integration === 'b89_mail_dlp';
+  const usable =
+    !integration || integration === 'b89_ferrispector' || integration === 'b89_mail_dlp';
   const pick = <T>(value: T | null): T | null => (usable ? value : null);
   const detector = pick(text(data['yara_rule_id'], 80));
   const rawSize = data['file_size_bytes'];

@@ -105,6 +105,9 @@ WORKDIR /app
 
 COPY --from=build --chown=1000:1000 /runtime/ ./
 COPY --from=rabbitdlp --chown=1000:1000 /rabbitdlp-packages/ /app/ferrispector-packages/
+# Registro de documentos por contenido (text-v1): el mismo extractor que usan los equipos.
+COPY --from=rabbitdlp-protect --chmod=0755 /out/linux-x64/rabbitdlp-protect /usr/local/bin/rabbitdlp-protect
+ENV RABBITDLP_PROTECT=/usr/local/bin/rabbitdlp-protect
 
 USER 1000:1000
 EXPOSE 3000

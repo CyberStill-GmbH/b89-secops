@@ -26,7 +26,8 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
     'B89 DLP: Ferrispector encontró datos sensibles en un archivo del equipo PC-PRUEBA-01 (regla B89_PII_PERU_DNI_CONTEXTUAL).',
   '101111':
     'B89 DLP: Ferrispector encontró una credencial guardada en un archivo del equipo PC-PRUEBA-01 (regla B89_CRED_GITHUB_TOKEN).',
-  '101112': 'B89 DLP: apareció una copia exacta de un documento protegido en el equipo PC-PRUEBA-01.',
+  '101112':
+    'B89 DLP: apareció una copia exacta de un documento protegido en el equipo PC-PRUEBA-01.',
   '101113': 'B89 DLP: Ferrispector no pudo consultar la política en el servidor.',
   '101160':
     'B89 DLP: correo con credencial hacia externo@socio.example desde ana@empresa.example (auditoría, regla RabbitDLP - Credenciales en el texto).',
@@ -101,7 +102,13 @@ function mailAlert(
   };
 }
 
-function finding(id: string, at: string, ruleId: string, level: number, yara: string): ProviderRecord {
+function finding(
+  id: string,
+  at: string,
+  ruleId: string,
+  level: number,
+  yara: string,
+): ProviderRecord {
   return ferrispectorAlert(
     id,
     at,
@@ -155,29 +162,43 @@ describe('hallazgos RabbitDLP en la cola del SOC', () => {
       ferrispectorAlert(
         'dlp-health',
         minutesAgo(9),
-        { id: '101113', level: 3, groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_dlp_health'] },
+        {
+          id: '101113',
+          level: 3,
+          groups: ['windows', 'sysmon', 'b89_endpoint', 'b89_dlp', 'b89_dlp_health'],
+        },
         { event_type: 'policy_sync_error', error_code: 'DLP_POLICY_UNAVAILABLE' },
       ),
-      mailAlert('mail-audit', minutesAgo(8), { id: '101160', level: 8 }, {
-        integration: 'b89_mail_dlp',
-        event_type: 'credential_mail_external',
-        sender: 'ana@empresa.example',
-        recipient: 'externo@socio.example',
-        recipient_scope: 'external',
-        mail_action: 'audit',
-        rule_kind: 'credential',
-        rule_name: 'RabbitDLP - Credenciales en el texto',
-      }),
-      mailAlert('mail-block', minutesAgo(7), { id: '101161', level: 12 }, {
-        integration: 'b89_mail_dlp',
-        event_type: 'credential_mail_external',
-        sender: 'luis@empresa.example',
-        recipient: 'fuera@partner.example',
-        recipient_scope: 'external',
-        mail_action: 'blocked',
-        rule_kind: 'credential',
-        rule_name: 'RabbitDLP - Credenciales en adjuntos',
-      }),
+      mailAlert(
+        'mail-audit',
+        minutesAgo(8),
+        { id: '101160', level: 8 },
+        {
+          integration: 'b89_mail_dlp',
+          event_type: 'credential_mail_external',
+          sender: 'ana@empresa.example',
+          recipient: 'externo@socio.example',
+          recipient_scope: 'external',
+          mail_action: 'audit',
+          rule_kind: 'credential',
+          rule_name: 'RabbitDLP - Credenciales en el texto',
+        },
+      ),
+      mailAlert(
+        'mail-block',
+        minutesAgo(7),
+        { id: '101161', level: 12 },
+        {
+          integration: 'b89_mail_dlp',
+          event_type: 'credential_mail_external',
+          sender: 'luis@empresa.example',
+          recipient: 'fuera@partner.example',
+          recipient_scope: 'external',
+          mail_action: 'blocked',
+          rule_kind: 'credential',
+          rule_name: 'RabbitDLP - Credenciales en adjuntos',
+        },
+      ),
     ];
     const provider = {
       readPage: async (query: EventQuery) => ({

@@ -1565,6 +1565,7 @@ Para revisión de Claude: las P1/P2 comparten fila y admiten cierre grupal cuand
 - En `2a7a8991` fallaron secrets, filesystem, pnpm-audit, quality y entrypoints. El rewrite de Prettier en `detections/catalog.yaml` rompió el parser de `id_ranges`; se restaura el YAML en línea y el catálogo queda fuera de Prettier. `rule-sources.generated.ts` se regenera. El comentario de `dlp-dedupe.ts` deja de nombrar al proveedor. pnpm pasa a 12.10.0 y mysql2 a 3.25.0. gitleaks ignora solo la huella sintética del fixture de Ferrispector. No se toca Ferrispector ni se relajan Trivy, gitleaks o detections.
 - Siguen abiertos, sin debilitar checks: Trivy HIGH/CRITICAL en `infra/wazuh/endpoint/ferrispector/protect/Cargo.lock` (lopdf, zip) y el job containers (la imagen distroless fijada reporta Node 24.22.2 y Trivy marca CVE-2026-146838 de glibc sin parche).
 - Sin contratos nuevos de producto.
+
 ### 2026-12-18 · Consola · registro text-v1 con `rabbitdlp-protect fingerprint`
 
 - `POST /api/dlp/policy/text-fingerprint` (`dlp.configure`, CSRF, sesión reciente). Cuerpo `application/octet-stream`, tope 8 MiB + 1. El resto de la API sigue en 1 MiB.
