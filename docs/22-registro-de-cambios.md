@@ -820,3 +820,14 @@ Se corrigió el HELP de Prometheus: `reviewCoverage` enumera también `duplicate
   subir la versión: con el mismo número, los equipos no lo reciben.
 - **Teams:** solo P1, y etiquetas a analistas y administradores de plataforma; al líder solo en un incidente
   crítico. Detalle en [18](18-integraciones.md).
+
+## 2026-12-29 · RabbitDLP 1.5.4: la actualización de Windows en equipos reales
+
+- **Reinstalación en bucle:** los agentes de Windows 1.4.4 a 1.5.3 siguen consultando la política mientras
+  acaban un escaneo, y aceptaban la misma oferta cada 40 segundos en vez de reiniciarse. La API no repite
+  a un equipo un paquete que descargó hace menos de 6 horas (`dlp-agent-update.ts`); el agente 1.5.4 deja
+  el escaneo y termina en cuanto instala.
+- **`UPDATE_TASK_FAILED`:** en algunos equipos `Set-ScheduledTask` falla y el agente sigue en su versión.
+  Causa sin confirmar. El 1.5.4 prueba además la API COM del Programador e informa el código de Windows
+  (`UPDATE_TASK_FAILED_<HRESULT>`). Cuando un agente anterior comprueba este paquete, el código llega como
+  `scan_error` (`UPDATE_TASK_FALLBACK_…` o `UPDATE_TASK_FAILED_…`). Salida manual: abrir el instalador nuevo.

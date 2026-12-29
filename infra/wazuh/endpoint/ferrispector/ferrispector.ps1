@@ -1425,10 +1425,58 @@ function Write-FerrispectorUpdateEvent {
   Write-FerrispectorEvent $event
 }
 
+function Set-FerrispectorTaskAction {
+  # Cambia qué ejecuta la tarea. En algunos equipos Set-ScheduledTask falla: entonces se registra la
+  # misma definición con la API COM del Programador. Si tampoco, el código de Windows va en el error.
+  param([Parameter(Mandatory = $true)][string] $Execute, [Parameter(Mandatory = $true)][string] $Arguments, [string] $TaskName = 'RabbitDLP')
+  $code = ''
+  try {
+    $action = New-ScheduledTaskAction -Execute $Execute -Argument $Arguments
+    Set-ScheduledTask -TaskName $TaskName -Action $action -ErrorAction Stop | Out-Null
+    return ''
+  }
+  catch {
+    $code = '00000000'
+    if ("$($_.FullyQualifiedErrorId) $($_.Exception.Message)" -match '0x([0-9a-fA-F]{8})') { $code = $Matches[1].ToUpperInvariant() }
+  }
+  try {
+    $service = New-Object -ComObject 'Schedule.Service'
+    $service.Connect()
+    $folder = $service.GetFolder('\')
+    $definition = $folder.GetTask($TaskName).Definition
+    $exec = $definition.Actions.Item(1)
+    $exec.Path = $Execute
+    $exec.Arguments = $Arguments
+    # 4 = TASK_UPDATE: solo modifica una tarea que ya existe, con su misma cuenta.
+    $null = $folder.RegisterTaskDefinition($TaskName, $definition, 4, $definition.Principal.UserId, $null, $definition.Principal.LogonType)
+    if ([string]$folder.GetTask($TaskName).Definition.Actions.Item(1).Arguments -ne $Arguments) { throw 'unchanged' }
+    return $code
+  }
+  catch { throw "UPDATE_TASK_FAILED_$code" }
+}
+
+function Test-FerrispectorTaskUpdate {
+  # Los agentes hasta la 1.5.3 solo informan UPDATE_TASK_FAILED. Cuando uno de ellos comprueba esta
+  # versión antes de instalarla, se vuelve a registrar la tarea con la acción que ya tiene: no cambia
+  # nada y deja el código de Windows en events.jsonl.
+  try {
+    $current = @((Get-ScheduledTask -TaskName 'RabbitDLP' -ErrorAction Stop).Actions)[0]
+    $code = Set-FerrispectorTaskAction -Execute $current.Execute -Arguments $current.Arguments
+    if ($code) { $code = "UPDATE_TASK_FALLBACK_$code" }
+  }
+  catch {
+    $code = [string]$_.Exception.Message
+    if ($code -notmatch '^UPDATE_[A-Z0-9_]{1,40}$') { $code = 'UPDATE_TASK_UNREADABLE' }
+  }
+  if ($code) {
+    Write-FerrispectorEvent @{ integration = 'b89_ferrispector'; event_type = 'scan_error'; file_sha256 = ''; error_code = $code }
+  }
+}
+
 function Invoke-FerrispectorUpdate {
   # $true si la versión nueva quedó instalada y el agente debe terminar para que arranque.
   param($Offer, [Parameter(Mandatory = $true)][hashtable] $Headers)
-  if (-not (Test-FerrispectorUpdateOffer $Offer) -or [DateTime]::UtcNow -lt $script:UpdateRetryAt) { return $false }
+  if ($script:RestartForUpdate -or -not (Test-FerrispectorUpdateOffer $Offer) -or [DateTime]::UtcNow -lt $script:UpdateRetryAt) { return $false }
   $version = [string]$Offer.productVersion
   $sha = ([string]$Offer.packageSha256).ToLowerInvariant()
   $work = Join-Path (Join-Path $script:DataRoot 'updates') $sha.Substring(0, 16)
@@ -1483,9 +1531,7 @@ function Invoke-FerrispectorUpdate {
     Move-Item -LiteralPath $candidate -Destination $ConfigPath -Force
     $configSwitched = $true
     $arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$runner`" -Mode Watch -ConfigPath `"$ConfigPath`""
-    $action = New-ScheduledTaskAction -Execute $powerShell -Argument $arguments
-    try { Set-ScheduledTask -TaskName 'RabbitDLP' -Action $action -ErrorAction Stop | Out-Null }
-    catch { throw 'UPDATE_TASK_FAILED' }
+    $null = Set-FerrispectorTaskAction -Execute $powerShell -Arguments $arguments
 
     Write-FerrispectorUpdateEvent -Type 'update_applied' -ToVersion $version
     # La tarea admite una sola instancia: un proceso aparte la vuelve a lanzar cuando esta termine.
@@ -2093,6 +2139,8 @@ function Invoke-FerrispectorReconciliation {
           continue
         }
         $outcome = Invoke-FerrispectorScopedFile -Item $entry
+        # Versión nueva instalada durante la pasada: se deja aquí; la nueva hace la suya al arrancar.
+        if ($script:RestartForUpdate) { return }
         Add-FerrispectorScanOutcome $scan $outcome
         if ($outcome -eq 'examined' -or $outcome -eq 'failed') {
           $budget--
@@ -2217,6 +2265,7 @@ if ($Mode -eq 'Check') {
   & $script:YaraPath --version *> $null
   if ($LASTEXITCODE -ne 0) { throw "The YARA-X engine did not run (exit code $LASTEXITCODE)." }
   if ($script:Protection.code) { throw "RabbitDLP file encryption is enabled but not usable ($($script:Protection.code))." }
+  if ((Split-Path -Leaf $ConfigPath) -eq 'config.update.json') { Test-FerrispectorTaskUpdate }
   Write-Output ('RABBITDLP_CHECK_OK roots_missing={0} scope={1} volumes={2}' -f $missingRoots.Count, $script:ScopeMode, $volumes.Count)
   exit 0
 }

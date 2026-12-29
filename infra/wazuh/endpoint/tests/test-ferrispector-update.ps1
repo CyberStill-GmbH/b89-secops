@@ -124,6 +124,44 @@ try {
   $applied = (Get-Events)[-1]
   if ($applied.from_version -ne '1.2.0' -or $applied.to_version -ne '1.3.0') { throw 'el evento debe indicar las versiones' }
   if (Test-Path -LiteralPath (Join-Path $script:DataRoot 'config.update.json')) { throw 'no debe quedar la configuración candidata' }
+  # 6. Ya instalada: aunque la oferta se repita, no se descarga otra vez.
+  $before = (Get-Events).Count
+  if (Invoke-FerrispectorUpdate -Offer (Offer $good) -Headers $headers) { throw 'no se reinstala mientras se espera el reinicio' }
+  if ((Get-Events).Count -ne $before) { throw 'no hay eventos nuevos mientras se espera el reinicio' }
+
+  # 7. Un escaneo en curso se abandona en cuanto queda instalada la versión nueva.
+  $folder = Join-Path $tmp 'escaneo'; New-Item -ItemType Directory $folder | Out-Null
+  1..5 | ForEach-Object { [IO.File]::WriteAllText("$folder\$_.txt", 'x') }
+  $script:RestartForUpdate = $false; $script:ScanCycles = 0; $script:NextScanTrigger = $null; $script:ScopeMode = 'folders'
+  $script:WatchRoots = @($folder); $script:Visited = 0; $script:Completed = 0
+  function New-FerrispectorScan { @{ truncated = $false } }
+  function Get-FerrispectorLimit { return 0 }
+  function Test-FerrispectorExcluded { return $false }
+  function Add-FerrispectorScanOutcome { }
+  function Complete-FerrispectorScan { $script:Completed++ }
+  function Invoke-FerrispectorScopedFile { $script:Visited++; if ($script:Visited -eq 2) { $script:RestartForUpdate = $true }; return 'cache_hit' }
+  Invoke-FerrispectorReconciliation
+  if ($script:Visited -ne 2 -or $script:Completed -ne 0) { throw "el escaneo debía parar en el segundo archivo (vio $script:Visited)" }
+
+  # 8. Programador de tareas real, con una tarea propia sin privilegios: si Set-ScheduledTask falla, la
+  # segunda vía cambia la acción y conserva lo demás; sin tarea, el error lleva el código de Windows.
+  Remove-Item Function:\New-ScheduledTaskAction, Function:\Set-ScheduledTask
+  $task = 'rabbitdlp-prueba-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+  $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+  try {
+    Register-ScheduledTask -TaskName $task -Action (New-ScheduledTaskAction -Execute $cmd -Argument '/c exit 0') `
+      -Trigger (New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddDays(20)) -RepetitionInterval (New-TimeSpan -Minutes 5)) `
+      -Settings (New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)) -ErrorAction Stop | Out-Null
+    if (Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 1') { throw 'la vía normal no devuelve código' }
+    function Set-ScheduledTask { throw 'fallo simulado HRESULT 0x80070005' }
+    if ((Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 2') -ne '80070005') { throw 'la segunda vía debe devolver el código de Windows' }
+    $changed = Get-ScheduledTask -TaskName $task
+    if ($changed.Actions[0].Arguments -ne '/c exit 2' -or $changed.Settings.RestartCount -ne 999 -or $changed.Triggers[0].Repetition.Interval -ne 'PT5M') { throw 'la segunda vía debe cambiar solo la acción' }
+  }
+  finally { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue }
+  $message = ''
+  try { $null = Set-FerrispectorTaskAction -TaskName $task -Execute $cmd -Arguments '/c exit 3' } catch { $message = [string]$_.Exception.Message }
+  if ($message -ne 'UPDATE_TASK_FAILED_80070005') { throw "error esperado con código: $message" }
   Write-Output 'PASS test-ferrispector-update'
 }
 finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
