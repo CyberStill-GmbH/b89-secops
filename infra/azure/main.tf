@@ -43,16 +43,16 @@ data "azurerm_resource_group" "this" {
 }
 
 module "network" {
-  source                        = "./modules/network"
-  resource_group_name           = data.azurerm_resource_group.this.name
-  location                      = data.azurerm_resource_group.this.location
-  name_base                     = local.name_base
-  address_space                 = var.address_space
-  b89_respond_subnet_address_prefix   = var.b89_respond_host == null ? null : cidrsubnet(var.address_space, 11, 1)
-  krakend_subnet_address_prefix = local.krakend_subnet_cidr
-  enable_siem_firewall          = var.siem_host != null
-  firewall_sku_tier             = var.siem_firewall_sku_tier
-  tags                          = var.tags
+  source                            = "./modules/network"
+  resource_group_name               = data.azurerm_resource_group.this.name
+  location                          = data.azurerm_resource_group.this.location
+  name_base                         = local.name_base
+  address_space                     = var.address_space
+  b89_respond_subnet_address_prefix = var.b89_respond_host == null ? null : cidrsubnet(var.address_space, 11, 1)
+  krakend_subnet_address_prefix     = local.krakend_subnet_cidr
+  enable_siem_firewall              = var.siem_host != null
+  firewall_sku_tier                 = var.siem_firewall_sku_tier
+  tags                              = var.tags
 }
 
 module "observability" {
@@ -345,8 +345,8 @@ module "b89_respond_host" {
   confirm_dedicated_subnet        = true
   private_ip_address              = try(var.b89_respond_host.private_ip_address, "")
   edge_subnet_cidr                = "${try(module.siem_host[0].private_ip_address, "0.0.0.0")}/32"
-  b89_api_subnet_cidr           = "${try(module.siem_host[0].private_ip_address, "0.0.0.0")}/32"
-  b89_api_private_ip            = try(module.siem_host[0].private_ip_address, "0.0.0.0")
+  b89_api_subnet_cidr             = "${try(module.siem_host[0].private_ip_address, "0.0.0.0")}/32"
+  b89_api_private_ip              = try(module.siem_host[0].private_ip_address, "0.0.0.0")
   wazuh_manager_private_ip        = try(module.siem_host[0].private_ip_address, "")
   firewall_private_ip             = try(module.egress_firewall[0].private_ip_address, "")
   firewall_policy_reference       = try(module.egress_firewall[0].policy_id, "")

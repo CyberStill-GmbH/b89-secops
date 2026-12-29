@@ -11,7 +11,7 @@ from typing import Iterable
 
 WORKSPACE_FILES = {".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}
 NODE_VERSION = "24.21.0"
-PNPM_VERSION = "12.4.2"
+PNPM_VERSION = "12.10.0"
 
 
 def _repository_path(name: str) -> PurePosixPath:

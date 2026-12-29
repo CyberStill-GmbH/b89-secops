@@ -32,6 +32,11 @@ async function createTemporaryDatabase(): Promise<{
   parsed.pathname = `/${name}`;
   const url = parsed.toString();
   try {
+    await exec(
+      process.execPath,
+      [fileURLToPath(new URL('../ensure-migration-roles.mjs', import.meta.url))],
+      { env: { ...process.env, DATABASE_URL: url } },
+    );
     const output = await exec(
       process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
       ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],

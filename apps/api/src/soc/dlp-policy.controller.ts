@@ -1651,7 +1651,7 @@ export class DlpPolicyController {
       throw new ApiError('VALIDATION_FAILED', correlationId, ['maxEnrollments']);
     }
     const origin = controlPlaneOrigin(
-      process.env['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
+      this.runtime.environment['B89_DLP_CONTROL_PLANE_URL'] ?? this.runtime.consoleBaseUrl,
     );
     if (!origin) throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     // Solo un instalador que figura como aceptado en el catálogo verificado (SHA-256 de la release
@@ -1661,7 +1661,7 @@ export class DlpPolicyController {
     if (!catalog || !artifact?.accepted || !artifact.fileName || !artifact.sha256) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
-    if (process.env['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
+    if (this.runtime.environment['B89_DLP_REQUIRE_SIGNED_INSTALLERS'] === '1' && !artifact.signed) {
       throw new ApiError('DEPENDENCY_DEGRADED', correlationId);
     }
     const delivery = isRecord(body) ? body['delivery'] : undefined;
@@ -2084,7 +2084,9 @@ export class DlpPolicyController {
       valid: true,
       expiresAt: pending.expiresAt.toISOString(),
       remaining: pending.remaining,
-      ...(wazuhEnrollment() ? { wazuh: wazuhEnrollment() } : {}),
+      ...(wazuhEnrollment(this.runtime.environment)
+        ? { wazuh: wazuhEnrollment(this.runtime.environment) }
+        : {}),
     };
   }
 
@@ -2268,7 +2270,7 @@ export class DlpPolicyController {
         endpointId: endpoint.id,
         agentVersion: reported?.agentVersion,
         platform: reported?.agentPlatform,
-        settings: agentUpdateSettings(),
+        settings: agentUpdateSettings(this.runtime.environment),
       })
       .catch(() => null);
     const bypass = activeBypass(endpoint.bypass, now);
@@ -2570,22 +2572,19 @@ const WAZUH_GROUP = /^[A-Za-z0-9._,-]{1,128}$/u;
  * `manager` es la primera (instaladores anteriores) y `managers` todas, para que el agente Wazuh
  * tenga a dónde conmutar si un nombre no resuelve o una ruta no responde.
  */
-export function wazuhEnrollment(): {
-  manager: string;
-  managers: string[];
-  group: string;
-  registrationPassword: string;
-} | null {
+export function wazuhEnrollment(
+  env: Readonly<Record<string, string | undefined>>,
+): { manager: string; managers: string[]; group: string; registrationPassword: string } | null {
   const managers = [
     ...new Set(
-      (process.env['B89_DLP_WAZUH_MANAGER'] ?? '')
+      (env['B89_DLP_WAZUH_MANAGER'] ?? '')
         .split(',')
         .map((entry) => entry.trim())
         .filter((entry) => WAZUH_MANAGER.test(entry)),
     ),
   ].slice(0, 4);
-  const registrationPassword = process.env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
-  const group = process.env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
+  const registrationPassword = env['B89_DLP_WAZUH_REGISTRATION_PASSWORD']?.trim() ?? '';
+  const group = env['B89_DLP_WAZUH_AGENT_GROUP']?.trim() || 'default';
   const manager = managers[0];
   if (!manager || !WAZUH_GROUP.test(group)) return null;
   if (
