@@ -251,7 +251,7 @@ Estimado a precio de lista on-demand en `us-east-1` (no es factura):
 | Componente | USD/mes (aprox.) |
 | --- | --- |
 | EC2 `r7i.xlarge` 24×7 | ~195 |
-| EBS gp3 100 GB + snapshots manuales | ~10 |
+| EBS gp3 200 GB + snapshots manuales | ~18 |
 | EIP, KMS (2 CMK), Route 53, S3, SNS, CloudTrail (primer trail de gestión sin cargo) | ~10–15 |
 | Transferencia de salida | variable, bajo |
 | **Subtotal del nodo** | **~240** |

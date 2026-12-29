@@ -141,6 +141,49 @@ class TrafficTests(unittest.TestCase):
         run({"skip_windows": [[iso(gap_from), iso(gap_to)]]}, state, client)
         self.assertFalse([q for q in client.queries if q[0] < gap_to and q[1] > gap_from])
 
+    def test_late_records_are_recovered_once_without_duplicates(self):
+        class Late(FakeClient):
+            """One request per minute; some minutes are published late."""
+            hidden: set = set()
+
+            def graphql(self, query, variables):
+                if "httpRequestsAdaptive" not in query:
+                    return super().graphql(query, variables)
+                since, until = (datetime.strptime(variables[k], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                                for k in ("since", "until"))
+                self.queries.append((since, until))
+                rows, t = [], since.replace(second=0)
+                while t < until:
+                    if t >= since and t not in self.hidden:
+                        rows.append({"datetime": iso(t), "rayName": f"ray{int(t.timestamp())}",
+                                     "clientIP": "192.0.2.1", "clientRequestPath": "/a"})
+                    t += timedelta(minutes=1)
+                return {"viewer": {"zones": [{"httpRequestsAdaptive": rows}]}}
+
+        client = Late()
+        start = NOW - timedelta(minutes=11)
+        client.hidden = {NOW + timedelta(minutes=m) for m in range(3, 8)}
+        state = {"cursors": {"z1": {"http_requests": iso(start), "dns_logs": iso(start)}}}
+        got = []
+        for minute in range(0, 91, 6):
+            at = NOW + timedelta(minutes=minute, microseconds=250_000)
+            if minute >= 30:
+                client.hidden = set()  # Cloudflare publica el tramo atrasado
+            client.queries.clear()
+            with patch.object(TR, "utc_now", return_value=at), \
+                 patch.object(TR, "discover", return_value=[{"id": "z1", "name": "example.test"}]):
+                events, state = TR.collect({}, state, client)
+            self.assertLessEqual(state["query_budget_used"], 3)  # HTTP, DNS y segunda lectura
+            self.assertIsNone(state["query_deferred_reason"])
+            got += [e for e in events if e["b89"]["event_type"] == "http"]
+        rays = [e["cloudflare"]["http"]["ray"] for e in got]
+        expected = {f"ray{int((start + timedelta(minutes=m)).timestamp())}" for m in range(0, 96)}
+        self.assertEqual(len(rays), len(set(rays)))
+        self.assertEqual(set(rays), expected)
+        self.assertEqual(state["reconciled_total"], 5)
+        self.assertEqual({e["b89"]["source"] for e in got}, {"graphql-live"})
+        self.assertLess(len(state["seen_rays"]["z1"]), 60)
+
     def test_payments_allowlist_history_never_opens_alerts_and_live_dedups(self):
         """Revisión 2 de la lista blanca: la recuperación histórica no abre alertas críticas."""
         import json

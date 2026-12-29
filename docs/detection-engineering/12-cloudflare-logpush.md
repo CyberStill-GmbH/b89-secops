@@ -25,6 +25,10 @@ Logpush no recupera el pasado: solo envía lo que ocurre desde que el job existe
   - **Arranque:** empieza 30 días atrás y recupera en lotes de hasta 40 000 registros, sin saturar
     Wazuh.
   - **Después:** sigue en vivo con 5 min de retraso.
+  - **Segunda lectura (2026-12-28):** Cloudflare a veces publica registros después de esos 5 min. Cada
+    tramo HTTP se relee 45 min después (`reconcile_minutes`) y solo se emiten los RayID que faltaban.
+    Totales en `state/cloudflare-traffic.json`: `reconciled_total`, `reconcile_skipped`. DNS no tiene
+    identificador único y no se relee.
   - **Al activarse Logpush:** el instalador escribe `state/cloudflare-logpush-active-since` y el
     collector termina en ese instante, sin duplicar.
   - **Marcado:** los eventos llevan `b89.source=graphql-history|graphql-live` y `b89.sampled=true`.

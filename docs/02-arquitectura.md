@@ -77,7 +77,7 @@ cuando se conceda el permiso, recibir el **correo** de alertas de nivel ≥ 8.
 | Recurso | Detalle | Archivo |
 | --- | --- | --- |
 | Red | VPC `10.89.0.0/24`, dos subredes públicas (dos AZ, exigidas por el ALB), IGW; SG por defecto cerrado | `main.tf`, `public.tf` |
-| Nodo | EC2 `r7i.xlarge` (x86_64: las imágenes del API están fijadas a amd64), Ubuntu 24.04, IMDSv2 obligatorio, **sin perfil de instancia**, gp3 100 GB cifrado con CMK, EIP | `main.tf`, `templates/cloud-init.sh` |
+| Nodo | EC2 `r7i.xlarge` (x86_64: las imágenes del API están fijadas a amd64), Ubuntu 24.04, IMDSv2 obligatorio, **sin perfil de instancia**, gp3 200 GB cifrado con CMK, EIP | `main.tf`, `templates/cloud-init.sh` |
 | SG del nodo | 443 solo desde el ALB; 22 desde `allowed_admin_cidrs`; TCP 1514–1515 desde `agent_cidrs` (hoy `0.0.0.0/0`, aprobado por el dueño el 2026-11-03) | `main.tf`, `environments/dev.tfvars` |
 | Borde | ALB público con ACM (`ELBSecurityPolicy-TLS13-1-2-2021-06`), HTTP→HTTPS, access logs a S3 (90 días); WAFv2 con IpReputation, KnownBadInputs, CommonRuleSet y límite de 2000 peticiones/5 min por IP | `public.tf` |
 | DNS | `dev.security.b89.io` alias al ALB; `agents.dev.security.b89.io` registro A a la EIP (los agentes no pasan por el ALB) | `main.tf` |

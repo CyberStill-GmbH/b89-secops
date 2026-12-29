@@ -13,6 +13,8 @@ every plan, **sampled** (one record may stand for several requests; DNS reports 
   time and ``graphql-live`` otherwise; burst (frequency) rules only count real-time Logpush.
 - A window that returns the page limit is split in halves down to one minute; a full one-minute
   window is kept and reported as truncated (never silently skipped).
+- Cloudflare sometimes publishes records later than ``lag_minutes``. Every HTTP window is read again
+  ``reconcile_minutes`` later and only the RayIDs that were not delivered the first time are emitted.
 """
 from __future__ import annotations
 
@@ -33,6 +35,10 @@ PAGE_LIMIT = 10_000
 MIN_WINDOW = timedelta(minutes=1)
 RETENTION_MARGIN = timedelta(hours=1)
 DEFAULT_QUERY_BUDGET = 10
+# Menos de 1 h: lo recuperado sigue siendo "graphql-live" y conserva el nivel de alerta en vivo.
+DEFAULT_RECONCILE_MINUTES = 45
+RECONCILE_LOOKBACK = timedelta(hours=2)
+MAX_SEEN_RAYS = 200_000
 # El plan de la zona puede negar campos (p. ej. coloCode en Free): se quitan para esa zona y se reintenta.
 DENIED_RE = re.compile(r"does not have access to the field '([A-Za-z0-9_]+)'")
 
@@ -141,13 +147,11 @@ def fetch(client: Cloudflare, zone_id: str, dataset: str, since: datetime, until
 def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tuple[list[dict], dict]:
     if client is None:
         client = Cloudflare(read_secret(pathlib.Path(config["token_file"])))
-    now = utc_now()
+    # Los cursores se guardan en segundos: con microsegundos el borde nunca se alcanzaba y cada
+    # pasada gastaba el resto del presupuesto de consultas en ventanas vacías.
+    now = utc_now().replace(microsecond=0)
     now_text = iso(now)
     until_edge = now - timedelta(minutes=int(config.get("lag_minutes", 5)))
-    # Con Logpush activo el instalador fija "until" (inicio de los jobs): desde ahí el tráfico llega
-    # completo y en tiempo real por Logpush, y este collector solo termina la recuperación.
-    if config.get("until"):
-        until_edge = min(until_edge, parse_iso(str(config["until"])))
     # Con Logpush activo el instalador fija "until" (inicio de los jobs): desde ahí el tráfico llega
     # completo y en tiempo real por Logpush, y este collector solo termina la recuperación.
     if config.get("until"):
@@ -173,6 +177,32 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
     # históricos (recuperación de hasta 30 días) quedan indexados con nivel bajo: nunca abren alertas.
     deduper = logpush.payments_allowlist.Deduper(
         state.get("allowlist_seen"), now.timestamp(), logpush.payments_allowlist.dedup_window())
+    reconcile_minutes = int(config.get("reconcile_minutes", DEFAULT_RECONCILE_MINUTES))
+    reconcile_edge = now - timedelta(minutes=reconcile_minutes)
+    reconcile_cursors: dict[str, str] = dict(state.get("reconcile_cursors") or {})
+    seen_rays = {zone: dict(rays) for zone, rays in (state.get("seen_rays") or {}).items()}
+    reconciled = 0
+    reconcile_skipped = int(state.get("reconcile_skipped", 0))
+
+    def emit(row: dict, dataset: str, zone: dict) -> None:
+        _, fields = DATASETS[dataset]
+        happened = parse_iso(str(row.get("datetime"))) if row.get("datetime") else now
+        history = happened < history_cut
+        event = logpush.normalize(to_logpush(row, fields), dataset, zone["id"], "graphql", now_text,
+                                  None if history else deduper)
+        event["b89"]["source"] = "graphql-history" if history else "graphql-live"
+        http_section = event["cloudflare"].get("http") or {}
+        if history and "allowlist_first" in http_section:
+            http_section["allowlist_first"] = "false"
+        event["b89"]["sampled"] = True
+        event["cloudflare"]["zone_name"] = zone["name"][:255]
+        events.append(event)
+        ray = row.get("rayName")
+        if dataset == "http_requests" and ray and reconcile_minutes > 0:
+            since = reconcile_cursors.get(zone["id"])
+            if since and happened >= parse_iso(since):
+                seen_rays.setdefault(zone["id"], {})[str(ray)] = int(happened.timestamp())
+
     # Ronda por zona y dataset: cada uno avanza una ventana por vuelta hasta agotar el presupuesto.
     progressing = True
     while progressing and len(events) < budget and deferred_reason is None:
@@ -202,21 +232,55 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
                     progressing = False
                     break
                 truncated += int(cut)
-                _, fields = DATASETS[dataset]
+                if dataset == "http_requests" and reconcile_minutes > 0:
+                    # Primera vez: desde aquí se recuerda lo entregado; lo anterior no se relee.
+                    known = reconcile_cursors.get(zone["id"])
+                    reconcile_cursors[zone["id"]] = iso(max(parse_iso(known) if known else cursor,
+                                                            reconcile_edge - RECONCILE_LOOKBACK))
                 for row in rows:
-                    happened = parse_iso(str(row.get("datetime"))) if row.get("datetime") else now
-                    history = happened < history_cut
-                    event = logpush.normalize(to_logpush(row, fields), dataset, zone["id"], "graphql", now_text,
-                                              None if history else deduper)
-                    event["b89"]["source"] = "graphql-history" if history else "graphql-live"
-                    http_section = event["cloudflare"].get("http") or {}
-                    if history and "allowlist_first" in http_section:
-                        http_section["allowlist_first"] = "false"
-                    event["b89"]["sampled"] = True
-                    event["cloudflare"]["zone_name"] = zone["name"][:255]
-                    events.append(event)
+                    emit(row, dataset, zone)
                 zone_cursors[dataset] = iso(end)
                 progressing = True
+
+    # Segunda lectura: Cloudflare puede publicar registros después de lag_minutes. Va después del
+    # tramo en vivo y con el mismo presupuesto; si no alcanza, el cursor espera a la próxima pasada.
+    for zone in zones if reconcile_minutes > 0 and deferred_reason is None else []:
+        zone_id = zone["id"]
+        live = cursors.get(zone_id, {}).get("http_requests")
+        if not live or zone_id not in reconcile_cursors:
+            continue
+        since = parse_iso(reconcile_cursors[zone_id])
+        for skip_from, skip_to in skips:
+            if skip_from <= since < skip_to:
+                since = skip_to
+        until = min(reconcile_edge, parse_iso(live), since + window)
+        for skip_from, _ in skips:
+            if since < skip_from < until:
+                until = skip_from
+        rays = seen_rays.setdefault(zone_id, {})
+        if until > since:
+            try:
+                rows, cut = fetch(client, zone_id, "http_requests", since, until,
+                                  denied_fields.setdefault(zone_id, set()), query_budget)
+            except DeferredPoll as deferred:
+                deferred_reason = deferred.reason
+                break
+            truncated += int(cut)
+            for row in rows:
+                ray = str(row.get("rayName") or "")
+                if not ray or ray in rays:
+                    continue
+                emit(row, "http_requests", zone)
+                reconciled += 1
+            since = until
+            reconcile_cursors[zone_id] = iso(since)
+        floor = int(since.timestamp())
+        seen_rays[zone_id] = {ray: at for ray, at in rays.items() if at >= floor}
+        if len(seen_rays[zone_id]) > MAX_SEEN_RAYS:
+            # Avalancha: sin memoria acotada no se puede distinguir lo ya entregado; no se duplica.
+            seen_rays[zone_id] = {}
+            reconcile_cursors[zone_id] = live
+            reconcile_skipped += 1
 
     behind = [
         parse_iso(value) for zone in zones for dataset, value in cursors.get(zone["id"], {}).items()
@@ -227,6 +291,11 @@ def collect(config: dict, state: dict, client: Cloudflare | None = None) -> tupl
         "cursors": cursors,
         "truncated_windows": truncated,
         "allowlist_seen": deduper.export(),
+        "reconcile_cursors": reconcile_cursors,
+        "seen_rays": seen_rays,
+        "reconciled_last_run": reconciled,
+        "reconciled_total": int(state.get("reconciled_total", 0)) + reconciled,
+        "reconcile_skipped": reconcile_skipped,
         "query_budget_used": query_budget["used"],
         "query_deferred_reason": deferred_reason,
         "denied_fields": {zone: sorted(names) for zone, names in denied_fields.items() if names},
