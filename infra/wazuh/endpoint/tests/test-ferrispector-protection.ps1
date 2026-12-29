@@ -190,12 +190,13 @@ try {
   # del dispositivo. El vigilante, la cola y el cifrado son los reales.
   $ast = [Management.Automation.Language.Parser]::ParseFile($agent, [ref]$null, [ref]$null)
   foreach ($f in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
-  foreach ($st in $ast.EndBlock.Statements) { if ($st.Extent.Text -match '^\$script:(FerrispectorLimits|StorageFlags|SkipReasons|ProtectRetry\w+) =') { . ([scriptblock]::Create($st.Extent.Text)) } }
+  foreach ($st in $ast.EndBlock.Statements) { if ($st.Extent.Text -match '^\$script:(FerrispectorLimits|StorageFlags|SkipReasons|ProtectRetry\w+|SecretKey|EgressControl|FingerprintNames|RemovableDrives|CloudFolderPattern|ConsoleUser|Guard\w+|LastGuardPublishAt|ProtectedPaths\w*|RuleLabels) =') { . ([scriptblock]::Create($st.Extent.Text)) } }
   . (Join-Path $package 'rabbitdlp-quarantine.ps1'); . (Join-Path $package 'rabbitdlp-protect.ps1')
   function Test-RabbitDlpRemovableDrive { param([string] $Letter) return $true }
   $letter = @([char[]](90..71) | Where-Object { -not (Test-Path "$($_):\") })[0]
   & subst.exe "$($letter):" $usb; $drive = "$($letter):"
   [IO.File]::WriteAllText("$usb\personal.txt", $secret)
+  $script:GuardRoot = Join-Path $data 'guard'
   $script:DataRoot = $data; $script:EventPath = "$data\events.jsonl"; $script:YaraPath = "$package\bin\yr.exe"; $script:RulesPath = "$package\policy\dlp-rules.yarc"
   $script:EnabledRuleIds = @{ B89_CRED_GITHUB_TOKEN = $true }; $script:FingerprintSet = @{}; $script:LastScanned = @{}; $script:EventScanned = @{}; $script:ProtectRetries = @{}
   $script:Pending = [Collections.Concurrent.BlockingCollection[string]]::new()
