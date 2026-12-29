@@ -52,7 +52,11 @@ export interface DlpEgressControl {
   readonly action: 'quarantine' | 'alert';
 }
 
-export const DISABLED_EGRESS_CONTROL: DlpEgressControl = { enabled: false, zones: ['cloud', 'usb'], action: 'quarantine' };
+export const DISABLED_EGRESS_CONTROL: DlpEgressControl = {
+  enabled: false,
+  zones: ['cloud', 'usb'],
+  action: 'quarantine',
+};
 
 /** Cifrado de archivos sensibles al salir por USB o por `egressRoots`. Solo Windows. */
 export interface DlpEgressProtection {
@@ -88,9 +92,17 @@ export interface DlpUsbControlPolicy {
 }
 
 export type DlpUsbControlStatus =
-  | 'unknown' | 'disabled' | 'active' | 'pending' | 'unsupported' | 'conflict' | 'error' | 'not-applicable';
+  | 'unknown'
+  | 'disabled'
+  | 'active'
+  | 'pending'
+  | 'unsupported'
+  | 'conflict'
+  | 'error'
+  | 'not-applicable';
 
-export type DlpEndpointStatus = 'current' | 'offline' | 'updating' | 're-enrollment-required' | 'revoked';
+export type DlpEndpointStatus =
+  'current' | 'offline' | 'updating' | 're-enrollment-required' | 'revoked';
 
 /** Paquete RabbitDLP que el agente declaró en su última petición (manifest.json instalado). */
 export interface DlpAgentVersion {
@@ -322,7 +334,10 @@ export async function createDlpEnrollmentToken(
   return api.post<DlpEnrollmentToken>('/dlp/enrollment-tokens', groupId ? { groupId } : {});
 }
 
-export async function getDlpEnrollmentStatus(api: B89ApiClient, id: string): Promise<DlpEnrollmentStatus> {
+export async function getDlpEnrollmentStatus(
+  api: B89ApiClient,
+  id: string,
+): Promise<DlpEnrollmentStatus> {
   return api.get<DlpEnrollmentStatus>(`/dlp/enrollment-tokens/${encodeURIComponent(id)}`);
 }
 
@@ -348,16 +363,22 @@ export async function revokeDlpEndpoint(
   id: string,
   confirmHostname: string,
 ): Promise<DlpUninstallCode | null> {
-  const answer = await api.post<Partial<DlpUninstallCode>>(`/dlp/endpoints/${encodeURIComponent(id)}/revoke`, {
-    confirmHostname,
-  });
+  const answer = await api.post<Partial<DlpUninstallCode>>(
+    `/dlp/endpoints/${encodeURIComponent(id)}/revoke`,
+    {
+      confirmHostname,
+    },
+  );
   return answer?.uninstallCode && answer.uninstallCodeExpiresAt
     ? { uninstallCode: answer.uninstallCode, uninstallCodeExpiresAt: answer.uninstallCodeExpiresAt }
     : null;
 }
 
 /** Código nuevo para un equipo ya revocado: el anterior deja de valer. */
-export async function reissueDlpUninstallCode(api: B89ApiClient, id: string): Promise<DlpUninstallCode> {
+export async function reissueDlpUninstallCode(
+  api: B89ApiClient,
+  id: string,
+): Promise<DlpUninstallCode> {
   return api.post<DlpUninstallCode>(`/dlp/endpoints/${encodeURIComponent(id)}/uninstall-code`, {});
 }
 
@@ -371,12 +392,15 @@ export async function grantDlpBypass(
   confirmHostname: string,
   grant: DlpBypassGrant,
 ): Promise<{ readonly bypass: DlpBypass }> {
-  return api.post<{ readonly bypass: DlpBypass }>(`/dlp/endpoints/${encodeURIComponent(id)}/bypass`, {
-    controls: [...grant.controls],
-    durationMinutes: grant.durationMinutes,
-    reason: grant.reason,
-    confirmHostname,
-  });
+  return api.post<{ readonly bypass: DlpBypass }>(
+    `/dlp/endpoints/${encodeURIComponent(id)}/bypass`,
+    {
+      controls: [...grant.controls],
+      durationMinutes: grant.durationMinutes,
+      reason: grant.reason,
+      confirmHostname,
+    },
+  );
 }
 
 /** Termina antes de tiempo el permiso temporal `bypassId` del equipo. */
@@ -398,7 +422,9 @@ export async function getDlpFindings(
     const params = new URLSearchParams({ window });
     // Preserve FIM history for revoked enrollments during the selected lookback window.
     const scope = normalizeDlpScope(
-      enrolledEndpoints.filter((endpoint) => !endpoint.agentId).map((endpoint) => endpoint.hostname),
+      enrolledEndpoints
+        .filter((endpoint) => !endpoint.agentId)
+        .map((endpoint) => endpoint.hostname),
       enrolledEndpoints.map((endpoint) => endpoint.agentId).filter(Boolean),
     );
     if (scope.hosts.length) params.set('hosts', scope.hosts.join(','));
@@ -618,7 +644,9 @@ export interface DlpProvisioningKey {
   readonly state: 'active' | 'exhausted' | 'expired' | 'revoked';
 }
 
-export async function listDlpProvisioningKeys(api: B89ApiClient): Promise<readonly DlpProvisioningKey[]> {
+export async function listDlpProvisioningKeys(
+  api: B89ApiClient,
+): Promise<readonly DlpProvisioningKey[]> {
   return (await api.get<{ items: readonly DlpProvisioningKey[] }>('/dlp/provisioning-keys')).items;
 }
 

@@ -114,7 +114,9 @@ describe('B89ApiClient', () => {
     }) as unknown as typeof fetch;
     const client = new B89ApiClient({ apiPrefix: '/api', basePath: '', fetchImpl });
 
-    await expect(client.postStream('/assistant/chat/stream', {}, controller.signal)).rejects.toMatchObject({
+    await expect(
+      client.postStream('/assistant/chat/stream', {}, controller.signal),
+    ).rejects.toMatchObject({
       name: 'AbortError',
     });
   });
@@ -137,7 +139,9 @@ describe('B89ApiClient.download (instaladores RabbitDLP)', () => {
   }
   function clientFor(response: Response) {
     const fetchImpl = (async (url: string) =>
-      url.endsWith('/auth/session') ? jsonResponse(200, SESSION) : response) as unknown as typeof fetch;
+      url.endsWith('/auth/session')
+        ? jsonResponse(200, SESSION)
+        : response) as unknown as typeof fetch;
     return new B89ApiClient({ apiPrefix: '/api', basePath: '', fetchImpl });
   }
 
@@ -153,12 +157,14 @@ describe('B89ApiClient.download (instaladores RabbitDLP)', () => {
 
   it('rechaza un nombre o tipo inesperado', async () => {
     await expect(
-      clientFor(installerResponse('RabbitDLP-Setup-windows-x64.exe', 'text/html')).download('/dlp/installers/x'),
-    ).rejects.toBeInstanceOf(B89ApiError);
-    await expect(
-      clientFor(installerResponse('otro.exe', 'application/vnd.microsoft.portable-executable')).download(
+      clientFor(installerResponse('RabbitDLP-Setup-windows-x64.exe', 'text/html')).download(
         '/dlp/installers/x',
       ),
+    ).rejects.toBeInstanceOf(B89ApiError);
+    await expect(
+      clientFor(
+        installerResponse('otro.exe', 'application/vnd.microsoft.portable-executable'),
+      ).download('/dlp/installers/x'),
     ).rejects.toBeInstanceOf(B89ApiError);
   });
 });
@@ -171,7 +177,10 @@ describe('B89ApiClient.downloadProvisioned (instalación de un clic)', () => {
   it('envía POST con CSRF y devuelve el id y el vencimiento de la autorización', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const headers = new Map([
-      ['content-disposition', `attachment; filename="RabbitDLP-Setup_b89.example.com_${TOKEN}.exe"`],
+      [
+        'content-disposition',
+        `attachment; filename="RabbitDLP-Setup_b89.example.com_${TOKEN}.exe"`,
+      ],
       ['x-content-sha256', SHA],
       ['content-type', 'application/vnd.microsoft.portable-executable'],
       ['x-rabbitdlp-provisioning-id', ID],
@@ -188,12 +197,20 @@ describe('B89ApiClient.downloadProvisioned (instalación de un clic)', () => {
       } as unknown as Response;
     }) as unknown as typeof fetch;
     const client = new B89ApiClient({ apiPrefix: '/api', basePath: '', fetchImpl });
-    const result = await client.downloadProvisioned('/dlp/installers/windows/provisioned', { ttlHours: 8 });
-    expect(result).toMatchObject({ sha256: SHA, provisioningId: ID, expiresAt: '2026-12-14T23:00:00.000Z' });
+    const result = await client.downloadProvisioned('/dlp/installers/windows/provisioned', {
+      ttlHours: 8,
+    });
+    expect(result).toMatchObject({
+      sha256: SHA,
+      provisioningId: ID,
+      expiresAt: '2026-12-14T23:00:00.000Z',
+    });
     expect(result.filename).toBe(`RabbitDLP-Setup_b89.example.com_${TOKEN}.exe`);
     const download = calls.find((call) => call.url.endsWith('/provisioned'))!;
     expect(download.init?.method).toBe('POST');
-    expect((download.init?.headers as Record<string, string>)['x-csrf-token']).toBe(SESSION.csrfToken);
+    expect((download.init?.headers as Record<string, string>)['x-csrf-token']).toBe(
+      SESSION.csrfToken,
+    );
     expect(download.init?.body).toBe('{"ttlHours":8}');
   });
 });

@@ -282,8 +282,10 @@ export function policyDiff(
     disabled: order([...before].filter((id) => !after.has(id))),
     fingerprintsAdded: [...hashesAfter].filter((hash) => !hashesBefore.has(hash)).length,
     fingerprintsRemoved: [...hashesBefore].filter((hash) => !hashesAfter.has(hash)).length,
-    textFingerprintsAdded: [...textAfter].filter((fingerprint) => !textBefore.has(fingerprint)).length,
-    textFingerprintsRemoved: [...textBefore].filter((fingerprint) => !textAfter.has(fingerprint)).length,
+    textFingerprintsAdded: [...textAfter].filter((fingerprint) => !textBefore.has(fingerprint))
+      .length,
+    textFingerprintsRemoved: [...textBefore].filter((fingerprint) => !textAfter.has(fingerprint))
+      .length,
     quarantineChanged: quarantineExactFingerprints !== policy.quarantineExactFingerprints,
     usbControlChanged: JSON.stringify(usbControl) !== JSON.stringify(policy.usbControl),
     egressControlChanged: !sameEgress(
@@ -301,7 +303,8 @@ export function policyDiff(
     textFingerprintNamesChanged: (policy.fingerprintsTextV1 ?? []).some(
       (fingerprint) =>
         textFingerprints.includes(fingerprint) &&
-        (textFingerprintNames[fingerprint] ?? '') !== (policy.fingerprintTextNames?.[fingerprint] ?? ''),
+        (textFingerprintNames[fingerprint] ?? '') !==
+          (policy.fingerprintTextNames?.[fingerprint] ?? ''),
     ),
   };
 }
@@ -346,9 +349,13 @@ export function describeDiff(diff: PolicyDiff): string[] {
   if (diff.fingerprintsRemoved)
     lines.push(`Quita ${plural(diff.fingerprintsRemoved, 'documento', 'documentos')}`);
   if (diff.textFingerprintsAdded)
-    lines.push(`Agrega ${plural(diff.textFingerprintsAdded, 'documento por contenido', 'documentos por contenido')}`);
+    lines.push(
+      `Agrega ${plural(diff.textFingerprintsAdded, 'documento por contenido', 'documentos por contenido')}`,
+    );
   if (diff.textFingerprintsRemoved)
-    lines.push(`Quita ${plural(diff.textFingerprintsRemoved, 'documento por contenido', 'documentos por contenido')}`);
+    lines.push(
+      `Quita ${plural(diff.textFingerprintsRemoved, 'documento por contenido', 'documentos por contenido')}`,
+    );
   if (diff.quarantineChanged) lines.push('Cambia la cuarentena de huellas exactas');
   if (diff.usbControlChanged) lines.push('Cambia el control de USB');
   if (diff.egressControlChanged)
@@ -364,7 +371,8 @@ export const TEXT_FINGERPRINT_MAX_BYTES = 8 * 1024 * 1024;
 
 export function textFingerprintFileError(file: { readonly size: number }): string | null {
   if (file.size <= 0) return 'El archivo está vacío.';
-  if (file.size > TEXT_FINGERPRINT_MAX_BYTES) return 'Elige un PDF o un documento Word de hasta 8 MiB.';
+  if (file.size > TEXT_FINGERPRINT_MAX_BYTES)
+    return 'Elige un PDF o un documento Word de hasta 8 MiB.';
   return null;
 }
 
@@ -852,7 +860,9 @@ export function documentsLabel(map: DlpPolicyMap): string {
   if (map.fingerprintCount === 0 && text === 0) return 'Ninguno';
   const parts: string[] = [];
   if (map.fingerprintCount > 0) {
-    parts.push(`${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`);
+    parts.push(
+      `${map.fingerprintCount} ${map.fingerprintCount === 1 ? 'documento' : 'documentos'}`,
+    );
   }
   if (text > 0) parts.push(`${text} por contenido`);
   return parts.join(', ');
@@ -864,7 +874,10 @@ export function policyIncludesSentence(map: DlpPolicyMap): string {
   const parts = [`${rules} de ${DLP_RULES.length} reglas`];
   const textDocuments = map.textFingerprintCount ?? 0;
   if (map.fingerprintCount > 0 || textDocuments > 0) {
-    const quarantine = map.fingerprintCount > 0 && map.quarantineExactFingerprints ? '(cuarentena)' : '(solo alerta)';
+    const quarantine =
+      map.fingerprintCount > 0 && map.quarantineExactFingerprints
+        ? '(cuarentena)'
+        : '(solo alerta)';
     parts.push(`${documentsLabel(map)} ${quarantine}`);
   }
   parts.push(`USB: ${USB_MODE_LABEL[usbModeOfMap(map)]}`);

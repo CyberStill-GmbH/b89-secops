@@ -146,7 +146,12 @@ export const PROMOTION_CONTEXT_REASONS: ReadonlySet<ReasonCode> = new Set<Reason
  * La salud del agente sigue el camino normal y necesita su propio contexto para abrir alerta.
  */
 export const DLP_FINDING_RULE_IDS: ReadonlySet<string> = new Set([
-  '101110', '101111', '101112', '101160', '101161', '101162',
+  '101110',
+  '101111',
+  '101112',
+  '101160',
+  '101161',
+  '101162',
 ]);
 const DLP_FINDING_LABEL: Readonly<Record<string, string>> = Object.freeze({
   '101110': 'dato sensible',
@@ -173,7 +178,10 @@ export function isPromotable(
 const REPEAT_THRESHOLD = 5;
 /** Un archivo sensible llegó a un punto de salida (RabbitDLP, `detections/dlp/ferrispector-protection`). */
 const DLP_EGRESS_DETAIL: ReadonlyMap<string, string> = new Map([
-  ['101133', 'Un archivo con datos sensibles salía del equipo y RabbitDLP lo cifró (regla 101133).'],
+  [
+    '101133',
+    'Un archivo con datos sensibles salía del equipo y RabbitDLP lo cifró (regla 101133).',
+  ],
   ['101134', 'Un archivo con datos sensibles salió del equipo sin cifrar (regla 101134).'],
 ]);
 const PER_CALL_HIGH_IMPACT_RULE_IDS = new Set(['102071', '102072', '102073', '102074']);

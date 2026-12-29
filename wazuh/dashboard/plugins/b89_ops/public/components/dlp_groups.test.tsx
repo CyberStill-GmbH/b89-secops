@@ -146,7 +146,14 @@ describe('DLP · mapa de políticas', () => {
       <PolicyMapTable groups={[FINANZAS, VENTAS]} base={BASE} onOpen={noop} />,
     );
     expect(html).toContain('Mapa de políticas');
-    for (const title of ['Credenciales', 'Secretos', 'Datos personales', 'Documentos', 'Cuarentena', 'USB']) {
+    for (const title of [
+      'Credenciales',
+      'Secretos',
+      'Datos personales',
+      'Documentos',
+      'Cuarentena',
+      'USB',
+    ]) {
       expect(html).toContain(`>${title}</th>`);
     }
     expect(html).toContain('Abrir la política base');
@@ -176,7 +183,12 @@ describe('DLP · mapa de políticas', () => {
 
   it('el detalle de un grupo lista las 11 reglas una por una', () => {
     const html = renderToStaticMarkup(
-      <PolicyMapTable groups={[FINANZAS, VENTAS]} base={BASE} onOpen={noop} initialExpanded={['g-fin']} />,
+      <PolicyMapTable
+        groups={[FINANZAS, VENTAS]}
+        base={BASE}
+        onOpen={noop}
+        initialExpanded={['g-fin']}
+      />,
     );
     for (const rule of DLP_RULES) expect(html).toContain(rule.label);
     expect(html).toContain('Ocultar los controles de Finanzas');
@@ -239,11 +251,16 @@ describe('DLP · crear un grupo con su política', () => {
       fingerprintTextNames: { [fingerprint]: 'Anexo.docx' },
     };
     expect(choiceOf(template).keepDocuments).toBe(true);
-    expect(documentFromChoice(template, choiceOf(template)).fingerprintsTextV1).toEqual([fingerprint]);
+    expect(documentFromChoice(template, choiceOf(template)).fingerprintsTextV1).toEqual([
+      fingerprint,
+    ]);
     expect(documentFromChoice(template, choiceOf(template)).fingerprintTextNames).toEqual({
       [fingerprint]: 'Anexo.docx',
     });
-    expect(documentFromChoice(template, { ...choiceOf(template), keepDocuments: false }).fingerprintsTextV1).toEqual([]);
+    expect(
+      documentFromChoice(template, { ...choiceOf(template), keepDocuments: false })
+        .fingerprintsTextV1,
+    ).toEqual([]);
   });
 });
 

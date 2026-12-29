@@ -14,7 +14,8 @@
 import { DLP_EGRESS_RULES, DLP_FINDING_RULES } from './dlp_findings';
 import { dlpSecretFingerprints } from './dlp_secrets';
 
-export type DlpEvidenceKind = 'sensitive' | 'credential' | 'fingerprint' | 'encrypted' | 'plaintext' | 'unreadable';
+export type DlpEvidenceKind =
+  'sensitive' | 'credential' | 'fingerprint' | 'encrypted' | 'plaintext' | 'unreadable';
 
 export interface DlpEvidence {
   readonly kind: DlpEvidenceKind;
@@ -90,7 +91,10 @@ function kindOfDetector(detector: string | null): DlpEvidenceKind {
 }
 
 /** «USB» / «nube» y qué hizo el agente, para títulos y la ficha. */
-export const DLP_EGRESS_ZONE_LABEL: Readonly<Record<string, string>> = { usb: 'memoria USB', cloud: 'carpeta sincronizada con la nube' };
+export const DLP_EGRESS_ZONE_LABEL: Readonly<Record<string, string>> = {
+  usb: 'memoria USB',
+  cloud: 'carpeta sincronizada con la nube',
+};
 export const DLP_EGRESS_ACTION_LABEL: Readonly<Record<string, string>> = {
   quarantined: 'Retenido en cuarentena',
   alerted: 'Solo alerta (la política no retiene)',
@@ -99,12 +103,17 @@ export const DLP_EGRESS_ACTION_LABEL: Readonly<Record<string, string>> = {
 };
 
 const SUMMARY: Readonly<Record<DlpEvidenceKind, string>> = {
-  sensitive: 'Un archivo del equipo contiene datos personales o de negocio que la política marca como sensibles.',
-  credential: 'Un archivo del equipo guarda una credencial en texto: quien abra el archivo puede usarla.',
-  fingerprint: 'Apareció en el equipo una copia idéntica de un documento registrado como protegido.',
-  encrypted: 'Alguien llevó un archivo sensible a un USB o a una carpeta que sale del equipo. La copia quedó cifrada: sin la clave de la empresa no se puede leer.',
+  sensitive:
+    'Un archivo del equipo contiene datos personales o de negocio que la política marca como sensibles.',
+  credential:
+    'Un archivo del equipo guarda una credencial en texto: quien abra el archivo puede usarla.',
+  fingerprint:
+    'Apareció en el equipo una copia idéntica de un documento registrado como protegido.',
+  encrypted:
+    'Alguien llevó un archivo sensible a un USB o a una carpeta que sale del equipo. La copia quedó cifrada: sin la clave de la empresa no se puede leer.',
   plaintext: 'Un archivo sensible salió del equipo y no se pudo cifrar: esa copia se puede leer.',
-  unreadable: 'Salió del equipo un archivo con contraseña, RAR o 7z. RabbitDLP no puede revisar su contenido y no lo cifró.',
+  unreadable:
+    'Salió del equipo un archivo con contraseña, RAR o 7z. RabbitDLP no puede revisar su contenido y no lo cifró.',
 };
 
 type Json = Record<string, unknown>;
@@ -120,12 +129,19 @@ const hash = (value: unknown): string | null => {
 
 /** Wazuh guarda los números de `data.*` como texto (`"36"`); se aceptan ambos. */
 function size(value: unknown): number | null {
-  const parsed = typeof value === 'number' ? value : typeof value === 'string' && /^\d{1,15}$/u.test(value) ? Number(value) : NaN;
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d{1,15}$/u.test(value)
+        ? Number(value)
+        : NaN;
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 export function isDlpFindingRule(ruleId: string | null | undefined): boolean {
-  return Boolean(ruleId && ([...DLP_FINDING_RULES, ...DLP_EGRESS_RULES] as readonly string[]).includes(ruleId));
+  return Boolean(
+    ruleId && ([...DLP_FINDING_RULES, ...DLP_EGRESS_RULES] as readonly string[]).includes(ruleId),
+  );
 }
 
 /** `_source` de Wazuh → evidencia DLP; null si el documento no es un hallazgo de Ferrispector. */
@@ -139,17 +155,19 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
   const detector = text(data.yara_rule_id, 96);
   const kind = KIND_OF_RULE[ruleId] ?? kindOfDetector(detector);
   const what = detector
-    ? DLP_DETECTOR_LABEL[detector] ?? 'Otro dato sensible'
+    ? (DLP_DETECTOR_LABEL[detector] ?? 'Otro dato sensible')
     : kind === 'fingerprint'
       ? DLP_DETECTOR_LABEL.B89_DLP_EXACT_FILE_FINGERPRINT!
       : kind === 'credential'
         ? 'Credencial'
         : kind === 'unreadable'
-        ? 'Archivo que no se puede revisar'
-        : 'Dato sensible';
+          ? 'Archivo que no se puede revisar'
+          : 'Dato sensible';
   const extension = text(data.file_extension, 32);
   const mitre = Array.isArray(obj(rule.mitre).id)
-    ? (obj(rule.mitre).id as unknown[]).map((id) => text(id, 32)).filter((id): id is string => id !== null)
+    ? (obj(rule.mitre).id as unknown[])
+        .map((id) => text(id, 32))
+        .filter((id): id is string => id !== null)
     : [];
   return {
     kind,
@@ -161,7 +179,9 @@ export function dlpEvidenceOf(raw: unknown): DlpEvidence | null {
         ? 'Apareció un PDF o un Word con el mismo texto que un documento registrado. La coincidencia alerta; no mueve el archivo.'
         : SUMMARY[kind],
     endpoint: text(data.endpoint, 128) ?? text(obj(source.agent).name, 128),
-    extension: extension ? (extension.startsWith('.') ? extension : `.${extension}`).toLowerCase() : null,
+    extension: extension
+      ? (extension.startsWith('.') ? extension : `.${extension}`).toLowerCase()
+      : null,
     sizeBytes: size(data.file_size_bytes),
     observedAt: text(data.observed_at, 40),
     fileSha256: hash(data.file_sha256),
@@ -197,8 +217,12 @@ export function dlpHeadline(evidence: DlpEvidence): string {
   const zone = evidence.egressZone ? DLP_EGRESS_ZONE_LABEL[evidence.egressZone] : undefined;
   const where = zone
     ? `copiado a ${zone}`
-    : evidence.extension ? `en un archivo ${evidence.extension}` : 'en un archivo';
-  return evidence.endpoint ? `${evidence.what} ${where} · ${evidence.endpoint}` : `${evidence.what} ${where}`;
+    : evidence.extension
+      ? `en un archivo ${evidence.extension}`
+      : 'en un archivo';
+  return evidence.endpoint
+    ? `${evidence.what} ${where} · ${evidence.endpoint}`
+    : `${evidence.what} ${where}`;
 }
 
 /** Qué hacer primero, por tipo de hallazgo. Lo completa la guía de la regla. */

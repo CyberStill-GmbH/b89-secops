@@ -221,7 +221,9 @@ export class B89ApiClient {
   }
 
   /** Descarga protegida de un archivo binario servido por la API B89. */
-  public async download(path: string): Promise<{ readonly blob: Blob; readonly filename: string; readonly sha256: string }> {
+  public async download(
+    path: string,
+  ): Promise<{ readonly blob: Blob; readonly filename: string; readonly sha256: string }> {
     const { blob, filename, sha256 } = await this.binary('GET', path);
     return { blob, filename, sha256 };
   }
@@ -282,7 +284,12 @@ export class B89ApiClient {
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
     const extension = filename?.slice(filename.lastIndexOf('.') + 1).toLowerCase() ?? '';
     const expectedType = DOWNLOAD_MEDIA_TYPES[extension];
-    if (!filename || !expectedType || !/^[0-9a-f]{64}$/iu.test(sha256) || !contentType.includes(expectedType)) {
+    if (
+      !filename ||
+      !expectedType ||
+      !/^[0-9a-f]{64}$/iu.test(sha256) ||
+      !contentType.includes(expectedType)
+    ) {
       throw new B89ApiError('DEPENDENCY_DEGRADED', response.status, null);
     }
     const provisioningId = response.headers.get('x-rabbitdlp-provisioning-id');
@@ -291,7 +298,8 @@ export class B89ApiClient {
       blob: await response.blob(),
       filename,
       sha256: sha256.toLowerCase(),
-      provisioningId: provisioningId && /^[0-9a-f-]{36}$/iu.test(provisioningId) ? provisioningId : null,
+      provisioningId:
+        provisioningId && /^[0-9a-f-]{36}$/iu.test(provisioningId) ? provisioningId : null,
       expiresAt: expiresAt && !Number.isNaN(Date.parse(expiresAt)) ? expiresAt : null,
     };
   }
