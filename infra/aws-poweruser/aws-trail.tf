@@ -30,6 +30,8 @@ resource "aws_s3_bucket_ownership_controls" "trail" {
   }
 }
 
+# Cifrado SSE-S3 de AWS: una clave propia obligaría a cambiar la política de la clave de datos en uso.
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "trail" {
   bucket = aws_s3_bucket.trail.id
   rule {
@@ -103,6 +105,8 @@ resource "aws_s3_bucket_policy" "trail" {
   depends_on = [aws_s3_bucket_public_access_block.trail]
 }
 
+# Mismo motivo: los registros ya van cifrados con SSE-S3 y validación de integridad.
+#trivy:ignore:AWS-0015
 resource "aws_cloudtrail" "eventbridge" {
   name                          = "${var.name}-eventbridge"
   s3_bucket_name                = aws_s3_bucket.trail.id

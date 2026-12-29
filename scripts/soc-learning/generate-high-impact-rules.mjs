@@ -60,7 +60,7 @@ export function parseMetadata(text, path) {
       continue;
     }
     if (inIds) {
-      const match = /^\s{2}-\s*(\d+)\s*$/u.exec(line);
+      const match = /^\s{2,}-\s*(\d+)\s*$/u.exec(line);
       if (match) ids.push(Number(match[1]));
       else if (line.trim() !== '') inIds = false;
     }
