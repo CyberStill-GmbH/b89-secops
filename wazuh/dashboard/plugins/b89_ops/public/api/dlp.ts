@@ -23,6 +23,12 @@ export interface DlpPolicy {
   readonly fingerprintNames?: Readonly<Record<string, string>>;
   /** Cifrado al salir. Servidores anteriores no lo envían: equivale a apagado. */
   readonly egressProtection?: DlpEgressProtection;
+  /** EDM, shingling y OCR. APIs anteriores no lo envían: equivale a los tres apagados. */
+  readonly detectionDepth?: {
+    readonly edm: { readonly enabled: boolean };
+    readonly shingling: { readonly enabled: boolean };
+    readonly ocr: { readonly enabled: boolean };
+  };
   readonly updatedAt: string | null;
 }
 
@@ -277,6 +283,7 @@ export async function saveDlpPolicy(
     readonly fingerprintNames?: Readonly<Record<string, string>>;
     /** Sin él la API conserva el cifrado publicado (consolas anteriores no lo envían). */
     readonly egressProtection?: DlpEgressProtection;
+    readonly detectionDepth?: DlpPolicy['detectionDepth'];
   },
 ): Promise<DlpPolicy> {
   return api.put<DlpPolicy>('/dlp/policy', input);
@@ -456,6 +463,7 @@ export type DlpPolicyDocument = Pick<
   | 'egressControl'
   | 'fingerprintNames'
   | 'egressProtection'
+  | 'detectionDepth'
 >;
 
 export interface DlpGroupPublication {
